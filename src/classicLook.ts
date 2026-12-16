@@ -1,4 +1,14 @@
+import type { Look } from "./components/ui/look";
 import type { AppView } from "./navigationHistory";
+
+/**
+ * Which look the window's controls wear. Chat keeps its own while a chat or
+ * the New chat screen is up; every other screen is on the standard
+ * (docs/design/design-system.md). To move chat onto the standard, return "app".
+ */
+export function windowLook({ view, paradigm }: { view: AppView; paradigm: "single" | "grid" }): Look {
+  return view === "workspace" && paradigm !== "grid" ? "chat" : "app";
+}
 
 /**
  * Views the main canvas renders ahead of Mission Control and the New chat
@@ -7,15 +17,16 @@ import type { AppView } from "./navigationHistory";
  */
 export const SCREEN_VIEWS: ReadonlySet<AppView> = new Set<AppView>([
   "work", "projects", "trails", "notes", "memory", "workflows", "marketplace",
-  "usage", "reviews", "pulls", "agent-fleet",
+  "usage", "reviews", "pulls", "agent-fleet", "saved-setups",
 ]);
 
 /**
- * Whether the main canvas wears the pre-soft-graphite look (issue #1252).
+ * Whether the main canvas wears the pre-soft-graphite look.
  *
- * Mission Control and the New chat screen were left out of that pass on
- * purpose, so the canvas hosting them carries `data-look="classic"` and
- * `index.css` puts every retuned token back inside it.
+ * The New chat screen was left out of that pass on purpose, so the canvas
+ * hosting it carries `data-look="classic"` and `index.css` puts every retuned
+ * token back inside it. Mission Control puts the same scope on its stage, not
+ * on its toolbar and lists.
  */
 export function pinsClassicLook({ view, paradigm, hasSession, settingsView, personalAppId }: {
   view: AppView;
@@ -24,9 +35,8 @@ export function pinsClassicLook({ view, paradigm, hasSession, settingsView, pers
   settingsView: boolean;
   personalAppId: string | null;
 }): boolean {
-  if (settingsView || SCREEN_VIEWS.has(view)) return false;
+  if (settingsView || SCREEN_VIEWS.has(view) || view === "mission-control" || paradigm === "grid") return false;
   if (view === "personal-app" && personalAppId) return false;
-  // Mission Control, by its own view or the grid paradigm, then the welcome
-  // screen the chain falls through to when no chat is selected.
-  return view === "mission-control" || paradigm === "grid" || !hasSession;
+  // The welcome screen the chain falls through to when no chat is selected.
+  return !hasSession;
 }

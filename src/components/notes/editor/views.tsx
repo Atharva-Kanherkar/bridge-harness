@@ -199,7 +199,7 @@ function DatabaseEmbedView({ node, selected }: ReactNodeViewProps) {
     <div contentEditable={false} className="mb-1.5 flex items-center gap-2">
       <Table2 size={15} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate text-message font-semibold text-foreground">{title || "Untitled database"}</span>
-      <Button variant="quiet" size="xs" className="shrink-0" onClick={() => pages.open(id)}>
+      <Button variant="ghost" className="shrink-0" onClick={() => pages.open(id)}>
         <ArrowUpRight aria-hidden="true" />Open as page
       </Button>
     </div>
@@ -253,8 +253,8 @@ function CalloutView({ node, updateAttributes }: ReactNodeViewProps) {
   const next = CALLOUT_KINDS[(CALLOUT_KINDS.indexOf(kind) + 1) % CALLOUT_KINDS.length];
   return <NodeViewWrapper as="aside" data-callout="" data-kind={kind} className={clsx("my-2 flex gap-2.5 rounded-lg px-3 py-2.5", look.tone)}>
     <Button
-      variant="quiet"
-      size="icon-3xs"
+      variant="ghost"
+      size="icon-compact"
       contentEditable={false}
       aria-label={`${look.label} callout. Change to ${CALLOUT_LOOK[next].label}`}
       tooltip={`${look.label} · click to change`}

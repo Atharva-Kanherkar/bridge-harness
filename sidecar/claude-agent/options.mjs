@@ -2,7 +2,9 @@ import { briefingOptions, isBriefing, wireServerName, workflowDeniedServers } fr
 import { readOnlyOptions } from "./read-only.mjs";
 
 /** The `bridge` server's tools that only read or display. */
-export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history"];
+export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open"];
+/** The `bridge-org` server's read-only tools: scoped by Bridge Cloud to the signed-in person. */
+export const BRIDGE_ORG_READ_TOOLS = ["mcp__bridge-org__org_overview", "mcp__bridge-org__list_people", "mcp__bridge-org__person_usage", "mcp__bridge-org__team_usage", "mcp__bridge-org__repository_usage", "mcp__bridge-org__plan_pressure", "mcp__bridge-org__seats", "mcp__bridge-org__decisions", "mcp__bridge-org__sessions", "mcp__bridge-org__search_prompts", "mcp__bridge-org__sql_select"];
 /** The `bridge` server's tools whose only effect waits for the person's review:
  *  a memory proposal changes nothing until they approve it in Bridge, and a
  *  drafted message is a card the person edits and sends themselves. */
@@ -17,7 +19,7 @@ export const BRIDGE_PREFERENCE_TOOLS = ["mcp__bridge__settings_change"];
 /** Bridge tools only the chat itself may call. A Claude-native subagent
  *  inherits the parent's MCP tools and the root chat's token, so the core
  *  cannot tell its calls apart; the sidecar can, by the hook input's agent_id. */
-export const BRIDGE_TOP_LEVEL_TOOLS = ["mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history"];
+export const BRIDGE_TOP_LEVEL_TOOLS = ["mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__notes_publish", "mcp__bridge__notes_share"];
 
 /** Why a subagent is refused each top-level-only tool. */
 const TOP_LEVEL_REASONS = {
@@ -28,20 +30,30 @@ const TOP_LEVEL_REASONS = {
   mcp__bridge__chats_search: "Only the chat itself reads the person's other chats; ask it for what you need from them.",
   mcp__bridge__chats_read: "Only the chat itself reads the person's other chats; ask it for what you need from them.",
   mcp__bridge__chats_history: "Only the chat itself reads its own earlier history; ask it for what you need from it.",
+  mcp__bridge__notes_publish: "Only the chat itself publishes a page; report back to it instead.",
+  mcp__bridge__notes_share: "Only the chat itself shares a page; report back to it instead.",
 };
+
+const BRIDGE_ORG_TOP_LEVEL_REASON = "Only the chat itself reads the organization's data; ask it for what you need.";
 
 /** PreToolUse runs before the allowlist and before bypass mode, so this holds
  *  in every write mode. agent_id is present only on a subagent's calls. */
 export function makeTopLevelOnlyHook() {
   const guarded = new Set(BRIDGE_TOP_LEVEL_TOOLS);
   return async function topLevelOnlyPreToolUse(input = {}) {
-    if (!input.agent_id || !guarded.has(input.tool_name)) return { continue: true };
+    if (!input.agent_id) return { continue: true };
+    const reason = guarded.has(input.tool_name)
+      ? TOP_LEVEL_REASONS[input.tool_name]
+      : typeof input.tool_name === "string" && input.tool_name.startsWith("mcp__bridge-org__")
+      ? BRIDGE_ORG_TOP_LEVEL_REASON
+      : null;
+    if (!reason) return { continue: true };
     return {
       continue: true,
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: TOP_LEVEL_REASONS[input.tool_name],
+        permissionDecisionReason: reason,
       },
     };
   };
@@ -75,15 +87,20 @@ export function permissionOptions(mode, networkAllowed = false, mcpServers = {},
     case "ReadOnly":
       return readOnlyOptions({ networkAllowed, mcpServers, outputDir });
     case "Shared":
-    case "Isolated":
+    case "Isolated": {
       // Bridge renders no Claude permission prompt, so anything that needs one
       // is refused outright. Bridge's own read-only tools change nothing and
       // run, and so does a memory proposal, which Bridge itself puts in front
       // of the person, and a change to Bridge's own settings; notes writes
       // stay refused until Bridge asks for them.
-      return mcpServers.bridge
-        ? { permissionMode: "acceptEdits", allowedTools: [...BRIDGE_READ_TOOLS, ...BRIDGE_REVIEWED_TOOLS, ...BRIDGE_PREFERENCE_TOOLS] }
+      const allowedTools = [
+        ...(mcpServers.bridge ? [...BRIDGE_READ_TOOLS, ...BRIDGE_REVIEWED_TOOLS, ...BRIDGE_PREFERENCE_TOOLS] : []),
+        ...(mcpServers["bridge-org"] ? BRIDGE_ORG_READ_TOOLS : []),
+      ];
+      return allowedTools.length
+        ? { permissionMode: "acceptEdits", allowedTools }
         : { permissionMode: "acceptEdits" };
+    }
     case "Full":
     default:
       return {
@@ -120,7 +137,10 @@ export function sdkFlagSettings({ effort = null, speed = null } = {}) {
   return Object.keys(settings).length ? settings : null;
 }
 
-const isBridgeServer = (name) => name.trim().toLowerCase() === "bridge";
+const isBridgeServer = (name) => {
+  const lower = name.trim().toLowerCase();
+  return lower === "bridge" || lower === "bridge-org";
+};
 
 /** The tool choice of a chat, as Rust sends it: the servers to deny and the
  * skills to keep. `skills` is null when the chat keeps every skill. A choice
@@ -226,7 +246,7 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
           : { type: "local", ...plugin }),
         ...permissionOptions(writeMode, networkAllowed, mcpServers, outputDir),
       };
-  if (!isBriefing({ briefing }) && mcpServers.bridge) {
+  if (!isBriefing({ briefing }) && (mcpServers.bridge || mcpServers["bridge-org"])) {
     const existing = authority.hooks ?? {};
     authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { hooks: [makeTopLevelOnlyHook()] }] };
   }

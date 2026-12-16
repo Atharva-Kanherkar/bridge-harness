@@ -52,6 +52,8 @@ pub enum CoreEvent {
     /// One shell ended — exit, kill, or explicit close. Clients re-list the
     /// workspace's terminals rather than trusting a rebuilt roster.
     TerminalExited { session_id: String, terminal_id: String },
+    /// Refetch hint: a terminal became an agent session or got a title.
+    TerminalChanged { session_id: String, terminal_id: String },
     /// Transient provider usage tick for the ambient meter.
     AccountUsage {
         provider: String,
@@ -173,6 +175,7 @@ impl CoreEvent {
             CoreEvent::SessionOutput { .. } => NotificationName::SessionOutput,
             CoreEvent::TerminalFrame(_) => NotificationName::TerminalFrame,
             CoreEvent::TerminalExited { .. } => NotificationName::TerminalExited,
+            CoreEvent::TerminalChanged { .. } => NotificationName::TerminalChanged,
             CoreEvent::AccountUsage { .. } => NotificationName::AccountUsage,
             CoreEvent::VoiceTranscript(_) => NotificationName::VoiceTranscript,
             CoreEvent::ManagedAgentChanged { .. } => NotificationName::ManagedAgentChanged,
@@ -223,7 +226,8 @@ impl CoreEvent {
                 "terminalId": terminal_id,
                 "data": data,
             }),
-            CoreEvent::TerminalExited { session_id, terminal_id } => serde_json::json!({
+            CoreEvent::TerminalExited { session_id, terminal_id }
+            | CoreEvent::TerminalChanged { session_id, terminal_id } => serde_json::json!({
                 "sessionId": session_id,
                 "terminalId": terminal_id,
             }),
@@ -551,6 +555,7 @@ impl EventBus {
                 | CoreEvent::SessionOutput { .. }
                 | CoreEvent::TerminalFrame(_)
                 | CoreEvent::TerminalExited { .. }
+                | CoreEvent::TerminalChanged { .. }
                 | CoreEvent::AccountUsage { .. }
                 | CoreEvent::VoiceTranscript(_)
                 | CoreEvent::SessionStartup { .. } => {}
@@ -758,6 +763,10 @@ mod tests {
                 agent_id: "codex".into(),
             },
             CoreEvent::TerminalExited {
+                session_id: "s".into(),
+                terminal_id: "t1".into(),
+            },
+            CoreEvent::TerminalChanged {
                 session_id: "s".into(),
                 terminal_id: "t1".into(),
             },

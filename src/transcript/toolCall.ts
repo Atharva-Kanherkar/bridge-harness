@@ -75,6 +75,10 @@ export interface ToolCallDisplay {
   preparing?: boolean;
   /** Latest provider-reported progress, shown without opening the timeline. */
   progress?: string;
+  /** Why the provider did not stop this background process when the person asked. */
+  stopError?: string;
+  /** When that refusal arrived, so a repeat of the same reason still reads as new. */
+  stopFailedAt?: string;
   /** A reported terminal state that does not imply a successful check. */
   statusLabel?: string;
   status: ToolStatus;
@@ -447,6 +451,8 @@ export function readToolCall(source: ToolCallSource): ToolCallDisplay {
     passive: data.passive === true,
     preparing: data.phase === "preparing",
     progress: text(data.progress),
+    stopError: text(data.stopError),
+    stopFailedAt: text(data.stopFailedAt),
     statusLabel: source.status === "backgrounded" ? "Started in background" : source.status === "stopped" ? "Stopped" : source.status === "unknown" ? "Outcome unknown" : undefined,
   };
   const named = namedToolFacet(source, data);

@@ -58,7 +58,7 @@ export function ColumnMenu({ column, rowsWithValue, actions, onClose }: { column
       >
         <span className="flex min-w-0 flex-col">
           <span className={clsx("text-ui text-foreground", property.type === type && "font-medium")}>{TYPE_LABELS[type]}</span>
-          <span className="text-caption text-muted-foreground">{retypeNote(property.type, type)}</span>
+          <span className="text-meta text-muted-foreground">{retypeNote(property.type, type)}</span>
         </span>
       </RowButton>)}
     </div>;
@@ -71,8 +71,8 @@ export function ColumnMenu({ column, rowsWithValue, actions, onClose }: { column
       <p className="m-0 text-ui leading-snug text-foreground">Delete {property.name}? {rowsWithValue ? `${rowsWithValue} row${rowsWithValue === 1 ? " has" : "s have"} a value.` : "No row has a value."}</p>
       <p className="m-0 mt-1 text-meta text-muted-foreground">Its values stay in page history.</p>
       <div className="mt-3 flex justify-end gap-1">
-        <Button variant="ghost" size="sm" onClick={() => setPage("main")}>Cancel</Button>
-        <Button variant="destructive" size="sm" onClick={() => done(() => actions.remove(property))}>Delete</Button>
+        <Button variant="ghost" onClick={() => setPage("main")}>Cancel</Button>
+        <Button variant="destructive" onClick={() => done(() => actions.remove(property))}>Delete</Button>
       </div>
     </div>;
   }
@@ -162,13 +162,13 @@ export function OptionsEditor({ property, onSave, onBack }: { property: NoteProp
     />
     {problem && <p role="alert" className="m-0 mt-1.5 px-1 text-meta text-destructive">{problem}</p>}
     <div className="mt-2 flex justify-end">
-      <Button size="sm" onClick={save} disabled={!!problem}>Save options</Button>
+      <Button onClick={save} disabled={!!problem}>Save options</Button>
     </div>
   </div>;
 }
 
 function IconButton({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: ReactNode }) {
-  return <Button variant="quiet" size="icon-xs" aria-label={label} tooltip={label} disabled={disabled} onClick={onClick}>{children}</Button>;
+  return <Button variant="ghost" size="icon" aria-label={label} tooltip={label} disabled={disabled} onClick={onClick}>{children}</Button>;
 }
 
 /** The `+` at the end of the header: a new property's name and type, and the
@@ -198,14 +198,14 @@ export function AddProperty({ hidden, onAdd, onShow }: { hidden: Column[]; onAdd
       ><span className="truncate">{TYPE_LABELS[candidate]}</span></SegmentedItem>)}
     </SegmentedGroup>
     <div className="mt-2 flex justify-end">
-      <Button size="sm" onClick={submit} disabled={!name.trim()}>Add</Button>
+      <Button onClick={submit} disabled={!name.trim()}>Add</Button>
     </div>
     {hidden.length > 0 && onShow && <>
       <MenuDivider />
       <MenuLabel>Hidden</MenuLabel>
       {hidden.map(column => <div key={column.id} className="flex min-h-8 items-center gap-2 px-2.5 text-ui">
         <span className="min-w-0 flex-1 truncate text-muted-foreground">{column.name}</span>
-        <Button variant="ghost" size="2xs" aria-label={`Show ${column.name}`} onClick={() => onShow(column)}>Show</Button>
+        <Button variant="ghost" size="compact" aria-label={`Show ${column.name}`} onClick={() => onShow(column)}>Show</Button>
       </div>)}
     </>}
   </div>;

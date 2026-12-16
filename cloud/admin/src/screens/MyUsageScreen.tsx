@@ -186,6 +186,7 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
         description={() => `Your agent work in ${org.name}.`}
         nothingYet={`Nothing reported yet. Bridge sends your agent work here once ${org.name} records it and you use an agent.`}
         version={version}
+        own
       />
       <Notice error={totals?.error ?? null} />
       {loaded.teams.length > 0 ? (

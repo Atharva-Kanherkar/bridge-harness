@@ -9,6 +9,7 @@ mod dock_badge;
 mod embedded_browser;
 mod everywhere_native;
 pub mod menu;
+mod main_window;
 pub mod meter_tray;
 mod menu_bar;
 pub mod window_chrome;
@@ -2273,6 +2274,18 @@ async fn remove_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -
 }
 
 #[tauri::command]
+async fn get_agent_artifact_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("read an agent's share request", move || api::get_agent_artifact_change(&core, &bridge_protocol::messages::GetAgentArtifactChangeParams { id })).await
+}
+
+#[tauri::command]
+async fn decide_agent_artifact_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("decide an agent's share request", move || api::decide_agent_artifact_change(&core, &bridge_protocol::messages::DecideAgentArtifactChangeParams { id, decision })).await
+}
+
+#[tauri::command]
 async fn copy_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CopySharedPageResult, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
     artifact_blocking(move || api::copy_shared_page(&core, &bridge_protocol::messages::CopySharedPageParams { page_id })).await
@@ -4353,6 +4366,21 @@ async fn stop_shell_command(
     .await
 }
 
+/// Stop one process an agent left running, through the provider's own call.
+/// Writes to the provider's pipe, so off the async runtime.
+#[tauri::command]
+async fn stop_background_task(
+    session_id: String,
+    item_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::StopBackgroundTaskResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Stop background task", move || {
+        api::stop_background_task(&core, &wire::StopBackgroundTaskParams { session_id, item_id })
+    })
+    .await
+}
+
 /// Refresh subscription usage for every provider, independent of which session
 /// is on screen. Claude is queried out-of-band via its headless `/usage`
 /// command; Codex is asked on a live session and answers on its event stream.
@@ -5330,6 +5358,7 @@ pub fn run() -> i32 {
             delete_project_group,
             arrange_projects,
             set_project_collapsed,
+            stop_background_task,
             list_archived_chats,
             unarchive_chat,
             get_worker_settings,
@@ -5422,6 +5451,8 @@ pub fn run() -> i32 {
             pin_shared_page,
             remove_shared_page,
             copy_shared_page,
+            get_agent_artifact_change,
+            decide_agent_artifact_change,
             create_database,
             update_schema,
             save_view,
@@ -5750,6 +5781,11 @@ pub fn run() -> i32 {
                     let _ = window.hide();
                 }
             }
+            // On macOS closing the main window hides it: the app, the meter and
+            // an owned daemon keep running, so schedules still fire. Quit ends it.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                main_window::handle_close_requested(window, api);
+            }
         })
         .invoke_handler(move |invoke| {
             // Child browser pages are untrusted even when their address matches
@@ -5807,6 +5843,11 @@ pub fn run() -> i32 {
             } else if let Some(HostMode::Failed(message)) = exit_host.get() {
                 show_startup_failure(app, message);
             }
+        }
+        // A Dock-icon click brings back a main window that close hid.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
+            main_window::handle_reopen(app, *has_visible_windows);
         }
         // An in-process database recovery is never cut off by a quit: the
         // quit is held off and carried out once the recovery has ended.

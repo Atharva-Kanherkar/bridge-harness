@@ -14,7 +14,7 @@ export const TELEMETRY_LEVELS: readonly { level: TelemetryLevel; name: string; a
   {
     level: 2,
     name: "Activity",
-    adds: "Tool, MCP server, skill and subagent names with outcome and duration, approvals, linked PRs.",
+    adds: "Tool, MCP server, skill and subagent names with outcome and duration, approvals, linked PRs, why a turn failed.",
   },
   { level: 3, name: "Prompts", adds: "The text of the person's own prompts, secrets stripped on the Mac." },
   { level: 4, name: "Transcripts", adds: "Agent replies and tool input and output, secrets stripped, size capped." },

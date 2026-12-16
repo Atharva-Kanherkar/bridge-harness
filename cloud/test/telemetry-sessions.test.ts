@@ -85,16 +85,17 @@ function fullSession(id: string, shape: Shape = {}) {
       ...(shape.cost === undefined ? {} : { cost: { estimated_microusd: shape.cost } }),
     },
     { kind: "pr.linked", at: at(start, 7000), ...turn, pr: { repo: "acme/api", number: 12, state: "open" } },
+    { kind: "turn.failed", at: at(start, 8000), ...turn, failure: { reason: "usage_limit" } },
     ...(shape.minutes === undefined ? [] : [{ kind: "session.ended", at: at(start, shape.minutes * MINUTE), ...base }]),
   ];
 }
 
 /** Time order of a full session's kinds. */
-const ORDER = ["session.started", "prompt", "tool.completed", "approval.decided", "reply", "tool.io", "turn.usage", "pr.linked", "session.ended"];
+const ORDER = ["session.started", "prompt", "tool.completed", "approval.decided", "reply", "tool.io", "turn.usage", "pr.linked", "turn.failed", "session.ended"];
 
 function kindsAt(level: number, content: boolean): string[] {
   const shown = new Set(["session.started", "turn.usage", "session.ended"]);
-  if (level >= 2) for (const kind of ["tool.completed", "approval.decided", "pr.linked"]) shown.add(kind);
+  if (level >= 2) for (const kind of ["tool.completed", "approval.decided", "pr.linked", "turn.failed"]) shown.add(kind);
   if (content && level >= 3) shown.add("prompt");
   if (content && level >= 4) for (const kind of ["reply", "tool.io"]) shown.add(kind);
   return ORDER.filter((kind) => shown.has(kind));

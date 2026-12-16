@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Board } from "../api";
 import type { OrgView } from "../Console";
 import { emptyBoard, fullBoard, noLedgers } from "../test/boards";
+import { FINDINGS, findingList, signIn } from "../test/findings";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, noReload, ORG, render } from "../test/harness";
 import { OverviewScreen, rangeOf } from "./OverviewScreen";
 
@@ -10,6 +11,7 @@ const BOARD = "GET /v1/organizations/org_1/telemetry/overview";
 
 function cloudWith(board: Board | ((query: URLSearchParams) => Board)) {
   return new FakeCloud()
+    .on(FINDINGS, findingList([]))
     .on(BOARD, (sent) => (typeof board === "function" ? board(new URL(sent.url).searchParams) : board))
     .on("GET /v1/organizations/org_1/telemetry/teams", {
       teams: [{ team_id: "own_platform", name: "Platform", ...emptyBoard().totals }],
@@ -32,6 +34,22 @@ const figure = (host: HTMLElement, label: string) =>
 afterEach(cleanup);
 
 describe("overview", () => {
+  it("puts what needs attention first for those who run it, and never asks for a member who sees totals", async () => {
+    const host = await show(cloudWith(fullBoard()).on(FINDINGS, findingList([signIn()])));
+    const order = [...host.querySelectorAll("section section, dl")].map((element) => element.getAttribute("aria-label"));
+    expect(order[0]).toBe("Needs attention");
+    expect(host.querySelector('section[aria-label="Needs attention"]')?.textContent).toContain("Ada Lovelace's Claude sign-in stopped working");
+    await cleanup();
+    const member = cloudWith(fullBoard());
+    const theirs = await show(member, { ...ORG, role: "member" });
+    expect(theirs.textContent).not.toContain("Needs attention");
+    expect(member.count(FINDINGS)).toBe(0);
+    await cleanup();
+    const teamAdmin = cloudWith(fullBoard()).on("GET /v1/organizations/org_1/telemetry/access", { level: 2, scope: { teams: [], people: [] }, totals: "own" });
+    const run = await show(teamAdmin, { ...ORG, role: "member", teamAdmin: true });
+    expect(run.textContent).toContain("Nothing needs attention.");
+  });
+
   it("shows the key figures, cost beside tokens, and labels API-equivalent as not billed", async () => {
     const host = await show(cloudWith(fullBoard()));
     expect(figure(host, "Active people")).toBe("Active people2");

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CHAT_VIEW, type ChatView } from "./sidebarChats";
 import { SidebarFilterMenu } from "./SidebarFilterMenu";
+import { LookProvider } from "@/components/ui/look";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -12,7 +13,7 @@ const agents = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex"
 
 function mount(view: ChatView = DEFAULT_CHAT_VIEW, onChange: (next: ChatView) => void = () => {}, allowProjectGrouping = true) {
   act(() => {
-    root.render(<SidebarFilterMenu view={view} agents={agents} allowProjectGrouping={allowProjectGrouping} onChange={onChange} />);
+    root.render(<LookProvider look="chat"><SidebarFilterMenu view={view} agents={agents} allowProjectGrouping={allowProjectGrouping} onChange={onChange} /></LookProvider>);
   });
 }
 

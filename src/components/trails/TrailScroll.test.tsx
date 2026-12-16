@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { Profiler, act } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -7,8 +7,7 @@ import { join } from "node:path";
 import { MotionGlobalConfig } from "framer-motion";
 import { TrailPage } from "./TrailPage";
 import { TrailsList } from "./TrailsList";
-import { TrailsScreenSkeleton } from "./TrailSkeletons";
-import { TRAIL_BAR_THRESHOLD, riseDelay } from "./TrailParts";
+import { riseDelay } from "./TrailParts";
 import { mockListTrails, mockReadTrail, resetMockTrails } from "@/trailsMock";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -29,8 +28,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const scroller = () => host.querySelector<HTMLDivElement>("[data-trail-scroll]")!;
-const bar = () => host.querySelector<HTMLDivElement>("[data-trail-bar]")!;
+const scroller = () => host.querySelector<HTMLDivElement>('[data-slot="app-page-scroll"]')!;
 
 /** jsdom has no layout: give the scroller a size and move it by hand. */
 function scrollTo(top: number, { height = 600, content = 2400 } = {}) {
@@ -58,34 +56,25 @@ function list(onCreate = vi.fn(async () => undefined)) {
   ));
 }
 
+const toolbar = () => host.querySelector<HTMLElement>('[data-slot="app-toolbar"]')!;
+const toolbarButton = (name: RegExp) => [...toolbar().querySelectorAll("button")].find(button => name.test(button.textContent || button.getAttribute("aria-label") || ""))!;
+
 describe("Trails scrolling", () => {
-  it("gives the list its own scroller as its outermost element", () => {
+  it("scrolls the list and the toolbar stays put above it", () => {
     list();
-    const node = scroller();
-    expect(host.firstElementChild).toBe(node);
-    expect(node.className).toMatch(/\boverflow-y-auto\b/);
-    expect(node.className).toMatch(/\bmin-h-0\b/);
-    expect(node.className).toMatch(/\bflex-1\b/);
+    expect(scroller().className).toMatch(/\boverflow-y-auto\b/);
+    expect(scroller().className).toMatch(/\bmin-h-0\b/);
+    expect(scroller().contains(toolbar())).toBe(false);
   });
 
-  it("gives a trail's page the same scroller when loaded, while loading, and before anything is known", () => {
+  it("keeps the same scroller while a trail loads and once it has loaded", () => {
     trailPage();
-    expect(host.firstElementChild).toBe(scroller());
-    act(() => root.render(
-      <TrailPage trail={null} summary={mockReadTrail("trail-archive").trail.summary} loading onBack={vi.fn()} onContinue={vi.fn()} onOpenEvent={vi.fn()} onRemove={vi.fn()} onRename={vi.fn(async () => undefined)} onArchive={vi.fn()} onRefresh={vi.fn()} onAdd={vi.fn()} />,
-    ));
-    expect(host.firstElementChild).toBe(scroller());
+    expect(scroller()).not.toBeNull();
     act(() => root.render(
       <TrailPage trail={null} summary={null} loading onBack={vi.fn()} onContinue={vi.fn()} onOpenEvent={vi.fn()} onRemove={vi.fn()} onRename={vi.fn(async () => undefined)} onArchive={vi.fn()} onRefresh={vi.fn()} onAdd={vi.fn()} />,
     ));
-    expect(host.firstElementChild).toBe(scroller());
-  });
-
-  it("lays the Suspense fallback out in the same scroller", () => {
-    act(() => root.render(<TrailsScreenSkeleton trailOpen={false} />));
-    expect(host.firstElementChild).toBe(scroller());
-    act(() => root.render(<TrailsScreenSkeleton trailOpen />));
-    expect(host.firstElementChild).toBe(scroller());
+    expect(scroller()).not.toBeNull();
+    expect(toolbar()).not.toBeNull();
   });
 
   it("goes back to the top when the page shows another trail", () => {
@@ -95,79 +84,23 @@ describe("Trails scrolling", () => {
     const other = mockListTrails(true).trails.find(trail => trail.id !== "trail-archive")!;
     trailPage(other.id);
     expect(scroller().scrollTop).toBe(0);
-    expect(bar().dataset.shown).toBe("false");
   });
 });
 
-describe("the condensed bar", () => {
-  it("stays hidden, unreachable and inert at the top, shows past the threshold, and hides again", () => {
-    trailPage();
-    expect(bar().dataset.shown).toBe("false");
-    expect(bar().getAttribute("aria-hidden")).toBe("true");
-    expect(bar().hasAttribute("inert")).toBe(true);
-
-    scrollTo(TRAIL_BAR_THRESHOLD + 1);
-    expect(bar().dataset.shown).toBe("true");
-    expect(bar().hasAttribute("aria-hidden")).toBe(false);
-    expect(bar().hasAttribute("inert")).toBe(false);
-
-    scrollTo(TRAIL_BAR_THRESHOLD);
-    expect(bar().dataset.shown).toBe("false");
-    expect(bar().hasAttribute("inert")).toBe(true);
-  });
-
-  it("names the trail and continues it from the bar", () => {
+describe("the trail toolbar", () => {
+  it("names the trail, leads back to the list, and continues it", () => {
     const props = trailPage();
-    scrollTo(400);
-    expect(bar().textContent).toContain(mockReadTrail("trail-archive").trail.summary.title);
-    const continueButton = [...bar().querySelectorAll("button")].find(button => /Continue/.test(button.textContent ?? ""))!;
-    act(() => continueButton.click());
+    expect(toolbar().textContent).toContain(mockReadTrail("trail-archive").trail.summary.title);
+    act(() => toolbarButton(/Continue/).click());
     expect(props.onContinue).toHaveBeenCalledTimes(1);
+    act(() => toolbarButton(/All trails/).click());
+    expect(props.onBack).toHaveBeenCalledTimes(1);
   });
 
-  it("names the list and opens the new trail form from the bar", () => {
+  it("opens the new trail form from the list's toolbar", () => {
     list();
-    scrollTo(400);
-    expect(bar().querySelector("button")?.textContent).toBe("Trails");
-    const newTrail = [...bar().querySelectorAll("button")].find(button => /New trail/.test(button.textContent ?? ""))!;
-    act(() => newTrail.click());
+    act(() => toolbarButton(/New trail/).click());
     expect(host.querySelector("form[aria-label='New trail']")).not.toBeNull();
-  });
-
-  it.each([
-    [false, "smooth"],
-    [true, "auto"],
-  ])("scrolls back to the top from its title (reduced motion %s → %s)", (reduce, behavior) => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: reduce && query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} }));
-    const spy = vi.fn();
-    HTMLElement.prototype.scrollTo = spy as unknown as typeof HTMLElement.prototype.scrollTo;
-    try {
-      trailPage();
-      scrollTo(800);
-      act(() => bar().querySelector<HTMLButtonElement>("button[data-tip='Back to top']")!.click());
-      expect(spy).toHaveBeenCalledWith({ top: 0, behavior });
-    } finally {
-      delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
-    }
-  });
-
-  it("writes scroll progress to a CSS variable and renders React only when the bar flips", async () => {
-    let commits = 0;
-    const props = {
-      trail: mockReadTrail("trail-archive").trail, loading: false, onBack: vi.fn(), onContinue: vi.fn(), onOpenEvent: vi.fn(), onRemove: vi.fn(),
-      onRename: vi.fn(async () => undefined), onArchive: vi.fn(), onRefresh: vi.fn(), onAdd: vi.fn(),
-    };
-    act(() => root.render(<Profiler id="trail" onRender={() => { commits++; }}><TrailPage {...props} /></Profiler>));
-    // Let the page's own brief read land first: it renders once on its own.
-    await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
-    const settled = commits;
-    scrollTo(200, { height: 600, content: 1400 });
-    expect(scroller().style.getPropertyValue("--trail-scroll-progress")).toBe("0.2500");
-    expect(commits - settled).toBe(1);
-    scrollTo(400, { height: 600, content: 1400 });
-    scrollTo(800, { height: 600, content: 1400 });
-    expect(scroller().style.getPropertyValue("--trail-scroll-progress")).toBe("1.0000");
-    expect(commits - settled).toBe(1);
   });
 });
 
@@ -198,7 +131,5 @@ describe("entrance motion", () => {
     const css = readFileSync(join(process.cwd(), "src/index.css"), "utf8");
     expect(css).toMatch(/@supports \(animation-timeline: view\(\)\)\s*{\s*\.trail-reveal/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*{\s*\.trail-reveal { animation: none; }/);
-    trailPage();
-    expect(host.querySelector("[data-trail-progress]")!.className).toMatch(/\bmotion-reduce:hidden\b/);
   });
 });

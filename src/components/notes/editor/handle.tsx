@@ -101,11 +101,11 @@ export function BlockHandle({ editor, area }: { editor: Editor; area: RefObject<
   ];
 
   return <div data-block-handle="" style={{ top: hover.top }} className="absolute left-0 z-10 flex items-center" onMouseDown={event => { if ((event.target as HTMLElement).closest("button")) event.stopPropagation(); }}>
-    <Button variant="quiet" size="icon-2xs" tooltip="Add a block below" aria-label="Add a block below" onClick={add}>
+    <Button variant="ghost" size="icon-compact" tooltip="Add a block below" aria-label="Add a block below" onClick={add}>
       <Plus size={15} aria-hidden="true" />
     </Button>
     <div className="relative">
-      <Button variant="quiet" size="icon-2xs" tooltip="Drag to move · click for options"
+      <Button variant="ghost" size="icon-compact" tooltip="Drag to move · click for options"
         draggable
         aria-label="Drag to move, or click for options"
         aria-expanded={menu}

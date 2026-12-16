@@ -20,6 +20,8 @@ If a design need seems to require stepping outside Tailwind, that is a signal to
 
 **Feature code decides what is on screen and where. `src/components/ui/` decides what a control looks like.** The full rules, and what to reach for, are in [`docs/design/ui-rules.md`](docs/design/ui-rules.md). `bun run lint` enforces them.
 
+- **Outside chat every button is one standard**: 29px tall, 4px corners, a 13px label, one of seven `variant`s and five `size`s. `bridge/button-standard` fails CI on anything else. Read [`docs/design/design-system.md`](docs/design/design-system.md) before building or changing a screen; it has the parts, where actions go, and a live gallery at `?preview=design-system`.
+- **Build screens from the parts**: `AppScreen`, `AppTabs`, `ListRow`, `DataGrid`, `MoreMenu`, `FilterMenu`, `SearchReveal`, `PaneState`. Lists sit on hairlines, not in cards.
 - **Pick a `variant` and `size`; never restyle a primitive with `className`.** Layout classes (width, flex, margin, position) are fine. Padding, colour, type, radius and shadow belong to the primitive.
 - **No raw `<button>`, `<input>`, `<select>` or `<textarea>` in feature code.** Use `Button`, `RowButton`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Segmented`.
 - **No native `title` tooltips.** Use `<Tip label="…">` or `tooltip=` on `Button`.

@@ -146,3 +146,39 @@ export function filterSettingsRows(query: string, rows: SearchableRow[]): Search
     rows: byPage.get(page) ?? [],
   }));
 }
+
+/** A ranked search: rows named for the query first, then rows that only
+ *  mention it in their description. */
+export type RankedSettings = {
+  named: SearchableRow[];
+  mentioned: SearchableRow[];
+};
+
+/**
+ * Rows for a typed query, best match first: an exact name, then a name that
+ * contains the query, then a description that does. Page order breaks ties
+ * within a tier, and a page keeps its own row order. Dynamic rows (a harness,
+ * an agent) rank like any other.
+ */
+export function rankSettingsRows(query: string, rows: SearchableRow[]): RankedSettings {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return { named: [], mentioned: [] };
+  const pageOrder = new Map(ALL_PAGES.map((page, index) => [page, index]));
+  const scored = rows.flatMap((row, index) => {
+    const label = row.label.toLowerCase();
+    const tier = label === needle ? 0 : label.includes(needle) ? 1 : row.description?.toLowerCase().includes(needle) ? 2 : -1;
+    return tier < 0 ? [] : [{ row, tier, page: pageOrder.get(row.page) ?? ALL_PAGES.length, index }];
+  });
+  scored.sort((left, right) => left.tier - right.tier || left.page - right.page || left.index - right.index);
+  return {
+    named: scored.filter(entry => entry.tier < 2).map(entry => entry.row),
+    mentioned: scored.filter(entry => entry.tier === 2).map(entry => entry.row),
+  };
+}
+
+/** Where a hit lands, said under its name: the page, and whether the hit is
+ *  that page itself. */
+export function searchDestination(row: SearchableRow): string {
+  const page = PAGES[row.page].label;
+  return row.id || row.target ? page : `${page} · Page`;
+}

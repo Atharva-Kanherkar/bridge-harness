@@ -4,7 +4,7 @@ import { harnessLabel } from "../utils";
 import { harnessChartFill } from "./harnessMarks";
 import { formatPercent, formatPeriodLabel, formatTokens, formatUsd } from "../usageReport";
 import { flowBandPath, flowLayout, harnessesByMetric, harnessValue, modelsOf, modelValue, spreadLabels, stackColumns, type FlowNode } from "../usageGeometry";
-import { AxisLabels, EstimateMark, EYEBROW, formatMetric, HeroCaption, KIND_SHADE, LAYOUT_CARD, periodNoun, type UsageLayoutProps } from "./UsageLayoutParts";
+import { AxisLabels, EYEBROW, formatMetric, KIND_SHADE, LAYOUT_SECTION, periodNoun, type UsageLayoutProps } from "./UsageLayoutParts";
 
 // Layout C: where the tokens go. Bands run harness → model → token kind, so
 // the dominant fact of most histories (nearly everything is a cache read)
@@ -59,17 +59,14 @@ export function UsageFlow({ report, window, metric }: UsageLayoutProps) {
   const empty = layout.nodes.length === 0;
 
   return <div className="space-y-6">
-    <section aria-label="Summary">
-      {empty ? <h2 className="text-3xl font-normal leading-tight tracking-display text-foreground">No activity in this window.</h2> : metric === "tokens"
-        ? <h2 className="max-w-3xl text-3xl font-normal leading-tight tracking-display text-foreground">{formatPercent(cacheShare, 0)} of what you processed was a cache read. <span className="text-muted-foreground">Here is where the other {formatTokens(processed - report.totals.cacheReadTokens)} went.</span></h2>
-        : <h2 className="max-w-3xl text-3xl font-normal leading-tight tracking-display text-foreground">{harnessLabel(lead!.harness)} carried {formatPercent(leadShare, 0)} of the cost. <span className="text-muted-foreground">Here is how it splits by model.</span></h2>}
-      <p className="mt-3 text-body text-muted-foreground">
-        <span className="font-medium tabular-nums text-foreground">{formatTokens(processed)}</span> tokens · <span className="font-medium tabular-nums text-foreground">{formatUsd(report.totals.costMicrousd)}</span><EstimateMark report={report} /> at API rates · cache reuse saved <span className="font-medium tabular-nums text-foreground">{formatUsd(report.totals.cacheSavingsMicrousd)}</span>
-      </p>
-      <HeroCaption report={report} metric={metric} className="mt-1" />
+    <section aria-label="Summary" className="max-w-3xl">
+      {empty ? <h2 className="text-body font-semibold text-foreground">No activity in this window.</h2> : metric === "tokens"
+        ? <h2 className="text-body font-semibold text-foreground">{formatPercent(cacheShare, 0)} of what you processed was a cache read. <span className="font-normal text-muted-foreground">Here is where the other {formatTokens(processed - report.totals.cacheReadTokens)} went.</span></h2>
+        : <h2 className="text-body font-semibold text-foreground">{harnessLabel(lead!.harness)} carried {formatPercent(leadShare, 0)} of the cost. <span className="font-normal text-muted-foreground">Here is how it splits by model.</span></h2>}
+      <p className="mt-1 text-ui text-muted-foreground">Cache reuse saved <span className="font-medium tabular-nums text-foreground">{formatUsd(report.totals.cacheSavingsMicrousd)}</span>.</p>
     </section>
 
-    {!empty && <section aria-label={metric === "tokens" ? "Token flow" : "Cost flow"} className={LAYOUT_CARD}>
+    {!empty && <section aria-label={metric === "tokens" ? "Token flow" : "Cost flow"} className={LAYOUT_SECTION}>
       <div className="relative mb-2 h-4" aria-hidden="true">
         <span className={cn(EYEBROW, "absolute -translate-x-full")} style={{ left: `${((columnX[0] + NODE) / WIDTH) * 100}%` }}>Harness</span>
         <span className={cn(EYEBROW, "absolute")} style={{ left: `${(columnX[1] / WIDTH) * 100}%` }}>Model</span>
@@ -98,7 +95,7 @@ export function UsageFlow({ report, window, metric }: UsageLayoutProps) {
           const ys = place(nodes, MODEL_GAP, 8);
           return nodes.map((node, index) => <g key={`label-${node.id}`}>
             <Leader x={columnX[1] + NODE + 1} from={node.y + node.height / 2} to={ys[index]} side="right" />
-            <text x={columnX[1] + NODE + 8} y={ys[index] + 4} className={cn("stroke-card text-caption [paint-order:stroke]", node.model ? "fill-foreground font-mono" : "fill-muted-foreground")} strokeWidth={4} strokeLinejoin="round">
+            <text x={columnX[1] + NODE + 8} y={ys[index] + 4} className={cn("stroke-background text-meta [paint-order:stroke]", node.model ? "fill-foreground font-mono" : "fill-muted-foreground")} strokeWidth={4} strokeLinejoin="round">
               {node.label}{node.model?.costSource === "unpriced" ? " (unpriced)" : ""} <tspan className="fill-muted-foreground font-sans tabular-nums">{format(node.value)}</tspan>
             </text>
           </g>);
@@ -113,12 +110,12 @@ export function UsageFlow({ report, window, metric }: UsageLayoutProps) {
           </g>);
         })()}
       </svg>
-      {metric === "cost" && <p className="mt-3 text-caption text-muted-foreground">Switch to Tokens to see token kinds.</p>}
+      {metric === "cost" && <p className="mt-3 text-meta text-muted-foreground">Switch to Tokens to see token kinds.</p>}
 
-      <div className="mt-5 border-t border-border pt-4">
+      <div className="mt-5 border-t border-foreground/8 pt-5">
         <div className="mb-2.5 flex items-center justify-between">
-          <h3 className="text-ui font-medium text-foreground">{periodNoun(window)}</h3>
-          <span className="text-caption text-muted-foreground">stacked by harness</span>
+          <h3 className="text-body font-semibold text-foreground">{periodNoun(window)}</h3>
+          <span className="text-meta text-muted-foreground">stacked by harness</span>
         </div>
         <svg viewBox={`0 0 ${TIMELINE.width} ${TIMELINE.height}`} preserveAspectRatio="none" className="block h-[4.5rem] w-full" role="img" aria-label={`${periodNoun(window)} ${metric === "cost" ? "cost" : "processed tokens"} stacked by harness`}>
           <line x1={0} x2={TIMELINE.width} y1={TIMELINE.height} y2={TIMELINE.height} className="stroke-border" vectorEffect="non-scaling-stroke" />

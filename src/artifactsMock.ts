@@ -1,7 +1,7 @@
 // Published pages outside the desktop app (the dev server, component tests):
 // one artifact per page, versions that hash their words, and a link that
 // moves the way Bridge Cloud moves it. Nothing leaves the browser.
-import type { Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
+import type { AgentArtifactChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
 import { mockCreatePage, mockDeleteNote, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
 import { parseArtifactLink } from "./artifactLinks";
 
@@ -353,4 +353,30 @@ export function mockCopySharedPage(pageId: string): CopySharedPageResult {
   const title = (page.note.title ?? "").trim();
   const content = `> Copied from ${(title || "a shared page").replace(/[\r\n]+/g, " ")}\n\n${page.markdown}`;
   return { pageId: mockCreatePage({ title: title || null, content }).id };
+}
+
+// Agents' sharing changes waiting for the person (A6). The dev server shows
+// one card per well-formed id, as if an agent had just asked.
+const agentChanges = new Map<string, AgentArtifactChange>();
+
+export function mockGetAgentArtifactChange(id: string): AgentArtifactChange {
+  const known = agentChanges.get(id);
+  if (known) return known;
+  if (!/^achg_[0-9a-f]{32}$/.test(id)) throw new Error("That sharing change is no longer waiting. Ask the agent again.");
+  const created = new Date();
+  const change: AgentArtifactChange = {
+    id, sessionId: "mock-session", pageId: "page-demo", pageTitle: "Q3 launch plan", artifactId: "art_mock00000000000000000001",
+    harness: "claude", changes: ["Team Eng can edit", "Anyone on the internet with the link can view"], status: "pending", error: null,
+    createdAt: created.toISOString(), expiresAt: new Date(created.getTime() + 30 * 60_000).toISOString(),
+  };
+  agentChanges.set(id, change);
+  return change;
+}
+
+export function mockDecideAgentArtifactChange(id: string, decision: "approve" | "deny"): AgentArtifactChange {
+  const change = mockGetAgentArtifactChange(id);
+  if (change.status !== "pending") throw new Error("This sharing change was already decided.");
+  const decided = { ...change, status: decision === "approve" ? "approved" : "declined" };
+  agentChanges.set(id, decided);
+  return decided;
 }

@@ -595,15 +595,15 @@ function DecisionTable({ label, list, history, onAct }: { label: string; list: D
                     </span>
                   ) : (
                     <span className="flex gap-1">
-                      <Button size="sm" variant="quiet" aria-label={`Approve: ${who}, ${proposalText(decision)}`} onClick={() => onAct("approve", decision)}>
+                      <Button variant="ghost" aria-label={`Approve: ${who}, ${proposalText(decision)}`} onClick={() => onAct("approve", decision)}>
                         {decision.kind === "budget_warning" ? "Acknowledge" : "Approve"}
                       </Button>
                       {decision.status === "pending" ? (
-                        <Button size="sm" variant="quiet" aria-label={`Hold: ${who}, ${proposalText(decision)}`} onClick={() => onAct("hold", decision)}>
+                        <Button variant="ghost" aria-label={`Hold: ${who}, ${proposalText(decision)}`} onClick={() => onAct("hold", decision)}>
                           Hold
                         </Button>
                       ) : null}
-                      <Button size="sm" variant="quiet" aria-label={`Dismiss: ${who}, ${proposalText(decision)}`} onClick={() => onAct("dismiss", decision)}>
+                      <Button variant="ghost" aria-label={`Dismiss: ${who}, ${proposalText(decision)}`} onClick={() => onAct("dismiss", decision)}>
                         Dismiss
                       </Button>
                     </span>

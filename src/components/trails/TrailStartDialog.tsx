@@ -106,7 +106,7 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
                 onChange={setHarness}
               />
               <span className="flex-1" />
-              <Button variant="default" size="icon-xs" type="submit"
+              <Button size="icon" type="submit"
                 disabled={!canSend}
                 aria-label="Start chat"
               >
@@ -117,7 +117,7 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
 
           <div className="min-h-0">
             <div className="mb-1 flex items-baseline justify-between gap-2">
-              <h3 className="text-caption font-medium text-faint">This chat starts with</h3>
+              <h3 className="text-meta font-medium text-faint">This chat starts with</h3>
               {preview && (
                 <span className={cn("font-mono text-caption", over ? "text-destructive" : "text-faint")} data-testid="brief-total">
                   {formatTokens(total)} of {formatTokens(preview.budgetTokens)} tokens
@@ -144,11 +144,11 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
                 })}
               </ul>
             )}
-            {over && <p className="mt-2 text-caption text-destructive">That is more than a new chat can start with. Untick some items.</p>}
+            {over && <p className="mt-2 text-meta text-destructive">That is more than a new chat can start with. Untick some items.</p>}
             {preview && !over && preview.items.length > 0 && (
-              <p className="mt-2 text-caption text-muted-foreground">The agent reads these before your first message, whichever agent you pick. Nothing else about the chat changes.</p>
+              <p className="mt-2 text-meta text-muted-foreground">The agent reads these before your first message, whichever agent you pick. Nothing else about the chat changes.</p>
             )}
-            {error && <p role="alert" className="mt-2 text-caption text-destructive">{error}</p>}
+            {error && <p role="alert" className="mt-2 text-meta text-destructive">{error}</p>}
           </div>
         </form>
       </DialogPopup>

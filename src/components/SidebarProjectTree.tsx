@@ -79,8 +79,8 @@ function TreeRowMenu({ subject, name, entries }: { subject: string; name: string
     <>
       <Button
         ref={menu.triggerRef}
-        variant="quiet"
-        size="icon-xs"
+        variant="ghost"
+        size="icon-compact"
         onClick={event => { event.stopPropagation(); menu.toggle(); }}
         tooltip={label}
         aria-label={label}
@@ -469,8 +469,8 @@ export function SidebarProjectTree({
               <TreeRowMenu subject={subject} name={node.name} entries={entries} />
               {newChat && (
                 <Button
-                  variant="quiet"
-                  size="icon-xs"
+                  variant="ghost"
+                  size="icon-compact"
                   onClick={() => actions.newChatIn?.(target)}
                   tooltip={`New chat in ${node.name}`}
                   aria-label={`New chat in ${node.name}`}

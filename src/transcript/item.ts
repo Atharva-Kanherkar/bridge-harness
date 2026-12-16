@@ -110,6 +110,7 @@ export function itemSignature(item: ConversationItem): string {
     // Progress frames can be transient (event id 0), with no output text.
     item.tool?.durationMs ?? "",
     item.tool?.progress ?? "",
+    item.tool?.stopFailedAt ?? "",
     item.tool?.background ?? false,
     item.tool?.passive ?? false,
     item.tool?.statusLabel ?? "",

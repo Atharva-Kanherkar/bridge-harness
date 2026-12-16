@@ -835,6 +835,13 @@
       "resultSchema": "stop-shell-command-result.json"
     },
     {
+      "command": "stop_background_task",
+      "domain": "sessions",
+      "method": "sessions/stop_background_task",
+      "paramsSchema": "stop-background-task-params.json",
+      "resultSchema": "stop-background-task-result.json"
+    },
+    {
       "command": "get_worker_settings",
       "domain": "config",
       "method": "config/get_worker_settings",
@@ -2235,6 +2242,20 @@
       "resultSchema": "copy-shared-page-result.json"
     },
     {
+      "command": "get_agent_artifact_change",
+      "domain": "artifacts",
+      "method": "artifacts/get_agent_artifact_change",
+      "paramsSchema": "get-agent-artifact-change-params.json",
+      "resultSchema": "agent-artifact-change.json"
+    },
+    {
+      "command": "decide_agent_artifact_change",
+      "domain": "artifacts",
+      "method": "artifacts/decide_agent_artifact_change",
+      "paramsSchema": "decide-agent-artifact-change-params.json",
+      "resultSchema": "agent-artifact-change.json"
+    },
+    {
       "command": "summary",
       "domain": "usage",
       "method": "usage/summary",
@@ -3518,7 +3539,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 106
+    "minor": 109
   },
   "reserved": {
     "cancel": "$/cancel",

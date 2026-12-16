@@ -2,8 +2,8 @@
 
 Nested project groups in the rail and on the Projects screen, with each
 repository's main checkout and worktrees listed under it. Locked before the
-frontend was written. Core's half (migration 136, `project_layout.rs`,
-protocol 1.103) is tested in `bridge-core` and `bridge-protocol`; this
+frontend was written. Core's half (migration 137, `project_layout.rs`,
+protocol 1.109) is tested in `bridge-core` and `bridge-protocol`; this
 contract covers what the app draws and asks core to keep.
 
 ## Functional behavior

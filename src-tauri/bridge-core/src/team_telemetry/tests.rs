@@ -211,7 +211,7 @@ fn level_of(event: &Value) -> u8 {
     let kind = event["kind"].as_str().unwrap();
     [
         Kind::SessionStarted, Kind::SessionEnded, Kind::TurnUsage, Kind::QuotaReading, Kind::PresenceMinute,
-        Kind::ToolCompleted, Kind::ApprovalDecided, Kind::PrLinked, Kind::Prompt, Kind::Reply, Kind::ToolIo,
+        Kind::ToolCompleted, Kind::ApprovalDecided, Kind::PrLinked, Kind::TurnFailed, Kind::Prompt, Kind::Reply, Kind::ToolIo,
     ]
     .into_iter()
     .find(|known| known.as_str() == kind)
@@ -386,6 +386,7 @@ fn a_day(mac: &Mac) {
         mac.entry(&id, "tool.started", json!({ "itemId": format!("item-{harness}"), "data": { "name": "Bash" } }), t(at + 2));
         mac.entry(&id, "tool.completed", json!({ "itemId": format!("item-{harness}"), "data": { "type": "tool_result", "is_error": true }, "text": format!("ls {}", mac.acme.display()) }), t(at + 2));
         mac.entry(&id, "permission.resolved", json!({ "data": { "decision": "decline", "resolvedBy": "human" } }), t(at + 3));
+        mac.entry(&id, "error", json!({ "status": "failed", "text": format!("usage limit reached for {KEY}"), "data": { "failure": { "category": "usage_limit", "code": "billing_error", "explanation": "Upgrade your plan" } } }), t(at + 3));
         mac.entry(&id, "assistant.message", json!({ "text": "done" }), t(at + 4));
         mac.end(&id, t(at + 5));
     }
@@ -423,7 +424,7 @@ fn usage_sends_sessions_and_turns_on_every_harness_and_nothing_more() {
     assert!(events.iter().all(|event| event["harness"] != "shell"));
 
     let all = serde_json::to_string(&events).unwrap();
-    for absent in ["\"tool\"", "\"text\"", "\"approval\"", "\"pr\"", "person_id", "org_id", "device_id", mac.dir.path().to_str().unwrap(), "bridge/"] {
+    for absent in ["\"failure\"", "\"tool\"", "\"text\"", "\"approval\"", "\"pr\"", "person_id", "org_id", "device_id", mac.dir.path().to_str().unwrap(), "bridge/"] {
         assert!(!all.contains(absent), "{absent} in {all}");
     }
 }
@@ -445,9 +446,9 @@ fn a_turn_bridge_ran_is_never_counted_again_from_its_transcript() {
 #[test]
 fn each_level_adds_its_own_kinds_with_secrets_stripped() {
     let expected = [
-        (2, vec!["tool.completed", "approval.decided"]),
-        (3, vec!["prompt", "tool.completed", "approval.decided"]),
-        (4, vec!["prompt", "tool.completed", "tool.io", "approval.decided", "reply"]),
+        (2, vec!["tool.completed", "approval.decided", "turn.failed"]),
+        (3, vec!["prompt", "tool.completed", "approval.decided", "turn.failed"]),
+        (4, vec!["prompt", "tool.completed", "tool.io", "approval.decided", "turn.failed", "reply"]),
     ];
     for (level, extra) in expected {
         let mac = Mac::managed(level);
@@ -465,8 +466,12 @@ fn each_level_adds_its_own_kinds_with_secrets_stripped() {
         let tool = of_kind(&events, "tool.completed")[0];
         assert_eq!(tool["tool"], json!({ "name": "Bash", "kind": "builtin", "success": false }));
         assert_eq!(of_kind(&events, "approval.decided")[0]["approval"], json!({ "decision": "deny" }));
+        assert_eq!(of_kind(&events, "turn.failed")[0]["failure"], json!({ "reason": "usage_limit" }));
         let all = serde_json::to_string(&events).unwrap();
         assert!(!all.contains(KEY), "level {level} sent the key");
+        for private in ["usage limit reached", "billing_error", "Upgrade your plan"] {
+            assert!(!all.contains(private), "level {level} sent the failure's own words: {private}");
+        }
         assert!(!all.contains(mac.dir.path().to_str().unwrap()), "level {level} sent a path");
         if level >= 3 {
             let prompt = of_kind(&events, "prompt")[0];
@@ -481,6 +486,41 @@ fn each_level_adds_its_own_kinds_with_secrets_stripped() {
 }
 
 #[test]
+fn a_failed_turn_is_sent_once_with_why_and_nothing_else_is_a_failed_turn() {
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    mac.session("codex", "codex", Some(&mac.acme), t(1));
+    mac.session("claude", "claude", Some(&mac.acme), t(1));
+    // Codex writes one failure as an error and again as the failed turn.
+    let typed = json!({ "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded" });
+    mac.entry("codex", "error", json!({ "status": "failed", "text": "You've hit your usage limit.", "data": { "error": typed, "willRetry": false, "threadId": "x", "turnId": "turn-1" } }), t(2));
+    mac.entry("codex", "error", json!({ "status": "failed", "text": "You've hit your usage limit.", "data": { "threadId": "x", "turn": { "id": "turn-1", "error": typed } } }), t(2));
+    // An entry from before Bridge stamped the class is read by the classifier.
+    mac.entry("claude", "error", json!({ "status": "failed", "text": "Invalid API key · Please run /login", "data": { "is_error": true } }), t(3));
+    mac.entry("claude", "error", json!({ "status": "failed", "text": "Something odd", "data": { "failure": { "category": "a_class_from_the_future" } } }), t(4));
+    let failure = |category: &str| json!({ "category": category });
+    for (payload, why) in [
+        (json!({ "status": "retrying", "data": { "willRetry": true, "failure": failure("connection") } }), "the provider retries it"),
+        (json!({ "status": "failed", "data": { "willRetry": true, "failure": failure("connection") } }), "Bridge retries it"),
+        (json!({ "status": "failed", "data": { "subagent": { "id": "s" }, "failure": failure("auth") } }), "a subagent's"),
+        (json!({ "status": "warning", "data": { "failure": failure("unknown") } }), "a warning"),
+        (json!({ "status": "rejected", "data": { "failure": failure("auth") } }), "a message never sent"),
+        (json!({ "status": "failed", "data": { "failure": failure("aborted") } }), "someone stopped it"),
+    ] {
+        assert_eq!(super::sources::failure_of("claude", &payload), None, "{why}");
+        mac.entry("claude", "error", payload, t(5));
+    }
+    mac.tick(None, t(10));
+    let events = mac.outbox();
+    let failed: Vec<(&str, &str, Option<&str>)> = of_kind(&events, "turn.failed")
+        .into_iter()
+        .map(|event| (event["session_id"].as_str().unwrap(), event["failure"]["reason"].as_str().unwrap(), event["turn_id"].as_str()))
+        .collect();
+    assert_eq!(failed, [("codex", "usage_limit", Some("turn-1")), ("claude", "auth", None), ("claude", "unknown", None)]);
+    assert!(of_kind(&events, "turn.failed").iter().all(|event| event["harness"] == event["session_id"] && event["failure"].as_object().unwrap().len() == 1));
+}
+
+#[test]
 fn outside_the_scope_a_session_sends_usage_only() {
     let mac = Mac::new();
     mac.sign_in(PERSON);
@@ -492,12 +532,15 @@ fn outside_the_scope_a_session_sends_usage_only() {
     for id in ["in", "out", "nowhere"] {
         mac.turn(id, "claude", t(2), 5, None, None);
         mac.entry(id, "user.message", json!({ "text": "hello" }), t(2));
+        mac.entry(id, "error", json!({ "status": "failed", "data": { "failure": { "category": "auth" } } }), t(3));
     }
     mac.tick(None, t(10));
     let events = mac.outbox();
     let session = |event: &Value| event["session_id"].as_str().unwrap().to_owned();
     let prompts: Vec<String> = of_kind(&events, "prompt").into_iter().map(session).collect();
     assert_eq!(prompts, ["in"]);
+    let failed: Vec<String> = of_kind(&events, "turn.failed").into_iter().map(session).collect();
+    assert_eq!(failed, ["in"]);
     let turns: Vec<String> = of_kind(&events, "turn.usage").into_iter().map(session).collect();
     assert_eq!(turns, ["in", "out", "nowhere"]);
     assert_eq!(of_kind(&events, "turn.usage")[1]["repo"], "other/repo");

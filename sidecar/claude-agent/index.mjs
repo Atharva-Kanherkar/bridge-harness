@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { stopTaskFrame, childPermissions, withChildPermissions } from "./subagents.mjs";
+import { stopFrame, childPermissions, withChildPermissions } from "./subagents.mjs";
 // Bridge ↔ Claude Agent SDK sidecar.
 //
 // Replaces the per-turn `claude -p` spawn. One long-lived process drives a
@@ -223,8 +223,8 @@ rl.on("line", (line) => {
     void directCall(frame).catch(() => {});
   } else if (frame.type === "app_control") {
     void appControl(frame).catch(() => {});
-  } else if (frame.type === "stop_task") {
-    void stopTaskFrame(run, frame).catch(error => writeFrame({ type: "system", subtype: "subagent_stop_failed", task_id: frame.task_id, error: String(error) }));
+  } else if (frame.type === "stop_task" || frame.type === "stop_background_task") {
+    void stopFrame(run, frame, writeFrame);
   } else if (frame.type === "control_request" && frame?.request?.subtype === "interrupt") {
     asks.denyPending();
     void run.interrupt().catch(() => {});

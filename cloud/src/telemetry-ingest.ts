@@ -2,6 +2,7 @@ import { telemetrySource } from "./directory";
 import { badRequest, HttpError, json } from "./http";
 import {
   EVENT_KINDS,
+  FAILURE_REASONS,
   INLINE_TEXT_BYTES,
   TOKEN_FIELDS,
   type Account,
@@ -12,6 +13,7 @@ import {
   type TelemetryEvent,
   type Tokens,
   type ToolUse,
+  type TurnFailure,
 } from "./org-telemetry";
 import { effectiveTelemetry, publicPolicy, repositoryMatches, type TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
@@ -61,6 +63,7 @@ const EVENT_KEYS = new Set([
   "tool",
   "approval",
   "pr",
+  "failure",
   "text",
 ]);
 
@@ -242,6 +245,11 @@ function parsePullRequest(value: unknown, where: string): PullRequest {
   return pr;
 }
 
+function parseFailure(value: unknown, where: string): TurnFailure {
+  const raw = fields(value, where, ["reason"]);
+  return { reason: oneOf(raw.reason, `${where}.reason`, FAILURE_REASONS) };
+}
+
 function parseAccount(value: unknown, where: string): Account | undefined {
   const raw = fields(value, where, ["id", "label", "email"]);
   const account: Account = {};
@@ -289,6 +297,7 @@ export function parseEvent(raw: unknown, where: string, deviceId: string, now: n
   if (raw.tool !== undefined) event.tool = parseTool(raw.tool, `${where}.tool`);
   if (raw.approval !== undefined) event.approval = parseApproval(raw.approval, `${where}.approval`);
   if (raw.pr !== undefined) event.pr = parsePullRequest(raw.pr, `${where}.pr`);
+  if (raw.failure !== undefined) event.failure = parseFailure(raw.failure, `${where}.failure`);
   if (raw.text !== undefined) {
     if (typeof raw.text !== "string" || utf8Bytes(raw.text) > INGEST_LIMITS.maxTextBytes) {
       throw badRequest(`${where}.text: a string of at most 16384 bytes`);
@@ -329,7 +338,7 @@ export function parseBatch(body: unknown, deviceId: string, now: number): Parsed
 
 /**
  * The event as the organization may keep it (#1424 rule 2). Tool, approval
- * and pull request details need Activity; a prompt's text needs Prompts; a
+ * and pull request details, and why a turn failed, need Activity; a prompt's text needs Prompts; a
  * reply's or tool output's text needs Transcripts. At Activity and above, an
  * event outside the repository scope keeps only what Usage allows. The event
  * itself always stays, so totals stay complete.
@@ -339,7 +348,7 @@ export function filterEvent(
   level: TelemetryLevel,
   repositories: string[] | null,
 ): { event: TelemetryEvent; dropped: number } {
-  const { tool, approval, pr, text: body, ...kept } = event;
+  const { tool, approval, pr, failure, text: body, ...kept } = event;
   const inScope = repositoryMatches(repositories, event.repo);
   const activity = level >= 2 && inScope;
   const content =
@@ -347,7 +356,7 @@ export function filterEvent(
     ((event.kind === "prompt" && level >= 3) || ((event.kind === "reply" || event.kind === "tool.io") && level >= 4));
   const out: TelemetryEvent = kept;
   let dropped = 0;
-  for (const [key, value] of [["tool", tool], ["approval", approval], ["pr", pr]] as const) {
+  for (const [key, value] of [["tool", tool], ["approval", approval], ["pr", pr], ["failure", failure]] as const) {
     if (value === undefined) continue;
     if (activity) Object.assign(out, { [key]: value });
     else dropped += 1;

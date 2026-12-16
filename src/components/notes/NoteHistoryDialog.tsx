@@ -49,9 +49,11 @@ export function NoteHistoryDialog({ page, open, chatTitle, onClose, onRestore }:
   useEffect(() => {
     if (!open) return;
     let current = true;
-    bridgeApi.notePageHistory(id).then(history => {
+    // The signed-in account tells my synced edits from a teammate's (A6).
+    const me = bridgeApi.accountStatus().then(status => status.user?.id ?? null, () => null);
+    Promise.all([bridgeApi.notePageHistory(id), me]).then(([history, person]) => {
       if (!current) return;
-      const next = historyEntries(history.versions, sessionId => names.current(sessionId));
+      const next = historyEntries(history.versions, sessionId => names.current(sessionId), person);
       setEntries(next);
       // The newest entry is the page as it is; the one before is what a
       // person usually came here for.
@@ -106,18 +108,18 @@ export function NoteHistoryDialog({ page, open, chatTitle, onClose, onRestore }:
           </div>
         </section>
 
-        <aside aria-label="Versions" className="flex w-72 shrink-0 flex-col border-l border-border bg-sidebar">
+        <aside aria-label="Versions" className="flex w-72 shrink-0 flex-col border-l border-foreground/8 bg-sidebar">
           <ul aria-label="Versions list" className="m-0 min-h-0 flex-1 list-none space-y-px overflow-y-auto p-2">
             {entries?.map((entry, index) => {
-              const harness = /^agent:([^:]+):/.exec(entry.actor)?.[1];
+              const harness = /^agent:([^:]+)/.exec(entry.actor)?.[1];
               return <li key={entry.seq}>
                 <RowButton size="bare" tone="selection" shape="card" active={entry.seq === selected} aria-current={entry.seq === selected ? "true" : undefined} onClick={() => setSelected(entry.seq)}><span className="block w-full px-3 py-2">
                   <span className="flex items-center gap-1.5 text-ui text-foreground">
                     {harness && <HarnessMark harness={harness} size={12} />}
                     <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    {index === 0 && <span className="shrink-0 text-caption text-faint">Current</span>}
+                    {index === 0 && <span className="shrink-0 text-meta text-faint">Current</span>}
                   </span>
-                  <span className="mt-0.5 flex items-center gap-2 text-caption text-muted-foreground">
+                  <span className="mt-0.5 flex items-center gap-2 text-meta text-muted-foreground">
                     <span>{when(entry.at)}</span>
                     <span className="tabular-nums text-faint">+{entry.added} −{entry.removed}</span>
                     {entry.count > 1 && <span className="text-faint">{entry.count} edits</span>}

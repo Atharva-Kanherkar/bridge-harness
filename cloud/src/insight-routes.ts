@@ -19,7 +19,9 @@ import {
   scopeKey,
 } from "./insights";
 import type { Env } from "./env";
-import type { Board, DayRange, InsightCursor, OtherOrganization } from "./org-telemetry";
+import { detectorsAt } from "./detectors";
+import { digestText } from "./detectors/describe";
+import type { Board, DayRange, InsightCursor, OrgTelemetry, OtherOrganization } from "./org-telemetry";
 import type { Context } from "./routes";
 import { inScope, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
 import {
@@ -200,7 +202,12 @@ async function gather(
       : { org: false, teams: teamIds ?? [], people: people ?? [] };
   const budgets = answered(await store.budgetList(orgId, ctx.now, budgetScope));
   const budgetPeople = budgets.filter((budget) => budget.target_kind === "person").map((budget) => budget.target_id);
-  const labels = labelPeople(rows, [...(scope.kind === "person" ? [scope.person_id] : []), ...budgetPeople]);
+  const attention = answered(
+    await store.findings(orgId, { people, detectors: detectorsAt(access.level), openOnly: true }) as unknown as Awaited<ReturnType<OrgTelemetry["findings"]>>,
+  );
+  const open = attention.findings.filter((item) => item.firing).slice(0, INSIGHT_LIMITS.findingsListed);
+  const foundPeople = open.flatMap((item) => (item.person_id === null ? [] : [item.person_id]));
+  const labels = labelPeople(rows, [...(scope.kind === "person" ? [scope.person_id] : []), ...budgetPeople, ...foundPeople]);
   const labelOf = (personId: string) => labels.get(personId) ?? "Person ?";
   const listed = rows.toSorted((a, b) => Number(labelOf(a.person_id).slice(7)) - Number(labelOf(b.person_id).slice(7)));
 
@@ -282,6 +289,7 @@ async function gather(
         state: stateOf(budget.percent),
       }))
       .toSorted((a, b) => b.percent - a.percent || a.name.localeCompare(b.name)),
+    ...(open.length === 0 ? {} : { findings: open.map((item) => ({ severity: item.severity, ...digestText(item, item.person_id === null ? null : labelOf(item.person_id), ctx.now) })) }),
   };
   // Only the labels the digest prints. A label past the people listed would
   // let a model name `Person 20` off a date and still resolve to a real person.
@@ -289,6 +297,7 @@ async function gather(
     ...listed.slice(0, INSIGHT_LIMITS.peopleListed).map((row) => row.person_id),
     ...(scope.kind === "person" ? [scope.person_id] : []),
     ...budgetPeople,
+    ...foundPeople,
   ]);
   return { figures, labels: new Map([...labels].filter(([personId]) => printed.has(personId))) };
 }

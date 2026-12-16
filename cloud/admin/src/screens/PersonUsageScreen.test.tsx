@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, SessionRow } from "../api";
 import { noLedgers, personUsage } from "../test/boards";
+import { FINDINGS, findingList, signIn } from "../test/findings";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render } from "../test/harness";
 import { PersonUsageScreen, toolGroups } from "./PersonUsageScreen";
 
@@ -80,6 +81,7 @@ const session = (id: string): SessionRow => ({
 function cloud(usage = bo()) {
   return new FakeCloud()
     .on("GET /v1/organizations/org_1/telemetry/people/p_bo", usage)
+    .on(FINDINGS, findingList([]))
     .on("GET /v1/organizations/org_1/telemetry/sessions", (sent) =>
       sent.url.includes("cursor=")
         ? { sessions: [session("s_3")], next_cursor: null }
@@ -92,6 +94,15 @@ const section = (host: HTMLElement, label: string) => host.querySelector(`[aria-
 afterEach(cleanup);
 
 describe("person page", () => {
+  it("lists what needs attention about this person, with no link back to the page it is on", async () => {
+    const fake = cloud().on(FINDINGS, findingList([signIn({ person: { person_id: "p_bo", name: "Bo" } })]));
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} personId="p_bo" selfId="p_ada" reload={noReload} />);
+    const panel = host.querySelector('section[aria-label="Needs attention"]')!;
+    expect([...panel.querySelectorAll("a")].map((link) => link.textContent)).toEqual(["Failed session"]);
+    expect([...panel.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Open", "All", "Acknowledge"]);
+    expect(new URL(fake.sent.find((sent) => sent.path.endsWith("/findings"))!.url).searchParams.get("person")).toBe("p_bo");
+  });
+
   it("shows the key figures, with tokens beside billed and API-equivalent kept apart", async () => {
     const host = await render(<PersonUsageScreen api={apiFor(cloud())} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
     expect(host.querySelector("h1")?.textContent).toBe("Bo");
@@ -212,6 +223,7 @@ describe("person page", () => {
     let firstLoads = 0;
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/telemetry/people/p_bo", bo())
+      .on(FINDINGS, findingList([]))
       .on("GET /v1/organizations/org_1/telemetry/sessions", (sent) => {
         if (sent.url.includes("cursor=next_1")) {
           return new Promise((resolve) => {

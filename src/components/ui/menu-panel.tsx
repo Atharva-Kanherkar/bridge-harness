@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
+import { useLook } from "@/components/ui/look";
 import { Tip } from "@/components/ui/tooltip";
 
 // A small floating panel anchored under its trigger. It is portalled to the body
@@ -116,24 +117,31 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6 }: 
   return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
 }
 
-/** `app` is the look of a menu opened from an app toolbar: 6px corners, a
- *  hairline, the raised menu surface, and a short drop-in. */
-export type MenuLook = "default" | "app";
-
+/**
+ * The menu surface. On an app screen it has 6px corners, a hairline, 36px rows
+ * and a short drop-in; in chat it keeps its glass and 28px rows. An app menu
+ * is as tall as its rows and moves up when it would pass the window's edge, so
+ * `height` is only its first guess.
+ */
 export function MenuPanel<T extends HTMLElement>({
   controller,
   label,
   className,
-  look = "default",
   children,
 }: {
   controller: MenuPanelController<T>;
   label: string;
   className?: string;
-  look?: MenuLook;
   children: ReactNode;
 }) {
-  const { open, openSeq, panelRef, isOrigin } = controller;
+  const { open, openSeq, anchor, panelRef, isOrigin } = controller;
+  const app = useLook() === "app";
+  const [top, setTop] = useState(anchor.top);
+  useLayoutEffect(() => {
+    const height = app ? panelRef.current?.offsetHeight ?? 0 : 0;
+    // oxlint-disable-next-line react/set-state-in-effect -- the panel is placed from its own measured height
+    setTop(height ? Math.max(8, Math.min(anchor.top, window.innerHeight - height - 8)) : anchor.top);
+  }, [app, open, openSeq, anchor.top, panelRef, children]);
   useEffect(() => {
     if (!open) return;
     const panel = panelRef.current;
@@ -193,14 +201,14 @@ export function MenuPanel<T extends HTMLElement>({
         items[next]?.focus();
       }}
       style={{
-        left: controller.anchor.left,
-        top: controller.anchor.top,
+        left: anchor.left,
+        top: app ? top : anchor.top,
         width: controller.width,
-        maxHeight: `min(${controller.height}px, calc(100dvh - ${controller.anchor.top + 8}px))`,
+        maxHeight: app ? "min(26rem, calc(100dvh - 1rem))" : `min(${controller.height}px, calc(100dvh - ${anchor.top + 8}px))`,
       }}
       className={cn(
         "fixed z-50 max-w-[calc(100vw-1rem)] overflow-y-auto p-1.5 text-popover-foreground",
-        look === "app" ? "animate-menu-in rounded-sm border border-foreground/12 bg-menu text-ui font-normal shadow-xl" : "u-glass-popover rounded-float",
+        app ? "animate-menu-in rounded-float border border-foreground/12 bg-menu text-ui font-normal shadow-xl" : "u-glass-popover rounded-float",
         className,
       )}
     >
@@ -222,9 +230,7 @@ export function MenuItem({
   disabled,
   ariaLabel,
   hint,
-  look = "default",
 }: {
-  look?: MenuLook;
   label: string;
   onClick: () => void;
   /** Names the item when the visible label needs its subject, e.g. "Archive <chat>". */
@@ -238,6 +244,7 @@ export function MenuItem({
   destructive?: boolean;
   disabled?: boolean;
 }) {
+  const app = useLook() === "app";
   return (
     <Tip label={hint} side="right">
     <button
@@ -249,12 +256,12 @@ export function MenuItem({
       tabIndex={-1}
       onClick={onClick}
       className={cn(
-        look === "app"
-          ? "flex h-9 w-full items-center gap-2.5 rounded-app px-2.5 text-left text-ui outline-none transition-colors disabled:opacity-40 [&_svg]:shrink-0"
+        app
+          ? "flex h-9 w-full items-center gap-2.5 rounded-app px-2.5 text-left text-ui outline-none transition-colors disabled:opacity-40 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.75 [&_.lucide]:stroke-[1.6]"
           : "flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-40",
         // The app look follows focus as well as the pointer: the first item is
         // focused when the menu opens, and arrows move the fill.
-        look === "app"
+        app
           ? destructive ? "text-destructive hover:bg-destructive/10 focus:bg-destructive/10" : "hover:bg-foreground/6 focus:bg-foreground/6"
           : destructive ? "text-destructive hover:bg-destructive/10" : "hover:bg-accent",
       )}
@@ -267,6 +274,6 @@ export function MenuItem({
   );
 }
 
-export function MenuSeparator({ look = "default" }: { look?: MenuLook }) {
-  return look === "app" ? <div role="separator" className="my-1 border-t border-foreground/10" /> : <div className="my-1 h-px bg-border" />;
+export function MenuSeparator() {
+  return useLook() === "app" ? <div role="separator" className="my-1 border-t border-foreground/10" /> : <div className="my-1 h-px bg-border" />;
 }

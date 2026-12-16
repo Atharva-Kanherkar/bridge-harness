@@ -683,6 +683,7 @@ fn a_tool_with_no_entry_gets_the_write_limit() {
 #[test]
 fn every_bridge_tool_has_a_size_class() {
     let mut names: Vec<String> = crate::mcp_apps::notes_tools::all_definitions().iter().map(|definition| definition["name"].as_str().unwrap().to_owned()).collect();
+    names.extend(crate::org_tools::definitions().iter().map(|definition| definition["name"].as_str().unwrap().to_owned()));
     names.push(crate::html_render::RENDER_TOOL.to_owned());
     names.push(crate::html_render::PREVIEW_TOOL.to_owned());
     for name in &names {
@@ -693,6 +694,11 @@ fn every_bridge_tool_has_a_size_class() {
         assert_eq!(TABLE.iter().filter(|(other, _)| *other == name).count(), 1, "{name} is in the table twice");
         assert_eq!(limit_of(name), Some(Limit { class, ceiling: class.ceiling() }));
     }
+    assert_eq!(limit_of("sql_select").map(|limit| limit.class), Some(Class::Bounded));
+    let huge_sql = forwarded(json!({"rows": (0..2000).map(|index| json!([index, "row text"])).collect::<Vec<_>>()}));
+    let cut_sql = bound_reply("sql_select", &json!({}), huge_sql);
+    assert!(cut_of(&cut_sql).contains("Use a narrower query or lower limit"), "{}", cut_of(&cut_sql));
+    assert!(!cut_of(&cut_sql).contains("change itself is complete"), "{}", cut_of(&cut_sql));
     assert_eq!(limit_of("notes_read").map(|limit| limit.class), Some(Class::Document { key: "markdown" }));
     assert_eq!(limit_of("notes_search").map(|limit| limit.class), Some(Class::List { key: "pages" }));
     assert_eq!(limit_of("memory_search").map(|limit| limit.class), Some(Class::List { key: "records" }));

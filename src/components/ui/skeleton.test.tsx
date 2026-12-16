@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { Skeleton, SkeletonCards, SkeletonRegion, SkeletonRows, SkeletonText, skeletonDelay } from "./skeleton";
+import { LookProvider } from "@/components/ui/look";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -59,13 +60,20 @@ describe("skeleton kit", () => {
     expect(bars(plain.querySelector("[data-skeleton-row]")!)).toHaveLength(1);
   });
 
-  it("frames rows like a settings group, or not at all inside one", () => {
-    const framed = render(<SkeletonRows label="Loading settings" />).querySelector('[role="status"]')!;
+  it("draws an app screen's rows on hairlines, at a list row's height", () => {
+    const app = render(<SkeletonRows label="Loading settings" />).querySelector('[role="status"]')!;
+    expect(app.className).toContain("divide-y");
+    expect(app.className).not.toContain("rounded-panel");
+    expect(app.querySelector("[data-skeleton-row]")!.className).toContain("min-h-[62px]");
+  });
+
+  it("frames chat's rows like a card, or not at all inside one", () => {
+    const framed = render(<LookProvider look="chat"><SkeletonRows label="Loading settings" /></LookProvider>).querySelector('[role="status"]')!;
     expect(framed.className).toContain("rounded-panel");
     expect(framed.className).toContain("border-border-card");
     expect(framed.className).toContain("divide-y");
 
-    const bare = render(<SkeletonRows label="Loading agents" framed={false} />).querySelector('[role="status"]')!;
+    const bare = render(<LookProvider look="chat"><SkeletonRows label="Loading agents" framed={false} /></LookProvider>).querySelector('[role="status"]')!;
     expect(bare.className).not.toContain("rounded-panel");
     expect(bare.className).toContain("divide-y");
   });

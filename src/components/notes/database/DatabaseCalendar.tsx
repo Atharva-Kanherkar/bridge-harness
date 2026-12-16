@@ -118,18 +118,18 @@ export function DatabaseCalendar({ database, view, query, run, version, onCommit
     draggable={writable}
     onDragStart={event => { event.dataTransfer?.setData("text/plain", row.note.id); setDragging(row); }}
     onDragEnd={() => setDragging(null)}
-    onClick={() => onOpenRow(row.note.id)}><span className="block w-full truncate px-1 py-0.5 text-caption">{row.note.title || "Untitled"}</span></RowButton>;
+    onClick={() => onOpenRow(row.note.id)}><span className="block w-full truncate px-1 py-0.5 text-meta">{row.note.title || "Untitled"}</span></RowButton>;
 
   return <div aria-label="Calendar" className="flex gap-3">
     <div className="min-w-0 flex-1">
       <div className="mb-2 flex items-center gap-1">
         <h3 className="m-0 mr-auto text-body font-semibold text-foreground">{MONTHS[monthNumber - 1]} {year}</h3>
-        <Button variant="quiet" size="icon-xs" aria-label="Previous month" onClick={() => shiftMonth(-1)}><ChevronLeft size={14} aria-hidden="true" /></Button>
-        <Button variant="quiet" size="xs" onClick={() => setMonth(today.slice(0, 7))}>Today</Button>
-        <Button variant="quiet" size="icon-xs" aria-label="Next month" onClick={() => shiftMonth(1)}><ChevronRight size={14} aria-hidden="true" /></Button>
+        <Button variant="ghost" size="icon" aria-label="Previous month" onClick={() => shiftMonth(-1)}><ChevronLeft size={14} aria-hidden="true" /></Button>
+        <Button variant="ghost" onClick={() => setMonth(today.slice(0, 7))}>Today</Button>
+        <Button variant="ghost" size="icon" aria-label="Next month" onClick={() => shiftMonth(1)}><ChevronRight size={14} aria-hidden="true" /></Button>
       </div>
       <div role="grid" aria-label={`${MONTHS[monthNumber - 1]} ${year}`} className="grid grid-cols-7 overflow-hidden rounded-lg ring-1 ring-border">
-        {WEEKDAYS.map(name => <div key={name} role="columnheader" className="border-b border-border px-1.5 py-1 text-caption text-muted-foreground">{name}</div>)}
+        {WEEKDAYS.map(name => <div key={name} role="columnheader" className="border-b border-border px-1.5 py-1 text-meta text-muted-foreground">{name}</div>)}
         {days.map(day => <div
           key={day}
           role="gridcell"
@@ -138,7 +138,7 @@ export function DatabaseCalendar({ database, view, query, run, version, onCommit
           onDrop={event => { event.preventDefault(); void drop(day); }}
           className={clsx("flex min-h-24 flex-col gap-0.5 border-b border-r border-border p-1 [&:nth-child(7n+7)]:border-r-0", day.slice(0, 7) !== month && "bg-muted/40")}
         >
-          <span className={clsx("text-caption tabular-nums", day === today ? "font-semibold text-foreground" : "text-muted-foreground")}>{Number(day.slice(8))}</span>
+          <span className={clsx("text-meta tabular-nums", day === today ? "font-semibold text-foreground" : "text-muted-foreground")}>{Number(day.slice(8))}</span>
           {onDay(day).map(item)}
         </div>)}
       </div>

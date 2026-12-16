@@ -251,7 +251,7 @@ function DigestDialog({
               {kept.map((channel) => (
                 <li key={channel.channel_id} className="flex items-center justify-between gap-2 text-ui" data-channel={channel.kind}>
                   <span className="min-w-0 truncate">{channelText(channel, names)}</span>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setKept((current) => current.filter((item) => item.channel_id !== channel.channel_id))}>
+                  <Button type="button" variant="ghost" onClick={() => setKept((current) => current.filter((item) => item.channel_id !== channel.channel_id))}>
                     Remove
                   </Button>
                 </li>
@@ -259,7 +259,7 @@ function DigestDialog({
               {drafts.map((draft) => (
                 <li key={draft.key} className="flex items-center justify-between gap-2 text-ui" data-channel={"kind" in draft.channel ? draft.channel.kind : "kept"}>
                   <span className="min-w-0 truncate">{draft.text}</span>
-                  <Button type="button" variant="ghost" size="sm" onClick={() => setDrafts((current) => current.filter((item) => item.key !== draft.key))}>
+                  <Button type="button" variant="ghost" onClick={() => setDrafts((current) => current.filter((item) => item.key !== draft.key))}>
                     Remove
                   </Button>
                 </li>
@@ -337,7 +337,7 @@ function DigestSection({ settings, onEdit }: { settings: InsightSettingsView; on
     <Section
       title="Weekly digest"
       action={
-        <Button variant="outline" size="sm" onClick={onEdit}>
+        <Button variant="outline" onClick={onEdit}>
           Edit channels
         </Button>
       }

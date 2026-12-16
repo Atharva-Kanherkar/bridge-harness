@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Pin, PinOff, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
 import { WindowNavButtons } from "./WindowNavButtons";
@@ -6,7 +6,7 @@ import { APPS_GLYPH, glyphFor, type AppKey, type BadgeText, type LaunchEntry } f
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Project, Session, SessionStatus, Workspace } from "../types";
-import type { ArrangeChatsParams, ArrangeProjectsParams, CreateProjectGroupParams, ProjectItem, ProjectLayout, ReviewJob, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
+import type { ArrangeChatsParams, ArrangeProjectsParams, ChatSearchHit, CreateProjectGroupParams, ProjectItem, ProjectLayout, ReviewJob, SearchChatsResult, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
 import { EMPTY_PROJECT_LAYOUT } from "../projectLayoutRules";
 import { buildProjectTree, placeNames } from "../projectTree";
 import { ProjectTreeDialogs, SidebarProjectTree, type ProjectTreeActions, type TreeDialog } from "./SidebarProjectTree";
@@ -28,8 +28,8 @@ import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { SidebarFilterMenu } from "./SidebarFilterMenu";
-import { ChatSearchResults } from "./ChatSearchResults";
-import { CHAT_SEARCH_MIN_CHARS, enterAction, useChatSearch } from "../chatSearch";
+import { CHAT_SEARCH_LIST_ID, ChatSearchResults, chatSearchOptionId } from "./ChatSearchResults";
+import { CHAT_SEARCH_MIN_CHARS, useChatSearch, type ChatSearchRequest, type ChatSearchSnapshot, type OpenSearchHit } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 import { SidebarRunning } from "./SidebarRunning";
 import { backgroundLabel, rememberRunning, runningChats } from "../sidebarRunning";
@@ -757,9 +757,13 @@ export type BridgeSidebarProps = {
   onOpenSession: (id: string) => void;
   /** The pointer is resting on (or focus reached) a chat: warm its history. */
   onPrefetchSession?: (id: string) => void;
-  /** Open the search field on `query` and search deeper, as `/find` does.
-   * A new `nonce` repeats the request for the same query. */
-  searchRequest?: { query: string; nonce: number };
+  /** Open the search field on `query` and search deeper, as `/find` does,
+   * or put an earlier search back as it was. A new `nonce` repeats the
+   * request for the same query. */
+  searchRequest?: ChatSearchRequest;
+  /** Open a chosen search hit, archived ones included. Without it a hit opens
+   * through `onOpenSession`. */
+  onOpenSearchHit?: OpenSearchHit;
   /** Absent when the host cannot archive — the row then shows no action. */
   onArchiveChat?: (chat: Session) => void;
   /** Clear a chat's unread dot by hand, workers' rows included. */
@@ -837,6 +841,7 @@ export function BridgeSidebar({
   onOpenSession,
   onPrefetchSession,
   searchRequest,
+  onOpenSearchHit,
   onArchiveChat,
   onMarkChatRead,
   onMarkChatUnread,
@@ -919,9 +924,29 @@ export function BridgeSidebar({
     return () => wide.removeEventListener("change", closeWhenWide);
   }, [mobileOpen, onCloseMobile]);
 
+  // An answer already in hand for the restored query, and a hit that turned
+  // out to be gone. Both belong to the words on screen and leave with them.
+  const [seed, setSeed] = useState<SearchChatsResult | undefined>(searchRequest?.restore?.result);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchFieldRef = useRef<HTMLInputElement>(null);
+  // The card the field's arrows chose, held against the answer it belongs
+  // to: a fresh answer starts on its first card, and a restored one on the
+  // card that was chosen before.
+  const [picked, setPicked] = useState<{ of?: SearchChatsResult; id: string } | undefined>(
+    searchRequest?.restore ? { of: searchRequest.restore.result, id: searchRequest.restore.selectedId } : undefined,
+  );
+
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setQuery("");
+    setSeed(undefined);
+    setUnavailable(null);
+  }, []);
+  const changeQuery = useCallback((next: string) => {
+    setQuery(next);
+    setSeed(undefined);
+    setUnavailable(null);
   }, []);
 
   // While filtering, the field takes the wide slot and New Chat stays
@@ -930,15 +955,40 @@ export function BridgeSidebar({
 
   // Content search across every chat, beside the title filter. Only while
   // the field is open: a closed field must not keep a deep search alive.
-  const chatSearch = useChatSearch(searchOpen ? query : "");
+  const chatSearch = useChatSearch(searchOpen ? query : "", seed);
   const { runDeep } = chatSearch;
-  const [pendingDeep, setPendingDeep] = useState<string | null>(searchRequest ? searchRequest.query.trim() : null);
+  const [pendingDeep, setPendingDeep] = useState<string | null>(searchRequest?.deep && !searchRequest.restore ? searchRequest.query.trim() : null);
   useResetOnChange([searchRequest], () => {
     if (!searchRequest) return;
     setSearchOpen(true);
     setQuery(searchRequest.query);
-    setPendingDeep(searchRequest.query.trim());
+    setUnavailable(null);
+    // A restore shows the answer it carries and never asks again. Only
+    // `/find` asks for the deep stage; the launcher starts with the index.
+    setSeed(searchRequest.restore?.result);
+    setPicked(searchRequest.restore ? { of: searchRequest.restore.result, id: searchRequest.restore.selectedId } : undefined);
+    setPendingDeep(searchRequest.deep && !searchRequest.restore ? searchRequest.query.trim() : null);
   });
+  // Back lands where the list was scrolled when the hit was chosen.
+  useLayoutEffect(() => {
+    if (searchRequest?.restore && listRef.current) listRef.current.scrollTop = searchRequest.restore.scrollTop;
+  }, [searchRequest]);
+
+  // Every way of choosing a hit comes through here, so a click and Enter
+  // route an archived chat the same way.
+  const openHit = useCallback((hit: ChatSearchHit) => {
+    const result = chatSearch.result;
+    if (onOpenSearchHit && result) {
+      const back: ChatSearchSnapshot = { query: query.trim(), result, selectedId: hit.sessionId, scrollTop: listRef.current?.scrollTop ?? 0 };
+      if (!onOpenSearchHit(hit, back)) {
+        setUnavailable(`“${hit.title}” is no longer available.`);
+        return;
+      }
+    } else {
+      onOpenSession(hit.sessionId);
+    }
+    closeSearch();
+  }, [chatSearch.result, onOpenSearchHit, onOpenSession, query, closeSearch]);
   // `/find` asks for the deep stage once the open field holds its query.
   useEffect(() => {
     if (pendingDeep === null || !searchOpen || pendingDeep !== query.trim()) return;
@@ -947,19 +997,33 @@ export function BridgeSidebar({
     runDeep();
   }, [pendingDeep, searchOpen, query, runDeep]);
 
+  // The selection only ever points into the answer on screen. A new answer
+  // (a new query, or the deep stage replacing the index) starts on its first
+  // card; with no cards there is nothing for Enter to open.
+  const searchHits = chatSearch.result?.hits ?? [];
+  const pickedIndex = picked && picked.of === chatSearch.result ? searchHits.findIndex(hit => hit.sessionId === picked.id) : -1;
+  const selectedIndex = pickedIndex >= 0 ? pickedIndex : searchHits.length ? 0 : -1;
+  const moveSelection = useCallback((delta: number) => {
+    const hits = chatSearch.result?.hits ?? [];
+    if (!hits.length) return;
+    const next = Math.min(hits.length - 1, Math.max(0, selectedIndex + delta));
+    setPicked({ of: chatSearch.result, id: hits[next].sessionId });
+  }, [chatSearch.result, selectedIndex]);
+  useEffect(() => {
+    if (selectedIndex < 0) return;
+    document.getElementById(chatSearchOptionId(selectedIndex))?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedIndex]);
   const onSearchEnter = useCallback(() => {
-    const trimmed = query.trim();
-    if (trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
-    const current = chatSearch.result?.query === trimmed && !chatSearch.loading ? chatSearch.result : undefined;
-    // No fresh index answer yet: ask for the deep one, which the host skips
-    // the model for when the index turns out to be sure.
-    const action = current ? enterAction(current, chatSearch.deepRunning) : chatSearch.deepRunning ? "none" : "deep";
-    if (action === "deep") runDeep();
-    if (action === "open" && current?.hits[0]) {
-      onOpenSession(current.hits[0].sessionId);
-      closeSearch();
-    }
-  }, [query, chatSearch.result, chatSearch.loading, chatSearch.deepRunning, runDeep, onOpenSession, closeSearch]);
+    const hit = chatSearch.result?.hits[selectedIndex];
+    if (hit) openHit(hit);
+  }, [chatSearch.result, selectedIndex, openHit]);
+  // Search deeper may run a model, so it is never Enter: it is its own
+  // button. Focus goes back to the field, where Enter opens the selection.
+  const searchDeeper = useCallback(() => {
+    if (chatSearch.deepRunning) return;
+    runDeep();
+    searchFieldRef.current?.focus();
+  }, [chatSearch.deepRunning, runDeep]);
 
   const stopResize = useCallback((pointerId?: number) => {
     setResizing(false);
@@ -1386,13 +1450,24 @@ export function BridgeSidebar({
                 <Search strokeWidth={1.6} aria-hidden="true" />
               </InputGroupAddon>
               <InputGroupInput
+                ref={searchFieldRef}
                 type="text"
                 value={query}
                 autoFocus
-                onChange={event => setQuery(event.target.value)}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={searchHits.length > 0}
+                aria-controls={searchHits.length ? CHAT_SEARCH_LIST_ID : undefined}
+                aria-activedescendant={selectedIndex >= 0 ? chatSearchOptionId(selectedIndex) : undefined}
+                onChange={event => changeQuery(event.target.value)}
                 onKeyDown={event => {
+                  if (event.nativeEvent.isComposing) return;
                   if (event.key === "Escape") closeSearch();
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  if ((event.key === "ArrowDown" || event.key === "ArrowUp") && searchHits.length) {
+                    event.preventDefault();
+                    moveSelection(event.key === "ArrowDown" ? 1 : -1);
+                  }
+                  if (event.key === "Enter") {
                     event.preventDefault();
                     onSearchEnter();
                   }
@@ -1484,6 +1559,7 @@ export function BridgeSidebar({
         )}
 
         <div
+          ref={listRef}
           className="-mr-2 min-h-0 flex-1 overflow-y-auto pr-2"
           onDragLeave={dragging ? event => {
             // Off the list entirely (into Mission Control, say): no line.
@@ -1492,13 +1568,19 @@ export function BridgeSidebar({
         >
           {searchOpen && query.trim().length >= CHAT_SEARCH_MIN_CHARS && (
             <ChatSearchResults
+              query={query.trim()}
               result={chatSearch.result}
               loading={chatSearch.loading}
               deepRunning={chatSearch.deepRunning}
               error={chatSearch.error}
+              notice={unavailable}
               activeSessionId={activeSessionId}
+              selectedIndex={selectedIndex}
+              titleMatches={visible.length > 0}
               now={now}
-              onOpen={id => { onOpenSession(id); closeSearch(); }}
+              onOpen={openHit}
+              onSearchDeeper={searchDeeper}
+              onRetry={chatSearch.retry}
             />
           )}
           {/* Nothing pinned yet: while a chat is dragged, a place to pin it
@@ -1584,7 +1666,9 @@ export function BridgeSidebar({
               </div>
             );
           })}
-          {!visible.length && !(searching && chatSearch.result?.hits.length) && (
+          {/* From two characters the content search runs too, and its
+              section owns the one empty state for both. */}
+          {!visible.length && !(searchOpen && needle.length >= CHAT_SEARCH_MIN_CHARS) && (
             <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">
               {chats.length ? "No chat matches this filter." : "No chats yet. New Chat opens in the repo you were last in."}
             </p>

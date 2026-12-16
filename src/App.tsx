@@ -3,7 +3,7 @@ import { useResolvedChatDraft } from "./useChatDefaults";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
 import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
 import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
@@ -169,13 +169,20 @@ import { FIRST_RUN_EXAMPLE_TASK, armFirstRun, firstRunChangesMeasured, firstRunC
 import { FirstRunGuide } from "./components/FirstRunGuide";
 import { resolveAsideModel } from "./asideModel";
 import { parseSideChatCommand } from "./sideChat";
-import { parseFindCommand } from "./chatSearch";
+import { parseFindCommand, type ChatSearchRequest, type ChatSearchSnapshot } from "./chatSearch";
+import type { ArchivedReadTarget } from "./components/settings/ArchivedChatsPage";
+import type { ArchiveReadRequest } from "./components/SettingsScreen";
+import { useResetOnChange } from "./useResetOnChange";
 import { projectGreetingLines, welcomeHeadline } from "./greetings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
-import { pinsClassicLook } from "./classicLook";
+import { pinsClassicLook, windowLook } from "./classicLook";
+import { LookProvider, WindowLook } from "@/components/ui/look";
+import { NoticeSlot } from "@/components/ui/app-page";
+import { AppScreenLoading, WorkScreenLoading } from "./components/AppScreen";
+import { NoticeTray, useNoticeHost } from "./components/NoticeTray";
 import { useOverviewPreference } from "./components/DockOverview";
 import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkeleton";
 import { MissionControlSkeleton } from "./components/missionControl/MissionControlSkeleton";
@@ -183,7 +190,7 @@ import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } 
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
 import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel";
 import { readStorageChatHistory, rememberStorageChat, STORAGE_CHAT_PURPOSE, STORAGE_CHAT_TITLE } from "./storageChat";
-import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, readNotesChatId, writeNotesChatId } from "./notesChat";
+import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, notesPanelChats, readAskOriginChat, readNotesChatId, writeAskOriginChat, writeNotesChatId } from "./notesChat";
 import { NotesCopilot } from "./components/notes/NotesCopilot";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
 import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
@@ -219,6 +226,7 @@ import { startPresenceTracking } from "./screenTime";
 
 const WorkflowsScreen = lazy(() => import("./components/WorkflowsScreen").then(module => ({ default: module.WorkflowsScreen })));
 const MarketplaceScreen = lazy(() => import("./components/MarketplaceScreen").then(module => ({ default: module.MarketplaceScreen })));
+const AgentsScreen = lazy(() => import("./components/AgentsScreen").then(module => ({ default: module.AgentsScreen })));
 const UsageScreen = lazy(() => import("./components/UsageScreen").then(module => ({ default: module.UsageScreen })));
 const ReviewsScreen = lazy(() => import("./components/reviews/ReviewsScreen").then(module => ({ default: module.ReviewsScreen })));
 const NotesScreen = lazy(() => import("./components/NotesScreen").then(module => ({ default: module.NotesScreen })));
@@ -231,10 +239,7 @@ import { useLatest } from "./useLatest";
  *  reads used to run end to end for as long as the chats did. */
 const STATE_RELOAD_MAX_PAUSE_MS = 750;
 /** Views drawn by SettingsScreen, which replaces the sidebar while open. */
-const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives", "saved-setups", "briefing-settings"]);
-/** App screens that draw their own AppToolbar in place of the title bar. The
- *  rest move over one by one (issue #1490). */
-const OWN_TOOLBAR_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["workflows"]);
+const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives", "briefing-settings"]);
 /** Any full-screen view other than a chat: every app, the Work board, a
  *  personal app, and the grid of chats. Settings pages are checked first. */
 function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
@@ -331,7 +336,14 @@ function AppContent() {
   const [navOpen, setNavOpen] = useState(false);
   // `/find` hands its query to the sidebar search; the nonce repeats a
   // request for the same words.
-  const [sidebarSearch, setSidebarSearch] = useState<{ query: string; nonce: number }>();
+  const [sidebarSearch, setSidebarSearch] = useState<ChatSearchRequest>();
+  // An archived chat chosen from the sidebar search, and the way back to
+  // that search. Memory only: leaving Settings another way, or another
+  // account's data, drops it.
+  const [searchReturn, setSearchReturn] = useState<{ chat: ArchivedReadTarget; snapshot: ChatSearchSnapshot; place: AppPlace }>();
+  const inSettings = SETTINGS_VIEWS.has(view);
+  useResetOnChange([inSettings], () => { if (!inSettings) setSearchReturn(undefined); });
+  useResetOnChange([health?.database], () => setSearchReturn(undefined));
   // Two ways to look at the workspace: the classic single-session view, or the
   // Agent Fleet grid where every live agent is its own window at once.
   const [paradigm, setParadigm] = useState<"single" | "grid">("single");
@@ -351,6 +363,7 @@ function AppContent() {
   // trimming; it is never saved on the user's behalf.
   const [memoryDraft, setMemoryDraft] = useState<string | null>(null);
   // Bumped by `toggle-notes-list` while Notes is open.
+  const noticeHost = useNoticeHost();
   const [notesListToggle, setNotesListToggle] = useState(0);
   // ⌘B inside Agent Fleet folds its session history, not the hidden sidebar.
   const [fleetHistoryToggle, setFleetHistoryToggle] = useState(0);
@@ -544,6 +557,7 @@ function AppContent() {
   const [storageChatStarting, setStorageChatStarting] = useState(false);
   const [notesChatId, setNotesChatId] = useState(readNotesChatId);
   const [notesChatStarting, setNotesChatStarting] = useState(false);
+  const [askOriginChat, setAskOriginChat] = useState(readAskOriginChat);
   // The composer's inline typeahead. Loaded once and kept fresh by Settings'
   // own save path (`onSuggestionSettingsChange`) — off by default, so no
   // request fires until the user opts in.
@@ -1208,6 +1222,11 @@ function AppContent() {
   // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
+  // The same count, for the cut-off warning's Review action. Kept stable so
+  // the memoized transcript does not redraw on every poll.
+  const reviewScope = review?.scope;
+  const reviewFiles = review?.files;
+  const cutOffReview = useMemo(() => reviewScope && reviewFiles ? { scope: reviewScope, files: reviewFiles } : undefined, [reviewScope, reviewFiles]);
   const dockPanes: DockPaneDescriptor[] = [
     // First in the strip, always available: a chat's PRs and background work
     // need no repository of their own to be listed.
@@ -1702,7 +1721,6 @@ function AppContent() {
   const storageSession = useMemo(() => storageChatId ? state.sessions.find(candidate => candidate.id === storageChatId) : undefined, [storageChatId, state.sessions]);
   const storagePending = useMemo(() => pending.filter(item => item.sessionId === storageChatId), [pending, storageChatId]);
   const notesSession = useMemo(() => notesChatId ? state.sessions.find(candidate => candidate.id === notesChatId) : undefined, [notesChatId, state.sessions]);
-  const notesPending = useMemo(() => pending.filter(item => item.sessionId === notesChatId), [pending, notesChatId]);
   const pendingForSession = useMemo(() => pending.filter(p => p.sessionId === session?.id), [pending, session?.id]);
   // Props for the open chat's transcript. Composer text lives in this
   // component, so every keystroke renders it; one new function or array among
@@ -2910,47 +2928,62 @@ function AppContent() {
       setNotesChatStarting(false);
     }
   }
-  const notesCopilot: NotesCopilotHost = {
-    render: (page, onClose) => <NotesCopilot
-      page={page}
-      onClose={onClose}
-      projectName={page?.note.workspaceId ? state.workspaces.find(workspace => workspace.id === page.note.workspaceId)?.title : null}
-      starting={notesChatStarting}
-      onAsk={message => askNotes(message).catch(e => { setError(errorMessage(e)); return false; })}
-      renderChat={notesSession && (send => <AsideChat
+  // Ask a chat from the Notes panel: deliver to it, folding the page on.
+  const notesPanelChat = (chatSession: Session, send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => <AsideChat
         docked
-        tag="notes"
-        session={notesSession}
+        tag={chatSession.id === notesSession?.id ? "notes" : "chat"}
+        session={chatSession}
         adapters={adapters}
         events={agentEvents}
-        pendingMessages={notesPending}
-        queuedFollowUpCount={queuedFollowUps(notesSession.id, state.events).length}
-        working={!!notesSession.activeTurnId || notesSession.status === "working"}
+        pendingMessages={pending.filter(item => item.sessionId === chatSession.id)}
+        queuedFollowUpCount={queuedFollowUps(chatSession.id, state.events).length}
+        working={!!chatSession.activeTurnId || chatSession.status === "working"}
         suggestionSettings={suggestionSettings}
-        modelSwitch={modelSwitch?.sessionId === notesSession.id ? modelSwitch : null}
-        onSend={(text, attachments) => send(text, message => deliverPrompt(notesSession, message, attachments))}
+        modelSwitch={modelSwitch?.sessionId === chatSession.id ? modelSwitch : null}
+        onSend={(text, attachments) => send(text, message => deliverPrompt(chatSession, message, attachments))}
         onChangeEffort={async effort => {
-          setState(await bridgeApi.updateChatModel(notesSession.id, notesSession.harness, notesSession.model ?? null, effort));
+          setState(await bridgeApi.updateChatModel(chatSession.id, chatSession.harness, chatSession.model ?? null, effort));
         }}
         onChangeModel={async (harness, model) => {
-          setModelSwitch({ sessionId: notesSession.id, harness, label: model ? modelDisplayName(adapters, harness, model) : harnessLabel(harness) });
-          try { setState(await bridgeApi.updateChatModel(notesSession.id, harness, model)); }
+          setModelSwitch({ sessionId: chatSession.id, harness, label: model ? modelDisplayName(adapters, harness, model) : harnessLabel(harness) });
+          try { setState(await bridgeApi.updateChatModel(chatSession.id, harness, model)); }
           finally { setModelSwitch(null); }
         }}
         onResolve={async (eventId, decision, optionId) => {
-          const result = await bridgeApi.resolveApproval(notesSession.id, eventId, decision, optionId);
+          const result = await bridgeApi.resolveApproval(chatSession.id, eventId, decision, optionId);
           await reload();
           return result;
         }}
         onAnswerQuestion={async (eventId, action, answers) => {
-          const result = await bridgeApi.resolveQuestion(notesSession.id, eventId, action, answers);
+          const result = await bridgeApi.resolveQuestion(chatSession.id, eventId, action, answers);
           await reload();
           return result;
         }}
-        onRetryCompaction={() => retryCompaction(notesSession.id)}
-        onPromote={() => openSession(notesSession.id)}
-      />)}
-    />,
+        onRetryCompaction={() => retryCompaction(chatSession.id)}
+        onPromote={() => openSession(chatSession.id)}
+      />;
+  const notesCopilot: NotesCopilotHost = {
+    render: (page, onClose) => {
+      // An agent wrote this page from a chat that is still here: ask that chat
+      // by default, so the person carries on with the agent that has the
+      // context. The switch goes back to the standing Notes chat.
+      const { origin, target } = notesPanelChats(page?.note, state.sessions, notesSession?.id, askOriginChat);
+      return <NotesCopilot
+        key={target?.id ?? "notes"}
+        page={page}
+        onClose={onClose}
+        projectName={page?.note.workspaceId ? state.workspaces.find(workspace => workspace.id === page.note.workspaceId)?.title : null}
+        starting={!target && notesChatStarting}
+        chatChoice={origin && {
+          harness: origin.harness,
+          title: chatName(origin),
+          active: !!target,
+          onChange: useOrigin => { writeAskOriginChat(useOrigin); setAskOriginChat(useOrigin); },
+        }}
+        onAsk={message => (target ? deliverPrompt(target, message).then(() => true) : askNotes(message)).catch(e => { setError(errorMessage(e)); return false; })}
+        renderChat={target ? (send => notesPanelChat(target, send)) : notesSession && (send => notesPanelChat(notesSession, send))}
+      />;
+    },
   };
 
   // A `$harness` prefix (e.g. `$codex are we right?`) bypasses whatever
@@ -3513,7 +3546,7 @@ function AppContent() {
     if (find !== null) {
       setSidebarCollapsed(false);
       setNavOpen(true);
-      setSidebarSearch(current => ({ query: find, nonce: (current?.nonce ?? 0) + 1 }));
+      setSidebarSearch(current => ({ query: find, nonce: (current?.nonce ?? 0) + 1, deep: true }));
       setComposer("");
       return;
     }
@@ -4221,7 +4254,7 @@ function AppContent() {
   const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><div className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl rounded-panel bg-background"><DaemonConnectionBanner /></div></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
-    : <>{startupBanner}<AppShellSkeleton /></>;
+    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
@@ -4231,15 +4264,15 @@ function AppContent() {
     notice={<DaemonConnectionBanner className="mb-4" />}
     onUpdateCodex={codexUpdate.start}
   />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
-  const chromeTitle = view === "workflows" ? "Workflows" : view === "archives" ? "Archived chats" : view === "saved-setups" ? "Agents" : view === "briefing-settings" ? "Daily briefing" : view === "agent-fleet" ? "Agent Fleet" : view === "mission-control" ? "Mission Control" : view === "work" ? "Work" : view === "projects" ? "Projects" : view === "memory" ? "Memory" : view === "notes" ? "Notes" : view === "trails" ? "Trails" : view === "marketplace" ? "Store" : view === "personal-app" ? (personalApps.find(entry => entry.app.id === personalAppId)?.app.name ?? "App") : view === "usage" ? "Usage" : view === "pulls" ? "Pulls" : view === "reviews" ? "Reviews" : view === "settings" ? "Settings" : paradigm === "grid" ? "Mission Control" : session ? chatName(session) : "New Chat";
-  // A session view mounts SessionToolbar as its one chrome row instead of
-  // AppTitleBar; every other view (including the pre-session Welcome screen)
-  // keeps the title bar.
+  // Only the New chat screen still uses the title bar: a chat has its session
+  // toolbar, every app draws its own, and Settings has its rail.
+  const chromeTitle = session ? chatName(session) : "New Chat";
+  // A session view mounts SessionToolbar as its one chrome row.
   const isSessionChrome = view === "workspace" && paradigm !== "grid" && !!session;
   // Settings takes the sidebar's place with its own rail and title strip.
   const settingsView = SETTINGS_VIEWS.has(view);
   // Every app opens full screen the same way: the chat sidebar steps aside
-  // and the title bar carries Home and the history chevrons instead.
+  // and the app's toolbar carries Home and the history chevrons instead.
   const appView = !settingsView && isAppView(view, paradigm);
   const changeChatOptions = async (access: AccessMode, input?: ActiveTurnInput) => {
     if (!session) {patchDraft(input ? {access,activeTurnInput:input} : {access});return;}
@@ -4295,8 +4328,8 @@ function AppContent() {
   // An app's own toolbar takes over the title bar's leading cluster, so it
   // carries the same Home and history controls while the sidebar steps aside.
   const appChrome: AppChrome = appView
-    ? { leading: <><WindowHomeButton onHome={goHome} /><WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} /></>, sidebarHidden: true, navOpen }
-    : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true) };
+    ? { leading: <><WindowHomeButton onHome={goHome} /><WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} /></>, sidebarHidden: true, navOpen, noticeHost }
+    : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true), noticeHost };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
   const openApp = (key: AppKey) => {
@@ -4321,12 +4354,52 @@ function AppContent() {
     return chat ? chatName(chat) : undefined;
   };
   const searchAllChats = (query: string) => {
+    // The launcher's ordinary search starts with the index, like typing in
+    // the field; only `/find` asks for the deep stage up front.
     // The search lives in the chat sidebar, which an app's view hides.
     if (appView) goHome();
     setSidebarCollapsed(false);
     setNavOpen(true);
     setSidebarSearch(current => ({ query, nonce: (current?.nonce ?? 0) + 1 }));
   };
+  // A chosen search hit. App state holds no archived chat, so an archived one
+  // opens read-only in Archived chats by its ID, never through `openSession`,
+  // which would land on New Chat. A live hit that has since gone reports
+  // false and the search stays open.
+  const openSearchHit = (hit: ChatSearchHit, back: ChatSearchSnapshot): boolean => {
+    if (hit.archived) {
+      setSearchReturn({
+        chat: { id: hit.sessionId, title: hit.title },
+        snapshot: back,
+        place: { view, sessionId: selectedSessionId ?? null, paradigm, appId: view === "personal-app" ? personalAppId : null },
+      });
+      setView("archives");
+      return true;
+    }
+    if (!state.sessions.some(candidate => candidate.id === hit.sessionId)) return false;
+    openSession(hit.sessionId);
+    return true;
+  };
+  // Back from an archived result: the place the search was open in, and the
+  // search itself with the same answer, row and scroll.
+  const returnToSearch = () => {
+    if (!searchReturn) return;
+    const { place, snapshot } = searchReturn;
+    setSearchReturn(undefined);
+    if (place.view === "personal-app") setPersonalAppId(place.appId ?? null);
+    setSelectedSessionId(place.sessionId ?? undefined);
+    setParadigm(place.paradigm);
+    setView(place.view);
+    setSidebarCollapsed(false);
+    setNavOpen(true);
+    setSidebarSearch(current => ({ query: snapshot.query, nonce: (current?.nonce ?? 0) + 1, restore: snapshot }));
+  };
+  const archiveRead: ArchiveReadRequest | undefined = searchReturn && view === "archives" ? {
+    chat: searchReturn.chat,
+    backLabel: `Back to “${searchReturn.snapshot.query}”`,
+    onBack: returnToSearch,
+    onDismiss: () => setSearchReturn(undefined),
+  } : undefined;
 
   const sidebar = (
     <BridgeSidebar
@@ -4374,6 +4447,7 @@ function AppContent() {
       onOpenSession={openSession}
       onPrefetchSession={prefetchSession}
       searchRequest={sidebarSearch}
+      onOpenSearchHit={openSearchHit}
       onArchiveChat={archiveChat}
       onMarkChatRead={markChatRead}
       onMarkChatUnread={markChatUnread}
@@ -4395,37 +4469,37 @@ function AppContent() {
     />
   );
   const welcomeWorkspace = state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId) ?? null;
+  const floatingNotices = !settingsView && !appView;
+  const windowBanners = <>
+    {!adaptersReady && !settingsView && <Alert variant="warning" glass={floatingNotices} size="sm"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
+    {!settingsView && <HealthWarnings warnings={health.warnings ?? []} glass={floatingNotices} />}
+    {/* Last: its always-mounted status region must not add a gap above the rest. */}
+    <DaemonConnectionBanner glass={floatingNotices} />
+  </>;
 
   // Chrome is not text: a double click on empty canvas or a label selects
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
-  return <div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+  return <WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
     <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-    {!isSessionChrome && !settingsView && !OWN_TOOLBAR_VIEWS.has(view) && <AppTitleBar
+    {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush
       hideBrand
       title={chromeTitle}
       navOpen={navOpen}
-      onOpenNav={appView ? undefined : () => setNavOpen(true)}
-      leading={appView ? <>
-        <WindowHomeButton onHome={goHome} />
-        <WindowHistoryChevrons canBack={canBack} canForward={canForward} onBack={goBack} onForward={goForward} />
-      </> : sidebarNav}
-      sidebarHidden={appView || sidebarCollapsed}
+      onOpenNav={() => setNavOpen(true)}
+      leading={sidebarNav}
+      sidebarHidden={sidebarCollapsed}
     />}
-    {/* Notices float on glass instead of pushing the screen down: in the
-        title row's empty middle, or under a view's own toolbar. */}
-    <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", (isSessionChrome || OWN_TOOLBAR_VIEWS.has(view)) && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>
-      {!adaptersReady && !settingsView && <Alert variant="warning" glass size="sm"><AlertTitle>No model adapters available</AlertTitle><AlertDescription>Bridge remains accessible, but chats and orchestrators are disabled until Codex, Claude, or OpenCode is installed and signed in.</AlertDescription></Alert>}
-      {!settingsView && <HealthWarnings warnings={health.warnings ?? []} />}
-      {/* Last: its always-mounted status region must not add a gap above the rest. */}
-      <DaemonConnectionBanner glass />
-    </div>
+    {/* Over a chat, notices float on glass instead of pushing it down: in the
+        title row's empty middle, or under the session's toolbar. An app screen
+        and Settings give them a row of their own (NoticeTray). */}
+    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
-      {view === "work" ? <Suspense fallback={<PanelLoading label="Loading work"/>}><WorkView
+      {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
         board={workBoard}
         error={workError}
         refreshError={workRefreshError}
@@ -4487,12 +4561,12 @@ function AppContent() {
           else setView("workspace");
         }}
         onError={setError}
-      /> : view === "workflows" ? <Suspense fallback={<PanelLoading label="Loading workflows"/>}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<PanelLoading label="Loading the Store"/>}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<PanelLoading label="Loading usage"/>}><UsageScreen onError={setError} onOpenMeter={openMeter} insightRequest={insightRequest} /></Suspense> : view === "reviews" ? <Suspense fallback={<PanelLoading label="Loading reviews"/>}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
+      /> : view === "workflows" ? <Suspense fallback={<AppScreenLoading app="workflows" />}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<AppScreenLoading app="store" />}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<AppScreenLoading app="usage" />}><UsageScreen onError={setError} onOpenMeter={openMeter} insightRequest={insightRequest} /></Suspense> : view === "reviews" ? <Suspense fallback={<AppScreenLoading app="reviews" />}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
         workspaces={state.workspaces}
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "saved-setups" ? "agents" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<PanelLoading label="Loading Agent Fleet"/>}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -4646,12 +4720,20 @@ function AppContent() {
                 <SessionRecallSearch
                   sessionId={session.id}
                   onClose={() => { setRecallOpen(false); setHighlightEntryId(null); }}
-                  onJump={entryId => {
+                  onJump={entryId => new Promise<boolean>(resolve => {
+                    // The highlight draws the whole transcript, so the row
+                    // may only exist a frame later. One that still is not
+                    // there sits outside this view (an unloaded page or
+                    // another branch), and Find says so instead of moving.
                     setHighlightEntryId(entryId);
-                    requestAnimationFrame(() => {
-                      document.getElementById(`forest-entry-${entryId}`)?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+                    const reveal = (retry: boolean) => requestAnimationFrame(() => {
+                      const row = document.getElementById(`forest-entry-${entryId}`);
+                      if (!row && retry) { reveal(false); return; }
+                      row?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+                      resolve(!!row);
                     });
-                  }}
+                    reveal(true);
+                  })}
                 />
               )}
               {/* A mask, not a painted fade: the canvas can be translucent, and
@@ -4703,6 +4785,7 @@ function AppContent() {
                    onRetryTurn={session.kind === "harness_subagent" ? undefined : retryFailedTurn}
                    onEditTurn={session.kind === "harness_subagent" ? undefined : editFailedTurn}
                    onReviewChanges={session.kind !== "harness_subagent" && hasRepo && workspace ? reviewTurnChanges : undefined}
+                   cutOffReview={hasRepo ? cutOffReview : undefined}
                    onFirstReview={firstRunArmed && firstRunChatOpen ? finishFirstRunAtReview : undefined}
                    onAskAside={conversationAskAside}
                   workspaceFiles={hasRepo ? workspaceFiles : undefined}
@@ -5091,9 +5174,12 @@ function AppContent() {
       onCancel={() => setGithubLinkChoice(undefined)}
     />}
 
-    {/* One stack, top-right and below the chrome row. Bottom-right used to put
-        connector and CI toasts over the composer's send button. */}
-    <div className="pointer-events-none fixed right-3 top-12 z-30 flex max-h-[calc(100dvh-4rem)] flex-col items-end gap-2 overflow-hidden sm:right-[18px]">
+    {/* One stack. Over a chat: top-right and below the chrome row, because
+        bottom-right used to put connector and CI toasts over the composer's
+        send button. On an app screen and in Settings: a row of the page. */}
+    {floatingNotices && <NoticeSlot host={noticeHost} floating />}
+    <NoticeTray host={noticeHost}>
+    {!floatingNotices && <div className="flex flex-col gap-1.5 px-5 has-data-[slot=alert]:border-b has-data-[slot=alert]:border-foreground/8 has-data-[slot=alert]:py-2">{windowBanners}</div>}
     <AttentionToasts
       toasts={attentionToasts}
       onOpen={toast => {
@@ -5153,7 +5239,7 @@ function AppContent() {
         onDismiss={() => setAvailableUpdate(undefined)}
       />
     )}
-    </div>
+    </NoticeTray>
 
     <ProviderSignInDialog
       provider={loginTarget?.provider ?? null}
@@ -5200,7 +5286,8 @@ function AppContent() {
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
     <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-    <AppLauncher
+    {/* The launcher is an app surface wherever it opens, over a chat too. */}
+    <LookProvider look="app"><AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}
       apps={launcherApps}
@@ -5217,9 +5304,9 @@ function AppContent() {
       onRunCommand={(id, index) => commandRef.current(id, index)}
       dockPanes={dockPanes}
       numberedChats={launcherNumberedChats}
-    />
+    /></LookProvider>
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
-  </div>;
+  </div></WindowLook>;
 }
 
 function PanelLoading({ label }: { label: string }) {

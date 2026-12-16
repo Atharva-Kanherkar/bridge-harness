@@ -1,76 +1,81 @@
 import SwiftUI
 
-// CodexBar's history view selects a day to reveal its model breakdown. This
-// compact native chart uses SwiftUI primitives to retain macOS 12 support.
+// A bar for every recorded day. Choosing a bar reads that day out beneath it;
+// choosing it again returns to today. Primitives only, to keep macOS 12.
 struct DailyUsageView: View {
     let usage: UsageOverview
     let showCost: Bool
     let showTokens: Bool
     @Binding var selectedDay: String
-    @Binding var chartMetric: String
+    let chartMetric: String
     var days: [UsageDay] { usage.daily ?? [] }
     var costChart: Bool { showCost && (!showTokens || chartMetric == "cost") }
-    var selected: UsagePeriod? { days.first { $0.day == selectedDay }?.usage }
+    var selected: UsageDay? { days.first { $0.day == selectedDay } }
     func metric(_ day: UsageDay) -> Metric { costChart ? day.usage.costMicrousd : day.usage.tokens }
     var chartDays: [UsageDay] { days.filter { metric($0).current != nil } }
+    private let barHeight: CGFloat = 40
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Daily history").fontWeight(.semibold)
-                Spacer()
-                if showCost && showTokens {
-                    Picker("History metric", selection: $chartMetric) {
-                        Text("Tokens").tag("tokens")
-                        Text("Cost").tag("cost")
-                    }.pickerStyle(.segmented).frame(width: 130).labelsHidden()
-                }
-            }
-            if days.isEmpty {
-                Text("No daily history recorded").font(.system(size: 11)).foregroundColor(.secondary)
-                    .frame(height: 52, alignment: .center)
-            } else if chartDays.isEmpty {
-                Text(costChart ? "Cost history unavailable" : "Token history unavailable")
-                    .font(.system(size: 11, weight: .medium))
-                    .help(costChart ? "Bridge has no current cost values for the recorded days." : "Bridge has no current token totals for the recorded days.")
-                .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading)
+        VStack(alignment: .leading, spacing: 6) {
+            if chartDays.isEmpty {
+                Text(emptyLabel).foregroundColor(.secondary).help(emptyHelp)
+                    .frame(maxWidth: .infinity, minHeight: days.isEmpty ? nil : barHeight, alignment: .leading)
             } else {
-                let maximum = max(1, chartDays.compactMap { metric($0).current }.max() ?? 1)
-                HStack(alignment: .bottom, spacing: 3) {
-                    ForEach(days) { day in
-                        let value = metric(day).current
-                        Button(action: { selectedDay = selectedDay == day.day ? "all" : day.day }) {
-                            VStack(spacing: 0) {
-                                Spacer(minLength: 0)
-                                if let value = value {
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(ProviderStyle.accent(usage.provider).opacity(selectedDay == day.day ? 1 : 0.65))
-                                        .frame(height: max(2, 64 * min(1, value / maximum)))
-                                } else {
-                                    Text("–").font(.system(size: 8)).foregroundColor(.secondary)
-                                }
-                            }.frame(maxWidth: .infinity).frame(height: 66).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                            .help("\(day.day): \(costChart ? moneyLabel(metric(day)) : countLabel(metric(day)) + " tokens")")
-                            .accessibilityLabel("\(day.day), \(costChart ? moneyLabel(metric(day)) : countLabel(metric(day)) + " tokens")")
-                    }
-                }.accessibilityLabel("Daily \(costChart ? "cost" : "token") history")
-                HStack {
-                    Text(days.first!.day)
-                    Spacer()
-                    Text(days.last!.day)
-                }.font(.system(size: 9)).foregroundColor(.secondary)
-                Picker("History day", selection: Binding(get: { days.contains { $0.day == selectedDay } ? selectedDay : "all" }, set: { selectedDay = $0 })) {
-                    Text("All recorded days").tag("all")
-                    ForEach(days.reversed()) { day in Text(day.day).tag(day.day) }
-                }.font(.system(size: 11))
-                if let selected = selected {
-                    Text(usageSummaryValues(selected, showTokens: showTokens, showCost: showCost))
-                        .font(.system(size: 11)).monospacedDigit()
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
+                bars
             }
+            HStack(spacing: 8) {
+                if let first = days.first { Text(shortDay(first.day)) }
+                Spacer(minLength: 8)
+                Text(caption).lineLimit(1).layoutPriority(1)
+            }.foregroundColor(.secondary).monospacedDigit()
         }
-        .frame(height: days.isEmpty ? 88 : 184, alignment: .topLeading)
-        .clipped()
     }
+
+    private var bars: some View {
+        let maximum = max(1, chartDays.compactMap { metric($0).current }.max() ?? 1)
+        return HStack(alignment: .bottom, spacing: days.count > 20 ? 3 : 4) {
+            ForEach(days) { day in
+                let value = metric(day).current
+                Button(action: { selectedDay = selectedDay == day.day ? "all" : day.day }) {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        if let value = value {
+                            Rectangle()
+                                .fill(ProviderStyle.accent(usage.provider).opacity(selected == nil || selectedDay == day.day ? 0.8 : 0.35))
+                                .frame(height: max(2, barHeight * min(1, value / maximum)))
+                        } else {
+                            Text("–").font(.system(size: 8)).foregroundColor(.secondary)
+                        }
+                    }.frame(maxWidth: .infinity).frame(height: barHeight).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .help(dayLabel(day)).accessibilityLabel(dayLabel(day))
+                    .accessibilityAddTraits(selectedDay == day.day ? .isSelected : [])
+            }
+        }.accessibilityElement(children: .contain)
+            .accessibilityLabel("Daily \(costChart ? "cost" : "token") history")
+    }
+
+    private func dayLabel(_ day: UsageDay) -> String {
+        "\(shortDay(day.day)): \(costChart ? moneyLabel(metric(day)) : countLabel(metric(day)) + " tokens")"
+    }
+    // Today until a day is picked, so the line never needs a second row.
+    private var caption: String {
+        let values = usageSummaryValues(selected?.usage ?? usage.today, showTokens: showTokens, showCost: showCost)
+        return "\(selected.map { shortDay($0.day) } ?? "Today") · \(values)"
+    }
+    private var emptyLabel: String {
+        days.isEmpty ? "No daily history recorded" : costChart ? "Cost history unavailable" : "Token history unavailable"
+    }
+    private var emptyHelp: String {
+        days.isEmpty ? "" : costChart ? "Bridge has no current cost values for the recorded days." : "Bridge has no current token totals for the recorded days."
+    }
+}
+
+/// "2026-12-09" as "Dec 9". Days arrive as local calendar dates, so no zone
+/// may move them; anything else is shown as it came.
+func shortDay(_ day: String) -> String {
+    let parts = day.split(separator: "-").compactMap { Int($0) }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    guard parts.count == 3, (1...12).contains(parts[1]) else { return day }
+    return "\(months[parts[1] - 1]) \(parts[2])"
 }

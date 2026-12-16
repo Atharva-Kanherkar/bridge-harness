@@ -81,7 +81,7 @@ describe("observable background work", () => {
   const activity = () => host.querySelector("[data-work-shelf]");
   const panel = () => host.querySelector('[data-work-pane] section[aria-label="In the background"]');
   const taskRows = () => host.querySelectorAll("[data-work-task]");
-  const openTask = (index = 0) => act(() => { host.querySelectorAll<HTMLButtonElement>("[data-work-task] > button")[index]?.click(); });
+  const openTask = (index = 0) => act(() => { host.querySelectorAll<HTMLButtonElement>("[data-work-task] button[aria-expanded]")[index]?.click(); });
   const running = (id: string, background = false) => event(1, "tool.started", {
     itemId: id, title: "Rust workspace tests", status: "inProgress",
     data: { type: "backgroundTask", backgroundTask: true, background, command: "cargo test", progress: "Running bridge-core tests" },

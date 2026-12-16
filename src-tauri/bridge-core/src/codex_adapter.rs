@@ -1021,6 +1021,35 @@ pub fn supports_native_compaction() -> bool {
     *SUPPORTS.get_or_init(|| schema_declares(schema_supports_compact))
 }
 
+/// Whether this Codex build can stop one of a thread's background processes.
+pub fn supports_background_terminate() -> bool {
+    static SUPPORTS: OnceLock<bool> = OnceLock::new();
+    *SUPPORTS.get_or_init(|| schema_declares(schema_supports_background_terminate))
+}
+
+fn schema_supports_background_terminate(schema: &str) -> bool {
+    schema.contains("thread/backgroundTerminals/terminate")
+        && schema.contains("ThreadBackgroundTerminalsTerminateParams")
+}
+
+pub(crate) const BACKGROUND_TERMINATE_UNSUPPORTED: &str =
+    "This version of Codex cannot stop background processes. Update Codex to stop them from Bridge.";
+
+/// The request id names the task it stops, so the reply (Codex answers on
+/// the event stream, not to this call) can be reported against its row.
+pub(crate) const BACKGROUND_TERMINATE_REQUEST_PREFIX: &str = "bridge-stop-background:";
+
+fn background_terminate_request(own_thread: &str, task: &crate::adapters::BackgroundTaskTarget) -> Value {
+    json!({
+        "method": "thread/backgroundTerminals/terminate",
+        "id": format!("{BACKGROUND_TERMINATE_REQUEST_PREFIX}{}", task.item_id),
+        "params": {
+            "threadId": task.thread_id.as_deref().unwrap_or(own_thread),
+            "processId": task.provider_id,
+        },
+    })
+}
+
 fn schema_supports_compact(schema: &str) -> bool {
     schema.contains("thread/compact/start") && schema.contains("ThreadCompactStartParams")
 }
@@ -1281,6 +1310,23 @@ impl AdapterRuntime for CodexRuntime {
     fn stop_subagent(&self, provider_id: &str, turn_id: Option<&str>) -> Result<(), BridgeError> {
         let turn_id = turn_id.ok_or_else(|| BridgeError::Invalid("Subagent has no live turn to interrupt".into()))?;
         self.request("turn/interrupt", json!({"threadId":provider_id,"turnId":turn_id}))
+    }
+    fn stop_background_task(&self, task: &crate::adapters::BackgroundTaskTarget) -> Result<(), BridgeError> {
+        match self.stop_background_task_request(task) {
+            Some(request) => request(),
+            None => Err(BridgeError::Invalid(BACKGROUND_TERMINATE_UNSUPPORTED.into())),
+        }
+    }
+    /// `thread/backgroundTerminals/terminate` is experimental: absent from the
+    /// stable schema, present under `--experimental`, which the session
+    /// runtime initializes with. An older Codex has no such call at all.
+    fn stop_background_task_request(&self, task: &crate::adapters::BackgroundTaskTarget) -> Option<crate::adapters::InterruptRequest> {
+        if !supports_background_terminate() {
+            return None;
+        }
+        let writer = self.writer.clone();
+        let request = background_terminate_request(&self.thread_id, task);
+        Some(Box::new(move || write_value(&writer, &request)))
     }
     fn interrupt_request(&self) -> Option<crate::adapters::InterruptRequest> {
         let turn_id = self.current_turn.lock().unwrap().clone()?;
@@ -2053,6 +2099,10 @@ mod tests {
         // The method name alone is not the capability: a schema that mentions
         // it without the params type is not one Bridge can call.
         assert!(!schema_supports_compact(r#"{"method":"thread/compact/start"}"#));
+        assert!(schema_supports_background_terminate(
+            r#"{"method":"thread/backgroundTerminals/terminate","params":{"$ref":"ThreadBackgroundTerminalsTerminateParams"}}"#
+        ));
+        assert!(!schema_supports_background_terminate(r#"{"method":"thread/backgroundTerminals/list"}"#));
     }
 
     #[test]
@@ -2483,6 +2533,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         };
         let overrides = chat_config_overrides(Some(&launch));
         assert_eq!(
@@ -2508,6 +2559,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 
@@ -3037,4 +3089,15 @@ done"#;
         assert_eq!(processes.len(), 1);
     }
 
+
+    #[test]
+    fn a_background_stop_terminates_one_process_on_its_own_thread() {
+        let task = crate::adapters::BackgroundTaskTarget { item_id: "exec".into(), provider_id: "4242".into(), thread_id: None };
+        assert_eq!(
+            background_terminate_request("root", &task),
+            json!({"method":"thread/backgroundTerminals/terminate","id":"bridge-stop-background:exec","params":{"threadId":"root","processId":"4242"}})
+        );
+        let child = crate::adapters::BackgroundTaskTarget { thread_id: Some("kid".into()), ..task };
+        assert_eq!(background_terminate_request("root", &child)["params"]["threadId"], "kid");
+    }
 }

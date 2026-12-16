@@ -23,6 +23,13 @@
           "description": "False for a change to properties only (title, status, tags, project).",
           "type": "boolean"
         },
+        "personId": {
+          "description": "The Bridge account that wrote it, for a change synced from Cloud (A6): an `agent:<harness>` row names the person it acted for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "removed": {
           "format": "uint32",
           "minimum": 0.0,

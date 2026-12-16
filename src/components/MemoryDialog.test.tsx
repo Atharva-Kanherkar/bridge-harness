@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { AdapterDescriptor, MemoryChangedPayload, MemoryDreamReport, MemoryExtractionSettings, MemoryModelSettings, MemoryRecord, MemoryRetentionSettings } from "../types";
 import { bodyLength, MemoryDialog } from "./MemoryDialog";
+import { chooseMenuItem, openSearch } from "../testing/controls";
 
 const record = (id: string, body: string, kind = "preference"): MemoryRecord => ({
   id,
@@ -48,7 +49,18 @@ const tab = (name: string) =>
 const click = (element: Element) => {
   act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
+/** The composer opens from the toolbar; a memory's details and actions open from its row. */
+const compose = () => { if (!document.querySelector("textarea")) click(buttonByText("Add memory")); };
+const memoryRow = (body: string) =>
+  [...document.querySelectorAll<HTMLElement>("[data-memory]")].find(row => row.textContent?.includes(body))!;
+const openMemory = (body: string) => {
+  const row = memoryRow(body);
+  if (!row.querySelector("[data-memory-detail]")) click(row.querySelector("button")!);
+  return row;
+};
+const inMemory = (body: string, action: string) => openMemory(body).querySelector(`[aria-label="${action}"]`)!;
 const setBody = (value: string) => {
+  compose();
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   act(() => {
     setter.call(textarea(), value);
@@ -64,8 +76,8 @@ const choose = async (label: string, option: string) => {
     item.click();
   });
 };
-const setSearch = (value: string) => {
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="Search memory"]')!;
+const setSearch = async (value: string) => {
+  const input = await openSearch(document, "Search memory");
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   act(() => {
     setter.call(input, value);
@@ -217,15 +229,12 @@ describe("MemoryDialog", () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     const page = container.firstElementChild as HTMLElement;
     expect(page.className).toContain("h-full");
-    expect(page.className).toContain("overflow-y-auto");
     expect(page.className).not.toContain("fixed");
     expect(page.className).not.toContain("inset-0");
     expect(page.className).not.toContain("bg-scrim");
-    const inner = page.firstElementChild as HTMLElement;
-    expect(inner.className).toContain("max-w-page");
-    expect(inner.className).not.toContain("max-w-2xl");
-    expect(inner.className).not.toContain("rounded-3xl");
-    expect(inner.className).not.toContain("u-overlay-strong");
+    // The shared app page: its toolbar names the app, and its column scrolls.
+    expect(container.querySelector("header")?.textContent).toContain("Memory");
+    expect(container.querySelector(".overflow-y-auto .max-w-page-wide")).not.toBeNull();
     expect(container.querySelector("h1")?.textContent).toBe("Memory");
   });
 
@@ -237,36 +246,35 @@ describe("MemoryDialog", () => {
     expect(container.textContent).toContain("Stays on that provider");
   });
 
-  it("kind chips filter client-side, and a second click clears the filter", async () => {
+  it("the type filter narrows the list client-side, and All types clears it", async () => {
     mount();
     await flush();
-    click(buttonNamed("Facts")!);
+    await chooseMenuItem(document, "Filter by type", "Facts");
     expect(container.textContent).toContain("Works in IST");
     expect(container.textContent).not.toContain("Prefers tabs over spaces");
-    click(buttonNamed("Facts")!);
+    await chooseMenuItem(document, "Filter by type", "All types");
     expect(container.textContent).toContain("Prefers tabs over spaces");
   });
 
   it("search filters pins client-side and clearing restores the list", async () => {
     mount();
     await flush();
-    setSearch("ist");
+    await setSearch("ist");
     expect(container.textContent).toContain("Works in IST");
     expect(container.textContent).not.toContain("Prefers tabs over spaces");
-    setSearch("zzz-no-match");
-    expect(container.textContent).toContain("No memories match your search.");
-    setSearch("");
+    await setSearch("zzz-no-match");
+    expect(container.textContent).toContain("No memories match your search");
+    await setSearch("");
     expect(container.textContent).toContain("Prefers tabs over spaces");
   });
 
-  it("shows a recall meta line only for pins that were recalled", async () => {
+  it("shows how often each memory was recalled, and when in its details", async () => {
     mount();
     await flush();
-    const rows = [...document.querySelectorAll("li")];
-    const recalled = rows.find(row => row.textContent?.includes("Prefers tabs over spaces"))!;
-    expect(recalled.textContent).toContain("recalled 3× · last 1d ago");
-    const quiet = rows.find(row => row.textContent?.includes("Works in IST"))!;
-    expect(quiet.textContent).not.toContain("recalled");
+    expect(memoryRow("Prefers tabs over spaces").textContent).toContain("3×");
+    expect(memoryRow("Works in IST").textContent).toContain("Never");
+    expect(openMemory("Prefers tabs over spaces").textContent).toContain("3× in 14 days, last 1d ago");
+    expect(openMemory("Works in IST").textContent).toContain("Not in the last 14 days");
   });
 
   it("the Activity tab shows recall volume, memory use, the packet budget, and recent runs", async () => {
@@ -323,7 +331,10 @@ describe("MemoryDialog", () => {
     click(buttonNamed("Save")!);
     await flush();
     expect(bridgeApi.saveMemoryRecord).toHaveBeenCalledWith("Always run bun run check first", "preference", undefined);
-    expect(container.textContent).toContain("Always run bun run check first");
+    expect(memoryRow("Always run bun run check first")).toBeDefined();
+    // Saved, so the composer goes away; opening it again starts empty.
+    expect(textarea()).toBeNull();
+    compose();
     expect(textarea().value).toBe("");
   });
 
@@ -349,7 +360,7 @@ describe("MemoryDialog", () => {
   it("forget tombstones through the api and the row leaves the list", async () => {
     mount();
     await flush();
-    click([...document.querySelectorAll('[aria-label="Forget"]')][0]);
+    click(inMemory("Prefers tabs over spaces", "Forget"));
     await flush();
     expect(bridgeApi.deleteMemoryRecord).toHaveBeenCalledWith("r-tabs");
     expect(container.textContent).not.toContain("Prefers tabs over spaces");
@@ -410,6 +421,8 @@ describe("MemoryDialog", () => {
     });
     mount();
     await flush();
+    expect(textarea()).toBeNull();
+    compose();
     expect(textarea().value).toBe("");
   });
 });
@@ -418,7 +431,7 @@ describe("MemoryDialog edit", () => {
   it("edit supersedes: the composer prefills and save writes a replacement, never a new pin", async () => {
     mount();
     await flush();
-    click([...document.querySelectorAll('[aria-label="Edit"]')][0]);
+    click(inMemory("Prefers tabs over spaces", "Edit"));
     expect(textarea().value).toBe("Prefers tabs over spaces");
     expect(buttonNamed("Update")).toBeDefined();
     setBody("Prefers spaces after all");
@@ -428,15 +441,15 @@ describe("MemoryDialog edit", () => {
     expect(bridgeApi.saveMemoryRecord).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Prefers spaces after all");
     expect(container.textContent).not.toContain("Prefers tabs over spaces");
-    expect(container.textContent).toContain("replaced an earlier memory");
+    expect(openMemory("Prefers spaces after all").textContent).toContain("Replaced an earlier memory");
   });
 
-  it("cancelling an edit restores the plain composer and writes nothing", async () => {
+  it("cancelling an edit closes the composer and writes nothing", async () => {
     mount();
     await flush();
-    click([...document.querySelectorAll('[aria-label="Edit"]')][0]);
+    click(inMemory("Prefers tabs over spaces", "Edit"));
     click(buttonByText("Cancel"));
-    expect(textarea().value).toBe("");
+    expect(textarea()).toBeNull();
     expect(buttonNamed("Update")).toBeUndefined();
     expect(bridgeApi.supersedeMemoryRecord).not.toHaveBeenCalled();
     expect(bridgeApi.saveMemoryRecord).not.toHaveBeenCalled();
@@ -450,11 +463,12 @@ describe("MemoryDialog edit", () => {
     });
     mount();
     await flush();
-    expect(container.textContent).toContain("extracted");
-    expect(container.textContent).toContain("76% confident");
-    const explicitRow = [...container.querySelectorAll("li")].find(item => item.textContent?.includes("Works in IST"))!;
-    expect(explicitRow.textContent).not.toContain("extracted");
-    expect(explicitRow.textContent).not.toContain("% confident");
+    const extracted = openMemory("Ships behind a flag");
+    expect(extracted.textContent).toContain("Extracted from a chat");
+    expect(extracted.textContent).toContain("76% confident");
+    const explicit = openMemory("Works in IST");
+    expect(explicit.textContent).toContain("Added by you");
+    expect(explicit.textContent).not.toContain("% confident");
   });
 });
 
@@ -766,7 +780,7 @@ describe("memory hardening", () => {
     );
     mount();
     await flush();
-    expect(container.textContent).toContain("from an agent");
+    expect(openMemory("Keeps the main checkout on main").textContent).toContain("Proposed by an agent");
     click(tab("Review"));
     expect(container.textContent).toContain("proposed by an agent");
     expect(container.textContent).toContain("expire");
@@ -931,7 +945,7 @@ describe("MemoryDialog paging and bulk review", () => {
     await flush();
     expect(container.textContent).not.toContain("Deploys from a laptop only");
     expect(buttonByText("Show 21 more")).toBeDefined();
-    setSearch("laptop");
+    await setSearch("laptop");
     await flush();
     await flush();
     expect(pageCursorsOf).toContain("50");
@@ -984,6 +998,7 @@ describe("MemoryDialog retention", () => {
     mount();
     await flush();
     const retired = container.querySelector('[aria-label="Retired memories"]')!;
+    click(retired.querySelector("button[aria-expanded]")!);
     expect(retired.textContent).toContain("Keeps staging on Postgres 15");
     click([...retired.querySelectorAll("button")].find(button => button.textContent === "Restore")!);
     await flush();

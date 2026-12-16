@@ -218,7 +218,7 @@ pub(crate) fn sync_with(at: &Reach<'_>, params: &wire::SyncSharedPageParams) -> 
         None => Err(invalid(UNREACHABLE)),
     };
     let mut cloud = match Session::open(at.core, at.config, at.auth) {
-        Ok(session) => Cloud { session },
+        Ok(session) => Cloud { session, agent: Vec::new() },
         Err(PassError::Unreachable | PassError::TimedOut | PassError::Server(_)) => return offline(&mirror),
         Err(PassError::PersonChanged) => return Err(invalid(SIGN_IN)),
         Err(error) => return Err(invalid(error.message())),

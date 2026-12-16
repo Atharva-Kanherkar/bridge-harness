@@ -187,3 +187,53 @@ it("keeps a project listed and reports the error when its restore fails", async 
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("Database unavailable");
   expect(host.querySelector('[aria-label="Restore project harness"]')).toBeTruthy();
 });
+
+// A chat chosen from chat search opens here by its ID, even when it sits past
+// the list's first page, with a way back to that search.
+const launchNotes = { id: "launch", title: "Launch notes" };
+it("opens straight on a chosen chat by ID, without listing, restoring or starting anything", async () => {
+  const list = vi.spyOn(bridgeApi, "listArchivedChats").mockImplementation(async (_query, _offset, root) => ({ chats: root ? [] : [archived], hasMore: true }));
+  vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [] });
+  const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([event(1, "message.completed", { sessionId: "launch", role: "assistant", text: "Add a rollback owner to the release plan." })]);
+  const restore = vi.spyOn(bridgeApi, "unarchiveChat");
+  const start = vi.spyOn(bridgeApi, "startChat");
+  const onBack = vi.fn();
+  await act(async () => { root.render(<ArchivedChatsPage initialRead={launchNotes} backLabel="Back to “rollback”" onBack={onBack} />); });
+  expect(replay).toHaveBeenCalledWith("launch", 0, 200);
+  expect(list).toHaveBeenCalledWith("", 0, "launch");
+  expect(list.mock.calls.every(call => call[2] === "launch"), "the list is never paged for the chosen chat").toBe(true);
+  expect(host.textContent).toContain("Archived under Launch notes");
+  expect(host.textContent).toContain("Add a rollback owner to the release plan.");
+  expect(host.textContent).not.toContain("All archived chats");
+  const back = [...host.querySelectorAll("button")].find(button => button.textContent === "Back to “rollback”")!;
+  expect(back).toBeTruthy();
+  await act(async () => { back.click(); });
+  expect(onBack).toHaveBeenCalledTimes(1);
+  expect(restore).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("keeps the way back when the chosen chat can no longer be read", async () => {
+  vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [], hasMore: false });
+  vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [] });
+  vi.spyOn(bridgeApi, "replaySessionEvents").mockRejectedValue(new Error("That chat was deleted."));
+  const onBack = vi.fn();
+  await act(async () => { root.render(<ArchivedChatsPage initialRead={launchNotes} backLabel="Back to “rollback”" onBack={onBack} />); });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("That chat was deleted.");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Retry");
+  const back = [...host.querySelectorAll("button")].find(button => button.textContent === "Back to “rollback”")!;
+  await act(async () => { back.click(); });
+  expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+it("returns to the archive list, not the search, after the chosen chat is unarchived", async () => {
+  vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [archived], hasMore: false });
+  vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [] });
+  vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
+  const restore = vi.spyOn(bridgeApi, "unarchiveChat").mockResolvedValue();
+  await act(async () => { root.render(<ArchivedChatsPage initialRead={launchNotes} backLabel="Back to “rollback”" onBack={() => undefined} />); });
+  await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent?.trim() === "Unarchive")!.click(); });
+  expect(restore).toHaveBeenCalledWith("launch");
+  expect(host.textContent).toContain("\"Launch notes\" returned to chat history");
+  expect(host.textContent).toContain("Original work");
+});

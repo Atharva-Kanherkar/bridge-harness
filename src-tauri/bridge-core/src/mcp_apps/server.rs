@@ -35,6 +35,7 @@ fn failure(id: &Value, code: i64, message: &str) -> Value {
 /// checks the chat's token and access on every call.
 pub fn forwards_to_core(name: &str) -> bool {
     name.starts_with("notes_")
+        || name.starts_with("artifacts_")
         || name.starts_with("memory_")
         || name.starts_with("outgoing_")
         || name.starts_with("settings_")

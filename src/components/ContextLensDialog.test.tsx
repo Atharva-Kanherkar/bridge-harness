@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { ContextWindowsResult } from "../protocol/generated/protocol";
 import { ContextLensDialog } from "./ContextLensDialog";
+import { LookProvider } from "@/components/ui/look";
 
 // jsdom has no Web Animations API; Base UI's dialog asks for running
 // animations when it closes.
@@ -63,7 +64,7 @@ const tabs = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role=
 
 async function mount(props: Partial<Parameters<typeof ContextLensDialog>[0]> = {}) {
   await act(async () => {
-    root.render(<ContextLensDialog open sessionId="chat" onClose={() => {}} {...props} />);
+    root.render(<LookProvider look="chat"><ContextLensDialog open sessionId="chat" onClose={() => {}} {...props} /></LookProvider>);
   });
   await act(async () => { await Promise.resolve(); });
 }

@@ -373,6 +373,69 @@ export interface SessionsPage {
   next_cursor: string | null;
 }
 
+/** The "Needs attention" rules (#1439), in `cloud/src/detectors/types.ts`. */
+export type FindingRule = "login_expired" | "provider_down" | "limit_days" | "spend_jump" | "tool_failing" | "harness_silent" | "person_silent";
+
+interface FindingBase {
+  finding_id: string;
+  severity: "high" | "medium" | "low";
+  status: "open" | "acknowledged" | "resolved";
+  /** Whether the last check still saw it; an open one it did not is a past day's, or not fixed yet. */
+  firing: boolean;
+  person: { person_id: string; name: string | null } | null;
+  harness: string | null;
+  tool: string | null;
+  /** The words, written by the API for this reader. */
+  title: string;
+  detail: string;
+  fix: string;
+  first_seen: string;
+  last_seen: string;
+  acknowledged: { name: string | null; at: string } | null;
+}
+
+/** One thing that needs attention. Evidence the console links to is typed; the rest is in the words. */
+export type Finding = FindingBase &
+  (
+    | { rule: "login_expired"; evidence: { session_id: string | null } }
+    | { rule: "spend_jump"; evidence: { sessions: { session_id: string; microusd: number }[] } }
+    | { rule: Exclude<FindingRule, "login_expired" | "spend_jump">; evidence: Record<string, unknown> }
+  );
+
+export interface FindingList {
+  level: TelemetryLevel;
+  /** When the store last checked, or null before its first check. */
+  last_run: string | null;
+  /** Rules the organization's level records nothing for. */
+  needs_activity: FindingRule[];
+  may_acknowledge: boolean;
+  may_configure: boolean;
+  findings: Finding[];
+}
+
+export interface FindingSettings {
+  outage_people: number;
+  limit_days: number;
+  spend_times: number;
+  spend_floor_microusd: number;
+  tool_min_calls: number;
+  tool_fail_percent: number;
+  tool_people: number;
+  silent_people: number;
+  silent_days: number;
+  person_silent_days: number;
+  /** Rules turned off, and rules that send an alert. */
+  off: FindingRule[];
+  alerts: FindingRule[];
+}
+
+export interface FindingSettingsView {
+  settings: FindingSettings;
+  defaults: FindingSettings;
+  /** How many digest channels there are for an alert to go to. */
+  channels: number;
+}
+
 export type TimelineKind =
   | "session.started"
   | "session.ended"
@@ -380,6 +443,7 @@ export type TimelineKind =
   | "tool.completed"
   | "approval.decided"
   | "pr.linked"
+  | "turn.failed"
   | "prompt"
   | "reply"
   | "tool.io";
@@ -398,6 +462,8 @@ export interface TimelineEvent {
   tool?: { name?: string; kind?: "builtin" | "mcp" | "skill" | "subagent"; mcp_server?: string; success?: boolean; duration_ms?: number; error_class?: string };
   approval?: { decision?: "allow" | "deny" | "auto"; tool?: string };
   pr?: { repo?: string; number?: number; state?: string };
+  /** Why a turn failed: one of a fixed list, never the error's words. */
+  failure?: { reason?: string };
   /** Only on prompts, replies and tool output. */
   has_text?: boolean;
 }
@@ -1267,6 +1333,28 @@ export class Api {
 
   async archiveBudget(orgId: string, budgetId: string): Promise<Budget> {
     return (await this.request<{ budget: Budget }>("POST", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}:archive`)).budget;
+  }
+
+  /** What needs attention, as far as the caller may see it. `all` adds what was acknowledged or is over. */
+  findings(orgId: string, query: { status: "open" | "all"; person?: string }): Promise<FindingList> {
+    const params = new URLSearchParams({ status: query.status });
+    if (query.person) params.set("person", query.person);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/findings?${params.toString()}`);
+  }
+
+  /** Acknowledge a finding, or open it again. */
+  async setFindingStatus(orgId: string, findingId: string, status: "acknowledged" | "open"): Promise<Finding> {
+    return (await this.request<{ finding: Finding }>("PATCH", `/v1/organizations/${enc(orgId)}/telemetry/findings/${enc(findingId)}`, { status })).finding;
+  }
+
+  /** The rules' thresholds and which are on. Org owners and admins only. */
+  findingSettings(orgId: string): Promise<FindingSettingsView> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/findings/settings`);
+  }
+
+  /** Change the settings given; the rest stay. */
+  async updateFindingSettings(orgId: string, patch: Partial<FindingSettings>): Promise<FindingSettings> {
+    return (await this.request<{ settings: FindingSettings }>("PUT", `/v1/organizations/${enc(orgId)}/telemetry/findings/settings`, patch)).settings;
   }
 
   /** Insights the caller may read, newest period first; `scope` narrows to one. */
