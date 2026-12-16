@@ -762,6 +762,10 @@ pub fn dispatch(
             let p: wire::StopShellCommandParams = decode(method, params)?;
             reply(api::stop_shell_command(core, &p))
         }
+        MethodName::StopBackgroundTask => {
+            let p: wire::StopBackgroundTaskParams = decode(method, params)?;
+            reply(api::stop_background_task(core, &p))
+        }
         MethodName::RefreshAccountUsage => reply(api::refresh_account_usage(core)),
         MethodName::StopSession => {
             let p: wire::StopSessionParams = decode(method, params)?;

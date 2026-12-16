@@ -238,6 +238,20 @@ never `Passed`. Only a real task completion or failure supplies its outcome.
 A missing membership entry, stopped runtime, or app restart clears liveness with
 an `unknown` outcome. An explicit task stop remains `stopped`. Neither is success.
 The final snapshot is durable, so reloading does not restore an obsolete spinner.
+
+A person can stop a tracked process from its row in the Work pane, or every
+listed one with `Stop all` (one request per task, each refusal on its own row).
+`sessions/stop_background_task` names the task's own item id and goes through
+the provider's call (Claude's `stopTask`, Codex's
+`thread/backgroundTerminals/terminate`), never a pid Bridge kills. It starts no
+turn and tells the agent nothing. The row reads `Stopping` until the provider
+reports the exit, then leaves, and the shelf says `Stopped`. Codex reports a
+killed command as `failed`; an exit Bridge asked for is recorded as `stopped`
+with `data.stopped: true`, while a task that finished on its own first keeps
+its own outcome. A refusal re-records the task's open snapshot with
+`data.stopError`, so the row stays and says why. A provider without the call,
+or a chat whose runtime is gone, answers the request with the reason.
+
 A process started behind the runtime's back with a detached shell launcher has no
 reliable lifecycle to render. Shared prompt guidance requests tracked execution
 and observable output for those cases.

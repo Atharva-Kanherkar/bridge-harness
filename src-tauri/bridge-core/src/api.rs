@@ -5733,6 +5733,16 @@ pub use crate::terminal_workspace::{
 // A person's `!` command from the chat composer. See `shell_command`.
 pub use crate::shell_command::{run as run_shell_command, stop as stop_shell_command};
 
+/// `sessions/stop_background_task`: stop one process an agent left running.
+pub fn stop_background_task(
+    core: &Arc<BridgeCore>,
+    params: &bridge_protocol::messages::StopBackgroundTaskParams,
+) -> Result<bridge_protocol::messages::StopBackgroundTaskResult, BridgeError> {
+    Ok(bridge_protocol::messages::StopBackgroundTaskResult {
+        stopped: crate::live_turn::stop_background_task(core, &params.session_id, &params.item_id)?,
+    })
+}
+
 pub fn open_terminal(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<(), BridgeError> {
     crate::terminal_workspace::create(core, &wire::CreateTerminalParams {
         workspace_id: workspace_id.into(), terminal_id: terminal_id.into(), agent_id: None, cwd: None, restart: true, chat_id: None,

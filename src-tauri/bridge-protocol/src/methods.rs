@@ -158,6 +158,7 @@ methods![
     (ArrangeChats, "sessions", "arrange_chats"),
     (RunShellCommand, "sessions", "run_shell_command"),
     (StopShellCommand, "sessions", "stop_shell_command"),
+    (StopBackgroundTask, "sessions", "stop_background_task"),
     (GetWorkerSettings, "config", "get_worker_settings"),
     (SaveWorkerSettings, "config", "save_worker_settings"),
     (GetChatDefaults, "config", "get_chat_defaults"),

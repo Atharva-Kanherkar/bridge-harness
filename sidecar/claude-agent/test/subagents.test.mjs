@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stopTaskFrame } from "../subagents.mjs";
+import { stopFrame, stopTaskFrame } from "../subagents.mjs";
 import { buildOptions } from "../options.mjs";
 
 test("stop_task addresses one task through the parent query", async () => {
@@ -9,6 +9,20 @@ test("stop_task addresses one task through the parent query", async () => {
   assert.deepEqual(ids,["child-task"]);
   await assert.rejects(stopTaskFrame({stopTask: async id => ids.push(id)}, {task_id:""}));
   assert.deepEqual(ids,["child-task"]);
+});
+test("a refused process Stop is the process's failure, not a subagent's", async () => {
+  const frames=[];
+  const refuse={stopTask: async () => { throw new Error("Task is not running"); }};
+  await stopFrame(refuse, {type:"stop_background_task",task_id:"b1"}, frame => frames.push(frame));
+  await stopFrame(refuse, {type:"stop_task",task_id:"agent"}, frame => frames.push(frame));
+  assert.deepEqual(frames,[
+    {type:"system",subtype:"background_task_stop_failed",task_id:"b1",error:"Task is not running"},
+    {type:"system",subtype:"subagent_stop_failed",task_id:"agent",error:"Task is not running"},
+  ]);
+  const ids=[];
+  await stopFrame({stopTask: async id => ids.push(id)}, {type:"stop_background_task",task_id:"b2"}, frame => frames.push(frame));
+  assert.deepEqual(ids,["b2"]);
+  assert.equal(frames.length,2);
 });
 test("child prose and per-task Stop are enabled without progress model calls", () => {
   const options=buildOptions({sessionId:"s",writeMode:"Full"});

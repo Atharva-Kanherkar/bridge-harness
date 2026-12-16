@@ -793,6 +793,13 @@
       "resultSchema": "stop-shell-command-result.json"
     },
     {
+      "command": "stop_background_task",
+      "domain": "sessions",
+      "method": "sessions/stop_background_task",
+      "paramsSchema": "stop-background-task-params.json",
+      "resultSchema": "stop-background-task-result.json"
+    },
+    {
       "command": "get_worker_settings",
       "domain": "config",
       "method": "config/get_worker_settings",
@@ -3490,7 +3497,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 107
+    "minor": 108
   },
   "reserved": {
     "cancel": "$/cancel",
