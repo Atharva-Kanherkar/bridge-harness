@@ -28,7 +28,8 @@ vi.mock("../mcp-apps/McpAppFrame", async () => {
       frame.onToolCall = onToolCall;
       view.report = onState;
       // The view finishes its handshake at once unless a test says otherwise.
-      useEffect(() => { view.mounts += 1; onState?.(view.state); }, []);
+      useEffect(() => { view.mounts += 1; }, []);
+      useEffect(() => { onState?.(view.state); }, [onState]);
       return <div data-testid="preview">{personalView.html.length} bytes</div>;
     },
     // The real retention store, with the viewport under the test's control.

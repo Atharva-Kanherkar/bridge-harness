@@ -53,7 +53,7 @@ export function ConnectorApprovalSheet({ effect, detail, busy, onApprove, onDeny
   </>;
   // Escape asks to close; a send already on its way cannot be declined.
   if (modal) return <Dialog open disablePointerDismissal onOpenChange={open => { if (!open && !busy) onDeny(); }}>
-    <DialogPopup showCloseButton={false} initialFocus={cancel} aria-label="Confirm connector action" className="max-w-md p-3.5">{body}</DialogPopup>
+    <DialogPopup showCloseButton={false} initialFocus={cancel} aria-label="Confirm connector action" className="max-w-md"><div className="p-3.5">{body}</div></DialogPopup>
   </Dialog>;
   return <div className={inFlow ? "grid bg-background/70" : "absolute inset-0 z-20 grid place-items-end bg-background/70 backdrop-blur-sm"}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-label="Confirm connector action" onKeyDown={event => {

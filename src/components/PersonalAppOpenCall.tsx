@@ -9,6 +9,7 @@ import { ConnectorApprovalSheet } from "./ConnectorApprovalSheet";
 import { useDarkTheme } from "./Markdown";
 import { accountName, connectionExtras, connectionLabel, connectionNote, connectionPhrase, LIVE_READS_UNAVAILABLE, projectName } from "./personalAppShared";
 import { FrameActionsContext } from "../mcp-apps/frameActions";
+import { useLatest } from "../useLatest";
 import { editAppRequest, useAppNavigation } from "../apps/navigation";
 import { HarnessMark } from "./harnessMarks";
 import { MetaLine } from "./ui/app-page";
@@ -86,8 +87,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
   const [error, setError] = useState("");
   // Each Try again reads the open afresh.
   const [attempt, setAttempt] = useState(0);
-  const expired = useRef(onExpired);
-  expired.current = onExpired;
+  const expired = useLatest(onExpired);
   const navigation = useAppNavigation();
   const [pending, setPending] = useState<Offer>();
   const [busy, setBusy] = useState(false);
@@ -113,7 +113,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
       setError(friendlyError(reason, "Couldn't open this app."));
     });
     return () => { current = false; };
-  }, [sessionId, openId, contentHash, attempt]);
+  }, [sessionId, openId, contentHash, attempt, expired]);
   // Reading the open again never repeats a call: a write that was waiting
   // settled as closed when it failed, and nothing is retried for it.
   const again = () => {

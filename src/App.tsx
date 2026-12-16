@@ -57,6 +57,7 @@ import { AppLauncher } from "./components/AppLauncher";
 import { appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
 import { setPinned, togglePin } from "./apps/pins";
 import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApps } from "./apps/store";
+import { AppNavigationContext, type AppNavigation } from "./apps/navigation";
 import { arrangeChats, useChatLayout } from "./chatLayout";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
@@ -4233,6 +4234,36 @@ function AppContent() {
   // sits where a floating banner would land, so that screen passes the banner to the wizard as a
   // notice and it flows above the header instead.
   const startupBanner = <div className="pointer-events-none fixed inset-x-0 top-0 z-50"><div className="pointer-events-auto mx-auto mt-4 w-[calc(100%-2rem)] max-w-3xl rounded-panel bg-background"><DaemonConnectionBanner /></div></div>;
+  const openApp = (key: AppKey) => {
+    const personal = personalIdOf(key);
+    if (personal !== null) { setPersonalAppId(personal); setView("personal-app"); return; }
+    const id = key as Exclude<AppKey, `personal:${string}`>;
+    // Trails opens on its list, the way its old row did.
+    if (id === "trails") { openTrail(null); return; }
+    const { view: target } = appById(id);
+    if (target === "agent-fleet" || target === "mission-control") setParadigm("single");
+    setView(target);
+  };
+  // A personal app's card, row or pane asks for a chat to build or revise an
+  // app in: a new top-level chat with the request in its composer, unsent.
+  // The chat that was open keeps its own unsent text (drafts swap per chat).
+  const [appChatRequest, setAppChatRequest] = useState<string | null>(null);
+  const startAppChat = (request: string) => {
+    void openNewChat();
+    if (adaptersReady) setAppChatRequest(request);
+  };
+  useEffect(() => {
+    // After the swap to the new chat's composer, which a layout effect makes.
+    if (appChatRequest === null || selectedSessionId || view !== "workspace") return;
+    setComposer(current => current.trim() ? `${current.trimEnd()}\n${appChatRequest}` : appChatRequest);
+    setAppChatRequest(null);
+    composerRef.current?.focus();
+  }, [appChatRequest, selectedSessionId, view, setComposer]);
+  const appNavigationRef = useLatest({ openApp, startAppChat });
+  const appNavigation = useMemo<AppNavigation>(() => ({
+    openApp: key => appNavigationRef.current.openApp(key),
+    startAppChat: request => appNavigationRef.current.startAppChat(request),
+  }), [appNavigationRef]);
   if (!health || !modelSetup || !stateLoaded) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
     : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
@@ -4313,16 +4344,6 @@ function AppContent() {
     : { leading: sidebarNav, sidebarHidden: sidebarCollapsed, navOpen, onOpenNav: () => setNavOpen(true), noticeHost };
   // Every app opens the way its old sidebar row did. Terminals and Mission
   // Control also leave the grid paradigm, as their rows always had.
-  const openApp = (key: AppKey) => {
-    const personal = personalIdOf(key);
-    if (personal !== null) { setPersonalAppId(personal); setView("personal-app"); return; }
-    const id = key as Exclude<AppKey, `personal:${string}`>;
-    // Trails opens on its list, the way its old row did.
-    if (id === "trails") { openTrail(null); return; }
-    const { view: target } = appById(id);
-    if (target === "agent-fleet" || target === "mission-control") setParadigm("single");
-    setView(target);
-  };
   const activeApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
   /** Show one terminal in Agent Fleet, reopening it there when it was closed. */
   const openTerminal = (workspaceId: string, terminalId: string) => {
@@ -4454,7 +4475,7 @@ function AppContent() {
   // Chrome is not text: a double click on empty canvas or a label selects
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
-  return <WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+  return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || appView ? "hidden" : "contents"}>{sidebar}</div>
@@ -5278,7 +5299,7 @@ function AppContent() {
       numberedChats={launcherNumberedChats}
     /></LookProvider>
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
-  </div></WindowLook>;
+  </div></WindowLook></AppNavigationContext.Provider>;
 }
 
 function PanelLoading({ label }: { label: string }) {
