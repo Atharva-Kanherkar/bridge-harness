@@ -70,7 +70,8 @@ error.
 - `required: true` then locks the record (`record.lock` audit). A member cannot
   override or hide it on their device (existing lock rule).
 - The organization policy's `collections_allowed` applies: a policy that keeps
-  `taste_rule` off answers 409 `collection_not_allowed` and nothing changes.
+  `taste_rule` off answers 403 `policy_collections_allowed` (as notes sync
+  does) and the playbook stays a candidate.
 - Retiring unlocks then tombstones the record, so it leaves every device at
   the next sync.
 - MCP setups and model defaults publish without a record; they are listed as
