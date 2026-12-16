@@ -3,9 +3,11 @@ import { decodeUpdate, mergeUpdates } from "yjs";
 import { iso, sha256Hex, updateIdOf } from "./bytes";
 import { getDevice, sessionRevoked } from "./directory";
 import type { Env } from "./env";
+import { notifyMention } from "./companion";
 import { decodeFrame, encodeFrame, KIND } from "./live-frames";
 import { enforceNotesPolicy, pageAccess, primary } from "./page-access";
 import { ACTOR, clampHlc, PAGE_LIMITS } from "./pages";
+import { CommentStore, type AddCommentInput, type AddCommentResult, type DispatchView, type Outcome, type StoredComment, type ThreadView } from "./room-comments";
 
 /**
  * One shared page's write authority: a SQLite-backed Durable Object per page,
@@ -285,6 +287,13 @@ export interface LiveAttachment extends LiveIdentity {
 
 /** The header the Worker passes the verified identity in. Never read from a client. */
 export const LIVE_IDENTITY_HEADER = "x-bridge-live-identity";
+
+/** Who a new comment mentions, already checked to read the page, and what their phone shows. */
+export interface MentionPlan {
+  personIds: string[];
+  pageTitle: string;
+  actorName: string;
+}
 
 export interface RevokeLive {
   personId?: string;
@@ -820,6 +829,137 @@ export class PageRoom extends DurableObject<Env> {
     return this.ctx.getWebSockets().length;
   }
 
+  // ---------------------------------------------------------------- comments (A8)
+
+  /**
+   * Run one comment change in a transaction, then tell open sockets and the
+   * owner's feed. A room whose owner is not `ownerId` answers 404 like a
+   * missing page. Rows are checked by the caller's Worker, never here.
+   */
+  private async comments<T>(ownerId: string, thread: (value: T) => string | null, change: (store: CommentStore, now: number) => Outcome<T>): Promise<Outcome<T>> {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    const now = Date.now();
+    const before = this.meta("pending_dispatches");
+    const outcome = this.ctx.storage.transactionSync(() => change(new CommentStore(this.ctx.storage.sql), now));
+    if (outcome.ok) this.notifyComments(thread(outcome as T));
+    await this.syncPending(before, now);
+    return outcome;
+  }
+
+  /** Every thread on the page, expired requests marked first. */
+  async listComments(ownerId: string): Promise<Outcome<{ threads: ThreadView[] }>> {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    const now = Date.now();
+    const before = this.meta("pending_dispatches");
+    const threads = this.ctx.storage.transactionSync(() => {
+      const store = new CommentStore(this.ctx.storage.sql);
+      store.expire(now);
+      return store.threads();
+    });
+    await this.syncPending(before, now);
+    return { ok: true, threads };
+  }
+
+  /**
+   * Add a comment or reply. `mentions` are people the Worker found can read
+   * the page; each gets a phone push with no comment text, after the write.
+   */
+  async addComment(ownerId: string, input: AddCommentInput, mentions: MentionPlan | null = null): Promise<Outcome<AddCommentResult>> {
+    const outcome = await this.comments<AddCommentResult>(ownerId, (value) => value.comment.thread_id, (store, now) => store.add(input, now));
+    if (outcome.ok && mentions && mentions.personIds.length > 0) {
+      const pageId = this.meta("page_id") ?? "";
+      const { comment } = outcome;
+      const pushes = mentions.personIds.map((personId) =>
+        notifyMention(
+          this.env,
+          personId,
+          { pageId, threadId: comment.thread_id, commentId: comment.id, pageTitle: mentions.pageTitle, actorName: mentions.actorName },
+          Date.now(),
+        ).catch(() => 0),
+      );
+      this.ctx.waitUntil(Promise.all(pushes));
+    }
+    return outcome;
+  }
+
+  editComment(ownerId: string, id: string, personId: string, body: string): Promise<Outcome<{ comment: StoredComment }>> {
+    return this.comments(ownerId, (value) => value.comment.thread_id, (store, now) => store.edit(id, personId, body, now));
+  }
+
+  deleteComment(ownerId: string, id: string, personId: string): Promise<Outcome<{ comment: StoredComment }>> {
+    return this.comments(ownerId, (value) => value.comment.thread_id, (store, now) => store.remove(id, personId, now));
+  }
+
+  anchorComment(ownerId: string, id: string, yjsStart: string, yjsEnd: string): Promise<Outcome<{ thread_id: string }>> {
+    return this.comments(ownerId, (value) => value.thread_id, (store, now) => store.anchor(id, yjsStart, yjsEnd, now));
+  }
+
+  resolveThread(ownerId: string, threadId: string, personId: string, resolved: boolean, canResolveAny: boolean): Promise<Outcome<{ thread_id: string }>> {
+    return this.comments(ownerId, (value) => value.thread_id, (store, now) => store.resolve(threadId, personId, resolved, canResolveAny, now));
+  }
+
+  requestDispatch(ownerId: string, commentId: string, requestedBy: string, agentPersonId: string): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.requestFor(commentId, requestedBy, agentPersonId, now));
+  }
+
+  async openDispatches(ownerId: string): Promise<Outcome<{ dispatches: DispatchView[] }>> {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    const now = Date.now();
+    const before = this.meta("pending_dispatches");
+    const dispatches = this.ctx.storage.transactionSync(() => new CommentStore(this.ctx.storage.sql).openDispatches(now));
+    await this.syncPending(before, now);
+    return { ok: true, dispatches };
+  }
+
+  claimDispatch(ownerId: string, id: string, deviceId: string, tokenHash: string): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.claim(id, deviceId, tokenHash, now));
+  }
+
+  heartbeatDispatch(ownerId: string, id: string, tokenHash: string): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.heartbeat(id, tokenHash, now));
+  }
+
+  finishDispatch(
+    ownerId: string,
+    id: string,
+    tokenHash: string | null,
+    status: "failed" | "canceled",
+    errorCode: string | null,
+  ): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.finish(id, tokenHash, status, errorCode, now));
+  }
+
+  /**
+   * Tell the owner's feed how many requests are open here when that changed,
+   * so the agent's person's Bridge sees the page without polling every room.
+   * A failure leaves the flag for the alarm.
+   */
+  private async syncPending(before: string | null, now: number): Promise<void> {
+    const count = new CommentStore(this.ctx.storage.sql).pendingCount();
+    if (before !== null && Number(before) === count && this.meta("dirty_pending") !== "1") return;
+    if (before === null && count === 0) return;
+    this.setMeta("pending_dispatches", String(count));
+    if (!(await this.flushPending())) {
+      this.setMeta("dirty_pending", "1");
+      await this.armAlarm(now + ROOM_LIMITS.bumpWindowMs);
+    }
+  }
+
+  private async flushPending(): Promise<boolean> {
+    const owner = this.meta("owner_id");
+    const pageId = this.meta("page_id");
+    if (!owner || !pageId) return true;
+    const count = Number(this.meta("pending_dispatches") ?? "0");
+    try {
+      const catalog = this.env.OWNER_CATALOG.get(this.env.OWNER_CATALOG.idFromName(owner));
+      await catalog.setPending(pageId, count);
+      this.setMeta("dirty_pending", "0");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // ---------------------------------------------------------------- catalog and alarm
 
   private async afterWrite(now: number): Promise<void> {
@@ -882,6 +1022,9 @@ export class PageRoom extends DurableObject<Env> {
       next = next === null ? at : Math.min(next, at);
     };
     if (this.meta("dirty_catalog") === "1" && !(await this.flushCatalog(now))) {
+      want(now + ROOM_LIMITS.bumpWindowMs);
+    }
+    if (this.meta("dirty_pending") === "1" && !(await this.flushPending())) {
       want(now + ROOM_LIMITS.bumpWindowMs);
     }
     if (this.meta("compaction_status") === null && this.needsCompaction()) {
