@@ -937,13 +937,17 @@ Functional behaviour:
     socket's last `clientId`, also after the object hibernated.
   - A malformed frame answers `error` and leaves the socket and peers alone.
   - Every message past `recheckAfter` (60 s) rechecks the primary: session
-    not revoked, `editor` or better, notes policy. A failure closes `4403`
-    and refuses the frame.
+    and device not revoked, `editor` or better, notes policy. A failure
+    closes `4403` and refuses the frame. A socket that only listens is
+    rechecked the same way before it is sent a broadcast, so a revoked
+    reader gets nothing more than 60 s after the change.
   - `revoke({personId?, sessionId?, recheckAll?, reason})` closes matching
     sockets `4403` at once; `recheckAll` rechecks every socket and closes
-    only those that lost access. Cloud calls it when a grant is removed or
-    lowered, a share changes, an artifact is taken down or deleted, a device
-    or session is revoked, and a member leaves or is removed from an owner.
+    only those that lost access. Cloud calls it with `recheckAll` when a
+    share changes (grants, invites accepted, roles) or the artifact is
+    deleted. Leaving or being removed from a team, and a revoked device or
+    session, touch every page of a space, so they are not fanned out to
+    rooms: they reach open sockets through the 60 s recheck.
   - No alarm is set by the live lane; a room with no sockets and nothing to
     compact ends with `getAlarm() === null`.
 - Core, `notes/realtime.rs` (one coordinator, a thread per open socket,
