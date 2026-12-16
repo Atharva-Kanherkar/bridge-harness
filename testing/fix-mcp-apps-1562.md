@@ -58,10 +58,12 @@ and `testing/fix-mcp-apps-qa-findings.md` still holds.
 
 ### 05: a preview that never starts cannot be locked
 
-- The frame tracks loading, waiting for the view, ready and failed. A view
-  that does not complete the MCP Apps handshake within
+- The frame tracks loading, waiting for the view, ready and failed. In an
+  unlocked draft, a view that does not complete the MCP Apps handshake within
   `VIEW_HANDSHAKE_TIMEOUT_MS` after its document is assigned fails with
-  "Retry preview". A failed input delivery fails the same way. Events from an
+  "Retry preview". A saved app's view, and a locked preview's, is never
+  replaced by that failure: a view locked before this change that only draws
+  static content stays on screen. A failed input delivery fails the same way. Events from an
   attempt that was retried or failed are ignored.
 - "Lock version" is enabled only while the preview is ready. The card shows
   "Untested" until a tool call from the view has succeeded, then "Tried". A
