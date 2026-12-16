@@ -1924,12 +1924,14 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
 
 /// What the user wrote. A reply draws the message it answers as a card on
 /// top, not the raw quote the agent received; anything else is the text as is.
+/// Only the user's own words fold when they are long: the card is already cut
+/// to two lines, and folding it away would hide what the words answer.
 function UserText({ text, onRevealEntry }: { text: string; onRevealEntry?: (entryId: string) => void }) {
   const reply = parseReplyPrompt(text);
-  if (!reply) return <MentionText text={text}/>;
+  if (!reply) return <MentionText text={text} clamp/>;
   return <>
     <ReplyQuoteCard target={reply.target} onReveal={onRevealEntry}/>
-    {reply.text ? <MentionText text={reply.text}/> : null}
+    {reply.text ? <MentionText text={reply.text} clamp/> : null}
   </>;
 }
 
