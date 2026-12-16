@@ -57,9 +57,11 @@ export type ProjectsScreenProps = {
   onConnectFolder: (workspaceId: string) => void;
   /** Put the project away with its chats. Absent: no Archive button. */
   onArchiveProject?: (workspaceId: string) => void;
+  /** Put a repository away: all of its checkouts and their chats. */
+  onArchiveRepository?: (projectId: string) => void;
 };
 
-type EntryActions = Pick<ProjectsScreenProps, "activeSessionId" | "busy" | "onOpenSession" | "onNewWorkspaceSession" | "onConnectFolder" | "onArchiveProject">;
+type EntryActions = Pick<ProjectsScreenProps, "activeSessionId" | "busy" | "onOpenSession" | "onNewWorkspaceSession" | "onConnectFolder" | "onArchiveProject" | "onArchiveRepository">;
 
 const newestFirst = (a: Session, b: Session) => (chatTimestamp(b) ?? 0) - (chatTimestamp(a) ?? 0);
 
@@ -207,8 +209,12 @@ function WorkspaceEntry({ id, title, workspace, chats, single, actions }: {
 function ProjectEntry({ node, chats, single, actions }: { node: ProjectNode; chats: Session[]; single: boolean; actions: EntryActions }) {
   const ids = new Set(node.checkouts.map(checkout => checkout.workspace.id));
   const own = chats.filter(chat => !!chat.workspaceId && ids.has(chat.workspaceId)).sort(newestFirst);
+  const { busy, onArchiveRepository } = actions;
   return <Entry id={node.project.id} title={node.name} path={node.project.path} single={single} activeSessionId={actions.activeSessionId} onOpenSession={actions.onOpenSession}
     chats={own}
+    actions={onArchiveRepository && <MoreMenu label={`More for ${node.name}`} actions={[
+      { label: "Archive project", ariaLabel: `Archive project ${node.name}`, hint: "Puts every checkout and its chats away", icon: Archive, disabled: busy, onSelect: () => onArchiveRepository(node.project.id) },
+    ]} />}
     detail={<ul aria-label={`Workspaces in ${node.name}`} className="border-t border-foreground/8">
       {node.checkouts.map(checkout => <li key={checkout.key} data-checkout={checkout.workspace.id} className="border-b border-foreground/8">
         <CheckoutRow checkout={checkout} count={own.filter(chat => chat.workspaceId === checkout.workspace.id).length} actions={actions} />

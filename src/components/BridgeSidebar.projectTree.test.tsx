@@ -318,6 +318,13 @@ describe("row menus", () => {
     click(menuItem("Workspace actions for Login form", "Archive workspace"));
     expect(onArchiveProject).toHaveBeenLastCalledWith("web-feature");
   });
+
+  it("archives a repository from its own row", () => {
+    const onArchiveRepository = vi.fn();
+    mount({ onArchiveRepository });
+    click(menuItem("Project actions for web-app", "Archive project"));
+    expect(onArchiveRepository).toHaveBeenCalledWith("web-app");
+  });
 });
 
 describe("keys", () => {

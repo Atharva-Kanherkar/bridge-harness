@@ -735,6 +735,8 @@ export type BridgeSidebarProps = {
   /** "Archive project" on a folder's menu, "Archive workspace" on a
    * checkout's, grouped-by-project only. */
   onArchiveProject?: (workspaceId: string) => void;
+  /** "Archive project" on a repository's menu: all of its checkouts. */
+  onArchiveRepository?: (projectId: string) => void;
   /** The Projects header's "New folder" action. */
   onOpenProjects: () => void;
   /** The Apps row opens the launcher, where every app lives. */
@@ -828,6 +830,7 @@ export function BridgeSidebar({
   incognitoDraftOpen = false,
   onNewChatInProject,
   onArchiveProject,
+  onArchiveRepository,
   onOpenProjects,
   onOpenApps,
   appsBadge,
@@ -1144,7 +1147,8 @@ export function BridgeSidebar({
     deleteGroup: onDeleteProjectGroup,
     newChatIn: onNewChatInProject,
     archiveWorkspace: onArchiveProject,
-  }), [onArrangeProjects, onSetProjectCollapsed, onCreateProjectGroup, onRenameProjectGroup, onDeleteProjectGroup, onNewChatInProject, onArchiveProject]);
+    archiveRepository: onArchiveRepository,
+  }), [onArrangeProjects, onSetProjectCollapsed, onCreateProjectGroup, onRenameProjectGroup, onDeleteProjectGroup, onNewChatInProject, onArchiveProject, onArchiveRepository]);
 
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<DropAt | null>(null);

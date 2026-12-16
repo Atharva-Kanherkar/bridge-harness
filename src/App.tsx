@@ -60,6 +60,7 @@ import { badgesOf, enabledApps, enabledPersonal, pinsOf, useApps, usePersonalApp
 import { arrangeChats, useChatLayout } from "./chatLayout";
 import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectGroup, setProjectCollapsed, useProjectLayout, useProjectLayoutReady, type ProjectLayoutResult } from "./projectLayout";
 import { projectWorld } from "./projectLayoutRules";
+import { isMainCheckout } from "./projectTree";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
 import { splitDockPanes, useAddedPanes } from "./dockVisibility";
 import { SessionToolbar } from "./components/SessionToolbar";
@@ -2473,38 +2474,58 @@ function AppContent() {
   // A whole project: every chat in it goes through the chat archive, then the
   // project leaves the rail. Nothing is deleted and its folder is not touched.
   const archivingProjectIds = useRef(new Set<string>());
-  const archiveProject = useCallback(async (workspaceId: string) => {
-    if (archivingProjectIds.current.has(workspaceId)) return;
-    const project = state.workspaces.find(item => item.id === workspaceId);
-    if (!project) return;
-    const chatCount = topSessions.filter(chat => chat.workspaceId === workspaceId).length;
-    if (!window.confirm(archiveProjectPrompt(project.title, chatCount))) return;
-    archivingProjectIds.current.add(workspaceId);
+  const archiveWorkspaces = useCallback(async (title: string, targets: readonly Workspace[]) => {
+    if (!targets.length || targets.some(item => archivingProjectIds.current.has(item.id))) return;
+    const ids = new Set(targets.map(item => item.id));
+    const chatCount = topSessions.filter(chat => !!chat.workspaceId && ids.has(chat.workspaceId)).length;
+    if (!window.confirm(archiveProjectPrompt(title, chatCount, targets.length))) return;
+    for (const id of ids) archivingProjectIds.current.add(id);
     setArchiveNotice(undefined);
     setBusy(true);
+    let at = targets[0];
+    const total = { archivedChats: 0, bytesFreed: 0, worktreesKept: 0 };
     try {
-      const result = await bridgeApi.archiveProject(workspaceId);
-      // Worked out here, not inside the state updater: React may run that
-      // after the selection updater below has already read it.
-      const gone = projectFamily(state.sessions, workspaceId);
-      setState(current => ({
-        ...current,
-        workspaces: current.workspaces.filter(item => item.id !== workspaceId),
-        sessions: current.sessions.filter(item => item.workspaceId !== workspaceId && !gone.has(item.id)),
-      }));
-      setSelectedSessionId(current => (current && gone.has(current) ? undefined : current));
-      setWelcomeWorkspaceId(current => (current === workspaceId ? null : current));
-      setArchiveNotice({ title: "Project archived", ...archiveProjectNotice(project.title, result) });
+      for (at of targets) {
+        const workspaceId = at.id;
+        const result = await bridgeApi.archiveProject(workspaceId);
+        total.archivedChats += result.archivedChats;
+        total.bytesFreed += result.bytesFreed;
+        total.worktreesKept += result.worktreesKept;
+        // Worked out here, not inside the state updater: React may run that
+        // after the selection updater below has already read it.
+        const gone = projectFamily(state.sessions, workspaceId);
+        setState(current => ({
+          ...current,
+          workspaces: current.workspaces.filter(item => item.id !== workspaceId),
+          sessions: current.sessions.filter(item => item.workspaceId !== workspaceId && !gone.has(item.id)),
+        }));
+        setSelectedSessionId(current => (current && gone.has(current) ? undefined : current));
+        setWelcomeWorkspaceId(current => (current === workspaceId ? null : current));
+      }
+      setArchiveNotice({ title: "Project archived", ...archiveProjectNotice(title, total, targets.length) });
       await reload();
     } catch (value) {
-      setError(errorMessage(value));
-      // Chats archived before a failure are archived: show what is left.
+      // Core's words say "this project": with several, name the one it means.
+      setError(targets.length > 1 ? `${at.title} was not archived. ${errorMessage(value)}` : errorMessage(value));
+      // What was archived before a failure is archived: show what is left.
       await reload();
     } finally {
-      archivingProjectIds.current.delete(workspaceId);
+      for (const id of ids) archivingProjectIds.current.delete(id);
       setBusy(false);
     }
-  }, [reload, state.workspaces, state.sessions, topSessions]);
+  }, [reload, state.sessions, topSessions]);
+  const archiveProject = useCallback(async (workspaceId: string) => {
+    const workspace = state.workspaces.find(item => item.id === workspaceId);
+    if (workspace) await archiveWorkspaces(workspace.title, [workspace]);
+  }, [archiveWorkspaces, state.workspaces]);
+  // A repository: every checkout, the main one last, so a refusal part way
+  // leaves the project standing rather than its worktrees on their own.
+  const archiveRepository = useCallback(async (projectId: string) => {
+    const project = state.projects.find(item => item.id === projectId);
+    if (!project) return;
+    const own = state.workspaces.filter(item => item.projectId === projectId);
+    await archiveWorkspaces(project.name, [...own.filter(item => !isMainCheckout(project, item)), ...own.filter(item => isMainCheckout(project, item))]);
+  }, [archiveWorkspaces, state.projects, state.workspaces]);
 
   const openWorkBoard = useCallback(() => {
     setView("work");
@@ -4436,6 +4457,7 @@ function AppContent() {
       incognitoDraftOpen={!session && !!newChatDraft?.incognito}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
       onArchiveProject={workspaceId => void archiveProject(workspaceId)}
+      onArchiveRepository={projectId => void archiveRepository(projectId)}
       onOpenProjects={() => setView("projects")}
       onOpenApps={() => setLauncherOpen(true)}
       appsBadge={appsBadge(appBadges)}
@@ -4525,6 +4547,7 @@ function AppContent() {
         onNewWorkspaceSession={requestWorkspaceSession}
         onConnectFolder={workspaceId => void connectFolder(workspaceId)}
         onArchiveProject={workspaceId => void archiveProject(workspaceId)}
+        onArchiveRepository={projectId => void archiveRepository(projectId)}
       /> : view === "trails" ? <Suspense fallback={<TrailsScreenSkeleton trailOpen={!!trailId} />}><TrailsScreen
         trailId={trailId}
         knownTrails={trailSummaries}

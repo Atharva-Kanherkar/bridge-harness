@@ -260,6 +260,13 @@ describe("ProjectsScreen groups", () => {
     expect(onArchiveProject).toHaveBeenCalledWith("web-main");
   });
 
+  it("archives every checkout from the project's own menu", async () => {
+    const onArchiveRepository = vi.fn();
+    mount({ workspaces, projects, projectLayout: layout, onArchiveRepository });
+    click((await openMenuItem(container, "More for web-app", "Archive project"))!);
+    expect(onArchiveRepository).toHaveBeenCalledWith("web-app");
+  });
+
   it("draws one grid without headings when there are no groups", () => {
     mount({ workspaces, projects });
     expect(headings()).toEqual([]);

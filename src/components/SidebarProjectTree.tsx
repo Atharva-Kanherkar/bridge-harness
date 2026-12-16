@@ -46,6 +46,8 @@ export type ProjectTreeActions = {
   newChatIn?: (workspaceId: string) => void;
   /** "Archive project": the workspace and its chats, as before. */
   archiveWorkspace?: (workspaceId: string) => void;
+  /** "Archive project" on a repository: every checkout and its chats. */
+  archiveRepository?: (projectId: string) => void;
 };
 
 /** A dialog the tree opens: a group name to ask for, or a group to move into. */
@@ -423,7 +425,12 @@ export function SidebarProjectTree({
         ],
       };
     }
-    if (node.kind === "project") return { subject: "Project", entries: moveTo };
+    if (node.kind === "project") {
+      const archiveAll: MenuEntry[] = actions.archiveRepository
+        ? [{ label: "Archive project", ariaLabel: `Archive project ${name}`, icon: Archive, separated: moveTo.length > 0, onSelect: () => actions.archiveRepository?.(node.project.id) }]
+        : [];
+      return { subject: "Project", entries: [...moveTo, ...archiveAll] };
+    }
     const workspaceId = node.workspace.id;
     const archive: MenuEntry[] = actions.archiveWorkspace
       ? [node.kind === "folder"
