@@ -1648,6 +1648,37 @@ pub fn save_review_job_settings(
     crate::reviews::save_job_settings(core, &params.settings)
 }
 
+// ── bench ────────────────────────────────────────────────────────────────────
+// The person's own chats replayed against a model and graded. See `bench`.
+
+pub fn bench_candidates(core: &Arc<BridgeCore>, params: &wire::BenchCandidatesParams) -> Result<wire::BenchCandidates, BridgeError> {
+    crate::bench::runner::candidates(core, params)
+}
+
+pub fn bench_estimate(core: &Arc<BridgeCore>, params: &wire::BenchEstimateParams) -> Result<wire::BenchEstimate, BridgeError> {
+    crate::bench::runner::estimate(core, params)
+}
+
+pub fn start_bench(core: &Arc<BridgeCore>, params: &wire::StartBenchParams) -> Result<wire::BenchRunResult, BridgeError> {
+    Ok(wire::BenchRunResult { run: crate::bench::runner::start(core, params)? })
+}
+
+pub fn cancel_bench(core: &Arc<BridgeCore>, params: &wire::CancelBenchParams) -> Result<wire::BenchRunResult, BridgeError> {
+    Ok(wire::BenchRunResult { run: crate::bench::runner::cancel(core, &params.run_id)? })
+}
+
+pub fn bench_run(core: &Arc<BridgeCore>, params: &wire::BenchRunParams) -> Result<wire::BenchRunDetail, BridgeError> {
+    crate::bench::runner::run(core, &params.run_id)
+}
+
+pub fn bench_result(core: &Arc<BridgeCore>, params: &wire::BenchResultParams) -> Result<wire::BenchResultDetail, BridgeError> {
+    crate::bench::runner::result(core, params)
+}
+
+pub fn list_bench_runs(core: &Arc<BridgeCore>, params: &wire::ListBenchRunsParams) -> Result<wire::BenchRunList, BridgeError> {
+    crate::bench::runner::runs(core, params)
+}
+
 fn is_cursor_bugbot(harness: &str) -> bool {
     matches!(
         harness.trim().to_ascii_lowercase().as_str(),

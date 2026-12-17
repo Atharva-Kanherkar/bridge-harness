@@ -31,6 +31,7 @@ mod attention;
 mod auth;
 mod auto;
 mod automations;
+mod bench;
 mod workflows;
 mod limit_recovery;
 mod browser;
@@ -90,6 +91,7 @@ pub use attention::*;
 pub use auth::*;
 pub use auto::*;
 pub use automations::*;
+pub use bench::*;
 pub use workflows::*;
 pub use limit_recovery::*;
 pub use browser::*;
@@ -779,6 +781,14 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
+    // bench
+    (BenchCandidates, BenchCandidatesParams, BenchCandidates),
+    (BenchEstimate, BenchEstimateParams, BenchEstimate),
+    (StartBench, StartBenchParams, BenchRunResult),
+    (CancelBench, CancelBenchParams, BenchRunResult),
+    (BenchRun, BenchRunParams, BenchRunDetail),
+    (BenchResult, BenchResultParams, BenchResultDetail),
+    (ListBenchRuns, ListBenchRunsParams, BenchRunList),
 ];
 
 /// The documented exceptions to result typing: every method whose result is

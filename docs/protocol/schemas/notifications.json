@@ -159,6 +159,10 @@
     },
     {
       "delivery": "transient",
+      "notification": "bench/progress"
+    },
+    {
+      "delivery": "transient",
       "notification": "stream-lagged"
     }
   ]

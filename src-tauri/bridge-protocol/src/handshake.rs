@@ -528,10 +528,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.111 adds `history` to the GitHub connect result**: whether the
 /// repository's files arrived in a folder that had no commits. Additive: an
 /// older client ignores it.
+/// **1.112 adds the personal benchmark**: the `bench` methods and the
+/// `bench/progress` hint. Additive: a 1.111 client still pairs and never calls
+/// them; a 1.111 daemon refuses a 1.112 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: CONNECT_HISTORY_MINOR,
+    minor: BENCH_MINOR,
 };
+
+/// The first minor with the benchmark methods.
+pub const BENCH_MINOR: u32 = 112;
 
 /// The first minor where connecting a repository reports on its files.
 pub const CONNECT_HISTORY_MINOR: u32 = 111;
@@ -1883,6 +1889,16 @@ mod tests {
     }
 
     #[test]
+    fn bench_is_additive_over_1_111() {
+        let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
+        let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        assert_eq!(BENCH_MINOR, CONNECT_HISTORY_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, bench);
+        assert!(bench.accepts(before), "a 1.111 client never calls the bench methods");
+        assert!(!before.accepts(bench), "a 1.112 client calls methods a 1.111 daemon does not have");
+    }
+
+    #[test]
     fn tool_calls_in_chat_is_additive_over_1_109() {
         let before = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
         let preference = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
@@ -1897,7 +1913,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
         let history = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, history);
+        assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.110 client ignores the field");
     }
 

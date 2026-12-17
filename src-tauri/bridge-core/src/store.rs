@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 137;
+const LATEST_SCHEMA_VERSION: i64 = 138;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1064,6 +1064,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Project groups and where each project, folder and checkout sits
             // in the rail. See `project_layout`.
             137 => crate::project_layout::install_store(&transaction)?,
+            // Benchmark tasks mined from the person's chats, their runs and
+            // graded results. See `bench`.
+            138 => crate::bench::store::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
