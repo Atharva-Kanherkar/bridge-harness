@@ -110,6 +110,7 @@ export function itemSignature(item: ConversationItem): string {
     // Progress frames can be transient (event id 0), with no output text.
     item.tool?.durationMs ?? "",
     item.tool?.progress ?? "",
+    item.tool?.stopFailedAt ?? "",
     item.tool?.background ?? false,
     item.tool?.passive ?? false,
     item.tool?.statusLabel ?? "",
@@ -194,8 +195,9 @@ export function itemIdentity(item: Pick<ConversationItem, "data" | "entryId" | "
     const value = item.data[key];
     if (typeof value === "string" && value) return value;
   }
-  // A durable-only card (checkpoint, compaction, branch summary) has no live
-  // twin to line up with, so the entry id is unique enough. A live-only item
-  // with none of the above falls back to its own event id.
+  // A stored card is named by its entry. A checkpoint, a Bridge compaction and
+  // a branch summary are durable only, so nothing has to match it. An error and
+  // a harness compaction also arrive live, and their live copy carries the same
+  // entry id. A live-only item with none of these falls back to its event id.
   return item.entryId ? `entry:${item.entryId}` : `${item.type}:${item.eventId}`;
 }

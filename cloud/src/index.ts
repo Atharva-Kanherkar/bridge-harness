@@ -4,7 +4,9 @@ import { getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
 import { errorResponse, HttpError, notFound, unauthorized } from "./http";
 import { logRequest } from "./log";
+import { isPageToken, requirePageTokenLive, scopeFor, verifyPageToken } from "./page-tokens";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
+import { wakeTelemetryStores } from "./telemetry-cron";
 import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
 
@@ -41,8 +43,21 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   if ("public" in route) {
     return route.handle({ request, env, url: new URL(request.url), params, now });
   }
+  const authorization = request.headers.get("authorization");
+  const bearer = authorization?.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
+  // A page token (A6) is its own branch: only the routes that take one, only
+  // for its own page, and no device header. Anything else answers 401.
+  if (isPageToken(bearer)) {
+    if (!route.pageToken) throw unauthorized();
+    const token = await verifyPageToken(env, bearer, now);
+    if (!token) throw unauthorized();
+    await requirePageTokenLive(env, token, params[0] ?? "", scopeFor(route.name));
+    const caller = { personId: token.minted_by, sessionId: `ptok:${token.jti}`, clientId: "page_tok" };
+    const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId: token.jti, device: null, now, pageToken: token };
+    return route.handle(ctx);
+  }
   const caller = await verifyCaller(
-    request.headers.get("authorization"),
+    authorization,
     parseAllowlist(env.WORKOS_CLIENT_IDS),
     now,
     workosApiBase(env),
@@ -123,5 +138,10 @@ export default {
       ms: Date.now() - started,
     });
     return response;
+  },
+
+  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436). */
+  async scheduled(controller, env, ctx): Promise<void> {
+    ctx.waitUntil(wakeTelemetryStores(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

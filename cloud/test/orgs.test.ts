@@ -33,6 +33,8 @@ interface FakeWorkosState {
   orgs: Map<string, { id: string; name: string }>;
   memberships: Map<string, { id: string; user_id: string; organization_id: string; status: string }>;
   invitations: Map<string, { id: string; email: string; organization_id: string; state: string; accepted_user_id?: string }>;
+  /** AuthKit users by id: the address WorkOS holds for each. */
+  users: Map<string, { id: string; email: string; email_verified: boolean }>;
   deletedMemberships: string[];
   /** `METHOD /path` of each call with the server key. */
   calls: string[];
@@ -46,6 +48,7 @@ function installWorkosMock(workos: FakeWorkOS): FakeWorkosState {
     orgs: new Map(),
     memberships: new Map(),
     invitations: new Map(),
+    users: new Map(),
     deletedMemberships: [],
     calls: [],
     failNext: false,
@@ -142,6 +145,12 @@ function installWorkosMock(workos: FakeWorkOS): FakeWorkosState {
       );
     }
 
+    const userMatch = /^\/user_management\/users\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && userMatch?.[1]) {
+      const user = state.users.get(decodeURIComponent(userMatch[1]));
+      return Response.json(user ? { object: "user", ...user } : { message: "not found" }, { status: user ? 200 : 404 });
+    }
+
     const invitationMatch = /^\/user_management\/invitations\/([^/]+)$/.exec(url.pathname);
     if (request.method === "GET" && invitationMatch?.[1]) {
       const invitation = state.invitations.get(decodeURIComponent(invitationMatch[1]));
@@ -159,6 +168,8 @@ function acceptInvitation(invitationId: string, personId: string) {
   if (!invitation) throw new Error("WorkOS did not record the invitation");
   invitation.state = "accepted";
   invitation.accepted_user_id = personId;
+  // Accepting proves the address: WorkOS holds it, verified, for the user.
+  workosState.users.set(personId, { id: personId, email: invitation.email, email_verified: true });
 }
 
 async function person(name: string): Promise<Person> {
@@ -450,6 +461,7 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     expect(invited.status).toBe(201);
     expect(invited.body.invitation.email).toBe("invitee@acme.test");
 
+    workosState.users.set(invitee.sub, { id: invitee.sub, email: "invitee@acme.test", email_verified: true });
     // Before WorkOS acceptance, invitee has no access even after calling /v1/me.
     const meBefore = await callJson<MeBody>("/v1/me", { token: invitee.token, device: invitee.device });
     expect(meBefore.body.owners.map((o) => o.id)).toEqual([invitee.ownerId]);
@@ -1197,5 +1209,140 @@ describe("team members, invitations, and organization settings", () => {
     expect([down.status, down.body.error]).toEqual([502, "workos_error"]);
     const after = await callJson<MeBody>("/v1/me", { token: founder.token, device: founder.device });
     expect(after.body.owners.find((o) => o.id === owner.id)?.name).toBe("New Name");
+  });
+});
+
+const inviteTo = async (founder: Person, orgId: string, email: string) => {
+  const sent = await callJson<{ invitation: { id: string } }>(`/v1/organizations/${orgId}/invitations`, {
+    method: "POST",
+    token: founder.token,
+    device: founder.device,
+    body: { email },
+  });
+  expect(sent.status).toBe(201);
+  return sent.body.invitation.id;
+};
+const me = async (who: Person) => {
+  workosState.calls.length = 0;
+  const answer = await callJson<MeBody>("/v1/me", { token: who.token, device: who.device });
+  expect(answer.status).toBe(200);
+  return { owners: answer.body.owners.map((owner) => owner.id), calls: [...workosState.calls] };
+};
+const verifiedEmail = async (personId: string) =>
+  (await env.DB.prepare("SELECT verified_email FROM persons WHERE id = ?1").bind(personId).first<{ verified_email: string | null }>())
+    ?.verified_email ?? null;
+
+describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", () => {
+  it("a caller nobody invited reads their address once, then asks WorkOS nothing, whatever other organizations have pending", async () => {
+    const founder = await person("busy_founder");
+    for (let index = 0; index < 30; index += 1) {
+      const { organization } = await createOrg(founder, `Busy Org ${index}`);
+      await inviteTo(founder, organization.id, `someone-${index}@busy.test`);
+    }
+    const loner = await person("loner");
+    workosState.users.set(loner.sub, { id: loner.sub, email: "Loner@Solo.test", email_verified: true });
+    await env.DB.prepare("UPDATE persons SET verified_email = NULL WHERE id = ?1").bind(loner.sub).run();
+
+    const first = await me(loner);
+    expect(first.calls).toEqual([`GET /user_management/users/${loner.sub}`]);
+    expect(await verifiedEmail(loner.sub)).toBe("loner@solo.test");
+    expect(first.owners).toEqual([loner.ownerId]);
+
+    for (let again = 0; again < 3; again += 1) expect((await me(loner)).calls).toEqual([]);
+  });
+
+  it("an address WorkOS has not verified narrows the search but is never kept", async () => {
+    const founder = await person("unverified_founder");
+    const { organization } = await createOrg(founder, "Unverified Org");
+    await inviteTo(founder, organization.id, "elsewhere@unverified.test");
+    const unsure = await person("unsure");
+    workosState.users.set(unsure.sub, { id: unsure.sub, email: "unsure@unverified.test", email_verified: false });
+
+    expect((await me(unsure)).calls).toEqual([`GET /user_management/users/${unsure.sub}`]);
+    expect(await verifiedEmail(unsure.sub)).toBeNull();
+  });
+
+  it("an invitee reads only their own invitation and membership, among 40 sent to others", async () => {
+    const founder = await person("big_founder");
+    const { organization, owner } = await createOrg(founder, "Big Org");
+    for (let index = 0; index < 40; index += 1) await inviteTo(founder, organization.id, `other-${index}@big.test`);
+    const invitee = await person("big_invitee");
+    const mine = await inviteTo(founder, organization.id, "invitee@big.test");
+    workosState.users.set(invitee.sub, { id: invitee.sub, email: "invitee@big.test", email_verified: true });
+
+    // Not accepted yet: one read of their invitation, nothing else.
+    const waiting = await me(invitee);
+    expect(waiting.calls.toSorted()).toEqual([`GET /user_management/invitations/${mine}`, `GET /user_management/users/${invitee.sub}`]);
+    expect(waiting.owners).not.toContain(owner.id);
+
+    acceptInvitation(mine, invitee.sub);
+    workosState.memberships.set(`om_${invitee.sub}`, {
+      id: `om_${invitee.sub}`,
+      user_id: invitee.sub,
+      organization_id: organization.workos_organization_id,
+      status: "active",
+    });
+    const joined = await me(invitee);
+    expect(joined.calls).toEqual([`GET /user_management/invitations/${mine}`, "GET /user_management/organization_memberships"]);
+    expect(joined.owners).toContain(owner.id);
+
+    // Consumed: the next call asks WorkOS nothing.
+    expect((await me(invitee)).calls).toEqual([]);
+  });
+
+  it("an invitation accepted without an active membership is not applied", async () => {
+    const founder = await person("left_founder");
+    const { organization, owner } = await createOrg(founder, "Left Org");
+    const invitee = await person("left_invitee");
+    const mine = await inviteTo(founder, organization.id, "left@left.test");
+    acceptInvitation(mine, invitee.sub);
+    // Accepted, then removed from the WorkOS organization: no membership.
+    const after = await me(invitee);
+    expect(after.owners).not.toContain(owner.id);
+    expect(after.calls).toContain("GET /user_management/organization_memberships");
+  });
+
+  it("drops an invitation WorkOS revoked and keeps an expired one for a resend", async () => {
+    const founder = await person("stale_founder");
+    const { organization } = await createOrg(founder, "Stale Org");
+    const invitee = await person("stale_invitee");
+    workosState.users.set(invitee.sub, { id: invitee.sub, email: "stale@stale.test", email_verified: true });
+    const revoked = await inviteTo(founder, organization.id, "stale@stale.test");
+    const core = await makeTeam(founder, organization.id, "Stale Core");
+    const expired = await callJson<{ invitation: { id: string } }>(`/v1/organizations/${organization.id}/invitations`, {
+      method: "POST",
+      token: founder.token,
+      device: founder.device,
+      body: { email: "stale@stale.test", team_owner_id: core.id },
+    });
+    const revokedInvite = workosState.invitations.get(revoked);
+    const expiredInvite = workosState.invitations.get(expired.body.invitation.id);
+    if (!revokedInvite || !expiredInvite) throw new Error("WorkOS did not record the invitations");
+    revokedInvite.state = "revoked";
+    expiredInvite.state = "expired";
+
+    await me(invitee);
+    const listed = await callJson<{ invitations: { id: string }[] }>(`/v1/organizations/${organization.id}/invitations`, {
+      token: founder.token,
+      device: founder.device,
+    });
+    expect(listed.body.invitations.map((invite) => invite.id)).toEqual([expired.body.invitation.id]);
+  });
+
+  it("answers /v1/me when WorkOS fails, and applies the invitation on a later call", async () => {
+    const founder = await person("flaky_founder");
+    const { organization, owner } = await createOrg(founder, "Flaky Org");
+    const invitee = await person("flaky_invitee");
+    const mine = await inviteTo(founder, organization.id, "flaky@flaky.test");
+    acceptInvitation(mine, invitee.sub);
+    workosState.memberships.set(`om_${invitee.sub}`, {
+      id: `om_${invitee.sub}`,
+      user_id: invitee.sub,
+      organization_id: organization.workos_organization_id,
+      status: "active",
+    });
+    workosState.failNext = true;
+    expect((await me(invitee)).owners).not.toContain(owner.id);
+    expect((await me(invitee)).owners).toContain(owner.id);
   });
 });

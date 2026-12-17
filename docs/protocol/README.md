@@ -318,6 +318,9 @@ trailing failed `error` event (grace-drained, then settled by the session's
 own status). Exit codes: 0 success, 1 failure (RPC error / failed turn),
 2 usage, 3 timeout.
 
+**`bridge bench --json`** connects the same way and replays finished chats against
+another model; see [`docs/bench.md`](../bench.md).
+
 ## Envelope
 
 Requests, responses, and notifications follow JSON-RPC 2.0

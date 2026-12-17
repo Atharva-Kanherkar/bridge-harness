@@ -181,6 +181,15 @@ without an outcome records `unknown`, and runtime teardown or startup recovery
 records the same state for any remaining live process. Native Codex executions
 with a reported process id use this independent lifecycle too.
 
+A person's Stop of one task is logged as `background.stop.requested` on the
+chat that recorded it. The stop is recorded in memory per runtime and item
+until the task's terminal snapshot arrives; that exit reads `stopped` (with
+`data.stopped`) when the provider reported it as `failed` or `stopped`. A
+provider refusal (`background_task_stop_failed` from the Claude sidecar, an
+error or `terminated: false` reply to Codex's terminate) is stored as the task's
+open snapshot with `data.stopError` and `data.stopFailedAt`, not as an `error`
+entry or a subagent failure.
+
 Synthetic SDK messages whose typed origin is `task-notification`, including
 Monitor events, are recorded as inspectable `Background update` tool rows.
 Ordinary user echoes stay suppressed. Housekeeping is excluded from activity;

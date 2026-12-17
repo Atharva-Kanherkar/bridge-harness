@@ -596,6 +596,177 @@ pub struct DuplicateArtifactResult {
     pub page_id: String,
 }
 
+/// Read an artifact's current version, read-only (A5). Nothing is written to
+/// `notes.db`: a grantee reads through Bridge Cloud, a public-link reader
+/// through the pages host, for a link opened this run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadArtifactParams {
+    pub artifact_id: String,
+}
+
+/// One image a version shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactReadingImage {
+    /// The full SHA-256 that `artifacts/read_artifact_image` takes.
+    pub sha256: String,
+    /// The 16 hex the Markdown names it by, as `assets/<shortHash>.<ext>`.
+    pub short_hash: String,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactReading {
+    pub artifact: Artifact,
+    /// The version read, a 64-hex hash.
+    pub version: String,
+    pub title: String,
+    /// The version's Markdown, each embedded database as a Markdown table.
+    pub markdown: String,
+    pub images: Vec<ArtifactReadingImage>,
+}
+
+/// One image of the version `artifacts/read_artifact` last read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadArtifactImageParams {
+    pub artifact_id: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactImage {
+    pub sha256: String,
+    pub mime: String,
+    /// Base64 bytes, checked against `sha256`.
+    pub data: String,
+}
+
+/// A change to an artifact's access that an agent asked for and only the
+/// person can approve (A6): every widening, in every permission mode. Held
+/// in memory for 30 minutes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentArtifactChange {
+    pub id: String,
+    /// The chat that asked.
+    pub session_id: String,
+    pub page_id: String,
+    pub page_title: String,
+    pub artifact_id: String,
+    /// The agent's harness, for "Claude asks to share".
+    pub harness: String,
+    /// Each change in words, widening first ("Team Eng can edit").
+    pub changes: Vec<String>,
+    /// `pending`, `approved`, `declined`, `expired`, `moved` (sharing changed
+    /// since the agent asked, so nothing was sent) or `failed`.
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAgentArtifactChangeParams {
+    pub id: String,
+}
+
+/// The person's answer to an [`AgentArtifactChange`]. Approve sends the
+/// stored change once; deny drops it. A decided change cannot be decided
+/// again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecideAgentArtifactChangeParams {
+    pub id: String,
+    pub decision: ArtifactAccessDecision,
+}
+
+/// Where an editable copy of a shared page stands on this Mac (A5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedPageState {
+    /// In step with Bridge Cloud as of the last sync.
+    Live,
+    /// Bridge Cloud did not answer: this is the copy from `lastSyncedAt`,
+    /// and edits wait on this Mac.
+    Offline,
+    /// The owner ended this person's access. The copy is read only until it
+    /// is saved as a personal page or removed.
+    Revoked,
+}
+
+/// A page shared with this person, opened for editing (A5b). An organization's
+/// page is wiped from this Mac when access ends; a person's page is locked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedPage {
+    pub artifact_id: String,
+    /// The page to open: the copy in the `shared` space, or the page itself
+    /// when it lives in one of this install's own spaces.
+    pub page_id: String,
+    pub role: ArtifactRole,
+    /// False when `pageId` is in one of this install's own spaces, so there
+    /// is no copy to pin, save or remove.
+    pub mirrored: bool,
+    /// An organization governs the page, so ending access wipes the copy.
+    pub org_owned: bool,
+    pub pinned: bool,
+    pub state: SharedPageState,
+    pub last_synced_at: Option<String>,
+}
+
+/// Open a shared page for editing: make or reuse its copy in the `shared`
+/// space, send this Mac's unsent edits, and bring in the room's. Only for an
+/// `editor` or `owner`; a page already in one of this install's own spaces
+/// answers that page and syncs nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncSharedPageParams {
+    pub artifact_id: String,
+}
+
+/// Keep a shared page's copy in step in the background, for offline use. At
+/// most 25 pages per Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PinSharedPageParams {
+    pub page_id: String,
+    pub pinned: bool,
+}
+
+/// Remove a shared page's copy from this Mac. Pages in other spaces are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoveSharedPageParams {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveSharedPageResult {
+    /// False when there was no copy to remove.
+    pub removed: bool,
+}
+
+/// Save a shared page's copy, unsent edits included, as a new personal page
+/// with no link back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopySharedPageParams {
+    pub page_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CopySharedPageResult {
+    /// The new personal page.
+    pub page_id: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

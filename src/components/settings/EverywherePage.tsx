@@ -217,7 +217,7 @@ export function EverywherePage({ adapters, onError }: {
     <SettingsGroup anchor="everywhere-today" label="Today" note={overview ? weekNote(overview.week) : undefined}>
       {!overview
         ? <SkeletonRows label="Loading today's numbers" rows={1} framed={false} />
-        : <div className="grid grid-cols-2 gap-px bg-border @min-[560px]/settings:grid-cols-5" aria-label="Today's numbers">
+        : <div className="grid grid-cols-2 gap-x-6 @min-[560px]/settings:grid-cols-5" aria-label="Today's numbers">
             <Stat label="Suggestions" value={String(overview.today.suggested)} week={`${overview.week.suggested} this week`} />
             <Stat label="Accepted" value={percentLabel(overview.today.acceptanceRateBps)} week={`${overview.today.accepted + overview.today.partial} taken`} />
             <Stat label="Written" value={String(overview.today.written)} week={`${overview.week.written} this week`} />
@@ -463,10 +463,10 @@ function weekNote(week: EverywhereStats): string {
 }
 
 function Stat({ label, value, week }: { label: string; value: string; week: string }) {
-  return <div className="bg-card px-4 py-3">
-    <p className="text-caption text-muted-foreground">{label}</p>
+  return <div className="py-3">
+    <p className="text-meta text-foreground/65">{label}</p>
     <p className="mt-0.5 font-display text-title font-semibold tabular-nums tracking-tight text-foreground">{value}</p>
-    <p className="text-caption tabular-nums text-faint">{week}</p>
+    <p className="mt-0.5 text-meta tabular-nums text-foreground/65">{week}</p>
   </div>;
 }
 
@@ -480,11 +480,11 @@ function RecentRow({ item, now }: { item: EverywhereRecentAssist; now: number })
     label={title}
     description={<span className="block">
       <span className="line-clamp-2">{preview}</span>
-      {chip && <span className="mt-1 block text-caption text-faint">{chip}</span>}
+      {chip && <span className="mt-1 block text-meta text-faint">{chip}</span>}
     </span>}
     control={<span className="flex shrink-0 flex-col items-end gap-1">
       {item.outcome && <StatusPill tone={item.outcome === "accepted" || item.outcome === "partial" ? "success" : "neutral"}>{OUTCOME_LABEL[item.outcome]}</StatusPill>}
-      <span className="text-caption tabular-nums text-faint">{[relativeTime(item.createdAt, now), item.latencyMs ? latencyLabel(item.latencyMs) : null].filter(Boolean).join(" · ")}</span>
+      <span className="text-meta tabular-nums text-faint">{[relativeTime(item.createdAt, now), item.latencyMs ? latencyLabel(item.latencyMs) : null].filter(Boolean).join(" · ")}</span>
     </span>}
   />;
 }

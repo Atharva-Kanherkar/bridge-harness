@@ -7,6 +7,9 @@ import { mockCreateDatabase, mockCreatePage, mockDeleteNote, mockListNotes, mock
 import type { AdapterDescriptor, Session, Workspace } from "../types";
 import type { Editor } from "@tiptap/core";
 import { NotesScreen, type NotesScreenProps } from "./NotesScreen";
+import { SHARED_SYNC_MS } from "./notes/SharedPages";
+import { mockPinOthers, mockPublishArtifact, mockRevokeShared, mockSharedOffline, resetArtifactsMock } from "../artifactsMock";
+import { chooseMenuItem, menuItems, openMenuItem } from "@/testing/controls";
 import { chooseOption } from "@/testing/select";
 
 let host: HTMLDivElement;
@@ -92,8 +95,11 @@ const leave = async () => { await act(async () => { editor().view.dom.dispatchEv
 const optionLabels = (list: Element) => [...list.querySelectorAll("[role='option'] [data-option-label]")].map(node => node.textContent);
 const selectedLabel = (list: Element) => list.querySelector("[role='option'][aria-selected='true'] [data-option-label]")?.textContent;
 const pick = async (list: Element, label: string) => click([...list.querySelectorAll("[role='option']")].find(node => node.querySelector("[data-option-label]")?.textContent === label));
+/** Where the toolbar's trail ends: the open page. */
+const crumb = () => host.querySelector("header nav[aria-label='Breadcrumb'] [aria-current='page']")?.textContent;
 /** A page property: open its menu and hand back the listbox. */
 const property = async (label: string) => {
+  if (!host.querySelector("article dl")) await click(button("Properties"));
   await click(button(label, host.querySelector("article dl")!));
   return host.querySelector(`[aria-label='${label} choices'] [role='listbox']`)!;
 };
@@ -187,19 +193,17 @@ describe("trails", () => {
     const onAddToTrail = vi.fn();
     await render({ onAddToTrail });
     await openNote("Local-first sync libraries");
-    await click(button("More"));
-    await click(button("Add to trail…"));
+    await chooseMenuItem(host, "More", "Add to trail…");
     expect(onAddToTrail).toHaveBeenCalledWith(expect.objectContaining({ id: mockIdOf("Local-first sync libraries"), title: "Local-first sync libraries" }));
     // The menu closed behind it.
-    expect(button("Add to trail…")).toBeUndefined();
+    expect(menuItems()).toEqual([]);
   });
 
   it("leaves it out when the host has none", async () => {
     await render();
     await openNote("Local-first sync libraries");
-    await click(button("More"));
-    expect(button("History")).toBeDefined();
-    expect(button("Add to trail…")).toBeUndefined();
+    expect(await openMenuItem(host, "More", "History")).toBeDefined();
+    expect(menuItems().map(item => item.textContent)).not.toContain("Add to trail…");
   });
 });
 
@@ -219,6 +223,16 @@ describe("open request", () => {
     await settle();
     expect(host.querySelector("main")?.textContent).toContain("Another page");
   });
+
+  it("shows the page when its read lands before the first renders settle", async () => {
+    // Outside `act`, so React schedules the mount as the app does: the toolbar
+    // slot renders once more before the link's own selection applies.
+    const page = mockCreatePage({ title: "Linked from chat", content: "" });
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    root.render(<NotesScreen {...props({ openRequest: { id: page.id, nonce: 1 } })} />);
+    await vi.waitFor(() => expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Linked from chat"));
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
 });
 
 describe("loading and failure", () => {
@@ -235,7 +249,7 @@ describe("loading and failure", () => {
     await openNote("Local-first sync libraries");
     const outline = main().querySelector("[role='status'][aria-busy='true']");
     expect(outline?.getAttribute("aria-label")).toBe("Opening Local-first sync libraries");
-    expect(main().querySelector("[aria-current='page']")?.textContent).toBe("Local-first sync libraries");
+    expect(crumb()).toBe("Local-first sync libraries");
     expect(main().textContent).not.toContain("Opening…");
     expect(main().querySelector("article")).toBeNull();
     await act(async () => { slow.open(); });
@@ -330,6 +344,260 @@ describe("loading and failure", () => {
     await act(async () => { root.render(<NotesScreen {...props({ openRequest: request, onOpenRequestHandled })} />); });
     await settle();
     expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("shared pages", () => {
+  it("opens a viewer's shared link in the reader, and my own published page as the page", async () => {
+    resetArtifactsMock();
+    const onArtifactOpenRequestHandled = vi.fn();
+    await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000002", nonce: 1 }, onArtifactOpenRequestHandled });
+    expect(onArtifactOpenRequestHandled).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+    expect(host.querySelector("main")?.textContent).toContain("Read only");
+
+    const page = mockCreatePage({ title: "Launch plan", content: "Ship it." });
+    const published = mockPublishArtifact({ pageId: page.id }, "Ship it.", "Launch plan");
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: published.artifact.links.appUrl, nonce: 2 } })} />); });
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Launch plan");
+    // The page of mine that is published carries the Shared badge in the list.
+    await click(button("Refresh shared pages"));
+    const row = [...host.querySelectorAll('ul[aria-label="Notes"] li')].find(item => item.textContent?.includes("Launch plan"));
+    expect(row?.textContent).toContain("Shared");
+  });
+
+  it("says Access removed for a link to a page no longer shared with me", async () => {
+    resetArtifactsMock();
+    mockRevokeShared("art_mockshared00000000000002");
+    const given = await render({ artifactOpenRequest: { url: "bridge://a/art_mockshared00000000000002", nonce: 1 } });
+    await settle();
+    expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(given.onError).not.toHaveBeenCalled();
+  });
+
+  it("opens a page from the Shared section and duplicates it into my notes", async () => {
+    resetArtifactsMock();
+    await render();
+    const shared = [...host.querySelectorAll('section[aria-label="Shared pages"] ul[aria-label="Shared with me"] button')];
+    expect(shared.map(node => node.textContent)).toEqual([expect.stringContaining("Q4 roadmap"), expect.stringContaining("Onboarding notes")]);
+    await click(shared[1]);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+    await click(button("Duplicate to my space"));
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(mockListNotes().notes.some(note => note.title === "Onboarding notes")).toBe(true);
+  });
+
+  it("revalidates an open shared page when the sidebar refreshes after remote revocation", async () => {
+    resetArtifactsMock();
+    const onboarding = "art_mockshared00000000000002";
+    await render({ artifactOpenRequest: { url: `bridge://a/${onboarding}`, nonce: 1 } });
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+
+    mockRevokeShared(onboarding);
+    await click(button("Refresh shared pages"));
+    expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(host.querySelector('section[aria-label="Shared pages"]')?.textContent).not.toContain("Onboarding notes");
+  });
+
+  it("reloads the same artifact when reopened after a republish or revocation", async () => {
+    resetArtifactsMock();
+    // A viewer's page: the reader reads it again on every open.
+    const roadmap = "art_mockshared00000000000002";
+    const original = await bridgeApi.readArtifact(roadmap);
+    let version = 1;
+    const readSpy = vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async id => {
+      if (id !== roadmap) return original;
+      if (version === 0) throw new Error("This shared page does not exist, or you can no longer open it.");
+      return { ...original, version: `v${version}`, markdown: `Version ${version} body.` };
+    });
+
+    await render({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 1 } });
+    expect(host.querySelector("main article")?.textContent).toContain("Version 1 body.");
+    expect(readSpy).toHaveBeenCalledTimes(1);
+
+    version = 2;
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 2 } })} />); });
+    await settle(30);
+    expect(host.querySelector("main article")?.textContent).toContain("Version 2 body.");
+    expect(readSpy).toHaveBeenCalledTimes(2);
+
+    version = 0;
+    mockRevokeShared(roadmap);
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${roadmap}`, nonce: 3 } })} />); });
+    await settle(30);
+    expect(host.querySelector('main [role="alert"] h2')?.textContent).toBe("Access removed");
+    expect(host.querySelector("main article")).toBeNull();
+  });
+
+  it("discards stale artifact resolutions when another artifact or a local note is chosen first", async () => {
+    resetArtifactsMock();
+    const first = "art_mockshared00000000000001";
+    const second = "art_mockshared00000000000002";
+    const firstResult = await bridgeApi.openArtifactLink(`bridge://a/${first}`);
+    const secondResult = await bridgeApi.openArtifactLink(`bridge://a/${second}`);
+    const pending = new Map<string, (value: typeof firstResult) => void>();
+    vi.spyOn(bridgeApi, "openArtifactLink").mockImplementation(url => new Promise(resolve => { pending.set(url, resolve); }));
+
+    await render();
+    // Click A, then click B; B resolves first and A arrives late.
+    const sharedButtons = [...host.querySelectorAll<HTMLButtonElement>('section[aria-label="Shared pages"] ul[aria-label="Shared with me"] button')];
+    await act(async () => { sharedButtons[0].click(); });
+    await act(async () => { sharedButtons[1].click(); });
+    await act(async () => { pending.get(`bridge://a/${second}`)!(secondResult); });
+    await settle(30);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+
+    await act(async () => { pending.get(`bridge://a/${first}`)!(firstResult); });
+    await settle(30);
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+
+    // Start resolving A again, then select a local note before A answers.
+    pending.clear();
+    await act(async () => { sharedButtons[0].click(); });
+    await openNote(ONBOARDING);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toContain(ONBOARDING);
+
+    await act(async () => { pending.get(`bridge://a/${first}`)!(firstResult); });
+    await settle(30);
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toContain(ONBOARDING);
+  });
+
+  it("navigates to a child shared page when clicking a published <page> link inside the reader", async () => {
+    resetArtifactsMock();
+    const parent = "art_mockshared00000000000002";
+    const child = "art_mockshared00000000000001";
+    const original = await bridgeApi.readArtifact(parent);
+    const readOrig = bridgeApi.readArtifact.bind(bridgeApi);
+    vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async id => (
+      id === parent
+        ? { ...original, markdown: `See also:\n\n<page url="bridge://a/${child}">Q4 roadmap</page>` }
+        : readOrig(id)
+    ));
+    await render({ artifactOpenRequest: { url: `bridge://a/${parent}`, nonce: 1 } });
+    expect(host.querySelector("main article h1")?.textContent).toBe("Onboarding notes");
+    const childLink = host.querySelector<HTMLAnchorElement>(`main a[href="bridge://a/${child}"]`);
+    expect(childLink?.textContent).toBe("Q4 roadmap");
+    await act(async () => { childLink!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });
+    await settle(30);
+    // I edit that one, so it opens as its copy on this Mac.
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
+    expect(host.querySelector('main [role="region"][aria-label="Shared page"]')).not.toBeNull();
+  });
+});
+
+describe("shared page copies", () => {
+  const ROADMAP = "art_mockshared00000000000001";
+  const bar = () => host.querySelector('main [role="region"][aria-label="Shared page"]');
+  const openRoadmap = (nonce = 1) => render({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce } });
+  beforeEach(() => { resetArtifactsMock(); });
+  afterEach(() => { vi.useRealTimers(); });
+  // One poll tick, then real timers again: the copy closing or locking runs
+  // its teardown on real timers, as it would in the app.
+  const tick = async () => {
+    await act(async () => { vi.advanceTimersByTime(SHARED_SYNC_MS); vi.useRealTimers(); });
+    await settle(30);
+  };
+
+  it("opens an editor's shared page as an editable copy under the Shared bar, not in the reader", async () => {
+    await openRoadmap();
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
+    expect(host.querySelector("main")?.textContent).not.toContain("Read only");
+    expect(host.querySelector("main .note-editor")).not.toBeNull();
+    expect(bar()?.textContent).toContain("Shared");
+    expect(bar()?.textContent).toContain("Editor");
+    expect(bar()?.textContent).toContain("A team's page");
+    expect(button("Pin offline", bar()!)?.getAttribute("aria-pressed")).toBe("false");
+    // The copy lives in the Shared space: never in my list, never shared again from here.
+    expect(rowTitles().some(title => title.includes("Q4 roadmap"))).toBe(false);
+    expect(button("Share")).toBeUndefined();
+    expect(button("More")).toBeUndefined();
+  });
+
+  it("pins the copy offline, and refuses a 26th pin in the bar", async () => {
+    await openRoadmap();
+    await click(button("Pin offline", bar()!));
+    expect(button("Pinned offline", bar()!)?.getAttribute("aria-pressed")).toBe("true");
+    await click(button("Pinned offline", bar()!));
+    expect(button("Pin offline", bar()!)?.getAttribute("aria-pressed")).toBe("false");
+
+    mockPinOthers(25);
+    await click(button("Pin offline", bar()!));
+    expect(bar()?.querySelector('[role="alert"]')?.textContent).toBe("You can keep up to 25 shared pages offline. Unpin one first.");
+    expect(button("Pin offline", bar()!)?.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("shows the offline chip when Bridge Cloud can't be reached, and keeps the copy editable", async () => {
+    await openRoadmap();
+    mockSharedOffline(true);
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce: 2 } })} />); });
+    await settle(30);
+    expect(bar()?.querySelector('[role="status"]')?.textContent).toMatch(/^Offline, last synced /);
+    expect(host.querySelector("main .note-editor")).not.toBeNull();
+  });
+
+  it("syncs the open copy every 15 s only while Bridge has focus", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let focused = false;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    await openRoadmap();
+    const sync = vi.spyOn(bridgeApi, "syncSharedPage");
+    await act(async () => { vi.advanceTimersByTime(15_000); });
+    expect(sync).not.toHaveBeenCalled();
+    focused = true;
+    await act(async () => { vi.advanceTimersByTime(14_999); });
+    expect(sync).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenCalledWith(ROADMAP);
+    // Another page open: the copy stops syncing.
+    await openNote(ONBOARDING);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(sync).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes an organization's copy when access ends and says it was removed", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const given = await openRoadmap();
+    mockRevokeShared(ROADMAP);
+    await tick();
+    expect(given.onError).toHaveBeenCalledWith('Your access to "Q4 roadmap" ended, so its copy on this Mac was removed.');
+    expect(host.querySelector("main article")).toBeNull();
+    expect(bar()).toBeNull();
+  });
+
+  it("locks a person's copy when access ends, then saves it as a personal page or removes it", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await openRoadmap();
+    const real = bridgeApi.syncSharedPage.bind(bridgeApi);
+    vi.spyOn(bridgeApi, "syncSharedPage").mockImplementation(async id => ({ ...(await real(id)), role: "viewer", orgOwned: false, state: "revoked" }));
+    await tick();
+    const main = host.querySelector("main")!;
+    expect(main.querySelector('[role="alert"]')?.textContent).toContain("Your access to this page ended.");
+    expect(main.textContent).toContain("Read only");
+    expect(main.querySelector(".note-editor")).toBeNull();
+    expect(buttons(main).map(node => node.textContent?.trim())).toEqual(expect.arrayContaining(["Save a personal copy", "Remove from Shared", "Back to Notes"]));
+
+    await click(button("Save a personal copy", main));
+    await settle(30);
+    expect(host.querySelector("main article")?.getAttribute("aria-label")).toBe("Q4 roadmap");
+    expect(bar()).toBeNull();
+    expect(host.querySelector("main .note-editor")).not.toBeNull();
+    expect(rowTitles().some(title => title.includes("Q4 roadmap"))).toBe(true);
+    expect(mockListNotes().notes.find(note => note.title === "Q4 roadmap")?.preview).toContain("Copied from Q4 roadmap");
+
+    // Back on the locked copy, Remove takes it off this Mac.
+    await act(async () => { root.render(<NotesScreen {...props({ artifactOpenRequest: { url: `bridge://a/${ROADMAP}`, nonce: 2 } })} />); });
+    await settle(30);
+    await click(button("Remove from Shared", host.querySelector("main")!));
+    expect(host.querySelector("main article")).toBeNull();
+    expect(mockListNotes().notes.filter(note => note.title === "Q4 roadmap")).toHaveLength(1);
   });
 });
 
@@ -433,9 +701,8 @@ describe("pages under pages", () => {
     await blur(title);
     await settle(60);
     await openNote(ONBOARDING);
-    await click(button("More"));
-    await click(button("Move to…"));
-    const picker = host.querySelector("[aria-label='Move this page']")!;
+    await chooseMenuItem(host, "More", "Move to…");
+    const picker = document.querySelector("[aria-label='Move this page']")!;
     const targets = [...picker.querySelectorAll("button")].map(node => node.textContent?.trim() ?? "");
     expect(targets).toContain("Holding page");
     expect(targets.some(label => label.startsWith(ONBOARDING))).toBe(false);
@@ -451,8 +718,7 @@ describe("pages under pages", () => {
     await settle(60);
     expect(capture.state).toBe("inbox");
     await openNote("inbox thought");
-    await click(button("More"));
-    await click(button("Promote to page"));
+    await chooseMenuItem(host, "More", "Promote to page");
     await settle(60);
     expect(mockReadPage(capture.id).note.state).toBe("open");
   });
@@ -465,12 +731,12 @@ describe("archive", () => {
     await pick(await property("Status"), "Archived");
     await settle(60);
     expect(rowTitles().some(title => title.startsWith(ONBOARDING))).toBe(false);
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === "Archived"));
+    await chooseMenuItem(host, "Filter notes", "Archived");
     expect(rowTitles().some(title => title.startsWith(ONBOARDING))).toBe(true);
     await openNote(ONBOARDING);
     await pick(await property("Status"), "Open");
     await settle(60);
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === "All"));
+    await chooseMenuItem(host, "Filter notes", "All notes");
     expect(rowTitles().some(title => title.startsWith(ONBOARDING))).toBe(true);
   });
 });
@@ -486,8 +752,7 @@ describe("history", () => {
     await write(original.replace("Three worth a look", "Two worth a look"));
     await leave();
     await settle(30);
-    await click(button("More"));
-    await click(button("History"));
+    await chooseMenuItem(host, "More", "History");
     await settle(30);
     expect(entryLabels()).toEqual(["You", "Claude in Research sync engines"]);
     expect(versionsList().querySelector("[aria-current='true']")?.textContent).toContain("Claude in Research sync engines");
@@ -499,8 +764,7 @@ describe("history", () => {
     expect(document.querySelector("[aria-label='Versions list']")).toBeNull();
     expect(shown()).toBe(original);
     await leave();
-    await click(button("More"));
-    await click(button("History"));
+    await chooseMenuItem(host, "More", "History");
     await settle(30);
     // The restore is the person's too, minutes after their edit: one run.
     expect(entryLabels()).toEqual(["You", "Claude in Research sync engines"]);
@@ -517,8 +781,7 @@ describe("history", () => {
     await leave();
     await settle(30);
     await write(`${original}\n\nunsaved line\n\nand more`);
-    await click(button("More"));
-    await click(button("History"));
+    await chooseMenuItem(host, "More", "History");
     await settle(30);
     await click(button("Restore this version", document));
     await settle(60);
@@ -603,7 +866,7 @@ describe("Your words", () => {
     const rendered = host.querySelector(".note-editor")!;
     expect(rendered.querySelector("strong")?.textContent).toBe("Yjs");
     expect([...rendered.querySelectorAll("h1")].map(heading => heading.textContent)).not.toContain("Local-first sync libraries");
-    expect(host.querySelector("ul[aria-label='Notes'] [aria-current] svg[data-harness='claude']")).not.toBeNull();
+    expect(host.querySelector("ul[aria-label='Notes'] [aria-current]")?.closest("[data-slot='note-row']")?.querySelector("svg[data-harness='claude']") ?? null).not.toBeNull();
     await write("Mine now");
     await leave();
     // The heading stays in the file; the words under it are yours now.
@@ -648,7 +911,7 @@ describe("notes list", () => {
     expect(list().className).toContain("md:hidden");
     await act(async () => { await bridgeApi.listNotes({}); });
     await click(buttons(list()).find(node => node.textContent?.startsWith(ONBOARDING)));
-    await click(button("Show the notes list", host.querySelector("nav[aria-label='Breadcrumb']")!));
+    await click(button("Show the notes list", host.querySelector("header")!));
     expect(list().className).toContain("md:flex");
     expect(localStorage.getItem("bridge.notes.listOpen")).toBe("1");
   });
@@ -719,12 +982,12 @@ describe("Structure", () => {
     const view = host.querySelector("section[aria-label='Structured view']")!;
     expect(view.textContent).toContain("Split into note");
     expect([...view.querySelectorAll("blockquote")].map(quote => quote.textContent)).toContain("add a skip button");
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === "Your words"));
+    await chooseMenuItem(host, "View", "Your words");
     expect(shown()).toBe(original);
 
     await write(`${original}\n\nnew thought`);
     await leave();
-    await click(buttons().find(node => node.getAttribute("role") === "tab" && node.textContent?.startsWith("Structured")));
+    await chooseMenuItem(host, "View", "Structured, out of date");
     expect(host.textContent).toContain("Your words changed since this was built.");
     expect(button("Re-structure")?.getAttribute("aria-label")).toBe("Structure");
   });
@@ -950,10 +1213,9 @@ describe("tasks and Start", () => {
 
   it("deletes a page with its tasks after saying how many go", async () => {
     await withTasks();
-    await click(button("More"));
-    await click(button("Delete page"));
-    expect(host.querySelector("[role='alertdialog']")?.textContent).toContain("Delete this note and its 3 tasks?");
-    await click(button("Delete", host.querySelector("[role='alertdialog']")!));
+    await chooseMenuItem(host, "More", "Delete page");
+    expect(document.querySelector("[role='alertdialog']")?.textContent).toContain("Delete this note and its 3 tasks?");
+    await click(button("Delete", document.querySelector("[role='alertdialog']")!));
     await settle(60);
     expect(rowTitles().some(title => title.includes("onbaording"))).toBe(false);
     expect(host.querySelector("textarea[aria-label='Your words']")).toBeNull();
@@ -1063,9 +1325,8 @@ describe("links between pages", () => {
     await typeInto(search, "sync");
     await settle(1000);
     await openNote("Local-first sync libraries");
-    await click(button("More"));
-    await click(button("Move to…"));
-    const picker = host.querySelector("[aria-label='Move this page']")!;
+    await chooseMenuItem(host, "More", "Move to…");
+    const picker = document.querySelector("[aria-label='Move this page']")!;
     expect([...picker.querySelectorAll("button")].map(node => node.textContent?.trim())).toContain("Fresh one");
   });
 
@@ -1108,6 +1369,8 @@ describe("databases", () => {
     expect(tableCell(0, 1)?.textContent).toBe("4");
     // The rows are the table, not a list of pages, and a database has no Type.
     expect(host.querySelector("section[aria-label='Pages']")).toBeNull();
+    await click(button("Properties"));
+    expect(button("Status", host.querySelector("article dl")!)).toBeDefined();
     expect(button("Type", host.querySelector("article dl")!)).toBeUndefined();
     // The description is one line until asked for.
     expect(host.querySelector<HTMLElement>(".note-editor")!.closest("[hidden]")).not.toBeNull();
@@ -1145,41 +1408,45 @@ describe("databases", () => {
     expect(host.querySelector("article textarea[aria-label='Title']")).not.toBeNull();
     expect((host.querySelector("article textarea[aria-label='Title']") as HTMLTextAreaElement).value).toBe("Untitled database");
     expect(host.querySelector("[role=grid]")).not.toBeNull();
-    const row = buttons(host.querySelector("ul[aria-label='Notes']")!).find(node => node.textContent?.includes("Untitled database"))!;
+    const row = [...host.querySelectorAll("ul[aria-label='Notes'] [data-slot='note-row']")].find(node => node.textContent?.includes("Untitled database"))!;
     expect(row.querySelector("[aria-label=Database]")).not.toBeNull();
   });
 });
 
-describe("tabs as saved views", () => {
-  const tabNames = () => [...host.querySelectorAll("[role=tablist][aria-label='Filter notes'] [role=tab]")].map(tab => tab.textContent);
-  const tab = (name: string) => buttons().find(node => node.getAttribute("role") === "tab" && node.textContent === name);
-  const menuItem = (name: string) => buttons().find(node => node.getAttribute("role") === "menuitem" && node.textContent?.startsWith(name));
+describe("the list's saved views", () => {
+  const trigger = () => buttons().find(node => node.getAttribute("aria-label")?.startsWith("Filter notes: "))!;
+  const viewNames = async () => {
+    await openMenuItem(host, "Filter notes", "");
+    const names = menuItems().filter(item => item.getAttribute("role") === "menuitemradio").map(item => item.textContent);
+    await click(trigger());
+    return names;
+  };
+  const show = async (name: string) => { await chooseMenuItem(host, "Filter notes", name); await settle(); };
   // The builders float in the page body, outside the screen's root.
   const floating = (name: string) => buttons(document.body).find(node => node.getAttribute("aria-label") === name || node.textContent?.trim() === name);
   const task = (title: string, state: string) => { const made = mockCreatePage({ title, kind: "task", parentId: mockIdOf(ONBOARDING) }); mockUpdateNote({ id: made.id, state }); return made.id; };
 
-  it("the tabs are the system views and show the same lists as before", async () => {
+  it("the views are the system ones and show the same lists as before", async () => {
     task("Ship the skip button", "open");
     await render();
-    expect(tabNames()).toEqual(["All", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
+    expect(await viewNames()).toEqual(["All notes", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
     // All leaves child tasks under their page, as it always has.
     expect(rowTitles().some(title => title.includes("Ship the skip button"))).toBe(false);
-    await click(tab("Tasks"));
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(1);
     expect(rowTitles()[0]).toMatch(/^Ship the skip button/);
-    await click(tab("Inbox"));
+    await show("Inbox");
     expect(rowTitles().some(title => title.includes(ONBOARDING))).toBe(true);
     expect(rowTitles().some(title => title.includes("Local-first sync libraries"))).toBe(false);
   });
 
-  it("editing the Tasks tab narrows it, and Reset to defaults restores it", async () => {
+  it("editing the Tasks view narrows it, and Reset to defaults restores it", async () => {
     task("Ship the skip button", "open");
     task("Shorten the welcome copy", "doing");
     await render();
-    await click(tab("Tasks"));
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(2);
-    await click(button("Tasks tab menu"));
-    await click(menuItem("Edit view"));
+    await show("Edit view");
     await click(button("Filter, 2"));
     await click(floating("Add a filter"));
     const choose = async (label: string, value: string) => { await chooseOption(document.querySelector<HTMLElement>(`[role="combobox"][aria-label="${label}"]`)!, value); await settle(); };
@@ -1193,39 +1460,35 @@ describe("tabs as saved views", () => {
     act(() => root.unmount());
     root = createRoot(host);
     await render();
-    await click(tab("Tasks"));
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(1);
     await click(button("Notes settings"));
-    await click(button("Reset tabs to defaults"));
+    await click(button("Reset views to defaults"));
     await settle(40);
-    expect(tabNames()).toEqual(["All", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
-    await click(tab("Tasks"));
+    expect(await viewNames()).toEqual(["All notes", "Inbox", "Pages", "Tasks", "Ideas", "In progress with an agent", "Archived"]);
+    await show("Tasks");
     expect(rowTitles()).toHaveLength(2);
   });
 
-  it("hide removes a tab, but never the last", async () => {
+  it("hide removes a view, but never the last", async () => {
     await render();
-    await click(tab("Ideas"));
-    await click(button("Ideas tab menu"));
-    await click(menuItem("Hide"));
+    await show("Ideas");
+    await show("Hide view");
     await settle(40);
-    expect(tabNames()).not.toContain("Ideas");
+    expect(await viewNames()).not.toContain("Ideas");
     for (const name of ["Inbox", "Pages", "Tasks", "In progress with an agent", "Archived"]) {
-      await click(tab(name));
-      await click(button(`${name} tab menu`));
-      await click(menuItem("Hide"));
+      await show(name);
+      await show("Hide view");
       await settle(40);
     }
-    expect(tabNames()).toEqual(["All"]);
-    await click(button("All tab menu"));
-    expect(menuItem("Hide")?.disabled).toBe(true);
+    expect(await viewNames()).toEqual(["All notes"]);
+    expect((await openMenuItem(host, "Filter notes", "Hide view"))?.disabled).toBe(true);
   });
 
-  it("keeps a tab's unsaved edit when saving it fails", async () => {
+  it("keeps a view's unsaved edit when saving it fails", async () => {
     await render();
-    await click(tab("Tasks"));
-    await click(button("Tasks tab menu"));
-    await click(menuItem("Edit view"));
+    await show("Tasks");
+    await show("Edit view");
     await click(button("Sort"));
     await click(floating("Add a sort"));
     vi.spyOn(bridgeApi, "saveDatabaseView").mockRejectedValueOnce(new Error("disk full"));

@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::ids::new_id;
 use crate::BridgeError;
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 pub const FILE_NAME: &str = "notes.db";
 
 const SCHEMA_V1: &str = "
@@ -446,6 +446,14 @@ fn migrate_v7(transaction: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// v8: editable mirrors of shared pages (artifacts A5b). A mirror records
+/// the organization that governs its artifact, so a later `404` still knows
+/// whether access ending wipes the copy (an organization's page) or locks it
+/// (a person's page).
+const SCHEMA_V8: &str = "
+ALTER TABLE page_sync ADD COLUMN org_id TEXT;
+";
+
 fn migrate(connection: &mut Connection) -> Result<(), BridgeError> {
     migrate_to(connection, SCHEMA_VERSION)
 }
@@ -491,6 +499,7 @@ fn migrate_one(connection: &mut Connection, version: i64) -> Result<(), BridgeEr
             5 => transaction.execute_batch(SCHEMA_V5)?,
             6 => migrate_v6(&transaction)?,
             7 => migrate_v7(&transaction)?,
+            8 => transaction.execute_batch(SCHEMA_V8)?,
             _ => unreachable!("every version up to SCHEMA_VERSION has an arm"),
         }
         transaction.execute(
@@ -870,7 +879,7 @@ mod tests {
         }
         let db = open(&path).unwrap();
         let version: i64 = db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION);
         let spaces: i64 = db.query_row("SELECT count(*) FROM spaces", [], |r| r.get(0)).unwrap();
         assert_eq!(spaces, 2);
         let owner: String = db.query_row("SELECT owner_id FROM spaces WHERE id='team1'", [], |r| r.get(0)).unwrap();
@@ -887,6 +896,30 @@ mod tests {
         }
         let violations: i64 = db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
         assert_eq!(violations, 0);
+    }
+
+    #[test]
+    fn v7_migrates_to_v8_keeping_sync_rows_and_adding_the_org() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        {
+            let mut db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "PRAGMA foreign_keys=ON;
+                 CREATE TABLE IF NOT EXISTS notes_schema_version(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+            )
+            .unwrap();
+            migrate_to(&mut db, 7).unwrap();
+            db.execute("INSERT INTO page_sync(page_id, owner_id, artifact_id, pulled_seq) VALUES('p1', 'own_x', 'art_1', 4)", []).unwrap();
+        }
+        let db = open(&path).unwrap();
+        let version: i64 = db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 8);
+        let row: (String, i64, Option<String>) = db
+            .query_row("SELECT owner_id, pulled_seq, org_id FROM page_sync WHERE page_id='p1'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(row, ("own_x".to_owned(), 4, None));
+        db.execute("UPDATE page_sync SET org_id='org_1' WHERE page_id='p1'", []).unwrap();
     }
 
     #[test]

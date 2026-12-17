@@ -1151,7 +1151,7 @@ fn a_daemon_nobody_signed_in_to_answers_signed_out_and_never_a_token() {
         assert_eq!(status["state"], json!("signed_out"), "{method}");
         assert!(status.get("user").is_none(), "{method}");
         let keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
-        assert!(keys.iter().all(|key| ["state", "error", "available"].contains(key)), "{method} answered {keys:?}");
+        assert!(keys.iter().all(|key| ["state", "error", "available", "pagesOrigin"].contains(key)), "{method} answered {keys:?}");
     }
     let (bad, _) = client.call(9, "account/account_status", Some(json!({"token": "x"})));
     assert_eq!(bad["error"]["code"], -32602, "the account methods take no parameters, a token least of all");
@@ -1664,7 +1664,7 @@ fn the_daemon_binary_exits_with_the_damaged_code_and_names_the_flag() {
 }
 
 #[test]
-fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fields() {
+fn artifact_methods_are_live_signed_out_and_refuse_unknown_fields() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
     let mut client = Client::connect(&running.socket_path);
@@ -1697,6 +1697,11 @@ fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fi
             "artifacts/decide_artifact_access_request",
             json!({"artifactId": artifact, "requestId": "areq_0123456789abcdefABCDEFgh", "decision": "approve"}),
         ),
+        // Shared with me, links, reading and copies (A5).
+        ("artifacts/list_artifacts", json!({"filter": "shared_with_me", "limit": 20})),
+        ("artifacts/open_artifact_link", json!({"url": format!("bridge://a/{artifact}")})),
+        ("artifacts/read_artifact", json!({"artifactId": artifact})),
+        ("artifacts/duplicate_artifact", json!({"artifactId": artifact})),
     ]
     .into_iter()
     .enumerate()
@@ -1709,25 +1714,20 @@ fn artifact_methods_answer_not_available_with_typed_detail_and_refuse_unknown_fi
     // A page nobody published lists nothing, with no request.
     let (answer, _) = client.call(50, "artifacts/list_artifacts", Some(json!({"filter": "page", "pageId": "01938a3c-0000-7000-8000-000000000001"})));
     assert_eq!(answer["result"], json!({"artifacts": [], "nextCursor": null}), "{answer}");
-    for (offset, (method, params)) in [
-        ("artifacts/list_artifacts", json!({"filter": "shared_with_me", "limit": 20})),
-        ("artifacts/open_artifact_link", json!({"url": format!("bridge://a/{artifact}")})),
-        ("artifacts/duplicate_artifact", json!({"artifactId": artifact})),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (answer, _) = client.call(60 + offset as i64, method, Some(params));
-        assert_eq!(answer["error"]["code"], 3100, "{method} is not available yet: {answer}");
-        assert_eq!(answer["error"]["data"], json!({"kind": "not_available"}), "{method}");
-        let message = answer["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains(method), "{method} names itself: {message}");
-    }
+    // An image is served only to the person signed in now, so signed out it asks for that
+    // first; a link opens only a shared page.
+    let (answer, _) = client.call(60, "artifacts/read_artifact_image", Some(json!({"artifactId": artifact, "sha256": hash})));
+    assert_ne!(answer["error"]["code"], 3100, "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("Sign in") || message.contains("not set up"), "{answer}");
+    let (answer, _) = client.call(61, "artifacts/open_artifact_link", Some(json!({"url": "https://example.com/a/art_0123456789abcdefABCDEFgh"})));
+    assert!(answer["error"]["message"].as_str().unwrap_or_default().contains("not a link to a shared Bridge page"), "{answer}");
     for (offset, (method, params)) in [
         ("artifacts/share_artifact", json!({"artifactId": artifact, "audience": "public"})),
         ("artifacts/publish_artifact", json!({})),
         ("artifacts/list_artifacts", json!({"filter": "everything"})),
         ("artifacts/get_artifact", json!({"artifactId": artifact, "extra": true})),
+        ("artifacts/read_artifact_image", json!({"artifactId": artifact})),
     ]
     .into_iter()
     .enumerate()

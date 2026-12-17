@@ -25,6 +25,8 @@ import {
   shareHandler,
 } from "./artifact-share";
 import { commitAssetHandler, getAssetHandler, presignAssetHandler } from "./assets-presign";
+import { purgePeople } from "./artifact-tokens";
+import { listArtifactsHandler, resolveLinkHandler } from "./artifact-list";
 import { auditExportHandler, auditListHandler } from "./audit";
 import type { Caller } from "./auth";
 import {
@@ -93,12 +95,36 @@ import {
   listSeatsHandler,
   seatCostHandler,
 } from "./seats";
+import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
+import { findingSettingsHandler, listFindingsHandler, updateFindingHandler, updateFindingSettingsHandler } from "./finding-routes";
+import {
+  getInsightHandler,
+  insightContextHandler,
+  insightSettingsHandler,
+  listInsightsHandler,
+  postInsightHandler,
+  updateInsightSettingsHandler,
+} from "./insight-routes";
+import {
+  approveDecisionHandler,
+  decisionSettingsHandler,
+  dismissDecisionHandler,
+  holdDecisionHandler,
+  listDecisionsHandler,
+  myDecisionsHandler,
+  requestDecisionHandler,
+  runDecisionsHandler,
+  updateDecisionSettingsHandler,
+  withdrawDecisionHandler,
+} from "./decision-routes";
+import { telemetryEraseHandler, telemetryExportHandler, telemetryPersonDeleteHandler } from "./telemetry-admin";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
   telemetryAccessHandler,
   telemetryOverviewHandler,
   telemetryPeopleHandler,
   telemetryPersonHandler,
+  telemetryQueryHandler,
   telemetryRepositoriesHandler,
   telemetryRepositoryDetailHandler,
   telemetryRepositoryUsageHandler,
@@ -112,6 +138,7 @@ import {
   telemetryTeamUsageHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
+import { mintPageTokenHandler, revokePageTokenHandler, type PageToken } from "./page-tokens";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   DEVICE_ID,
@@ -137,6 +164,8 @@ export interface Context {
   /** The calling device's row; null when it has not registered yet. */
   device: Device | null;
   now: number;
+  /** The page token this call came with (A6); null for a WorkOS token. */
+  pageToken?: PageToken | null;
 }
 
 export interface Route {
@@ -146,6 +175,8 @@ export interface Route {
   name: string;
   /** `registered`: the device header must name one of the caller's devices. */
   device: "any" | "registered";
+  /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
+  pageToken?: true;
   handle: (ctx: Context) => Promise<Response>;
 }
 
@@ -233,6 +264,8 @@ async function deleteDevice(ctx: Context): Promise<Response> {
   if (!DEVICE_ID.test(deviceId)) throw notFound();
   const device = await revokeDevice(ctx.env.DB, ctx.caller.personId, deviceId, iso(ctx.now));
   if (!device) throw notFound();
+  // Web tickets on the revoked sign-in end with their next request, not in 30 s.
+  await purgePeople(ctx.env, [ctx.caller.personId]);
   return json(200, { device: deviceView(device) });
 }
 
@@ -330,6 +363,7 @@ async function deleteOwner(ctx: Context): Promise<Response> {
   // The person's paired phones and their last status go with their data.
   await hubForPerson(ctx.env, ctx.caller.personId).wipe();
   await markOwnerDeleted(ctx.env.DB, owner.id, iso(ctx.now));
+  await purgePeople(ctx.env, [ctx.caller.personId]);
   return json(200, { deleted: true, owner_id: owner.id });
 }
 
@@ -492,6 +526,27 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: telemetryPersonHandler,
   },
   {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/people\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/telemetry/people/:person_id",
+    device: "registered",
+    handle: telemetryPersonDeleteHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/export$/,
+    name: "/v1/organizations/:org_id/telemetry/export",
+    device: "registered",
+    handle: telemetryExportHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry:erase$/,
+    name: "/v1/organizations/:org_id/telemetry:erase",
+    device: "registered",
+    handle: telemetryEraseHandler,
+  },
+  {
     method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions$/,
     name: "/v1/organizations/:org_id/telemetry/sessions",
@@ -525,6 +580,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/telemetry/search",
     device: "registered",
     handle: telemetrySearchHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/query$/,
+    name: "/v1/organizations/:org_id/telemetry/query",
+    device: "registered",
+    handle: telemetryQueryHandler,
   },
   {
     method: "GET",
@@ -616,6 +678,181 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/seats/:seat_id:change",
     device: "registered",
     handle: changeSeatHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets$/,
+    name: "/v1/organizations/:org_id/budgets",
+    device: "registered",
+    handle: listBudgetsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets$/,
+    name: "/v1/organizations/:org_id/budgets",
+    device: "registered",
+    handle: createBudgetHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets\/([^/:]+)$/,
+    name: "/v1/organizations/:org_id/budgets/:budget_id",
+    device: "registered",
+    handle: updateBudgetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/budgets\/([^/:]+):archive$/,
+    name: "/v1/organizations/:org_id/budgets/:budget_id:archive",
+    device: "registered",
+    handle: archiveBudgetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings",
+    device: "registered",
+    handle: listFindingsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/settings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/settings",
+    device: "registered",
+    handle: findingSettingsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/settings$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/settings",
+    device: "registered",
+    handle: updateFindingSettingsHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/findings\/(fnd_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/telemetry/findings/:finding_id",
+    device: "registered",
+    handle: updateFindingHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/insights_context$/,
+    name: "/v1/organizations/:org_id/telemetry/insights_context",
+    device: "registered",
+    handle: insightContextHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights$/,
+    name: "/v1/organizations/:org_id/insights",
+    device: "registered",
+    handle: listInsightsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights$/,
+    name: "/v1/organizations/:org_id/insights",
+    device: "registered",
+    handle: postInsightHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights\/settings$/,
+    name: "/v1/organizations/:org_id/insights/settings",
+    device: "registered",
+    handle: insightSettingsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights\/settings$/,
+    name: "/v1/organizations/:org_id/insights/settings",
+    device: "registered",
+    handle: updateInsightSettingsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/insights\/(ins_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/insights/:insight_id",
+    device: "registered",
+    handle: getInsightHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions$/,
+    name: "/v1/organizations/:org_id/decisions",
+    device: "registered",
+    handle: listDecisionsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions:run$/,
+    name: "/v1/organizations/:org_id/decisions:run",
+    device: "registered",
+    handle: runDecisionsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/settings$/,
+    name: "/v1/organizations/:org_id/decisions/settings",
+    device: "registered",
+    handle: decisionSettingsHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/settings$/,
+    name: "/v1/organizations/:org_id/decisions/settings",
+    device: "registered",
+    handle: updateDecisionSettingsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/mine$/,
+    name: "/v1/organizations/:org_id/decisions/mine",
+    device: "registered",
+    handle: myDecisionsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/requests$/,
+    name: "/v1/organizations/:org_id/decisions/requests",
+    device: "registered",
+    handle: requestDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):approve$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:approve",
+    device: "registered",
+    handle: approveDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):hold$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:hold",
+    device: "registered",
+    handle: holdDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):dismiss$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:dismiss",
+    device: "registered",
+    handle: dismissDecisionHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/decisions\/([^/:]+):withdraw$/,
+    name: "/v1/organizations/:org_id/decisions/:decision_id:withdraw",
+    device: "registered",
+    handle: withdrawDecisionHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/me\/telemetry\/budget$/,
+    name: "/v1/me/telemetry/budget",
+    device: "registered",
+    handle: myBudgetHandler,
   },
   {
     method: "POST",
@@ -729,6 +966,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/updates:push$/,
     name: "/v1/pages/:page_id/updates:push",
     device: "registered",
+    pageToken: true,
     handle: pushUpdatesHandler,
   },
   {
@@ -736,6 +974,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/updates$/,
     name: "/v1/pages/:page_id/updates",
     device: "registered",
+    pageToken: true,
     handle: pullUpdatesHandler,
   },
   {
@@ -743,6 +982,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/state\/([^/]+)$/,
     name: "/v1/pages/:page_id/state/:sha256",
     device: "registered",
+    pageToken: true,
     handle: pageStateHandler,
   },
   {
@@ -757,6 +997,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets:presign$/,
     name: "/v1/pages/:page_id/assets:presign",
     device: "registered",
+    pageToken: true,
     handle: presignAssetHandler,
   },
   {
@@ -764,6 +1005,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets:commit$/,
     name: "/v1/pages/:page_id/assets:commit",
     device: "registered",
+    pageToken: true,
     handle: commitAssetHandler,
   },
   {
@@ -771,7 +1013,22 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/assets\/([^/]+)$/,
     name: "/v1/pages/:page_id/assets/:sha256",
     device: "registered",
+    pageToken: true,
     handle: getAssetHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/tokens$/,
+    name: "/v1/pages/:page_id/tokens",
+    device: "registered",
+    handle: mintPageTokenHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/pages\/([^/]+)\/tokens\/([^/]+)$/,
+    name: "/v1/pages/:page_id/tokens/:jti",
+    device: "registered",
+    handle: revokePageTokenHandler,
   },
   {
     method: "POST",
@@ -786,6 +1043,20 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/pages/:page_id/artifact",
     device: "registered",
     handle: pageArtifactHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/artifacts$/,
+    name: "/v1/artifacts",
+    device: "registered",
+    handle: listArtifactsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/artifacts:resolve$/,
+    name: "/v1/artifacts:resolve",
+    device: "registered",
+    handle: resolveLinkHandler,
   },
   {
     method: "GET",

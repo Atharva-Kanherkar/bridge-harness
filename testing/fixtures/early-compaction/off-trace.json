@@ -596,7 +596,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-2>"
             },
             "createdAt": "<time>"
           }
@@ -742,7 +743,7 @@
             "sequence": 18,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "user-<id-2>",
+            "itemId": "user-<id-3>",
             "role": "user",
             "status": "completed",
             "title": null,
@@ -957,7 +958,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-4>"
             },
             "createdAt": "<time>"
           }
@@ -1343,7 +1345,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-5>"
             },
             "createdAt": "<time>"
           }
@@ -1489,7 +1492,7 @@
             "sequence": 1,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "user-<id-3>",
+            "itemId": "user-<id-6>",
             "role": "user",
             "status": "completed",
             "title": null,
@@ -1902,7 +1905,7 @@
       "input": "And list the line numbers.",
       "result": {
         "disposition": "steeredActiveTurn",
-        "queuedInputId": "<id-4>",
+        "queuedInputId": "<id-7>",
         "interceptions": []
       },
       "adapterCalls": [
@@ -1923,7 +1926,7 @@
             "sequence": 10,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "user-<id-5>",
+            "itemId": "user-<id-8>",
             "role": "user",
             "status": "completed",
             "title": null,
@@ -2319,7 +2322,7 @@
             "sequence": 19,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "bridge-<id-6>",
+            "itemId": "bridge-<id-9>",
             "role": "assistant",
             "status": "completed",
             "title": null,
@@ -2499,7 +2502,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "item/completed"
+              "method": "item/completed",
+              "bridgeEntryId": "<id-10>"
             },
             "createdAt": "<time>"
           }
@@ -2570,7 +2574,7 @@
     "attention_events": [
       {
         "sequence": 1,
-        "id": "<id-7>",
+        "id": "<id-11>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2586,7 +2590,7 @@
       },
       {
         "sequence": 2,
-        "id": "<id-8>",
+        "id": "<id-12>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2602,7 +2606,7 @@
       },
       {
         "sequence": 3,
-        "id": "<id-9>",
+        "id": "<id-13>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2618,7 +2622,7 @@
       },
       {
         "sequence": 4,
-        "id": "<id-10>",
+        "id": "<id-14>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2634,7 +2638,7 @@
       },
       {
         "sequence": 5,
-        "id": "<id-11>",
+        "id": "<id-15>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2650,7 +2654,7 @@
       },
       {
         "sequence": 6,
-        "id": "<id-12>",
+        "id": "<id-16>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2666,7 +2670,7 @@
       },
       {
         "sequence": 7,
-        "id": "<id-13>",
+        "id": "<id-17>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2970,7 +2974,7 @@
         "source": "session",
         "kind": "session.input.steered",
         "entity_id": "codex-chat",
-        "body": "<id-4>",
+        "body": "<id-7>",
         "created_at": "<time>"
       },
       {
@@ -3017,13 +3021,13 @@
         "source": "session",
         "kind": "session.input.delivered",
         "entity_id": "codex-chat",
-        "body": "<id-4>",
+        "body": "<id-7>",
         "created_at": "<time>"
       }
     ],
     "memory_extraction_runs": [
       {
-        "id": "<id-14>",
+        "id": "<id-18>",
         "scope_key": "account:local",
         "session_id": "claude-chat",
         "status": "queued",
@@ -3044,7 +3048,7 @@
         "known_count": 0
       },
       {
-        "id": "<id-15>",
+        "id": "<id-19>",
         "scope_key": "account:local",
         "session_id": "codex-chat",
         "status": "queued",
@@ -3068,7 +3072,7 @@
     "queued_session_input": [
       {
         "sequence": -4611686018427387903,
-        "id": "<id-4>",
+        "id": "<id-7>",
         "session_id": "codex-chat",
         "provider_text": "And list the line numbers.",
         "display_text": "And list the line numbers.",
@@ -3079,7 +3083,7 @@
     ],
     "session_entries": [
       {
-        "id": "<id-16>",
+        "id": "<id-20>",
         "session_id": "claude-chat",
         "parent_entry_id": null,
         "sequence": 1,
@@ -3109,9 +3113,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-17>",
+        "id": "<id-21>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-16>",
+        "parent_entry_id": "<id-20>",
         "sequence": 2,
         "kind": "session.started",
         "payload": {
@@ -3151,9 +3155,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-18>",
+        "id": "<id-22>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-17>",
+        "parent_entry_id": "<id-21>",
         "sequence": 3,
         "kind": "session.status",
         "payload": {
@@ -3186,9 +3190,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-19>",
+        "id": "<id-23>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-18>",
+        "parent_entry_id": "<id-22>",
         "sequence": 4,
         "kind": "turn.started",
         "payload": {
@@ -3218,9 +3222,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-20>",
+        "id": "<id-24>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-19>",
+        "parent_entry_id": "<id-23>",
         "sequence": 5,
         "kind": "tool.started",
         "payload": {
@@ -3256,9 +3260,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-21>",
+        "id": "<id-25>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-20>",
+        "parent_entry_id": "<id-24>",
         "sequence": 6,
         "kind": "tool.completed",
         "payload": {
@@ -3292,9 +3296,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-22>",
+        "id": "<id-26>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-21>",
+        "parent_entry_id": "<id-25>",
         "sequence": 7,
         "kind": "session.status",
         "payload": {
@@ -3327,9 +3331,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-23>",
+        "id": "<id-27>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-22>",
+        "parent_entry_id": "<id-26>",
         "sequence": 8,
         "kind": "turn.started",
         "payload": {
@@ -3359,9 +3363,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-24>",
+        "id": "<id-28>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-23>",
+        "parent_entry_id": "<id-27>",
         "sequence": 9,
         "kind": "assistant.message",
         "payload": {
@@ -3405,9 +3409,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-25>",
+        "id": "<id-29>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-24>",
+        "parent_entry_id": "<id-28>",
         "sequence": 10,
         "kind": "turn.completed",
         "payload": {
@@ -3439,9 +3443,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-26>",
+        "id": "<id-30>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-25>",
+        "parent_entry_id": "<id-29>",
         "sequence": 11,
         "kind": "usage.updated",
         "payload": {
@@ -3509,9 +3513,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-27>",
+        "id": "<id-31>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-26>",
+        "parent_entry_id": "<id-30>",
         "sequence": 12,
         "kind": "session.status",
         "payload": {
@@ -3544,9 +3548,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-28>",
+        "id": "<id-32>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-27>",
+        "parent_entry_id": "<id-31>",
         "sequence": 13,
         "kind": "session.status",
         "payload": {
@@ -3580,9 +3584,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-29>",
+        "id": "<id-33>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-28>",
+        "parent_entry_id": "<id-32>",
         "sequence": 14,
         "kind": "session.started",
         "payload": {
@@ -3622,9 +3626,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-30>",
+        "id": "<id-2>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-29>",
+        "parent_entry_id": "<id-33>",
         "sequence": 15,
         "kind": "context.compacted",
         "payload": {
@@ -3657,9 +3661,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-31>",
+        "id": "<id-34>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-30>",
+        "parent_entry_id": "<id-2>",
         "sequence": 16,
         "kind": "turn.completed",
         "payload": {
@@ -3691,9 +3695,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-32>",
+        "id": "<id-35>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-31>",
+        "parent_entry_id": "<id-34>",
         "sequence": 17,
         "kind": "usage.updated",
         "payload": {
@@ -3758,14 +3762,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-33>",
+        "id": "<id-36>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-32>",
+        "parent_entry_id": "<id-35>",
         "sequence": 18,
         "kind": "user.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "user-<id-2>",
+          "itemId": "user-<id-3>",
           "role": "user",
           "status": "completed",
           "title": null,
@@ -3781,16 +3785,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "user-<id-2>",
+        "provider_event_id": "user-<id-3>",
         "context_visibility": "eligible",
         "token_estimate": 8,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-34>",
+        "id": "<id-37>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-33>",
+        "parent_entry_id": "<id-36>",
         "sequence": 19,
         "kind": "session.started",
         "payload": {
@@ -3830,9 +3834,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-35>",
+        "id": "<id-38>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-34>",
+        "parent_entry_id": "<id-37>",
         "sequence": 20,
         "kind": "session.status",
         "payload": {
@@ -3865,9 +3869,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-36>",
+        "id": "<id-39>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-35>",
+        "parent_entry_id": "<id-38>",
         "sequence": 21,
         "kind": "turn.started",
         "payload": {
@@ -3897,9 +3901,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-37>",
+        "id": "<id-40>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-36>",
+        "parent_entry_id": "<id-39>",
         "sequence": 22,
         "kind": "session.status",
         "payload": {
@@ -3932,9 +3936,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-38>",
+        "id": "<id-41>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-37>",
+        "parent_entry_id": "<id-40>",
         "sequence": 23,
         "kind": "session.status",
         "payload": {
@@ -3968,9 +3972,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-39>",
+        "id": "<id-4>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-38>",
+        "parent_entry_id": "<id-41>",
         "sequence": 24,
         "kind": "context.compacted",
         "payload": {
@@ -4003,9 +4007,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-40>",
+        "id": "<id-42>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-39>",
+        "parent_entry_id": "<id-4>",
         "sequence": 25,
         "kind": "session.status",
         "payload": {
@@ -4038,9 +4042,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-41>",
+        "id": "<id-43>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-40>",
+        "parent_entry_id": "<id-42>",
         "sequence": 26,
         "kind": "turn.started",
         "payload": {
@@ -4070,9 +4074,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-42>",
+        "id": "<id-44>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-41>",
+        "parent_entry_id": "<id-43>",
         "sequence": 27,
         "kind": "assistant.message",
         "payload": {
@@ -4116,9 +4120,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-43>",
+        "id": "<id-45>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-42>",
+        "parent_entry_id": "<id-44>",
         "sequence": 28,
         "kind": "turn.completed",
         "payload": {
@@ -4150,9 +4154,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-44>",
+        "id": "<id-46>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-43>",
+        "parent_entry_id": "<id-45>",
         "sequence": 29,
         "kind": "usage.updated",
         "payload": {
@@ -4220,9 +4224,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-45>",
+        "id": "<id-47>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-44>",
+        "parent_entry_id": "<id-46>",
         "sequence": 30,
         "kind": "session.status",
         "payload": {
@@ -4255,9 +4259,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-46>",
+        "id": "<id-48>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-45>",
+        "parent_entry_id": "<id-47>",
         "sequence": 31,
         "kind": "session.status",
         "payload": {
@@ -4291,9 +4295,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-47>",
+        "id": "<id-49>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-46>",
+        "parent_entry_id": "<id-48>",
         "sequence": 32,
         "kind": "session.started",
         "payload": {
@@ -4333,9 +4337,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-48>",
+        "id": "<id-5>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-47>",
+        "parent_entry_id": "<id-49>",
         "sequence": 33,
         "kind": "context.compacted",
         "payload": {
@@ -4368,9 +4372,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-49>",
+        "id": "<id-50>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-48>",
+        "parent_entry_id": "<id-5>",
         "sequence": 34,
         "kind": "turn.completed",
         "payload": {
@@ -4402,9 +4406,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-50>",
+        "id": "<id-51>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-49>",
+        "parent_entry_id": "<id-50>",
         "sequence": 35,
         "kind": "usage.updated",
         "payload": {
@@ -4469,14 +4473,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-51>",
+        "id": "<id-52>",
         "session_id": "codex-chat",
         "parent_entry_id": null,
         "sequence": 1,
         "kind": "user.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "user-<id-3>",
+          "itemId": "user-<id-6>",
           "role": "user",
           "status": "completed",
           "title": null,
@@ -4492,16 +4496,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "user-<id-3>",
+        "provider_event_id": "user-<id-6>",
         "context_visibility": "eligible",
         "token_estimate": 12,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-52>",
+        "id": "<id-53>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-51>",
+        "parent_entry_id": "<id-52>",
         "sequence": 2,
         "kind": "session.status",
         "payload": {
@@ -4534,9 +4538,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-53>",
+        "id": "<id-54>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-52>",
+        "parent_entry_id": "<id-53>",
         "sequence": 3,
         "kind": "turn.started",
         "payload": {
@@ -4574,9 +4578,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-54>",
+        "id": "<id-55>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-53>",
+        "parent_entry_id": "<id-54>",
         "sequence": 4,
         "kind": "message.started",
         "payload": {
@@ -4608,9 +4612,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-55>",
+        "id": "<id-56>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-54>",
+        "parent_entry_id": "<id-55>",
         "sequence": 5,
         "kind": "assistant.message",
         "payload": {
@@ -4642,9 +4646,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-56>",
+        "id": "<id-57>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-55>",
+        "parent_entry_id": "<id-56>",
         "sequence": 6,
         "kind": "usage.updated",
         "payload": {
@@ -4701,9 +4705,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-57>",
+        "id": "<id-58>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-56>",
+        "parent_entry_id": "<id-57>",
         "sequence": 7,
         "kind": "session.status",
         "payload": {
@@ -4735,9 +4739,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-58>",
+        "id": "<id-59>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-57>",
+        "parent_entry_id": "<id-58>",
         "sequence": 8,
         "kind": "turn.completed",
         "payload": {
@@ -4774,9 +4778,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-59>",
+        "id": "<id-60>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-58>",
+        "parent_entry_id": "<id-59>",
         "sequence": 9,
         "kind": "turn.started",
         "payload": {
@@ -4814,14 +4818,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-60>",
+        "id": "<id-61>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-59>",
+        "parent_entry_id": "<id-60>",
         "sequence": 10,
         "kind": "user.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "user-<id-5>",
+          "itemId": "user-<id-8>",
           "role": "user",
           "status": "completed",
           "title": null,
@@ -4837,16 +4841,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "user-<id-5>",
+        "provider_event_id": "user-<id-8>",
         "context_visibility": "eligible",
         "token_estimate": 7,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-61>",
+        "id": "<id-62>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-60>",
+        "parent_entry_id": "<id-61>",
         "sequence": 11,
         "kind": "turn.completed",
         "payload": {
@@ -4883,9 +4887,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-62>",
+        "id": "<id-63>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-61>",
+        "parent_entry_id": "<id-62>",
         "sequence": 12,
         "kind": "session.status",
         "payload": {
@@ -4918,9 +4922,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-63>",
+        "id": "<id-64>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-62>",
+        "parent_entry_id": "<id-63>",
         "sequence": 13,
         "kind": "turn.started",
         "payload": {
@@ -4958,9 +4962,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-64>",
+        "id": "<id-65>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-63>",
+        "parent_entry_id": "<id-64>",
         "sequence": 14,
         "kind": "message.started",
         "payload": {
@@ -4992,9 +4996,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-65>",
+        "id": "<id-66>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-64>",
+        "parent_entry_id": "<id-65>",
         "sequence": 15,
         "kind": "assistant.message",
         "payload": {
@@ -5026,9 +5030,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-66>",
+        "id": "<id-67>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-65>",
+        "parent_entry_id": "<id-66>",
         "sequence": 16,
         "kind": "usage.updated",
         "payload": {
@@ -5085,9 +5089,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-67>",
+        "id": "<id-68>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-66>",
+        "parent_entry_id": "<id-67>",
         "sequence": 17,
         "kind": "session.status",
         "payload": {
@@ -5119,9 +5123,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-68>",
+        "id": "<id-69>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-67>",
+        "parent_entry_id": "<id-68>",
         "sequence": 18,
         "kind": "turn.completed",
         "payload": {
@@ -5158,14 +5162,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-69>",
+        "id": "<id-70>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-68>",
+        "parent_entry_id": "<id-69>",
         "sequence": 19,
         "kind": "assistant.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "bridge-<id-6>",
+          "itemId": "bridge-<id-9>",
           "role": "assistant",
           "status": "completed",
           "title": null,
@@ -5181,16 +5185,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "bridge-<id-6>",
+        "provider_event_id": "bridge-<id-9>",
         "context_visibility": "eligible",
         "token_estimate": 17,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-70>",
+        "id": "<id-71>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-69>",
+        "parent_entry_id": "<id-70>",
         "sequence": 20,
         "kind": "turn.started",
         "payload": {
@@ -5228,9 +5232,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-71>",
+        "id": "<id-72>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-70>",
+        "parent_entry_id": "<id-71>",
         "sequence": 21,
         "kind": "usage.updated",
         "payload": {
@@ -5287,9 +5291,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-72>",
+        "id": "<id-10>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-71>",
+        "parent_entry_id": "<id-72>",
         "sequence": 22,
         "kind": "context.compacted",
         "payload": {
@@ -5320,7 +5324,7 @@
       {
         "id": "<id-73>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-72>",
+        "parent_entry_id": "<id-10>",
         "sequence": 23,
         "kind": "turn.completed",
         "payload": {
@@ -5360,7 +5364,7 @@
     "session_heads": [
       {
         "session_id": "claude-chat",
-        "active_entry_id": "<id-50>",
+        "active_entry_id": "<id-51>",
         "native_provider_session_id": "claude-thread-1",
         "restoration_mode": "fresh",
         "latest_checkpoint_entry_id": null,
@@ -6137,7 +6141,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-2>"
         },
         "createdAt": "<time>"
       },
@@ -6226,7 +6231,7 @@
         "sequence": 18,
         "protocolVersion": 1,
         "kind": "user.message",
-        "itemId": "user-<id-2>",
+        "itemId": "user-<id-3>",
         "role": "user",
         "status": "completed",
         "title": null,
@@ -6384,7 +6389,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-4>"
         },
         "createdAt": "<time>"
       },
@@ -6650,7 +6656,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-5>"
         },
         "createdAt": "<time>"
       },
@@ -6741,7 +6748,7 @@
         "sequence": 1,
         "protocolVersion": 1,
         "kind": "user.message",
-        "itemId": "user-<id-3>",
+        "itemId": "user-<id-6>",
         "role": "user",
         "status": "completed",
         "title": null,
@@ -6987,7 +6994,7 @@
         "sequence": 10,
         "protocolVersion": 1,
         "kind": "user.message",
-        "itemId": "user-<id-5>",
+        "itemId": "user-<id-8>",
         "role": "user",
         "status": "completed",
         "title": null,
@@ -7232,7 +7239,7 @@
         "sequence": 19,
         "protocolVersion": 1,
         "kind": "assistant.message",
-        "itemId": "bridge-<id-6>",
+        "itemId": "bridge-<id-9>",
         "role": "assistant",
         "status": "completed",
         "title": null,
@@ -7338,7 +7345,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "item/completed"
+          "method": "item/completed",
+          "bridgeEntryId": "<id-10>"
         },
         "createdAt": "<time>"
       },

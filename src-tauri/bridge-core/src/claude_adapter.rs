@@ -296,11 +296,12 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
         // sidecar opts in through the SDK's flag settings.
         "speed": launch.speed.map(str::trim).filter(|value| !value.is_empty()),
     });
-    // Only a top-level chat applies its tool choice. The key goes last, so a
-    // launch without a choice keeps the config bytes of a chat with none.
+    // Only a top-level chat applies its tool choice, and a launch that has to
+    // run without connectors. The key goes last, so a launch without a choice
+    // keeps the config bytes of a chat with none.
     let selection = launch
         .tools
-        .filter(|_| top_level_chat)
+        .filter(|tools| top_level_chat || tools.connectors_off)
         .and_then(crate::tool_selection::claude_sidecar_selection);
     if let (Some(selection), Some(fields)) = (selection, config.as_object_mut()) {
         fields.insert("toolSelection".into(), selection);
@@ -603,16 +604,16 @@ pub(crate) fn prepare_command(
     // reaches them — the discovered/connected server map below is the only way
     // they ever see a connector. A non-networked read-only sandbox has no route
     // to reach any MCP server anyway, so it gets none.
-    // An interactive chat also gets Bridge's own `visualize` server. It is a
+    // An interactive chat also gets Bridge's own `bridge` server. It is a
     // local stdio process with no sign-in, so it carries none of the
     // connector handshake cost described on `sidecar_mcp_servers`.
-    let visualize = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
+    let bridge_server = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
         .then(|| crate::mcp_apps::ServerLaunch::for_session(bridge_session_id.filter(|_| interactive)))
         .flatten();
     let launch_mcp_servers = sidecar_mcp_servers(
         briefing_config.is_some() || (read_only_sandbox.is_some() && network_allowed),
         &sdk_configuration.mcp_servers,
-        visualize.as_ref(),
+        bridge_server.as_ref(),
     );
     let launch_configuration = crate::marketplace::ClaudeSdkConfiguration {
         plugins: launch_plugins.clone(),
@@ -735,7 +736,9 @@ fn sidecar_command(
     if read_only_sandbox.is_none() {
         crate::build_cache::apply(&mut command, std::path::Path::new(cwd));
     }
-    crate::credential_broker::apply_proxy_pass(&mut command);
+    if !read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()) {
+        crate::credential_broker::apply_proxy_pass(&mut command);
+    }
     crate::adapters::configure_process_group(&mut command);
     Ok(command)
 }
@@ -923,6 +926,12 @@ fn write_mode_label(mode: WriteMode) -> &'static str {
         WriteMode::Shared => "Shared",
         WriteMode::Isolated => "Isolated",
     }
+}
+
+/// The folder the sidecar and its runtime load from. A sandbox that hides the
+/// checkout around it has to leave this readable.
+pub(crate) fn sidecar_directory() -> Option<PathBuf> {
+    sidecar_entry().ok()?.parent().map(Path::to_path_buf)
 }
 
 /// Locate the Claude Agent SDK sidecar entrypoint. Honours an explicit
@@ -1339,6 +1348,14 @@ impl AdapterRuntime for ClaudeRuntime {
     fn stop_subagent(&self, provider_id: &str, _turn_id: Option<&str>) -> Result<(), BridgeError> {
         write_value(&self.writer, &json!({"type":"stop_task","task_id":provider_id}))
     }
+    fn stop_background_task(&self, task: &crate::adapters::BackgroundTaskTarget) -> Result<(), BridgeError> {
+        write_value(&self.writer, &stop_background_task_frame(task))
+    }
+    fn stop_background_task_request(&self, task: &crate::adapters::BackgroundTaskTarget) -> Option<crate::adapters::InterruptRequest> {
+        let writer = self.writer.clone();
+        let frame = stop_background_task_frame(task);
+        Some(Box::new(move || write_value(&writer, &frame)))
+    }
     fn interrupt_request(&self) -> Option<crate::adapters::InterruptRequest> {
         let writer = self.writer.clone();
         let request = json!({"type":"control_request","request_id":format!("irq-{}", self.request_id.fetch_add(1, Ordering::Relaxed)),"request":{"subtype":"interrupt"}});
@@ -1373,23 +1390,18 @@ impl AdapterRuntime for ClaudeRuntime {
 /// runs under `strictMcpConfig`, so the declared servers are the only ones it
 /// can reach at all.
 ///
-/// `visualize` is Bridge's own server, passed only for interactive chats; it
+/// `bridge_server` is Bridge's own server, passed only for interactive chats; it
 /// never joins a briefing's list.
 fn sidecar_mcp_servers(
     briefing: bool,
     discovered: &std::collections::BTreeMap<String, Value>,
-    visualize: Option<&crate::mcp_apps::ServerLaunch>,
+    bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
 ) -> std::collections::BTreeMap<String, Value> {
     if briefing {
         return discovered.clone();
     }
-    visualize
-        .map(|launch| {
-            std::collections::BTreeMap::from([(
-                crate::mcp_apps::tool::SERVER_NAME.to_owned(),
-                launch.claude_entry(),
-            )])
-        })
+    bridge_server
+        .map(|launch| launch.claude_entries().into_iter().collect())
         .unwrap_or_default()
 }
 
@@ -1661,6 +1673,12 @@ pub(crate) fn probe_node_version(node: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// The sidecar stops a background process with the same SDK call a
+/// subagent Stop uses, but reports a refusal as the process's own failure.
+fn stop_background_task_frame(task: &crate::adapters::BackgroundTaskTarget) -> Value {
+    json!({"type":"stop_background_task","task_id":task.provider_id})
+}
+
 fn write_value(writer: &Arc<Mutex<ChildStdin>>, value: &Value) -> Result<(), BridgeError> {
     let mut writer = lock_writer(writer, "Claude")?;
     serde_json::to_writer(&mut *writer, value)
@@ -1762,11 +1780,12 @@ mod tests {
         assert_eq!(sidecar_mcp_servers(true, &discovered, None), discovered);
     }
 
-    fn visualize_launch() -> crate::mcp_apps::ServerLaunch {
+    fn bridge_server_launch() -> crate::mcp_apps::ServerLaunch {
         crate::mcp_apps::ServerLaunch {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 
@@ -1776,7 +1795,7 @@ mod tests {
             "claude.ai Notion".to_string(),
             json!({"type": "http", "url": "https://mcp.example/notion"}),
         )]);
-        let servers = sidecar_mcp_servers(false, &discovered, Some(&visualize_launch()));
+        let servers = sidecar_mcp_servers(false, &discovered, Some(&bridge_server_launch()));
         assert_eq!(servers.keys().collect::<Vec<_>>(), vec!["bridge"]);
         assert_eq!(servers["bridge"]["type"], "stdio");
         assert_eq!(servers["bridge"]["args"][0], crate::mcp_apps::HELPER_FLAG);
@@ -1789,7 +1808,7 @@ mod tests {
             json!({"type": "http", "url": "https://mcp.example/notion"}),
         )]);
         // A briefing's list is exactly its discovered connectors.
-        assert_eq!(sidecar_mcp_servers(true, &discovered, Some(&visualize_launch())), discovered);
+        assert_eq!(sidecar_mcp_servers(true, &discovered, Some(&bridge_server_launch())), discovered);
         // Workers never resolve a launch: the attach rule refuses them first.
         assert!(!crate::mcp_apps::attaches_to(false, Some(WriteMode::Isolated), None, None));
         assert!(!crate::mcp_apps::attaches_to(false, Some(WriteMode::Shared), None, None));
@@ -2305,6 +2324,11 @@ mod tests {
             assert!(config.get("toolSelection").is_none(), "{config}");
         }
         assert_eq!(launch_config(Some(&tools), false, true, None), launch_config(None, false, true, None));
+
+        // An unattended run in a sandbox is told to start no connector.
+        let off = ToolLaunch::connectors_off("claude");
+        assert_eq!(launch_config(Some(&off), false, true, None)["toolSelection"], json!({"deniedMcpServers": [], "connectorsOff": true}));
+        assert!(chosen["toolSelection"].get("connectorsOff").is_none());
     }
 
     /// The `bridge` server of one top-level chat, with its notes URL and token.
@@ -2316,6 +2340,7 @@ mod tests {
                 (crate::notes::tool::ENV_URL.to_owned(), "http://127.0.0.1:4318/notes-tool/chat-1".to_owned()),
                 (crate::notes::tool::ENV_TOKEN.to_owned(), "token-1".to_owned()),
             ],
+            org: false,
         }
     }
 
@@ -2829,5 +2854,11 @@ mod catalogue_tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "sonnet");
         assert!(parse_discovered_models("not json").is_err());
+    }
+
+    #[test]
+    fn a_background_stop_names_the_task_not_a_subagent() {
+        let task = crate::adapters::BackgroundTaskTarget { item_id: "background-task:b1".into(), provider_id: "b1".into(), thread_id: None };
+        assert_eq!(stop_background_task_frame(&task), json!({"type":"stop_background_task","task_id":"b1"}));
     }
 }

@@ -173,9 +173,8 @@ impl Mac {
         );
         self.sql(
             "INSERT INTO agent_usage_observations (id, source_id, session_id, native_record_id, occurred_at, model, input_semantics,
-               output_semantics, uncached_input_tokens, output_tokens, calculated_cost_microusd, cost_source, exact_total_formula,
-               importer_version, created_at)
-             VALUES (?1, 'src', ?2, ?1, ?3, 'claude-sonnet-5-5', 'x', 'x', 40, ?4, 900, 'model_priced', 'none', '1', 'now')",
+               output_semantics, uncached_input_tokens, output_tokens, exact_total_formula, importer_version, created_at)
+             VALUES (?1, 'src', ?2, ?1, ?3, 'claude-sonnet-5-5', 'x', 'x', 40, ?4, 'none', '1', 'now')",
             params![format!("obs-{native}"), native, (at + chrono::Duration::minutes(1)).to_rfc3339(), output],
         );
     }
@@ -212,7 +211,7 @@ fn level_of(event: &Value) -> u8 {
     let kind = event["kind"].as_str().unwrap();
     [
         Kind::SessionStarted, Kind::SessionEnded, Kind::TurnUsage, Kind::QuotaReading, Kind::PresenceMinute,
-        Kind::ToolCompleted, Kind::ApprovalDecided, Kind::PrLinked, Kind::Prompt, Kind::Reply, Kind::ToolIo,
+        Kind::ToolCompleted, Kind::ApprovalDecided, Kind::PrLinked, Kind::TurnFailed, Kind::Prompt, Kind::Reply, Kind::ToolIo,
     ]
     .into_iter()
     .find(|known| known.as_str() == kind)
@@ -387,6 +386,7 @@ fn a_day(mac: &Mac) {
         mac.entry(&id, "tool.started", json!({ "itemId": format!("item-{harness}"), "data": { "name": "Bash" } }), t(at + 2));
         mac.entry(&id, "tool.completed", json!({ "itemId": format!("item-{harness}"), "data": { "type": "tool_result", "is_error": true }, "text": format!("ls {}", mac.acme.display()) }), t(at + 2));
         mac.entry(&id, "permission.resolved", json!({ "data": { "decision": "decline", "resolvedBy": "human" } }), t(at + 3));
+        mac.entry(&id, "error", json!({ "status": "failed", "text": format!("usage limit reached for {KEY}"), "data": { "failure": { "category": "usage_limit", "code": "billing_error", "explanation": "Upgrade your plan" } } }), t(at + 3));
         mac.entry(&id, "assistant.message", json!({ "text": "done" }), t(at + 4));
         mac.end(&id, t(at + 5));
     }
@@ -410,7 +410,8 @@ fn usage_sends_sessions_and_turns_on_every_harness_and_nothing_more() {
     assert_eq!(kinds(&terminal.iter().map(|event| (*event).clone()).collect::<Vec<_>>()), ["session.started", "turn.usage", "session.ended"]);
     assert_eq!(terminal[1]["session_id"], "terminal-1");
     assert_eq!(terminal[1]["tokens"], json!({ "uncached_input": 40, "output": 77 }));
-    assert_eq!(terminal[1]["cost"], json!({ "estimated_microusd": 900, "price_source": "model_priced" }));
+    // The importer stores no price: list price, 40 input at $2/M and 77 output at $10/M (#1540).
+    assert_eq!(terminal[1]["cost"], json!({ "estimated_microusd": 850, "price_source": "model_priced" }));
     assert!(terminal.iter().all(|event| event.get("repo").is_none()));
 
     let turn = of_kind(&events, "turn.usage").into_iter().find(|event| event["harness"] == "claude").unwrap();
@@ -423,7 +424,7 @@ fn usage_sends_sessions_and_turns_on_every_harness_and_nothing_more() {
     assert!(events.iter().all(|event| event["harness"] != "shell"));
 
     let all = serde_json::to_string(&events).unwrap();
-    for absent in ["\"tool\"", "\"text\"", "\"approval\"", "\"pr\"", "person_id", "org_id", "device_id", mac.dir.path().to_str().unwrap(), "bridge/"] {
+    for absent in ["\"failure\"", "\"tool\"", "\"text\"", "\"approval\"", "\"pr\"", "person_id", "org_id", "device_id", mac.dir.path().to_str().unwrap(), "bridge/"] {
         assert!(!all.contains(absent), "{absent} in {all}");
     }
 }
@@ -445,9 +446,9 @@ fn a_turn_bridge_ran_is_never_counted_again_from_its_transcript() {
 #[test]
 fn each_level_adds_its_own_kinds_with_secrets_stripped() {
     let expected = [
-        (2, vec!["tool.completed", "approval.decided"]),
-        (3, vec!["prompt", "tool.completed", "approval.decided"]),
-        (4, vec!["prompt", "tool.completed", "tool.io", "approval.decided", "reply"]),
+        (2, vec!["tool.completed", "approval.decided", "turn.failed"]),
+        (3, vec!["prompt", "tool.completed", "approval.decided", "turn.failed"]),
+        (4, vec!["prompt", "tool.completed", "tool.io", "approval.decided", "turn.failed", "reply"]),
     ];
     for (level, extra) in expected {
         let mac = Mac::managed(level);
@@ -465,8 +466,12 @@ fn each_level_adds_its_own_kinds_with_secrets_stripped() {
         let tool = of_kind(&events, "tool.completed")[0];
         assert_eq!(tool["tool"], json!({ "name": "Bash", "kind": "builtin", "success": false }));
         assert_eq!(of_kind(&events, "approval.decided")[0]["approval"], json!({ "decision": "deny" }));
+        assert_eq!(of_kind(&events, "turn.failed")[0]["failure"], json!({ "reason": "usage_limit" }));
         let all = serde_json::to_string(&events).unwrap();
         assert!(!all.contains(KEY), "level {level} sent the key");
+        for private in ["usage limit reached", "billing_error", "Upgrade your plan"] {
+            assert!(!all.contains(private), "level {level} sent the failure's own words: {private}");
+        }
         assert!(!all.contains(mac.dir.path().to_str().unwrap()), "level {level} sent a path");
         if level >= 3 {
             let prompt = of_kind(&events, "prompt")[0];
@@ -481,6 +486,41 @@ fn each_level_adds_its_own_kinds_with_secrets_stripped() {
 }
 
 #[test]
+fn a_failed_turn_is_sent_once_with_why_and_nothing_else_is_a_failed_turn() {
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    mac.session("codex", "codex", Some(&mac.acme), t(1));
+    mac.session("claude", "claude", Some(&mac.acme), t(1));
+    // Codex writes one failure as an error and again as the failed turn.
+    let typed = json!({ "message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded" });
+    mac.entry("codex", "error", json!({ "status": "failed", "text": "You've hit your usage limit.", "data": { "error": typed, "willRetry": false, "threadId": "x", "turnId": "turn-1" } }), t(2));
+    mac.entry("codex", "error", json!({ "status": "failed", "text": "You've hit your usage limit.", "data": { "threadId": "x", "turn": { "id": "turn-1", "error": typed } } }), t(2));
+    // An entry from before Bridge stamped the class is read by the classifier.
+    mac.entry("claude", "error", json!({ "status": "failed", "text": "Invalid API key · Please run /login", "data": { "is_error": true } }), t(3));
+    mac.entry("claude", "error", json!({ "status": "failed", "text": "Something odd", "data": { "failure": { "category": "a_class_from_the_future" } } }), t(4));
+    let failure = |category: &str| json!({ "category": category });
+    for (payload, why) in [
+        (json!({ "status": "retrying", "data": { "willRetry": true, "failure": failure("connection") } }), "the provider retries it"),
+        (json!({ "status": "failed", "data": { "willRetry": true, "failure": failure("connection") } }), "Bridge retries it"),
+        (json!({ "status": "failed", "data": { "subagent": { "id": "s" }, "failure": failure("auth") } }), "a subagent's"),
+        (json!({ "status": "warning", "data": { "failure": failure("unknown") } }), "a warning"),
+        (json!({ "status": "rejected", "data": { "failure": failure("auth") } }), "a message never sent"),
+        (json!({ "status": "failed", "data": { "failure": failure("aborted") } }), "someone stopped it"),
+    ] {
+        assert_eq!(super::sources::failure_of("claude", &payload), None, "{why}");
+        mac.entry("claude", "error", payload, t(5));
+    }
+    mac.tick(None, t(10));
+    let events = mac.outbox();
+    let failed: Vec<(&str, &str, Option<&str>)> = of_kind(&events, "turn.failed")
+        .into_iter()
+        .map(|event| (event["session_id"].as_str().unwrap(), event["failure"]["reason"].as_str().unwrap(), event["turn_id"].as_str()))
+        .collect();
+    assert_eq!(failed, [("codex", "usage_limit", Some("turn-1")), ("claude", "auth", None), ("claude", "unknown", None)]);
+    assert!(of_kind(&events, "turn.failed").iter().all(|event| event["harness"] == event["session_id"] && event["failure"].as_object().unwrap().len() == 1));
+}
+
+#[test]
 fn outside_the_scope_a_session_sends_usage_only() {
     let mac = Mac::new();
     mac.sign_in(PERSON);
@@ -492,12 +532,15 @@ fn outside_the_scope_a_session_sends_usage_only() {
     for id in ["in", "out", "nowhere"] {
         mac.turn(id, "claude", t(2), 5, None, None);
         mac.entry(id, "user.message", json!({ "text": "hello" }), t(2));
+        mac.entry(id, "error", json!({ "status": "failed", "data": { "failure": { "category": "auth" } } }), t(3));
     }
     mac.tick(None, t(10));
     let events = mac.outbox();
     let session = |event: &Value| event["session_id"].as_str().unwrap().to_owned();
     let prompts: Vec<String> = of_kind(&events, "prompt").into_iter().map(session).collect();
     assert_eq!(prompts, ["in"]);
+    let failed: Vec<String> = of_kind(&events, "turn.failed").into_iter().map(session).collect();
+    assert_eq!(failed, ["in"]);
     let turns: Vec<String> = of_kind(&events, "turn.usage").into_iter().map(session).collect();
     assert_eq!(turns, ["in", "out", "nowhere"]);
     assert_eq!(of_kind(&events, "turn.usage")[1]["repo"], "other/repo");
@@ -1015,6 +1058,64 @@ fn a_server_failure_keeps_the_rows_and_backs_off() {
 }
 
 #[test]
+fn a_busy_cloud_holds_the_batch_for_its_retry_after_and_says_it_is_busy() {
+    // Retry-After as given, none (30 s), and one past the cap (10 min).
+    for (retry_after, waits) in [(Some(42), 42), (None, 30), (Some(3600), 600)] {
+        let cloud = FakeIngest::start();
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        queued(&mac, 2);
+        cloud.reply_next(Reply::Busy(retry_after));
+        let before = Utc::now();
+        let ended = mac.tick(Some(&cloud), t(5));
+        assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Backoff), .. }), "{retry_after:?}: {ended:?}");
+        assert_eq!(mac.count("telemetry_outbox"), 3, "{retry_after:?}: kept");
+        assert!(cloud.state.lock().unwrap().stored.is_empty(), "{retry_after:?}: nothing stored");
+        let state = mac.state();
+        assert_eq!(state.last_error.as_deref(), Some(upload::BUSY), "{retry_after:?}");
+        let next = state.next_upload_at.unwrap();
+        let waited = (next - before).num_seconds();
+        assert!((waits - 1..=waits + 1).contains(&waited), "{retry_after:?}: waits {waited} s");
+        assert_eq!(cloud.uploads(), 1, "{retry_after:?}: one try, no halving");
+    }
+}
+
+#[test]
+fn a_batch_cloud_does_not_answer_in_time_goes_again_at_half_the_size() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 3);
+    // Stored, but answered after the Mac's timeout.
+    cloud.reply_next(Reply::Slow(Duration::from_secs(5)));
+    let ended = mac.tick(Some(&cloud), t(5));
+    assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Done { sent: 4 }), .. }), "{ended:?}");
+    assert_eq!(mac.count("telemetry_outbox"), 0);
+    let sizes = cloud.state.lock().unwrap().batches.iter().map(|batch| batch["events"].as_array().unwrap().len()).collect::<Vec<_>>();
+    assert_eq!(sizes, [4, 2, 2], "the timed-out batch of 4, then halves");
+    assert_eq!(cloud.state.lock().unwrap().stored.len(), 4, "each event stored once");
+    assert_eq!(mac.state().last_error, None);
+}
+
+#[test]
+fn a_second_timeout_waits_and_says_cloud_is_busy_not_unreachable() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    queued(&mac, 3);
+    cloud.reply_next(Reply::Slow(Duration::from_secs(5)));
+    cloud.reply_next(Reply::Slow(Duration::from_secs(5)));
+    let ended = mac.tick(Some(&cloud), t(5));
+    assert!(matches!(ended, Tick::Capturing { uploaded: Some(upload::Ended::Backoff), .. }), "{ended:?}");
+    assert_eq!(cloud.uploads(), 2, "4, then 2, then it waits");
+    let state = mac.state();
+    assert_eq!(state.last_error.as_deref(), Some(upload::BUSY));
+    assert!(!state.last_error.unwrap().contains("could not reach"));
+    assert_eq!(state.failures, 1);
+    assert_eq!(mac.count("telemetry_outbox"), 4, "kept; resending is harmless");
+}
+
+#[test]
 fn a_lost_answer_resends_after_a_restart_and_nothing_is_stored_twice() {
     let cloud = FakeIngest::start();
     let mac = Mac::managed(1);
@@ -1295,6 +1396,58 @@ fn deleting_the_newest_entries_never_hides_the_next_ones() {
     assert_eq!(mac.count("team_telemetry_entry_log"), 0, "read log rows go");
 }
 
+/// A Claude Code transcript with one turn on each model, written where the
+/// importer looks, after the capture started.
+fn transcript_turns(dir: &Path, models: &[&str]) -> crate::usage_import::SourceEnv {
+    let project = dir.join("claude/projects/proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let lines: Vec<String> = models
+        .iter()
+        .enumerate()
+        .map(|(index, model)| {
+            crate::usage_import::claude::fixtures::assistant_line(
+                "terminal-sess",
+                &format!("msg_{index}"),
+                &format!("req_{index}"),
+                model,
+                &t(10 + i64::try_from(index).unwrap()).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                10,
+                100,
+                1000,
+                50,
+                "",
+            )
+        })
+        .collect();
+    std::fs::write(project.join("terminal-sess.jsonl"), lines.join("\n") + "\n").unwrap();
+    crate::usage_import::SourceEnv {
+        home: dir.join("home"),
+        claude_config_dir: Some(dir.join("claude")),
+        codex_home: Some(dir.join("codex")),
+        xdg_data_home: Some(dir.join("xdg")),
+    }
+}
+
+#[test]
+fn a_turn_from_a_transcript_goes_at_list_price_whatever_the_persons_own_rates() {
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    // The person priced this model themselves; their organization still sees list price.
+    crate::usage_pricing::set_price_override(&mac.core.db.lock().unwrap(), "claude-sonnet-5", 1, 1, Some(1), Some(1)).unwrap();
+    let transcripts = tempfile::tempdir().unwrap();
+    let env = transcript_turns(transcripts.path(), &["claude-sonnet-5", "claude-not-a-real-model"]);
+    assert_eq!(super::scan_in_chunks(&mac.core, &env), 2, "imported through the importer, not by hand");
+    mac.tick(None, t(60));
+    let turns: Vec<Value> = mac.outbox().into_iter().filter(|event| event["kind"] == "turn.usage" && event["origin"] == "import").collect();
+    assert_eq!(turns.len(), 2);
+    let priced = turns.iter().find(|event| event["model"] == "claude-sonnet-5").unwrap();
+    // 10 input at $2/M, 100 cache writes at $2.50/M, 1,000 cache reads at $0.20/M, 50 output at $10/M.
+    assert_eq!(priced["cost"], json!({ "estimated_microusd": 970, "price_source": "model_priced" }));
+    let unknown = turns.iter().find(|event| event["model"] == "claude-not-a-real-model").unwrap();
+    assert!(unknown.get("cost").is_none(), "no rate, no price: {unknown}");
+    assert!(unknown.get("tokens").is_some(), "its tokens still go");
+}
+
 #[test]
 fn the_transcript_scan_never_holds_the_database_long() {
     let dir = tempfile::tempdir().unwrap();
@@ -1542,7 +1695,7 @@ fn a_batch_carries_at_most_64_long_texts_as_the_server_takes() {
     }
     mac.tick(Some(&cloud), t(3));
     let state = cloud.state.lock().unwrap();
-    assert_eq!(state.arrived.len(), state.batches.len(), "no batch was refused");
+    assert_eq!(state.arrived.iter().filter(|line| *line == "POST /v1/telemetry:ingest").count(), state.batches.len(), "no batch was refused");
     let long = |batch: &Value| batch["events"].as_array().unwrap().iter().filter(|event| event["text"].as_str().is_some_and(|text| text.len() > 2048)).count();
     assert_eq!(state.batches.iter().map(long).collect::<Vec<_>>(), [64, 6]);
     assert_eq!(state.stored.len(), 71, "every reply and the session start");
@@ -1850,3 +2003,109 @@ fn telemetry_attributes_quotas_per_account() {
     );
 }
 
+
+// Budgets (#1434).
+
+fn budget_answer(budgets: Value) -> Value {
+    json!({ "month": "2026-12", "budgets": budgets })
+}
+
+fn budget_item(kind: &str, name: &str, percent: u32, state: &str) -> Value {
+    json!({ "target_kind": kind, "name": name, "percent": percent, "state": state, "month_microusd": 50_000_000, "spent_microusd": 41_000_000 })
+}
+
+#[test]
+fn the_budget_is_read_with_an_upload_and_shown_from_80_percent() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    assert_eq!(cloud.budget_reads(), 0, "no cloud, no read");
+    cloud.budget(budget_answer(json!([budget_item("org", "Acme", 50, "ok"), budget_item("team", "Platform", 82, "warning"), budget_item("person", "Ada", 104, "over")])));
+    mac.tick(Some(&cloud), t(1));
+    assert_eq!(cloud.budget_reads(), 1);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("a notice");
+    assert_eq!(
+        budget,
+        bridge_protocol::messages::TeamBudget {
+            target_kind: bridge_protocol::messages::TeamBudgetTarget::Person,
+            name: "Ada".into(),
+            percent: 104,
+            state: bridge_protocol::messages::TeamBudgetState::Over,
+            month_microusd: Some(50_000_000),
+            spent_microusd: Some(41_000_000),
+            month: "2026-12".into(),
+        },
+        "the budget closest to its limit"
+    );
+    // Below 80% there is nothing to say.
+    cloud.budget(budget_answer(json!([budget_item("org", "Acme", 79, "ok")])));
+    mac.tick(Some(&cloud), t(20));
+    assert_eq!(cloud.budget_reads(), 2);
+    assert_eq!(super::telemetry_status(&mac.core).unwrap().budget, None);
+}
+
+#[test]
+fn the_budget_is_read_at_most_every_15_minutes_and_a_failed_read_keeps_the_last() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    cloud.budget(budget_answer(json!([budget_item("team", "Platform", 85, "warning")])));
+    mac.tick(Some(&cloud), t(1));
+    mac.tick(Some(&cloud), t(10));
+    assert_eq!(cloud.budget_reads(), 1, "read once in 15 minutes");
+    cloud.state.lock().unwrap().budget = None;
+    mac.tick(Some(&cloud), t(16));
+    assert_eq!(cloud.budget_reads(), 2);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("the last answer stays");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Platform", 85));
+    mac.tick(Some(&cloud), t(20));
+    assert_eq!(cloud.budget_reads(), 2, "a failed read waits 15 minutes too");
+    // A body that does not read as an answer is not stored.
+    cloud.budget(json!({ "budgets": "no" }));
+    mac.tick(Some(&cloud), t(32));
+    assert_eq!(cloud.budget_reads(), 3);
+    assert!(super::telemetry_status(&mac.core).unwrap().budget.is_some());
+}
+
+#[test]
+fn a_percent_past_u32_still_loads_the_other_budgets() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    // A $0.000001 budget with $51 spent, and a fractional percent.
+    let mut over = budget_item("person", "Ada", 0, "over");
+    over["percent"] = json!(5_100_000_000_u64);
+    let mut warning = budget_item("team", "Platform", 0, "warning");
+    warning["percent"] = json!(85.5);
+    cloud.budget(budget_answer(json!([warning.clone(), over])));
+    mac.tick(Some(&cloud), t(1));
+    assert_eq!(cloud.budget_reads(), 1);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("the answer loads");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Ada", u32::MAX));
+    cloud.budget(budget_answer(json!([warning])));
+    mac.tick(Some(&cloud), t(16));
+    assert_eq!(cloud.budget_reads(), 2);
+    let budget = super::telemetry_status(&mac.core).unwrap().budget.expect("a fresh answer replaces it");
+    assert_eq!((budget.name.as_str(), budget.percent), ("Platform", 85));
+}
+
+#[test]
+fn turning_capture_off_or_another_person_signing_in_forgets_the_budget() {
+    let cloud = FakeIngest::start();
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    cloud.budget(budget_answer(json!([budget_item("org", "Acme", 90, "warning")])));
+    mac.tick(Some(&cloud), t(1));
+    assert_eq!(mac.count("team_telemetry_budget"), 1);
+    mac.policy(PERSON, 0, None, "read-2");
+    assert_eq!(super::telemetry_status(&mac.core).unwrap().budget, None, "nothing shown once capture is off");
+    mac.tick(Some(&cloud), t(2));
+    assert_eq!(mac.count("team_telemetry_budget"), 0);
+
+    mac.policy(PERSON, 2, None, "read-3");
+    mac.tick(Some(&cloud), t(3));
+    assert_eq!(mac.count("team_telemetry_budget"), 1);
+    mac.sign_in("user_ben");
+    mac.tick(Some(&cloud), t(4));
+    assert_eq!(mac.count("team_telemetry_budget"), 0, "Ada's budget never shows for Ben");
+}

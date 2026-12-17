@@ -22,12 +22,12 @@ afterEach(() => {
 describe("IncognitoNotice", () => {
   it("says a harness with a keep-nothing mode saves no session either", () => {
     act(() => root.render(<IncognitoNotice harness="claude" onEnd={() => {}} />));
-    expect(container.textContent).toMatch(/Claude runs with no saved session either/);
+    expect(container.textContent).toMatch(/Claude saves no session/);
   });
 
-  it("warns that a harness with no keep-nothing mode may keep its own transcript", () => {
+  it("warns that a harness with no keep-nothing mode may save a transcript", () => {
     act(() => root.render(<IncognitoNotice harness="cursor" onEnd={() => {}} />));
-    expect(container.textContent).toMatch(/may keep its own transcript/);
+    expect(container.textContent).toMatch(/may save a transcript/);
   });
 
   it("ends the chat from its button", () => {

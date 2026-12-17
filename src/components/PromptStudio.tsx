@@ -6,7 +6,7 @@ import { friendlyError } from "../errors";
 import type { CompiledPromptPreviewResult, PromptSectionStatePayload, PromptSectionView, PromptStackView, PromptTargetChoice } from "../types";
 import { CodeEditor } from "./editor/CodeEditor";
 import {
-  GhostButton, SaveBar, Select, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow,
+  GhostButton, SaveBar, Select, SettingsBlockRow, SettingsFold, SettingsGroup, SettingsPage, SettingsRow,
   StatusPill, TextButton,
 } from "./settings/kit";
 import { cn } from "@/lib/utils";
@@ -324,7 +324,7 @@ export function PromptStudio() {
     >
       {errorRow}
 
-      {warnings.length > 0 && <div role="status" className="rounded-panel border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-meta leading-relaxed text-warning">
+      {warnings.length > 0 && <div role="status" className="rounded-control bg-warning/10 px-4 py-3 text-ui leading-relaxed text-warning">
         {warnings.map(warning => <p key={warning.marker}>{warning.message}</p>)}
       </div>}
 
@@ -338,7 +338,7 @@ export function PromptStudio() {
         </span>}
       >
         <SettingsBlockRow>
-          <div className="overflow-hidden rounded-lg border border-border-card bg-popover">
+          <div className="overflow-hidden rounded-control border border-foreground/12">
             <CodeEditor
               key={editorInstanceKey}
               docKey={editorInstanceKey!}
@@ -459,7 +459,7 @@ export function PromptStudio() {
       {importResults.map(item => <SettingsRow
         key={item.key}
         label={<span className={cn("font-mono text-caption", !item.ok && "text-destructive")}>{item.key}</span>}
-        control={<span className={cn("text-caption", item.ok ? "text-muted-foreground" : "text-destructive")}>
+        control={<span className={cn("text-meta", item.ok ? "text-muted-foreground" : "text-destructive")}>
           {item.ok ? "saved" : item.message ?? "Couldn't save this section."}
         </span>}
       />)}
@@ -487,16 +487,15 @@ function CompiledPreview({ preview, previewError, prefixChanged }: {
             label={<span role="status" className="text-warning">Bridge prefix changed</span>}
             description="The next turn is likely a cache miss on the Bridge prefix. Provider-side cache effects are estimated, not measured."
           />}
-          <details>
-            <summary className="cursor-pointer px-3.5 py-2.5 text-ui text-muted-foreground hover:text-foreground">Show exact prompt and provider layers</summary>
-            <div className="divide-y divide-border border-t border-border">
+          <div className="py-3"><SettingsFold label="Exact prompt and provider layers">
+            <div className="-mt-3 divide-y divide-foreground/8">
           <SettingsRow label="Hash" description={preview.prefixHash} mono />
           <SettingsRow label="ID" description={preview.prefixId} mono />
           <SettingsBlockRow label="Stable prefix" description="Exact bytes">
-            <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-card bg-popover p-2 font-mono text-caption">{preview.stablePrefix}</pre>
+            <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-control bg-foreground/4 px-4 py-3 font-mono text-meta leading-relaxed">{preview.stablePrefix}</pre>
           </SettingsBlockRow>
           <SettingsBlockRow label="Variable suffix" description="Exact bytes">
-            <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-card bg-popover p-2 font-mono text-caption">{preview.variableSuffix}</pre>
+            <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-control bg-foreground/4 px-4 py-3 font-mono text-meta leading-relaxed">{preview.variableSuffix}</pre>
           </SettingsBlockRow>
           <SettingsRow label="Provider layers (not exact)" description="Bridge describes these; it does not own their bytes." />
           {preview.providerLayers.map(layer => <SettingsRow
@@ -506,7 +505,7 @@ function CompiledPreview({ preview, previewError, prefixChanged }: {
             control={<StatusPill>{layer.source}</StatusPill>}
           />)}
             </div>
-          </details>
+          </SettingsFold></div>
         </>}
   </SettingsGroup>;
 }

@@ -102,6 +102,12 @@ methods![
     (ArchiveProject, "workspaces", "archive_project"),
     (UnarchiveProject, "workspaces", "unarchive_project"),
     (ListArchivedProjects, "workspaces", "list_archived_projects"),
+    (GetProjectLayout, "workspaces", "get_project_layout"),
+    (CreateProjectGroup, "workspaces", "create_project_group"),
+    (UpdateProjectGroup, "workspaces", "update_project_group"),
+    (DeleteProjectGroup, "workspaces", "delete_project_group"),
+    (ArrangeProjects, "workspaces", "arrange_projects"),
+    (SetProjectCollapsed, "workspaces", "set_project_collapsed"),
     (WorkspaceChanges, "workspaces", "workspace_changes"),
     (SessionChanges, "workspaces", "session_changes"),
     (CommitSessionChanges, "workspaces", "commit_session_changes"),
@@ -156,6 +162,9 @@ methods![
     (ArchiveChat, "sessions", "archive_chat"),
     (GetChatLayout, "sessions", "get_chat_layout"),
     (ArrangeChats, "sessions", "arrange_chats"),
+    (RunShellCommand, "sessions", "run_shell_command"),
+    (StopShellCommand, "sessions", "stop_shell_command"),
+    (StopBackgroundTask, "sessions", "stop_background_task"),
     (GetWorkerSettings, "config", "get_worker_settings"),
     (SaveWorkerSettings, "config", "save_worker_settings"),
     (GetChatDefaults, "config", "get_chat_defaults"),
@@ -377,6 +386,14 @@ methods![
     (DecideArtifactAccessRequest, "artifacts", "decide_artifact_access_request"),
     (OpenArtifactLink, "artifacts", "open_artifact_link"),
     (DuplicateArtifact, "artifacts", "duplicate_artifact"),
+    (ReadArtifact, "artifacts", "read_artifact"),
+    (ReadArtifactImage, "artifacts", "read_artifact_image"),
+    (SyncSharedPage, "artifacts", "sync_shared_page"),
+    (PinSharedPage, "artifacts", "pin_shared_page"),
+    (RemoveSharedPage, "artifacts", "remove_shared_page"),
+    (CopySharedPage, "artifacts", "copy_shared_page"),
+    (GetAgentArtifactChange, "artifacts", "get_agent_artifact_change"),
+    (DecideAgentArtifactChange, "artifacts", "decide_agent_artifact_change"),
     // token and cost usage
     (UsageSummary, "usage", "summary"),
     (ListUsagePriceOverrides, "usage", "list_price_overrides"),
@@ -386,6 +403,8 @@ methods![
     (ListHistorySources, "usage", "list_history_sources"),
     (ScanHistory, "usage", "scan_history"),
     (UsageInsights, "usage", "insights"),
+    (UsageRunOrgInsight, "usage", "run_org_insight"),
+    (UsageListOrgInsights, "usage", "list_org_insights"),
     (UsageRecordPresence, "usage", "record_presence"),
     (UsageScreenTime, "usage", "screen_time"),
     // menu-bar meter (CodexBar port)
@@ -454,6 +473,15 @@ methods![
     (RemoveCompanion, "companion", "remove_companion"),
     (SaveCompanionSettings, "companion", "save_companion_settings"),
     (SendCompanionTest, "companion", "send_companion_test"),
+    // phone: the Bridge phone app on the local network. Managed from the
+    // Mac only: none of these is on the phone's own allowlist.
+    (PhoneLinkStatus, "phone", "phone_link_status"),
+    (SavePhoneLinkSettings, "phone", "save_phone_link_settings"),
+    (CreatePhoneOffer, "phone", "create_phone_offer"),
+    (CancelPhoneOffer, "phone", "cancel_phone_offer"),
+    (RenamePhoneDevice, "phone", "rename_phone_device"),
+    (RevokePhoneDevice, "phone", "revoke_phone_device"),
+    (ResetPhoneLink, "phone", "reset_phone_link"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),
@@ -593,6 +621,14 @@ methods![
     (PostReview, "reviews", "post_review"),
     (GetReviewJobSettings, "reviews", "get_review_job_settings"),
     (SaveReviewJobSettings, "reviews", "save_review_job_settings"),
+    // bench: the person's own chats replayed against a model and graded
+    (BenchCandidates, "bench", "bench_candidates"),
+    (BenchEstimate, "bench", "bench_estimate"),
+    (StartBench, "bench", "start_bench"),
+    (CancelBench, "bench", "cancel_bench"),
+    (BenchRun, "bench", "bench_run"),
+    (BenchResult, "bench", "bench_result"),
+    (ListBenchRuns, "bench", "list_bench_runs"),
 ];
 
 impl MethodName {

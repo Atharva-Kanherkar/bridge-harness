@@ -114,7 +114,7 @@ export function ComposerPage({ adapters, onChange, onError }: {
             <SettingsRow
               anchor="suggestion-model"
               label="Suggestion model"
-              description="Kept separate from your chat model, because this one runs on every keystroke."
+              description={draft.enabled ? "Kept separate from your chat model, because this one runs on every keystroke." : "Turn suggestions on to choose it. Kept separate from your chat model, because this one runs on every keystroke."}
               saved={isFlashed("model")}
               control={<Select
                 label="Suggestion model"

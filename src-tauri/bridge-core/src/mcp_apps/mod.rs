@@ -1,23 +1,18 @@
-//! `bridge.visualize`: Bridge's own MCP Apps server.
+//! `bridge`: Bridge's own MCP server for chats.
 //!
-//! Chat agents get one tool, `visualize`, that takes a `VisualSpec` (data,
-//! never code) and draws it inline in the transcript through the MCP Apps
-//! view `ui://bridge/visual`. This module is the server half: the form
-//! catalog, the validator, the form-fit lint, the repeat guard, the tool
-//! definition the model reads, the stdio JSON-RPC loop, and the rules for
-//! which sessions get it. The view and the host frame live in
-//! `src/mcp-apps/`.
+//! Chat agents get Bridge's tools here: HTML visual replies
+//! ([`crate::html_render`]), served in this process, and the notes, memory,
+//! outgoing, settings, history and personal-app tools, forwarded to the core.
+//! This module holds the stdio JSON-RPC loop and the rules for which sessions
+//! get the server.
 //!
 //! The server runs as a helper mode of the bundled `bridged` binary, the
 //! same way the keychain helper does, so a release build reaches it without
 //! shipping another executable.
 
-pub mod catalog;
-pub mod guard;
-pub mod lint;
 pub mod notes_tools;
+pub mod org_server;
 pub mod server;
-pub mod spec;
 pub mod tool;
 
 use std::path::PathBuf;
@@ -30,6 +25,8 @@ use crate::worker_sandbox::ReadOnlySandbox;
 
 /// The `bridged` flag that turns it into this stdio server.
 pub const HELPER_FLAG: &str = "--bridge-mcp-visualize";
+/// The `bridged` flag for the `bridge-org` server (#1438), launched beside it.
+pub const ORG_HELPER_FLAG: &str = "--bridge-mcp-org";
 /// Overrides where the helper binary is found (tests, unusual installs).
 pub const BIN_ENV: &str = "BRIDGE_VISUALIZE_MCP_BIN";
 
@@ -64,7 +61,7 @@ pub fn canonical_json(value: &Value) -> String {
     }
 }
 
-/// Only an interactive chat draws visuals. Workers report to an orchestrator,
+/// Only an interactive chat gets the server. Workers report to an orchestrator,
 /// not a reader; read-only workers and briefings run under strict scopes that
 /// a new tool must not widen. A configured top-level chat states its write
 /// authority explicitly, so `interactive` carries purpose and `write_mode`
@@ -102,6 +99,9 @@ pub struct ServerLaunch {
     pub args: Vec<String>,
     /// Extra environment for the server process: a chat's notes URL and token.
     pub env: Vec<(String, String)>,
+    /// Whether the chat also gets `bridge-org` (#1438), the same binary with
+    /// [`ORG_HELPER_FLAG`] and the same chat route.
+    pub org: bool,
 }
 
 impl ServerLaunch {
@@ -110,6 +110,7 @@ impl ServerLaunch {
             command,
             args: vec![HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         })
     }
 
@@ -119,8 +120,35 @@ impl ServerLaunch {
         let mut launch = Self::resolve()?;
         if let Some(session_id) = session_id.filter(|id| !id.is_empty()) {
             launch.env = crate::notes::tool::launch_env(session_id);
+            // Only a top-level chat with a live loopback route can reach the
+            // core, and only a person in an organization has anything to ask.
+            launch.org = !launch.env.is_empty() && crate::org_tools::attaches_for_session(session_id);
         }
         Some(launch)
+    }
+
+    /// The `bridge-org` server beside this one, when the chat gets it.
+    fn org_server(&self) -> Option<Self> {
+        self.org.then(|| Self { command: self.command.clone(), args: vec![ORG_HELPER_FLAG.to_owned()], env: self.env.clone(), org: false })
+    }
+
+    /// Every server this launch attaches, by name: `bridge`, then `bridge-org`.
+    fn named(&self) -> Vec<(&'static str, Self)> {
+        let mut servers = vec![(tool::SERVER_NAME, Self { org: false, ..self.clone() })];
+        if let Some(org) = self.org_server() {
+            servers.push((crate::org_tools::SERVER_NAME, org));
+        }
+        servers
+    }
+
+    /// Claude Agent SDK `mcpServers` entries, by server name.
+    pub fn claude_entries(&self) -> Vec<(String, Value)> {
+        self.named().into_iter().map(|(name, launch)| (name.to_owned(), launch.claude_entry())).collect()
+    }
+
+    /// ACP `session/new` entries: `bridge`, and `bridge-org` when the chat gets it.
+    pub fn acp_entries(&self) -> Vec<agent_client_protocol::schema::v1::McpServer> {
+        self.named().into_iter().map(|(name, launch)| launch.acp_entry_named(name)).collect()
     }
 
     fn env_object(&self) -> Value {
@@ -144,12 +172,15 @@ impl ServerLaunch {
     /// args an array of them. Scoped to `mcp_servers.bridge` so the user's
     /// own servers are untouched.
     pub fn codex_overrides(&self) -> Vec<String> {
+        self.named().into_iter().flat_map(|(name, launch)| launch.codex_overrides_named(name)).collect()
+    }
+
+    fn codex_overrides_named(&self, name: &str) -> Vec<String> {
         let toml_string = |text: &str| {
             let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
             format!("\"{escaped}\"")
         };
         let args: Vec<String> = self.args.iter().map(|arg| toml_string(arg)).collect();
-        let name = tool::SERVER_NAME;
         let mut overrides = vec![
             format!(
                 "mcp_servers.{name}.command={}",
@@ -167,8 +198,12 @@ impl ServerLaunch {
     /// ACP `session/new` entry, for agents driven over the Agent Client
     /// Protocol (Cursor, Grok, and ACP Registry agents).
     pub fn acp_entry(&self) -> agent_client_protocol::schema::v1::McpServer {
+        self.acp_entry_named(tool::SERVER_NAME)
+    }
+
+    fn acp_entry_named(&self, name: &str) -> agent_client_protocol::schema::v1::McpServer {
         use agent_client_protocol::schema::v1::{EnvVariable, McpServer, McpServerStdio};
-        let mut server = McpServerStdio::new(tool::SERVER_NAME, self.command.clone());
+        let mut server = McpServerStdio::new(name, self.command.clone());
         server.args = self.args.clone();
         server.env = self.env.iter().map(|(key, value)| EnvVariable::new(key.clone(), value.clone())).collect();
         McpServer::Stdio(server)
@@ -196,7 +231,9 @@ pub fn merge_opencode_config(existing: Option<&str>, launch: &ServerLaunch) -> S
     if !config["mcp"].is_object() {
         config["mcp"] = json!({});
     }
-    config["mcp"][tool::SERVER_NAME] = launch.opencode_entry();
+    for (name, server) in launch.named() {
+        config["mcp"][name] = server.opencode_entry();
+    }
     config.to_string()
 }
 
@@ -204,7 +241,14 @@ pub fn merge_opencode_config(existing: Option<&str>, launch: &ServerLaunch) -> S
 pub fn serve_stdio() -> std::io::Result<()> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    server::VisualServer::with_notes(notes_tools::NotesLink::from_env()).serve(stdin.lock(), stdout.lock())
+    server::BridgeServer::with_notes(notes_tools::NotesLink::from_env()).serve(stdin.lock(), stdout.lock())
+}
+
+/// Entry point for `bridged --bridge-mcp-org`.
+pub fn serve_org_stdio() -> std::io::Result<()> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    org_server::OrgServer::new(notes_tools::transport_from_env()).serve(stdin.lock(), stdout.lock())
 }
 
 #[cfg(test)]
@@ -216,6 +260,7 @@ mod tests {
             command: PathBuf::from("/Applications/Bridge \"Beta\".app/Contents/MacOS/bridged"),
             args: vec![HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 
@@ -243,6 +288,47 @@ mod tests {
         assert_eq!(launch().codex_overrides().len(), 2);
         let plain: Value = serde_json::from_str(&merge_opencode_config(None, &launch())).unwrap();
         assert!(plain["mcp"]["bridge"].get("environment").is_none());
+    }
+
+    #[test]
+    fn an_org_chat_gets_bridge_org_beside_bridge_in_every_harness_format() {
+        let env = vec![("BRIDGE_NOTES_URL".to_owned(), "http://127.0.0.1:1/notes-tool/chat-7".to_owned()), ("BRIDGE_NOTES_TOKEN".to_owned(), "t".to_owned())];
+        let chat = ServerLaunch { env: env.clone(), org: true, ..launch() };
+
+        let claude = chat.claude_entries();
+        assert_eq!(claude.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), vec!["bridge", "bridge-org"]);
+        assert_eq!(claude[0].1["args"], json!([HELPER_FLAG]));
+        assert_eq!(claude[1].1["args"], json!([ORG_HELPER_FLAG]));
+        assert_eq!(claude[1].1["command"], claude[0].1["command"]);
+        assert_eq!(claude[1].1["env"], claude[0].1["env"], "the same chat route and token");
+
+        let codex = chat.codex_overrides();
+        assert_eq!(codex.len(), 6);
+        assert!(codex.contains(&format!(r#"mcp_servers.bridge-org.args=["{ORG_HELPER_FLAG}"]"#)), "{codex:?}");
+        assert!(codex.contains(&format!(r#"mcp_servers.bridge.args=["{HELPER_FLAG}"]"#)), "{codex:?}");
+
+        let opencode: Value = serde_json::from_str(&merge_opencode_config(None, &chat)).unwrap();
+        assert_eq!(opencode["mcp"]["bridge-org"]["command"][1], ORG_HELPER_FLAG);
+        assert_eq!(opencode["mcp"]["bridge"]["command"][1], HELPER_FLAG);
+
+        let acp: Vec<Value> = chat.acp_entries().iter().map(|server| serde_json::to_value(server).unwrap()).collect();
+        assert_eq!(acp.iter().map(|server| server["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["bridge", "bridge-org"]);
+        assert_eq!(acp[1]["args"], json!([ORG_HELPER_FLAG]));
+
+        // Without an organization, only `bridge`, exactly as before.
+        let plain = ServerLaunch { env, ..launch() };
+        assert_eq!(plain.claude_entries().len(), 1);
+        assert_eq!(plain.codex_overrides().len(), 3);
+        assert_eq!(plain.acp_entries().len(), 1);
+        let opencode: Value = serde_json::from_str(&merge_opencode_config(None, &plain)).unwrap();
+        assert!(opencode["mcp"].get("bridge-org").is_none());
+    }
+
+    #[test]
+    fn a_launch_without_a_host_core_never_attaches_bridge_org() {
+        // Tests run with no installed core, as a background job's launch does.
+        assert!(!crate::org_tools::attaches());
+        assert!(!crate::org_tools::attaches_for_session("chat-1"));
     }
 
     #[test]

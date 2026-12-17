@@ -9,6 +9,7 @@ mod dock_badge;
 mod embedded_browser;
 mod everywhere_native;
 pub mod menu;
+mod main_window;
 pub mod meter_tray;
 mod menu_bar;
 pub mod window_chrome;
@@ -326,10 +327,10 @@ fn get_personal_app(id: String, state: State<'_, Arc<BridgeCore>>) -> impl std::
 }
 
 #[tauri::command(async)]
-fn lock_personal_app(draft_id: String, content_hash: String, allow_wider: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::LockPersonalAppResult, BridgeError>> {
+fn lock_personal_app(draft_id: String, content_hash: String, allow_wider: Option<bool>, review: Option<String>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::LockPersonalAppResult, BridgeError>> {
     let core = state.inner().clone();
     blocking("lock a personal app", move || {
-        api::lock_personal_app(&core, &wire::LockPersonalAppParams { draft_id, content_hash, allow_wider: allow_wider.unwrap_or(false) })
+        api::lock_personal_app(&core, &wire::LockPersonalAppParams { draft_id, content_hash, allow_wider: allow_wider.unwrap_or(false), review })
     })
 }
 
@@ -1290,6 +1291,87 @@ async fn retry_review(
 }
 
 #[tauri::command]
+async fn bench_candidates(
+    workspace_id: Option<String>,
+    session_ids: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchCandidates, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchCandidatesParams { workspace_id, session_ids };
+    blocking("Bridge Bench", move || api::bench_candidates(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_estimate(
+    task_ids: Vec<String>,
+    harness: String,
+    model: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchEstimate, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchEstimateParams { task_ids, harness, model };
+    blocking("Bridge Bench", move || api::bench_estimate(&core, &params)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn start_bench(
+    task_ids: Vec<String>,
+    harness: String,
+    model: String,
+    effort: Option<String>,
+    budget_cents: u32,
+    tiers: Option<Vec<bridge_protocol::messages::BenchTier>>,
+    judge: Option<bridge_protocol::messages::BenchModel>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::StartBenchParams { task_ids, harness, model, effort, budget_cents, tiers, judge };
+    blocking("Bridge Bench", move || api::start_bench(&core, &params)).await
+}
+
+#[tauri::command]
+async fn cancel_bench(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::CancelBenchParams { run_id };
+    blocking("Bridge Bench", move || api::cancel_bench(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_run(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunDetail, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchRunParams { run_id };
+    blocking("Bridge Bench", move || api::bench_run(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_result(
+    run_id: String,
+    task_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchResultDetail, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchResultParams { run_id, task_id };
+    blocking("Bridge Bench", move || api::bench_result(&core, &params)).await
+}
+
+#[tauri::command]
+async fn list_bench_runs(
+    workspace_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunList, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ListBenchRunsParams { workspace_id };
+    blocking("Bridge Bench", move || api::list_bench_runs(&core, &params)).await
+}
+
+#[tauri::command]
 async fn decide_review(
     job_id: String,
     decisions: Vec<bridge_protocol::messages::ReviewFindingDecisionInput>,
@@ -1708,6 +1790,64 @@ async fn arrange_chats(
 }
 
 #[tauri::command]
+async fn get_project_layout(state: State<'_, Arc<BridgeCore>>) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read the project layout", move || api::get_project_layout(&core)).await
+}
+
+#[tauri::command]
+async fn create_project_group(
+    name: String,
+    parent_id: Option<String>,
+    index: Option<u32>,
+    color: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::CreateProjectGroupResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("create a project group", move || {
+        api::create_project_group(&core, &wire::CreateProjectGroupParams { name, parent_id, index, color })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_project_group(
+    id: String,
+    name: Option<String>,
+    color: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("update a project group", move || api::update_project_group(&core, &wire::UpdateProjectGroupParams { id, name, color })).await
+}
+
+#[tauri::command]
+async fn delete_project_group(id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("delete a project group", move || api::delete_project_group(&core, &wire::DeleteProjectGroupParams { id })).await
+}
+
+#[tauri::command]
+async fn arrange_projects(
+    container: wire::ProjectContainer,
+    children: Vec<wire::ProjectItem>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("arrange projects", move || api::arrange_projects(&core, &wire::ArrangeProjectsParams { container, children })).await
+}
+
+#[tauri::command]
+async fn set_project_collapsed(
+    item: wire::ProjectItem,
+    collapsed: bool,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ProjectLayout, BridgeError> {
+    let core = state.inner().clone();
+    blocking("fold a project", move || api::set_project_collapsed(&core, &wire::SetProjectCollapsedParams { item, collapsed })).await
+}
+
+#[tauri::command]
 async fn list_archived_chats(
     query: Option<String>,
     offset: Option<u32>,
@@ -1812,6 +1952,41 @@ async fn save_companion_settings(settings: bridge_protocol::messages::CompanionS
 async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionTestResult, BridgeError> {
     let core = state.inner().clone();
     blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
+}
+#[tauri::command]
+async fn phone_link_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the phone link", move || api::phone_link_status(&core)).await
+}
+#[tauri::command]
+async fn save_phone_link_settings(settings: bridge_protocol::messages::PhoneLinkSettings, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save the phone link", move || api::save_phone_link_settings(&core, &bridge_protocol::messages::SavePhoneLinkSettingsParams { settings })).await
+}
+#[tauri::command]
+async fn create_phone_offer(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneOffer, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Pair a phone", move || api::create_phone_offer(&core)).await
+}
+#[tauri::command]
+async fn cancel_phone_offer(device_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Cancel a pairing code", move || api::cancel_phone_offer(&core, &bridge_protocol::messages::CancelPhoneOfferParams { device_id })).await
+}
+#[tauri::command]
+async fn rename_phone_device(device_id: String, name: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Rename a phone", move || api::rename_phone_device(&core, &bridge_protocol::messages::RenamePhoneDeviceParams { device_id, name })).await
+}
+#[tauri::command]
+async fn revoke_phone_device(device_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Remove a phone", move || api::revoke_phone_device(&core, &bridge_protocol::messages::RevokePhoneDeviceParams { device_id })).await
+}
+#[tauri::command]
+async fn reset_phone_link(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reset phone pairing", move || api::reset_phone_link(&core)).await
 }
 #[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
@@ -2174,12 +2349,62 @@ async fn decide_artifact_access_request(artifact_id: String, request_id: String,
 
 #[tauri::command]
 async fn open_artifact_link(url: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OpenArtifactLinkResult, bridge_core::artifacts::ArtifactError> {
-    api::open_artifact_link(core.inner(), &bridge_protocol::messages::OpenArtifactLinkParams { url })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::open_artifact_link(&core, &bridge_protocol::messages::OpenArtifactLinkParams { url })).await
 }
 
 #[tauri::command]
 async fn duplicate_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DuplicateArtifactResult, bridge_core::artifacts::ArtifactError> {
-    api::duplicate_artifact(core.inner(), &bridge_protocol::messages::DuplicateArtifactParams { artifact_id })
+    let core = core.inner().clone();
+    artifact_blocking(move || api::duplicate_artifact(&core, &bridge_protocol::messages::DuplicateArtifactParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn read_artifact(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactReading, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::read_artifact(&core, &bridge_protocol::messages::ReadArtifactParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn read_artifact_image(artifact_id: String, sha256: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactImage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::read_artifact_image(&core, &bridge_protocol::messages::ReadArtifactImageParams { artifact_id, sha256 })).await
+}
+
+#[tauri::command]
+async fn sync_shared_page(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SharedPage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::sync_shared_page(&core, &bridge_protocol::messages::SyncSharedPageParams { artifact_id })).await
+}
+
+#[tauri::command]
+async fn pin_shared_page(page_id: String, pinned: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SharedPage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::pin_shared_page(&core, &bridge_protocol::messages::PinSharedPageParams { page_id, pinned })).await
+}
+
+#[tauri::command]
+async fn remove_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::RemoveSharedPageResult, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::remove_shared_page(&core, &bridge_protocol::messages::RemoveSharedPageParams { page_id })).await
+}
+
+#[tauri::command]
+async fn get_agent_artifact_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("read an agent's share request", move || api::get_agent_artifact_change(&core, &bridge_protocol::messages::GetAgentArtifactChangeParams { id })).await
+}
+
+#[tauri::command]
+async fn decide_agent_artifact_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("decide an agent's share request", move || api::decide_agent_artifact_change(&core, &bridge_protocol::messages::DecideAgentArtifactChangeParams { id, decision })).await
+}
+
+#[tauri::command]
+async fn copy_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CopySharedPageResult, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::copy_shared_page(&core, &bridge_protocol::messages::CopySharedPageParams { page_id })).await
 }
 
 #[tauri::command]
@@ -2322,6 +2547,35 @@ async fn insights(
     };
     // Runs a harness turn: minutes of blocking work, so off the async runtime.
     tauri::async_runtime::spawn_blocking(move || api::usage_insights(&core, &params))
+        .await
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?
+}
+
+#[tauri::command]
+async fn run_org_insight(
+    org_id: String,
+    scope: bridge_protocol::messages::OrgInsightScope,
+    from: Option<String>,
+    to: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UsageRunOrgInsightResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::RunOrgInsightParams { org_id, scope, from, to };
+    // One or two harness turns and Bridge Cloud calls: off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || api::usage_run_org_insight(&core, &params))
+        .await
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?
+}
+
+#[tauri::command]
+async fn list_org_insights(
+    org_id: String,
+    scope: Option<bridge_protocol::messages::OrgInsightScope>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UsageListOrgInsightsResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ListOrgInsightsParams { org_id, scope };
+    tauri::async_runtime::spawn_blocking(move || api::usage_list_org_insights(&core, &params))
         .await
         .map_err(|error| BridgeError::Invalid(error.to_string()))?
 }
@@ -4200,6 +4454,49 @@ async fn interrupt_turn(session_id: String, state: State<'_, Arc<BridgeCore>>) -
     blocking("Interrupt turn", move || api::interrupt_turn(&core, &session_id)).await
 }
 
+/// A person's `!` command from the chat composer: spawns a process, so off
+/// the async runtime.
+#[tauri::command]
+async fn run_shell_command(
+    session_id: String,
+    command: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::RunShellCommandResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Run shell command", move || {
+        api::run_shell_command(&core, &wire::RunShellCommandParams { session_id, command })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn stop_shell_command(
+    session_id: String,
+    item_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::StopShellCommandResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Stop shell command", move || {
+        api::stop_shell_command(&core, &wire::StopShellCommandParams { session_id, item_id })
+    })
+    .await
+}
+
+/// Stop one process an agent left running, through the provider's own call.
+/// Writes to the provider's pipe, so off the async runtime.
+#[tauri::command]
+async fn stop_background_task(
+    session_id: String,
+    item_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::StopBackgroundTaskResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Stop background task", move || {
+        api::stop_background_task(&core, &wire::StopBackgroundTaskParams { session_id, item_id })
+    })
+    .await
+}
+
 /// Refresh subscription usage for every provider, independent of which session
 /// is on screen. Claude is queried out-of-band via its headless `/usage`
 /// command; Codex is asked on a live session and answers on its event stream.
@@ -4936,6 +5233,7 @@ fn start_embedded(
     bridge_core::memory_consolidation_live::start_consolidation_maintenance(core.clone());
     bridge_core::title_jobs_live::start_title_maintenance(core.clone());
     bridge_core::reviews::start_review_maintenance(core.clone());
+    bridge_core::bench::runner::recover(&core);
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
@@ -5144,6 +5442,13 @@ pub fn run() -> i32 {
             post_review,
             get_review_job_settings,
             save_review_job_settings,
+            bench_candidates,
+            bench_estimate,
+            start_bench,
+            cancel_bench,
+            bench_run,
+            bench_result,
+            list_bench_runs,
             get_state,
             get_app_state,
             get_app_state_delta,
@@ -5169,6 +5474,15 @@ pub fn run() -> i32 {
             archive_chat,
             get_chat_layout,
             arrange_chats,
+            run_shell_command,
+            stop_shell_command,
+            get_project_layout,
+            create_project_group,
+            update_project_group,
+            delete_project_group,
+            arrange_projects,
+            set_project_collapsed,
+            stop_background_task,
             list_archived_chats,
             unarchive_chat,
             get_worker_settings,
@@ -5196,6 +5510,13 @@ pub fn run() -> i32 {
             remove_companion,
             save_companion_settings,
             send_companion_test,
+            phone_link_status,
+            save_phone_link_settings,
+            create_phone_offer,
+            cancel_phone_offer,
+            rename_phone_device,
+            revoke_phone_device,
+            reset_phone_link,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,
@@ -5255,6 +5576,14 @@ pub fn run() -> i32 {
             decide_artifact_access_request,
             open_artifact_link,
             duplicate_artifact,
+            read_artifact,
+            read_artifact_image,
+            sync_shared_page,
+            pin_shared_page,
+            remove_shared_page,
+            copy_shared_page,
+            get_agent_artifact_change,
+            decide_agent_artifact_change,
             create_database,
             update_schema,
             save_view,
@@ -5282,6 +5611,8 @@ pub fn run() -> i32 {
             list_history_sources,
             scan_history,
             insights,
+            run_org_insight,
+            list_org_insights,
             record_presence,
             screen_time,
             get_meter_snapshot,
@@ -5581,6 +5912,11 @@ pub fn run() -> i32 {
                     let _ = window.hide();
                 }
             }
+            // On macOS closing the main window hides it: the app, the meter and
+            // an owned daemon keep running, so schedules still fire. Quit ends it.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                main_window::handle_close_requested(window, api);
+            }
         })
         .invoke_handler(move |invoke| {
             // Child browser pages are untrusted even when their address matches
@@ -5638,6 +5974,11 @@ pub fn run() -> i32 {
             } else if let Some(HostMode::Failed(message)) = exit_host.get() {
                 show_startup_failure(app, message);
             }
+        }
+        // A Dock-icon click brings back a main window that close hid.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
+            main_window::handle_reopen(app, *has_visible_windows);
         }
         // An in-process database recovery is never cut off by a quit: the
         // quit is held off and carried out once the recovery has ended.

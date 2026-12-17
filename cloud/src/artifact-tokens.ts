@@ -149,6 +149,18 @@ export async function openPublicToken(
  * policy kill switch); a failure is logged, since every public response
  * already expires from the edge cache within 30 s.
  */
+/**
+ * Recheck these people's open viewer tickets at once (their `u:<person>`
+ * markers) after a narrowing change to what they belong to. Past the cap, the
+ * markers' 30 s lifetime still ends access.
+ */
+export async function purgePeople(env: Env, personIds: Iterable<string>): Promise<void> {
+  await enqueuePurge(env, [...new Set(personIds)].slice(0, PEOPLE_PURGE_CAP).map((id) => `u:${id}`));
+}
+
+/** The purge queue sends at most about 500 tags inside its 60 s. */
+export const PEOPLE_PURGE_CAP = 500;
+
 export async function enqueuePurge(env: Env, tags: string[]): Promise<void> {
   if (!env.PAGES_PURGE || tags.length === 0) return;
   try {

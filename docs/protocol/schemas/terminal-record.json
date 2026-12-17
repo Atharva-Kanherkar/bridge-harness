@@ -17,6 +17,22 @@
         "null"
       ]
     },
+    "agentStartedAt": {
+      "default": null,
+      "description": "When the agent was started inside this shell. Absent when the terminal was launched as the agent.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "agentTitle": {
+      "default": null,
+      "description": "What the agent calls its conversation, from its window title.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "chatId": {
       "default": null,
       "description": "The chat whose dock or code block started this terminal.",

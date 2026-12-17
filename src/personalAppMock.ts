@@ -5,11 +5,14 @@ export const MOCK_APP_HASH = `sha256:${"a".repeat(64)}`;
 export const MOCK_APP_OPEN_ID = "personal-app-open-demo";
 export const MOCK_APP_SURFACE_ID = "personal-app-surface-demo";
 const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-body{margin:0;padding:20px;font:13px system-ui;color:var(--color-text-primary,CanvasText);background:var(--color-background-primary,Canvas)}
-h2{font-size:17px;margin:0 0 6px}p{margin:0 0 18px;opacity:.65}label{display:block;margin:12px 0 6px}
-input,textarea,button{font:inherit;color:inherit;border:1px solid var(--color-border-primary,GrayText);border-radius:8px;padding:9px 11px;background:transparent}
-input,textarea{box-sizing:border-box;width:100%}textarea{resize:vertical;min-height:68px}button{cursor:pointer;margin:10px 8px 0 0}
-pre{font:12px ui-monospace;white-space:pre-wrap;word-break:break-word;margin:14px 0 0}
+body{margin:0;padding:2px;font:13px var(--font-sans,system-ui);color:var(--color-text-primary,CanvasText);background:var(--color-background-primary,Canvas)}
+h2{font-size:20px;font-weight:600;letter-spacing:-.01em;margin:0 0 6px}p{margin:0 0 24px;opacity:.7}label{display:block;margin:20px 0 8px;font-size:12px;font-weight:500;opacity:.7}
+input,textarea,button{font:inherit;color:inherit;border-radius:4px;outline-offset:1px}
+input,textarea{box-sizing:border-box;width:100%;padding:12px 14px;border:1px solid transparent;background:color-mix(in srgb,currentColor 5%,transparent)}
+textarea{resize:vertical;min-height:112px;border-color:var(--color-border-primary,GrayText)}
+button{height:29px;padding:0 12px;margin:10px 0 0;font-weight:500;border:1px solid var(--color-border-primary,GrayText);background:transparent}
+#send{background:var(--color-text-primary,CanvasText);color:var(--color-background-primary,Canvas);border-color:transparent;display:block;margin-left:auto}
+pre{font:12px var(--font-mono,ui-monospace);white-space:pre-wrap;word-break:break-word;margin:14px 0 0}
 </style></head><body><h2>Message a teammate</h2><p>Find someone, then preview your message.</p>
 <label for="query">Name or email</label><input id="query" placeholder="Search teammates"><button id="search">Find teammate</button>
 <label for="message">Message</label><textarea id="message">The preview is ready for a look.</textarea><button id="send">Preview message</button><pre id="result" role="status"></pre>

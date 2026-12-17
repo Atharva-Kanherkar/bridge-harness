@@ -47,7 +47,7 @@ fn every_shape(fixture: &Fixture) {
         tool("webfetch", "completed", json!({ "url": "https://example.com" }), "page", json!({})),
         tool("websearch", "completed", json!({ "query": "rust login" }), "results", json!({})),
         tool("todowrite", "completed", json!({ "todos": [] }), "1 todo", json!({})),
-        tool("bridge_visualize", "completed", json!({ "title": "chart" }), "drawn", json!({})),
+        tool("bridge_html_render", "completed", json!({ "title": "chart" }), "drawn", json!({})),
         tool("task", "completed", json!({ "description": "Audit the tests", "prompt": "Read the tests", "subagent_type": "general" }), "All good", json!({ "sessionId": "ses_child" })),
         tool("subagent", "completed", json!({ "description": "Scan the docs", "prompt": "Scan", "agent": "explore", "background": true }), "Started", json!({ "sessionID": "ses_bg" })),
         json!({ "type": "tool", "id": "call-err", "name": "edit", "state": { "status": "error", "input": { "filePath": "/x" }, "error": { "type": "tool.execution", "message": "Could not find oldString" } } }),
@@ -111,7 +111,7 @@ fn each_2x_tool_is_the_row_bridge_draws_for_it_live() {
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(names, vec![
         "bash", "bash", "read", "edit", "write", "apply_patch", "grep", "glob", "webfetch", "websearch", "todowrite",
-        "bridge_visualize", "task", "task", "edit", "task", "bash",
+        "bridge_html_render", "task", "task", "edit", "task", "bash",
     ]);
     assert_eq!((tools[0].input["command"].as_str(), tools[0].output.as_deref(), tools[0].status), (Some("cargo test"), Some("ok"), ToolStatus::Completed));
     assert_eq!(tools[1].status, ToolStatus::Failed, "a non-zero exit failed");

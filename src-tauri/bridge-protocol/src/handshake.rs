@@ -488,10 +488,96 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sessions/arrange_chats` (pinned chats and the manual order) and the
 /// `sessions/chat_layout_changed` hint. Additive: a 1.100 client still pairs
 /// and never calls them; a 1.100 daemon refuses a 1.101 client.
+/// **1.102 reads artifacts in Bridge**: `artifacts/read_artifact` and
+/// `artifacts/read_artifact_image`, and `pagesOrigin` on `AccountStatus`.
+/// Additive: a 1.101 client still pairs and never calls them; a 1.101 daemon
+/// refuses a 1.102 client.
+/// **1.103 edits shared pages in Bridge**: `artifacts/sync_shared_page`,
+/// `artifacts/pin_shared_page`, `artifacts/remove_shared_page` and
+/// `artifacts/copy_shared_page`. Additive: a 1.102 client still pairs and
+/// never calls them; a 1.102 daemon refuses a 1.103 client.
+/// **1.104 writes org insights**: `usage/run_org_insight`,
+/// `usage/list_org_insights`, and an optional `action` on a workflow step
+/// (`orgInsight`, the weekly org digest). Additive: a 1.103 client still
+/// pairs, never calls them and never sends an action; a 1.103 daemon refuses
+/// a 1.104 client.
+/// **1.105 runs the person's `!` commands**: `sessions/run_shell_command` and
+/// `sessions/stop_shell_command`. Additive: a 1.104 client still pairs and
+/// never calls them; a 1.104 daemon refuses a 1.105 client.
+/// **1.106 names agent terminals**: optional `agentTitle` and `agentStartedAt`
+/// on a terminal record and the `terminal-changed` hint. Additive: a 1.105
+/// client still pairs and ignores both; a 1.105 daemon refuses a 1.106 client.
+/// **1.107 lets the person decide what an agent asked to share**:
+/// `artifacts/get_agent_artifact_change` and `artifacts/decide_agent_artifact_change`, the card
+/// behind every widening of an artifact's access an agent asks for.
+/// Additive: a 1.106 client still pairs and never calls them; a 1.106 daemon
+/// refuses a 1.107 client.
+/// **1.108 lets the person stop a background process**:
+/// `sessions/stop_background_task`. Additive: a 1.107 client still pairs and
+/// never calls it; a 1.107 daemon refuses a 1.108 client.
+/// **1.109 keeps the project layout in core**: `workspaces/get_project_layout`,
+/// `workspaces/create_project_group`, `workspaces/update_project_group`,
+/// `workspaces/delete_project_group`, `workspaces/arrange_projects`,
+/// `workspaces/set_project_collapsed` and the
+/// `workspaces/project_layout_changed` hint. Additive: a 1.108 client still
+/// pairs and never calls them; a 1.108 daemon refuses a 1.109 client.
+/// **1.110 adds `toolCallsInChat` to app preferences**: how much of the agent's
+/// tool work a chat draws. Additive: a 1.109 client still pairs and ignores it;
+/// a 1.109 daemon refuses a 1.110 client, which would save a field it does not
+/// know.
+/// **1.111 adds `history` to the GitHub connect result**: whether the
+/// repository's files arrived in a folder that had no commits. Additive: an
+/// older client ignores it.
+/// **1.112 adds the personal benchmark**: the `bench` methods and the
+/// `bench/progress` hint. Additive: a 1.111 client still pairs and never calls
+/// them; a 1.111 daemon refuses a 1.112 client.
+/// **1.113 lets the Bridge phone app in on the local network**:
+/// `phone/phone_link_status`, `save_phone_link_settings`,
+/// `create_phone_offer`, `cancel_phone_offer`, `rename_phone_device`,
+/// `revoke_phone_device` and `reset_phone_link`. A phone itself handshakes with no token: its signed-in
+/// device stands in for it, on the phone listener only. Additive: a 1.112
+/// client pairs and never calls them; a 1.112 daemon refuses a 1.113 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: CHAT_LAYOUT_MINOR,
+    minor: PHONE_LINK_MINOR,
 };
+
+/// The first minor with the phone listener.
+pub const PHONE_LINK_MINOR: u32 = 113;
+
+/// The first minor with the benchmark methods.
+pub const BENCH_MINOR: u32 = 112;
+
+/// The first minor where connecting a repository reports on its files.
+pub const CONNECT_HISTORY_MINOR: u32 = 111;
+
+/// The first minor with the tool calls display preference.
+pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
+
+/// The first minor where the person stops a background process.
+pub const BACKGROUND_STOP_MINOR: u32 = 108;
+
+/// The first minor where the person decides an agent's share in a card.
+pub const AGENT_SHARING_MINOR: u32 = 107;
+
+/// The first minor with the org insight methods.
+pub const ORG_INSIGHTS_MINOR: u32 = 104;
+
+/// The first minor where Notes edits pages shared with this person.
+pub const SHARED_EDITING_MINOR: u32 = 103;
+
+/// The first minor with the composer's `!` shell commands.
+pub const SHELL_COMMAND_MINOR: u32 = 105;
+
+/// The first minor where a terminal says which agent runs in it and what the
+/// conversation is called.
+pub const AGENT_TERMINAL_MINOR: u32 = 106;
+
+/// The first minor with project groups and the project layout methods.
+pub const PROJECT_LAYOUT_MINOR: u32 = 109;
+
+/// The first minor where Notes reads shared pages it does not hold.
+pub const ARTIFACT_READING_MINOR: u32 = 102;
 
 /// The first minor with the chat layout methods.
 pub const CHAT_LAYOUT_MINOR: u32 = 101;
@@ -1725,8 +1811,159 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
         let layout = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         assert_eq!(CHAT_LAYOUT_MINOR, ARTIFACT_SHARING_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, layout);
+        assert!(PROTOCOL_VERSION.accepts(layout));
         assert!(layout.accepts(before), "a 1.100 client never calls the chat layout methods");
         assert!(!before.accepts(layout), "a 1.101 client reads sessions/get_chat_layout");
+    }
+
+    #[test]
+    fn the_phone_link_is_additive_over_1_112() {
+        let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        let phone = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
+        assert_eq!(PHONE_LINK_MINOR, BENCH_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, phone);
+        assert!(phone.accepts(before), "a 1.112 client never calls phone/*");
+        assert!(!before.accepts(phone), "a 1.113 client needs phone/phone_link_status");
+        for method in [
+            "phone/phone_link_status",
+            "phone/save_phone_link_settings",
+            "phone/create_phone_offer",
+            "phone/cancel_phone_offer",
+            "phone/rename_phone_device",
+            "phone/revoke_phone_device",
+            "phone/reset_phone_link",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn artifact_reading_is_additive_over_1_101() {
+        let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
+        let reading = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
+        assert_eq!(ARTIFACT_READING_MINOR, CHAT_LAYOUT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(reading));
+        assert!(reading.accepts(before), "a 1.101 client never calls artifacts/read_artifact");
+        assert!(!before.accepts(reading), "a 1.102 client reads artifacts/read_artifact");
+        assert!(MethodName::parse("artifacts/read_artifact").is_some());
+        assert!(MethodName::parse("artifacts/read_artifact_image").is_some());
+    }
+
+    #[test]
+    fn shared_editing_is_additive_over_1_102() {
+        let before = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
+        let editing = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
+        assert_eq!(SHARED_EDITING_MINOR, ARTIFACT_READING_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(editing));
+        assert!(editing.accepts(before), "a 1.102 client never calls artifacts/sync_shared_page");
+        assert!(!before.accepts(editing), "a 1.103 client edits shared pages");
+        for method in ["sync_shared_page", "pin_shared_page", "remove_shared_page", "copy_shared_page"] {
+            assert!(MethodName::parse(&format!("artifacts/{method}")).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn org_insights_are_additive_over_1_103() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
+        let insights = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
+        assert_eq!(ORG_INSIGHTS_MINOR, SHARED_EDITING_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(insights));
+        assert!(insights.accepts(before), "a 1.103 client never calls the org insight methods");
+        assert!(!before.accepts(insights), "a 1.104 client calls usage/run_org_insight");
+        assert!(MethodName::parse("usage/run_org_insight").is_some());
+        assert!(MethodName::parse("usage/list_org_insights").is_some());
+    }
+
+    #[test]
+    fn shell_commands_are_additive_over_1_104() {
+        let before = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
+        let shell = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
+        assert_eq!(SHELL_COMMAND_MINOR, ORG_INSIGHTS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(shell));
+        assert!(shell.accepts(before), "a 1.104 client never calls sessions/run_shell_command");
+        assert!(!before.accepts(shell), "a 1.105 client runs sessions/run_shell_command");
+        assert!(MethodName::parse("sessions/run_shell_command").is_some());
+        assert!(MethodName::parse("sessions/stop_shell_command").is_some());
+    }
+
+    #[test]
+    fn agent_terminals_are_additive_over_1_105() {
+        let before = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
+        let named = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
+        assert_eq!(AGENT_TERMINAL_MINOR, SHELL_COMMAND_MINOR + 1);
+        assert!(named.accepts(before), "a 1.105 client ignores the new record fields");
+        assert!(!before.accepts(named), "a 1.106 client waits for terminal-changed");
+    }
+
+    #[test]
+    fn agent_sharing_is_additive_over_1_106() {
+        let before = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
+        let sharing = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
+        assert_eq!(AGENT_SHARING_MINOR, AGENT_TERMINAL_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(sharing));
+        assert!(sharing.accepts(before), "a 1.106 client never calls artifacts/decide_agent_artifact_change");
+        assert!(!before.accepts(sharing), "a 1.107 client decides agent changes");
+        assert!(MethodName::parse("artifacts/get_agent_artifact_change").is_some());
+        assert!(MethodName::parse("artifacts/decide_agent_artifact_change").is_some());
+    }
+
+    #[test]
+    fn background_stop_is_additive_over_1_107() {
+        let before = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
+        let stop = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+        assert_eq!(BACKGROUND_STOP_MINOR, AGENT_SHARING_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(stop));
+        assert!(stop.accepts(before), "a 1.107 client never calls sessions/stop_background_task");
+        assert!(!before.accepts(stop), "a 1.108 client stops background processes");
+        assert!(MethodName::parse("sessions/stop_background_task").is_some());
+    }
+
+    #[test]
+    fn bench_is_additive_over_1_111() {
+        let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
+        let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        assert_eq!(BENCH_MINOR, CONNECT_HISTORY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(bench));
+        assert!(bench.accepts(before), "a 1.111 client never calls the bench methods");
+        assert!(!before.accepts(bench), "a 1.112 client calls methods a 1.111 daemon does not have");
+    }
+
+    #[test]
+    fn tool_calls_in_chat_is_additive_over_1_109() {
+        let before = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
+        let preference = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
+        assert_eq!(TOOL_CALLS_IN_CHAT_MINOR, PROJECT_LAYOUT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(preference));
+        assert!(preference.accepts(before), "a 1.109 client still pairs with a 1.110 daemon");
+        assert!(!before.accepts(preference), "a 1.110 client saves a field a 1.109 daemon refuses");
+    }
+
+    #[test]
+    fn connect_history_is_additive_over_1_110() {
+        let before = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
+        let history = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
+        assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(history));
+        assert!(history.accepts(before), "a 1.110 client ignores the field");
+    }
+
+    #[test]
+    fn project_layout_is_additive_over_1_108() {
+        let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
+        let layout = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
+        assert_eq!(PROJECT_LAYOUT_MINOR, BACKGROUND_STOP_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(layout));
+        assert!(layout.accepts(before), "a 1.108 client never calls the project layout methods");
+        assert!(!before.accepts(layout), "a 1.109 client reads workspaces/get_project_layout");
+        for method in [
+            "workspaces/get_project_layout",
+            "workspaces/create_project_group",
+            "workspaces/update_project_group",
+            "workspaces/delete_project_group",
+            "workspaces/arrange_projects",
+            "workspaces/set_project_collapsed",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

@@ -414,6 +414,18 @@ function subagentPointer(kind: string, envelope: TranscriptEnvelope, data: Recor
   };
 }
 
+/**
+ * The envelope, named by the forest entry the event was stored as.
+ *
+ * An error or a harness compaction has no item id, and its stored copy is
+ * named by its entry. `store::forest_identity` stamps that entry id on the live
+ * and replayed event, so both copies pair up. Event ids and wording cannot:
+ * the ids differ per projection, and two failures can say the same thing.
+ */
+function withForestEntry(envelope: TranscriptEnvelope, raw: AgentEvent): TranscriptEnvelope {
+  return { ...envelope, entryId: stringValue(objectValue(raw.providerMeta).bridgeEntryId) };
+}
+
 export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   const kind = readWireKind(raw.kind);
   const data = localSessionData(raw.sessionId, raw.data);
@@ -518,7 +530,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
     return { type: "checkpoint", envelope, title: "Checkpoint", text: text || stringValue(data.summary) || "", status };
   }
   if (kind === NATIVE_COMPACTION_KIND) {
-    return contextCompactedEvent(envelope, data, status);
+    return contextCompactedEvent(withForestEntry(envelope, raw), data, status);
   }
   if (kind === NATIVE_COMPACTING_KIND) {
     return { type: "context.compacting", envelope, harness: stringValue(data.harness) };
@@ -533,11 +545,9 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
     return invalidEntryEvent(envelope, { ...data, title, text });
   }
   if (kind === "error" || kind === "runtime.failed") {
-    // Bridge stamps the persisted forest ID on live/replayed errors. Numeric
-    // event IDs and wording are not cross-projection identities.
     return {
       type: "error",
-      envelope: { ...envelope, entryId: stringValue(objectValue(raw.providerMeta).bridgeEntryId) },
+      envelope: withForestEntry(envelope, raw),
       title, text: text || errorText({ text, data }), status: status ?? "failed",
     };
   }

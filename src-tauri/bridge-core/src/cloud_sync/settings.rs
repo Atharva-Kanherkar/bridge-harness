@@ -54,6 +54,7 @@ pub(crate) const SYNCED: &[Synced] = &[
     Synced { id: "app.skin", owner: Owner::AppPreferences, field: "skin", values: "graphite, vibrancy or omarchy" },
     Synced { id: "app.show_thinking", owner: Owner::AppPreferences, field: "showThinking", values: "true or false" },
     Synced { id: "app.auto_expand_edits", owner: Owner::AppPreferences, field: "autoExpandEdits", values: "true or false" },
+    Synced { id: "app.tool_calls_in_chat", owner: Owner::AppPreferences, field: "toolCallsInChat", values: "showAll, hideSuccessful, hideAll or zen" },
     Synced { id: "chat.create_worktree", owner: Owner::ChatDefaults, field: "createWorktree", values: "true or false" },
     Synced { id: "chat.active_turn_input", owner: Owner::ChatDefaults, field: "activeTurnInput", values: "steer or queue" },
 ];
@@ -72,6 +73,7 @@ pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
     ("memory_retention_settings", "*", "local retention thresholds and proposal limits for this Mac"),
     ("memory_injection_settings", "*", "controls whether this Mac injects memories into local chats"),
     ("routing_evaluation_settings", "*", "names a harness and model installed on this Mac"),
+    ("configuration_entries/phone_link", "*", "letting phones on the network into this Mac, and its port, are chosen per Mac"),
 ];
 
 fn owner_values(db: &Connection, owner: Owner) -> Result<Map<String, Value>, BridgeError> {

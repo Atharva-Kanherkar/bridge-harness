@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { Session } from "../../types";
 import {
-  displayOrder, fitGrid, moveInOrder, moveToEnd, moveToFront, parseLayout, planBoard, reconcileOrder,
+  addableChats, displayOrder, fitGrid, moveInOrder, moveToEnd, moveToFront, parseLayout, planBoard, reconcileOrder,
   QUEUE_RAIL_WIDTH, QUEUE_STRIP_HEIGHT, TILE_GAP, TILE_MIN_HEIGHT, TILE_MIN_WIDTH,
 } from "./layout";
 
@@ -127,5 +128,20 @@ describe("parseLayout", () => {
     expect(parseLayout(JSON.stringify({ version: 9, order: ["a"] })).order).toEqual([]);
     expect(parseLayout("{nope").order).toEqual([]);
     expect(parseLayout(JSON.stringify({ version: 2, order: Array.from({ length: 100 }, (_, i) => `s${i}`) })).order).toHaveLength(64);
+  });
+});
+
+describe("addableChats", () => {
+  const chat = (id: string, day: number, extra: Partial<Session> = {}) => ({ id, label: id, status: "completed", harness: "claude", startedAt: `2026-01-0${day}T00:00:00Z`, ...extra }) as Session;
+
+  it("offers the chats that are not on the board, newest first", () => {
+    const sessions = [chat("old", 1), chat("new", 3), chat("on-board", 4), chat("closed-but-running", 2, { status: "working" })];
+    expect(addableChats(sessions, ["on-board"]).map(session => session.id)).toEqual(["new", "closed-but-running", "old"]);
+    expect(sessions[0].id, "the caller's list is left alone").toBe("old");
+  });
+
+  it("leaves out workers, subagents and shells", () => {
+    const sessions = [chat("worker", 1, { parentSessionId: "a" }), chat("shell", 2, { harness: "shell" }), chat("a", 3)];
+    expect(addableChats(sessions, []).map(session => session.id)).toEqual(["a"]);
   });
 });

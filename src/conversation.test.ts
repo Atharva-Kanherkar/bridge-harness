@@ -210,6 +210,39 @@ describe("normalized conversation reducer",()=>{
     expect(mergeConversationProjections(durable, live).filter(item=>item.type==="error")).toHaveLength(2);
   });
   /**
+   * One harness compaction, read twice.
+   *
+   * A boundary has no item id either, so its live row was named by the event
+   * and its stored row by the entry, and one compaction drew two dividers.
+   */
+  describe("a harness compaction across the two projections",()=>{
+    const facts = { harness:"claude", trigger:"auto", preTokens:199_318, postTokens:18_246 };
+    const compacted = (sequence:number, data:Record<string,unknown>, entryId?:string) =>
+      event(sequence,"context.compacted",{status:"completed",title:"Context compacted",data,providerMeta:entryId ? {adapter:"claude",bridgeEntryId:entryId} : {adapter:"claude"}});
+    const stored = (id:string, parent:string|null, sequence:number, data:Record<string,unknown>) =>
+      entry(id,parent,"context.compacted",{status:"completed",title:"Context compacted",data},sequence);
+    const dividers = (items:ConversationItem[]) => items.filter(item=>item.type==="context-compacted");
+
+    it.each([["with token figures",facts],["without token figures",{harness:"codex"}]])("draws one divider %s",(_name,data)=>{
+      const live = reduceConversation([compacted(185,data,"e185")]);
+      const durable = projectSessionConversation([stored("e185",null,185,data)],"e185");
+      expect(dividers(live)).toHaveLength(1);
+      expect(dividers(durable)).toHaveLength(1);
+      const merged = dividers(mergeConversationProjections(durable,live));
+      expect(merged).toHaveLength(1);
+      expect(merged[0].entryId).toBe("e185");
+    });
+
+    it("keeps two compactions that report the same figures",()=>{
+      const live = reduceConversation([compacted(185,facts,"e185"),compacted(240,facts,"e240")]);
+      const durable = projectSessionConversation([stored("e185",null,185,facts),stored("e240","e185",240,facts)],"e240");
+      expect(dividers(mergeConversationProjections(durable,live)).map(item=>item.entryId)).toEqual(["e185","e240"]);
+      // The second one is live only until the forest catches up.
+      const behind = projectSessionConversation([stored("e185",null,185,facts)],"e185");
+      expect(dividers(mergeConversationProjections(behind,live)).map(item=>item.entryId)).toEqual(["e185","e240"]);
+    });
+  });
+  /**
    * One question, read twice.
    *
    * The live frame names the request (`requestId`) and the stored payload also

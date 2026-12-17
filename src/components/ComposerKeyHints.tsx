@@ -2,8 +2,9 @@ import clsx from "clsx";
 import { Kbd } from "@/components/ui/kbd";
 import { chordLabel } from "../keymap";
 
-/** What Enter does right now: send a new turn, or, mid-turn, steer or queue. */
-export type ComposerKeyState = "idle" | "steer" | "queue";
+/** What Enter does right now: send a new turn, or, mid-turn, steer or queue,
+ *  or run a `!` command. */
+export type ComposerKeyState = "idle" | "steer" | "queue" | "shell";
 
 export type ComposerKeyHint = { keys: string; label: string };
 
@@ -15,6 +16,7 @@ export type ComposerKeyHint = { keys: string; label: string };
  */
 export function composerKeyHints(state: ComposerKeyState): ComposerKeyHint[] {
   if (state === "idle") return [{ keys: "↵", label: "Send" }, { keys: "⇧↵", label: "New line" }];
+  if (state === "shell") return [{ keys: "↵", label: "Run" }, { keys: "⇧↵", label: "New line" }];
   return [{ keys: "↵", label: state === "steer" ? "Steer" : "Queue" }, { keys: chordLabel("interrupt-turn"), label: "Stop" }];
 }
 

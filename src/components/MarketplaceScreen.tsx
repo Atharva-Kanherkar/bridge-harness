@@ -1,19 +1,24 @@
-import { SCREEN_CONTENT, SCREEN_PADDING_X, ScreenHeading } from "./ui/screen";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, Check, ChevronRight, ExternalLink, Package, RefreshCw, RotateCcw, SearchX, ShieldCheck, Unplug, X } from "lucide-react";
+import { ScreenHeading } from "./ui/screen";
+import { AppScreen } from "./AppScreen";
 import { cn } from "@/lib/utils";
 import { Skeleton, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Check, ChevronLeft, ChevronRight, ExternalLink, Package, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Unplug, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { applyAppAuthStates, authenticationLabel, categoryLabel, compatibilityLabels, failedVariants, groupMarketplaceServices, installVariants, isUnnamedService, MARKETPLACE_ALIASES, serviceCategory, servicePopularity, verifiedBrandLogoUrl, type MarketplaceService } from "../marketplace";
 import type { MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MarketplaceVariant } from "../types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
-import { RowButton } from "@/components/ui/row";
-import { Segmented, SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
+import { MetaLine, SectionHeading } from "@/components/ui/app-page";
+import { AppTabs } from "@/components/ui/app-tabs";
+import { FilterMenu } from "@/components/ui/filter-menu";
+import { ListRow } from "@/components/ui/list-row";
+import { PaneState } from "@/components/ui/pane";
+import { SearchReveal } from "@/components/ui/search-reveal";
+import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
 import { SkillMarketplace } from "./SkillMarketplace";
-import { StoreApps } from "./StoreApps";
+import { BuildApp, StoreApps } from "./StoreApps";
 import type { AppKey } from "../apps/registry";
 import { useResetOnChange } from "../useResetOnChange";
 
@@ -55,15 +60,15 @@ function ServiceIcon({ service, size = "md" }: { service: MarketplaceService; si
   const icon = [service.variants.find(variant => variant.iconDataUrl)?.iconDataUrl, verifiedBrandLogoUrl(service)]
     .find(candidate => candidate && !failedIcons.includes(candidate));
   const dimensions = size === "sm" ? "h-8 w-8" : size === "lg" ? "h-12 w-12" : "h-9 w-9";
-  const rounding = size === "lg" ? "rounded-panel" : "rounded-lg";
-  const text = size === "sm" ? "text-caption" : size === "lg" ? "text-lg" : "text-ui";
+  const rounding = "rounded-tile";
+  const text = size === "sm" ? "text-meta" : size === "lg" ? "text-lg" : "text-ui";
   if (icon) return <span className={`inline-flex shrink-0 items-center justify-center overflow-hidden ${rounding} border border-border bg-muted p-1.5 ${dimensions}`} aria-hidden="true"><img src={icon} alt="" referrerPolicy="no-referrer" onError={() => setFailedIcons(current => current.includes(icon) ? current : [...current, icon])} className="h-full w-full object-contain" /></span>;
   return <span className={`inline-flex shrink-0 items-center justify-center ${rounding} border border-border bg-accent font-display font-semibold text-foreground ${dimensions} ${text}`} aria-hidden="true">{initials}</span>;
 }
 
 function Status({ variant }: { variant: MarketplaceVariant }) {
   const auth = authenticationLabel(variant.authenticationState);
-  return <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted-foreground">
+  return <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground">
     <span className="inline-flex items-center gap-1.5">
       <span className={`h-1.5 w-1.5 rounded-full ${variant.installed ? "bg-success" : "bg-muted-foreground/40"}`} />
       {variant.installed ? "Installed" : "Available"}
@@ -86,33 +91,19 @@ function ServiceRow({ service, busyKey, onOpen, onInstall }: {
 }) {
   const installable = service.variants.some(variant => !variant.installed);
   const working = busyKey === `${service.id}:install`;
-  return <article className="group transition-colors hover:bg-accent">
-    <div className="flex min-h-18 items-center gap-3.5 px-4 py-3.5">
-      <RowButton size="bare" tone="plain" shape="card" className="flex-1" onClick={onOpen}>
-        <span className="flex min-w-0 flex-1 items-center gap-3.5">
-        <ServiceIcon service={service} />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="truncate text-ui font-semibold text-foreground">{service.name}</span>
-            {service.variants.every(variant => variant.installed) && <Check size={12} className="shrink-0 text-success" aria-label="Installed" />}
-          </span>
-          <span className="mt-1 line-clamp-2 block text-ui leading-normal text-muted-foreground">{service.description || "Provider plugin for Bridge agents"}</span>
-        </span>
-        </span>
-      </RowButton>
-      {installable
-        ? <Button size="xs" variant="secondary" loading={working} disabled={!!busyKey} onClick={onInstall}>Install</Button>
-        : <ChevronRight size={15} className="shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden="true" />}
-    </div>
+  return <article>
+    <ListRow rule="always" className="min-h-[72px]" lead={<ServiceIcon service={service} />} title={service.name} onOpen={onOpen} chevron={!installable}
+      badge={service.variants.every(variant => variant.installed) && <Check size={13} className="shrink-0 text-success" aria-label="Installed" />}
+      description={<span className="line-clamp-2">{service.description || "Provider plugin for Bridge agents"}</span>}
+      end={installable && <Button variant="outline" aria-label={`Install ${service.name}`} loading={working} disabled={!!busyKey} onClick={onInstall}>Install</Button>} />
   </article>;
 }
 
-function PluginDetailPage({ service, busyKey, target, results, onBack, onTarget, onInstall, onRetry, onAction }: {
+function PluginDetailPage({ service, busyKey, target, results, onTarget, onInstall, onRetry, onAction }: {
   service: MarketplaceService;
   busyKey: string | null;
   target: InstallTarget;
   results: MarketplaceActionResult[];
-  onBack: () => void;
   onTarget: (target: InstallTarget) => void;
   onInstall: () => void;
   onRetry: () => void;
@@ -127,97 +118,69 @@ function PluginDetailPage({ service, busyKey, target, results, onBack, onTarget,
   const working = busyKey === `${service.id}:install`;
   const capabilities = [...new Set(service.variants.flatMap(variant => variant.capabilities))];
 
-  return <div className="h-full min-h-0 overflow-y-auto">
-    <div className={SCREEN_CONTENT}>
-      <Button variant="quiet" size="sm" onClick={onBack} className="-ms-1">
-        <ChevronLeft size={14} aria-hidden="true" /> Plugins
-      </Button>
-
-      <header className="mt-4 flex flex-wrap items-center gap-4">
-        <ServiceIcon service={service} size="lg" />
-        <div className="min-w-0 flex-1 basis-48 pt-1">
-          <h1 className="font-display text-title font-semibold tracking-tight text-foreground break-words">{service.name}</h1>
-          {sourceUrl && <a className="mt-1.5 flex max-w-full items-center gap-1 truncate text-meta text-muted-foreground transition-colors hover:text-foreground" href={sourceUrl} target="_blank" rel="noreferrer"><span className="truncate">{sourceUrl.replace(/^https?:\/\//, "")}</span> <ExternalLink size={10} className="shrink-0" /></a>}
-        </div>
-        <div className="shrink-0 pt-2">
-          {installable
-            ? <Button size="sm" loading={working} disabled={!!busyKey} onClick={onInstall}><Package size={13} /> Install</Button>
-            : <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-3 py-1.5 text-caption font-medium text-success"><Check size={12} aria-hidden="true" /> Installed</span>}
-        </div>
-      </header>
-
-      <div className="mt-5 flex flex-wrap items-center gap-1.5">
-        {hasCodex && <Badge variant="secondary" size="sm">Codex</Badge>}
-        {hasClaude && <Badge variant="secondary" size="sm">Claude Code</Badge>}
-        {labels.map(label => <span key={label} className={`rounded-full border px-2 py-0.5 text-caption ${label === "Separate login required" ? "border-warning/30 bg-warning/10 text-warning" : "border-border text-muted-foreground"}`}>{label}</span>)}
-      </div>
-
-      <section className="mt-5">
-        <h2 className="text-meta font-medium text-muted-foreground">About</h2>
-        <p className="mt-3 text-ui leading-relaxed text-foreground">{service.description || "Provider plugin for Bridge agents"}</p>
-        {capabilities.length > 0 && <div className="mt-4 flex flex-wrap gap-1.5">
-          {capabilities.map(capability => <span key={capability} className="rounded-full border border-border bg-muted px-2.5 py-1 text-caption text-muted-foreground">{capability}</span>)}
-        </div>}
-      </section>
-
-      <section className="mt-5">
-        <h2 className="text-meta font-medium text-muted-foreground">Providers</h2>
-        <div className="mt-3 grid gap-3">
-          {service.variants.map(variant => {
-            const key = `${service.id}:${variant.provider}`;
-            const variantWorking = busyKey === key;
-            const nextToggle: MarketplaceAction = variant.enabled ? "disable" : "enable";
-            const canToggle = variant.supportedActions.includes(nextToggle);
-            const isCodexApp = variant.provider === "codex" && variant.connectorType === "app";
-            const canAuthenticate = variant.supportedActions.includes("authenticate") && ((isCodexApp && variant.authenticationState.toLowerCase() !== "connected") || variant.authenticationState.toLowerCase() === "required");
-            return <div key={`${variant.provider}:${variant.pluginId}`} className="u-surface rounded-card p-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                <div className="min-w-0 flex-1">
-                  <div className="mb-1 text-ui font-semibold text-foreground">{providerLabel(variant.provider)} {variant.version && <span className="ml-1 font-mono text-caption font-normal text-muted-foreground">v{variant.version}</span>}</div>
-                  <Status variant={variant} />
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {variant.installed && canToggle && <Button size="xs" variant="ghost" loading={variantWorking} disabled={!!busyKey} onClick={() => onAction(variant, nextToggle)}>{actionLabel(nextToggle)}</Button>}
-                  {variant.installed && variant.supportedActions.includes("update") && <Button size="xs" variant="ghost" disabled={!!busyKey} onClick={() => onAction(variant, "update")}>Update</Button>}
-                  {variant.installed && variant.supportedActions.includes("uninstall") && <Button size="xs" variant="ghost" disabled={!!busyKey} onClick={() => onAction(variant, "uninstall")}>Uninstall</Button>}
-                  {variant.installed && canAuthenticate && <Button size="xs" variant="secondary" disabled={!!busyKey} onClick={() => onAction(variant, "authenticate")}><ShieldCheck size={11} /> {isCodexApp ? "Connect" : `Connect ${providerLabel(variant.provider)}`}</Button>}
-                </div>
-              </div>
-            </div>;
-          })}
-        </div>
-      </section>
-
-      {installable && <section className="mt-6">
-        <div className="u-surface flex flex-wrap items-center justify-between gap-3 rounded-card p-4">
-          <SegmentedGroup label="Install for">
-            {(["codex", "claude", "both"] as InstallTarget[]).map(value => {
-              const disabled = (value === "codex" && !hasCodex) || (value === "claude" && !hasClaude) || (value === "both" && (!hasCodex || !hasClaude));
-              return <SegmentedItem key={value} active={target === value} disabled={disabled} onClick={() => onTarget(value)}>{value === "both" ? "Both" : providerLabel(value)}</SegmentedItem>;
-            })}
-          </SegmentedGroup>
-          <Button size="sm" loading={working} disabled={!!busyKey} onClick={onInstall}><Package size={12} /> Install for {target === "both" ? "both" : providerLabel(target)}</Button>
-        </div>
-      </section>}
-
-      {!!results.length && <section className="mt-6">
-        <div className="u-surface rounded-card p-4 text-caption">
-          {results.map(result => <div key={`${result.provider}:${result.pluginId}`} className="flex items-start gap-2 py-1">{result.success ? <Check className="mt-0.5 shrink-0 text-success" size={12} /> : <X className="mt-0.5 shrink-0 text-destructive" size={12} />}<span className="min-w-0 break-words text-muted-foreground"><b className="font-medium text-foreground">{providerLabel(result.provider)}:</b> {result.error ? friendlyError(result.error, `Couldn't ${result.action} it.`) : result.message}</span></div>)}
-          {!!failed.length && <Button size="xs" variant="secondary" className="mt-2" disabled={!!busyKey} onClick={onRetry}><RefreshCw size={10} /> Retry failed provider</Button>}
-        </div>
-      </section>}
+  return <>
+    <ScreenHeading title={service.name} lead={<ServiceIcon service={service} size="lg" />}
+      description={sourceUrl && <a className="flex max-w-full items-center gap-1 text-meta text-foreground/68 underline-offset-2 transition-colors hover:text-foreground hover:underline" href={sourceUrl} target="_blank" rel="noreferrer"><span className="truncate">{sourceUrl.replace(/^https?:\/\//, "")}</span><ExternalLink size={12} className="shrink-0" aria-hidden="true" /></a>}
+      action={installable
+        ? <Button loading={working} disabled={!!busyKey} onClick={onInstall}><Package aria-hidden="true" />Install</Button>
+        : <MetaLine tone="success"><Check aria-hidden="true" />Installed</MetaLine>} />
+    <div className="mt-4 flex flex-wrap items-center gap-1.5">
+      {hasCodex && <Badge variant="secondary">Codex</Badge>}
+      {hasClaude && <Badge variant="secondary">Claude Code</Badge>}
+      {labels.map(label => <Badge key={label} variant={label === "Separate login required" ? "warning" : "outline"}>{label}</Badge>)}
     </div>
-  </div>;
+
+    <section className="mt-8">
+      <SectionHeading title="About" />
+      <p className="mt-2 max-w-2xl text-ui leading-relaxed text-foreground/85">{service.description || "Provider plugin for Bridge agents"}</p>
+      {capabilities.length > 0 && <div className="mt-4 flex flex-wrap gap-1.5">
+        {capabilities.map(capability => <Badge key={capability} variant="outline">{capability}</Badge>)}
+      </div>}
+    </section>
+
+    <section className="mt-10">
+      <SectionHeading title="Providers" />
+      {service.variants.map(variant => {
+        const key = `${service.id}:${variant.provider}`;
+        const variantWorking = busyKey === key;
+        const nextToggle: MarketplaceAction = variant.enabled ? "disable" : "enable";
+        const canToggle = variant.supportedActions.includes(nextToggle);
+        const isCodexApp = variant.provider === "codex" && variant.connectorType === "app";
+        const canAuthenticate = variant.supportedActions.includes("authenticate") && ((isCodexApp && variant.authenticationState.toLowerCase() !== "connected") || variant.authenticationState.toLowerCase() === "required");
+        return <ListRow key={`${variant.provider}:${variant.pluginId}`} className="flex-wrap" title={providerLabel(variant.provider)} badge={variant.version && <span className="font-mono text-caption text-foreground/65">v{variant.version}</span>} description={<Status variant={variant} />}
+          end={variant.installed && <>
+            {canToggle && <Button variant="ghost" loading={variantWorking} disabled={!!busyKey} onClick={() => onAction(variant, nextToggle)}>{actionLabel(nextToggle)}</Button>}
+            {variant.supportedActions.includes("update") && <Button variant="ghost" disabled={!!busyKey} onClick={() => onAction(variant, "update")}>Update</Button>}
+            {variant.supportedActions.includes("uninstall") && <Button variant="destructive-ghost" disabled={!!busyKey} onClick={() => onAction(variant, "uninstall")}>Uninstall</Button>}
+            {canAuthenticate && <Button variant="outline" disabled={!!busyKey} onClick={() => onAction(variant, "authenticate")}><ShieldCheck aria-hidden="true" />{isCodexApp ? "Connect" : `Connect ${providerLabel(variant.provider)}`}</Button>}
+          </>} />;
+      })}
+    </section>
+
+    {installable && <section className="mt-10">
+      <SectionHeading title="Install for" />
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+        <SegmentedGroup label="Install for">
+          {(["codex", "claude", "both"] as InstallTarget[]).map(value => {
+            const disabled = (value === "codex" && !hasCodex) || (value === "claude" && !hasClaude) || (value === "both" && (!hasCodex || !hasClaude));
+            return <SegmentedItem key={value} active={target === value} disabled={disabled} onClick={() => onTarget(value)}>{value === "both" ? "Both" : providerLabel(value)}</SegmentedItem>;
+          })}
+        </SegmentedGroup>
+        <Button variant="outline" loading={working} disabled={!!busyKey} onClick={onInstall}><Package aria-hidden="true" />Install for {target === "both" ? "both" : providerLabel(target)}</Button>
+      </div>
+    </section>}
+
+    {!!results.length && <section className="mt-8 rounded-control bg-foreground/4 px-4 py-3 text-ui" aria-label="Install results" role="status">
+      {results.map(result => <div key={`${result.provider}:${result.pluginId}`} className="flex items-start gap-2 py-1">{result.success ? <Check className="mt-0.5 shrink-0 text-success" size={14} aria-hidden="true" /> : <X className="mt-0.5 shrink-0 text-destructive" size={14} aria-hidden="true" />}<span className="min-w-0 break-words text-foreground/75"><b className="font-medium text-foreground">{providerLabel(result.provider)}:</b> {result.error ? friendlyError(result.error, `Couldn't ${result.action} it.`) : result.message}</span></div>)}
+      {!!failed.length && <Button variant="outline" className="mt-2" disabled={!!busyKey} onClick={onRetry}><RotateCcw aria-hidden="true" />Retry failed provider</Button>}
+    </section>}
+  </>;
 }
 
 function PluginListSkeleton() {
-  return <div data-testid="plugin-catalog-skeleton" className="mt-3">
+  return <div data-testid="plugin-catalog-skeleton" >
     <SkeletonRows label="Loading apps" rows={6} lead="tile" />
   </div>;
-}
-
-function PluginEmptyState({ title, detail }: { title: string; detail: string }) {
-  return <div className="u-surface mt-3.5 flex min-h-44 flex-col items-center justify-center rounded-card px-4 text-center"><Unplug className="mb-2.5 text-muted-foreground" size={22} /><p className="text-ui font-medium text-foreground">{title}</p><p className="mt-1 text-caption text-muted-foreground">{detail}</p></div>;
 }
 
 function ServiceList({ services, busyKey, onOpen, onInstall }: {
@@ -226,24 +189,24 @@ function ServiceList({ services, busyKey, onOpen, onInstall }: {
   onOpen: (service: MarketplaceService) => void;
   onInstall: (service: MarketplaceService) => void;
 }) {
-  return <div className="mt-3 divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">{services.map(service => <ServiceRow key={service.id} service={service} busyKey={busyKey} onOpen={() => onOpen(service)} onInstall={() => onInstall(service)} />)}</div>;
+  return <div className="grid gap-x-10 @min-[900px]/main:grid-cols-2">{services.map(service => <ServiceRow key={service.id} service={service} busyKey={busyKey} onOpen={() => onOpen(service)} onInstall={() => onInstall(service)} />)}</div>;
 }
 
 function ShowMore({ remaining, onClick }: { remaining: number; onClick: () => void }) {
-  return <div className="mt-3 flex justify-center"><Button size="sm" variant="secondary" data-testid="plugin-show-more" onClick={onClick}>Show {Math.min(remaining, PAGE_SIZE)} more</Button></div>;
+  return <div className="mt-4"><Button variant="ghost" data-testid="plugin-show-more" onClick={onClick}>Show {Math.min(remaining, PAGE_SIZE)} more</Button></div>;
 }
 
-function PluginMarketplace() {
+/** The harnesses' plugins. The Store's toolbar owns the search and, while a
+ *  plugin is open, the way back, so both live in its parent. */
+function PluginMarketplace({ query, openId, onOpen }: { query: string; openId: string | null; onOpen: (plugin: { id: string; name: string } | null) => void }) {
   const [catalog, setCatalog] = useState<MarketplaceCatalog>();
   const [appStates, setAppStates] = useState<MarketplaceAppAuthState[]>();
   const [loading, setLoading] = useState(true);
-  const [query, setQuery] = useState("");
   const [provider, setProvider] = useState<MarketplaceProvider | "all">("all");
   const [scope, setScope] = useState<CatalogScope>("public");
   const [view, setView] = useState<PluginView>("featured");
   const [category, setCategory] = useState("all");
   const [pageLimit, setPageLimit] = useState(PAGE_SIZE);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [targets, setTargets] = useState<Record<string, InstallTarget>>({});
   const [results, setResults] = useState<Record<string, MarketplaceActionResult[]>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -335,7 +298,7 @@ function PluginMarketplace() {
     const selected = retry ? failedVariants(service.variants, previous) : service.variants.filter(variant => target === "both" || variant.provider === target).filter(variant => !variant.installed);
     if (!selected.length) return;
     setBusyKey(`${service.id}:install`);
-    try { const next = await installVariants(selected, bridgeApi.marketplaceAction); setResults(current => ({ ...current, [service.id]: retry ? [...previous.filter(item => item.success), ...next] : next })); setSelectedId(service.id); await refresh(); void refreshAuth(); }
+    try { const next = await installVariants(selected, bridgeApi.marketplaceAction); setResults(current => ({ ...current, [service.id]: retry ? [...previous.filter(item => item.success), ...next] : next })); onOpen(service); await refresh(); void refreshAuth(); }
     finally { setBusyKey(null); }
   };
   const act = async (service: MarketplaceService, variant: MarketplaceVariant, action: MarketplaceAction) => {
@@ -344,14 +307,13 @@ function PluginMarketplace() {
     finally { setBusyKey(null); }
   };
 
-  const selected = selectedId ? allServices.find(service => service.id === selectedId) : undefined;
+  const selected = openId ? allServices.find(service => service.id === openId) : undefined;
   if (selected) {
     return <PluginDetailPage
       service={selected}
       busyKey={busyKey}
       target={targets[selected.id] ?? (selected.variants.length > 1 ? "both" : selected.variants[0].provider)}
       results={results[selected.id] ?? []}
-      onBack={() => setSelectedId(null)}
       onTarget={target => setTargets(current => ({ ...current, [selected.id]: target }))}
       onInstall={() => void install(selected)}
       onRetry={() => void install(selected, true)}
@@ -359,80 +321,79 @@ function PluginMarketplace() {
     />;
   }
 
-  return <div className="h-full min-h-0 overflow-y-auto">
-    <div className={SCREEN_CONTENT}>
-      <ScreenHeading title="Plugins" action={<Button variant="quiet" size="icon-sm" onClick={() => { void refresh(); void refreshAuth(); }} disabled={loading} loading={loading} aria-label="Refresh apps" tooltip="Refresh apps"><RefreshCw aria-hidden="true" /></Button>} />
-      <InputGroup className="mt-4"><InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon><InputGroupInput size="sm" value={query} onChange={event => setQuery(event.target.value)} aria-label="Search apps" placeholder="Search apps" /></InputGroup>
-
-      {catalog?.providers.map(item => item.error && <div key={item.provider} className="mt-3 flex items-start gap-2 rounded-panel border border-warning/30 bg-warning/10 px-3 py-2 text-caption text-warning"><AlertCircle className="mt-0.5 shrink-0" size={12} /><span className="min-w-0 break-words"><b>{providerLabel(item.provider)}:</b> {friendlyError(item.error, "Couldn't load its plugins.")}</span></div>)}
-      {resolvingNames && <SkeletonRegion label="Resolving connector names" className="mt-3"><Skeleton className="h-2.5 w-40" /></SkeletonRegion>}
-      {namesFailed && <p role="status" className="mt-3 flex flex-wrap items-center gap-2 text-caption text-warning"><AlertCircle size={12} aria-hidden="true" />Connector names could not be resolved.<Button variant="link" size="inline" onClick={() => void refreshAuth()}>Retry</Button></p>}
-      {loading && !catalog && <PluginListSkeleton />}
-      {catalogFailed && !loading && !catalog && <p role="status" className="mt-5 flex items-center gap-2 text-meta text-warning"><AlertCircle size={12} aria-hidden="true" />Plugins could not be loaded. Use refresh to try again.</p>}
-
+  const serviceRows = (list: MarketplaceService[]) => <ServiceList services={list} busyKey={busyKey} onOpen={onOpen} onInstall={service => void install(service)} />;
+  return <>
+    <ScreenHeading title="Plugins" description="Connect tools such as GitHub or Slack to your agents." className="mb-6" action={<>
       {!!resolved && <>
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-          <Segmented label="App views" value={view} options={PLUGIN_VIEWS.map(value => ({ value, label: pluginViewLabel(value) }))} onChange={setView} />
-          <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
-            <Segmented label="Catalog" value={scope} options={[{ value: "public" as CatalogScope, label: "Public" }, { value: "personal" as CatalogScope, label: "Personal" }]} onChange={setScope} />
-            <SlidersHorizontal size={12} aria-hidden="true" />
-            <Segmented label="Provider" value={provider} options={(["all", "codex", "claude"] as const).map(value => ({ value, label: value === "all" ? "All" : providerLabel(value) }))} onChange={setProvider} />
-          </div>
-        </div>
-
-        {searching || view === "all" ? <>
-          {!searching && categories.length > 0 && <div className="mt-4 flex flex-wrap gap-1.5">
-            <Button variant="chip" size="2xs" data-category="all" data-active={category === "all"} aria-pressed={category === "all"} onClick={() => setCategory("all")}>All <span className="text-muted-foreground">{services.length}</span></Button>
-            {categories.map(item => <Button key={item.key || "other"} variant="chip" size="2xs" data-category={item.key || "other"} data-active={category === item.key} aria-pressed={category === item.key} onClick={() => setCategory(item.key)}>{item.label} <span className="text-muted-foreground">{item.count}</span></Button>)}
-          </div>}
-          <section className="mt-5" aria-labelledby="catalog-heading">
-            <div className="flex items-center justify-between gap-3">
-              <h2 id="catalog-heading" className="text-ui font-medium text-muted-foreground">{searching ? "Search results" : category === "all" ? "All apps" : category === "" ? "Other" : categoryLabel(category)}</h2>
-              <span className="shrink-0 text-caption text-muted-foreground">{visible.length} apps</span>
-            </div>
-            {paged.length ? <ServiceList services={paged} busyKey={busyKey} onOpen={service => setSelectedId(service.id)} onInstall={service => void install(service)} /> : <PluginEmptyState title="No matching apps" detail="Try another search, scope, or provider." />}
-            {remaining > 0 && <ShowMore remaining={remaining} onClick={() => setPageLimit(limit => limit + PAGE_SIZE)} />}
-          </section>
-        </> : view === "installed" ? <section className="mt-5" aria-labelledby="installed-heading">
-          <div className="flex items-center justify-between gap-3"><h2 id="installed-heading" className="text-ui font-medium text-muted-foreground">Installed</h2><span className="shrink-0 text-caption text-muted-foreground">{installed.length} apps</span></div>
-          {paged.length ? <ServiceList services={paged} busyKey={busyKey} onOpen={service => setSelectedId(service.id)} onInstall={service => void install(service)} /> : <PluginEmptyState title="No apps installed yet" detail="Switch scope or browse the catalog to add one." />}
-          {remaining > 0 && <ShowMore remaining={remaining} onClick={() => setPageLimit(limit => limit + PAGE_SIZE)} />}
-        </section> : <>
-          <section className="mt-5" aria-labelledby="installed-heading">
-            <div className="flex items-center justify-between gap-3"><h2 id="installed-heading" className="text-meta font-medium text-muted-foreground">Installed</h2><span className="shrink-0 text-caption text-muted-foreground">{installed.length} apps</span></div>
-            {featuredInstalled.length ? <ServiceList services={featuredInstalled} busyKey={busyKey} onOpen={service => setSelectedId(service.id)} onInstall={service => void install(service)} /> : <p className="mt-3 text-caption text-muted-foreground">No apps installed yet.</p>}
-            {installed.length > featuredInstalled.length && <Button variant="text" size="2xs" onClick={() => setView("installed")} className="mt-3 -ms-1.5">{installed.length - featuredInstalled.length} more installed apps</Button>}
-          </section>
-          <section className="mt-6" aria-labelledby="popular-heading">
-            <h2 id="popular-heading" className="text-meta font-medium text-muted-foreground">Popular</h2>
-            {popular.length ? <ServiceList services={popular} busyKey={busyKey} onOpen={service => setSelectedId(service.id)} onInstall={service => void install(service)} /> : <p className="mt-3 text-caption text-muted-foreground">Popular apps appear as providers report install counts.</p>}
-          </section>
-          <RowButton size="card" tone="surface" shape="panel" onClick={() => setView("all")} className="mt-6 justify-between">
-            <span className="text-ui font-medium text-foreground">Browse all {services.length} {services.length === 1 ? "app" : "apps"}</span>
-            <ChevronRight size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-          </RowButton>
-        </>}
+        <FilterMenu label="App views" value={view} options={PLUGIN_VIEWS.map(value => ({ value, label: pluginViewLabel(value) }))} onChange={setView} />
+        {view === "all" && categories.length > 0 && <FilterMenu label="Category" width={240} value={category} onChange={setCategory}
+          options={[{ value: "all", label: "All categories", hint: String(services.length) }, ...categories.map(item => ({ value: item.key, label: item.label, hint: String(item.count) }))]} />}
+        <FilterMenu label="Provider" value={provider} options={(["all", "codex", "claude"] as const).map(value => ({ value, label: value === "all" ? "All providers" : providerLabel(value) }))} onChange={setProvider} />
+        <FilterMenu label="Catalog" value={scope} options={[{ value: "public" as CatalogScope, label: "Public" }, { value: "personal" as CatalogScope, label: "Personal" }]} onChange={setScope} />
       </>}
-    </div>
-  </div>;
+      <Button variant="ghost" size="icon" onClick={() => { void refresh(); void refreshAuth(); }} disabled={loading} loading={loading} aria-label="Refresh apps" tooltip="Refresh"><RefreshCw aria-hidden="true" /></Button>
+    </>} />
+
+    {catalog?.providers.map(item => item.error && <MetaLine key={item.provider} tone="warning" className="mb-4"><AlertCircle aria-hidden="true" /><span className="min-w-0 break-words"><b className="font-medium">{providerLabel(item.provider)}:</b> {friendlyError(item.error, "Couldn't load its plugins.")}</span></MetaLine>)}
+    {resolvingNames && <SkeletonRegion label="Resolving connector names" className="mb-4"><Skeleton className="h-2.5 w-40" /></SkeletonRegion>}
+    {namesFailed && <p role="status" className="mb-4 flex flex-wrap items-center gap-2 text-meta text-warning"><AlertCircle size={14} aria-hidden="true" />Connector names could not be resolved.<Button variant="link" size="inline" onClick={() => void refreshAuth()}>Retry</Button></p>}
+    {loading && !catalog && <PluginListSkeleton />}
+    {catalogFailed && !loading && !catalog && <PaneState icon={Unplug} title="Plugins could not be loaded" role="status" action={<Button variant="outline" onClick={() => { void refresh(); void refreshAuth(); }}><RotateCcw aria-hidden="true" />Try again</Button>}>Check your connection, then try again.</PaneState>}
+
+    {!!resolved && (searching || view === "all" ? <section aria-labelledby="catalog-heading">
+      <SectionHeading id="catalog-heading" title={searching ? "Search results" : category === "all" ? "All apps" : category === "" ? "Other" : categoryLabel(category)} count={visible.length} />
+      {paged.length ? serviceRows(paged) : <PaneState icon={SearchX} title="No matching apps">Try another search, catalog or provider.</PaneState>}
+      {remaining > 0 && <ShowMore remaining={remaining} onClick={() => setPageLimit(limit => limit + PAGE_SIZE)} />}
+    </section> : view === "installed" ? <section aria-labelledby="installed-heading">
+      <SectionHeading id="installed-heading" title="Installed" count={installed.length} />
+      {paged.length ? serviceRows(paged) : <PaneState icon={Unplug} title="No apps installed yet" action={<Button variant="outline" onClick={() => setView("all")}>Browse all</Button>}>Switch catalog or browse to add one.</PaneState>}
+      {remaining > 0 && <ShowMore remaining={remaining} onClick={() => setPageLimit(limit => limit + PAGE_SIZE)} />}
+    </section> : <>
+      <section aria-labelledby="installed-heading">
+        <SectionHeading id="installed-heading" title="Installed" count={installed.length} />
+        {featuredInstalled.length ? serviceRows(featuredInstalled) : <p className="pt-2 text-ui text-foreground/70">No apps installed yet.</p>}
+        {installed.length > featuredInstalled.length && <Button variant="ghost" onClick={() => setView("installed")} className="mt-3 -ml-3">{installed.length - featuredInstalled.length} more installed apps</Button>}
+      </section>
+      <section className="mt-10" aria-labelledby="popular-heading">
+        <SectionHeading id="popular-heading" title="Popular" />
+        {popular.length ? serviceRows(popular) : <p className="pt-2 text-ui text-foreground/70">Popular apps appear as providers report install counts.</p>}
+      </section>
+      <Button variant="outline" className="mt-6" onClick={() => setView("all")}>Browse all {services.length} {services.length === 1 ? "app" : "apps"}<ChevronRight aria-hidden="true" /></Button>
+    </>)}
+  </>;
 }
 
 type StoreSection = "apps" | "plugins" | "skills";
 
-const STORE_SECTIONS: { id: StoreSection; label: string; hint: string }[] = [
-  { id: "apps", label: "Apps", hint: "Built into Bridge." },
-  { id: "plugins", label: "Plugins", hint: "Connect tools such as GitHub or Slack." },
-  { id: "skills", label: "Skills", hint: "Add workflows such as reviewing code or creating documents." },
+const STORE_SECTIONS: { value: StoreSection; label: string }[] = [
+  { value: "apps", label: "Apps" },
+  { value: "plugins", label: "Plugins" },
+  { value: "skills", label: "Skills" },
 ];
+const SEARCH: Record<StoreSection, { label: string; placeholder: string }> = {
+  apps: { label: "Search your apps", placeholder: "Search apps" },
+  plugins: { label: "Search apps", placeholder: "Search plugins" },
+  skills: { label: "Search skills", placeholder: "Search skills or publishers" },
+};
 
 /** The Store: Bridge's own apps, the harnesses' plugins, and skills. */
 export function MarketplaceScreen({ onOpenApp }: { onOpenApp?: (key: AppKey) => void } = {}) {
   const [section, setSection] = useState<StoreSection>("apps");
-  return <div className="flex h-full min-h-0 flex-col">
-    <nav className={cn("flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-border py-2", SCREEN_PADDING_X)} aria-label="Store sections">
-      <Segmented label="Store sections" value={section} options={STORE_SECTIONS.map(item => ({ value: item.id, label: item.label }))} onChange={setSection} />
-      <p className="text-xs text-muted-foreground">{STORE_SECTIONS.find(item => item.id === section)!.hint}</p>
-    </nav>
-    <div className="min-h-0 flex-1">{section === "apps" ? <StoreApps onOpenApp={onOpenApp} /> : section === "plugins" ? <PluginMarketplace/> : <SkillMarketplace/>}</div>
-  </div>;
+  const [queries, setQueries] = useState<Record<StoreSection, string>>({ apps: "", plugins: "", skills: "" });
+  const [plugin, setPlugin] = useState<{ id: string; name: string } | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const open = section === "plugins" ? plugin : null;
+  // A plugin's page opens at its top, whatever the list was scrolled to.
+  useEffect(() => { if (open && scroll.current) scroll.current.scrollTop = 0; }, [open]);
+  return <AppScreen app="store" lead={open ? "heading" : "tabs"} scrollRef={scroll}
+    crumbs={open ? [{ label: "Plugins", onClick: () => setPlugin(null) }, { label: open.name }] : undefined}
+    actions={!open && <>
+      {section === "apps" && <BuildApp />}
+      <SearchReveal key={section} {...SEARCH[section]} value={queries[section]} onChange={value => setQueries(current => ({ ...current, [section]: value }))} />
+    </>}>
+    <div className={cn("mb-8", open && "hidden")}><AppTabs label="Store sections" tabs={STORE_SECTIONS} value={section} onChange={setSection} /></div>
+    {section === "apps" ? <StoreApps query={queries.apps} onOpenApp={onOpenApp} />
+      : section === "plugins" ? <PluginMarketplace query={queries.plugins} openId={plugin?.id ?? null} onOpen={setPlugin} />
+      : <SkillMarketplace query={queries.skills} />}
+  </AppScreen>;
 }

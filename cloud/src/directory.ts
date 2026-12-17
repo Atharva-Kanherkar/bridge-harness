@@ -1290,41 +1290,79 @@ export async function renameOrganization(
   return renamed?.meta.changes === 1;
 }
 
-export interface OrgWithPendingInvites {
+/** The organization an invitation was sent from. */
+export interface InvitingOrg {
   orgId: string;
   orgOwnerId: string;
   workosOrganizationId: string;
-  policy: OrgPolicy;
 }
 
-export async function listOrgsWithPendingInvites(db: D1Database): Promise<OrgWithPendingInvites[]> {
+/**
+ * The address WorkOS verified for this person, if Bridge Cloud has seen it,
+ * and whether any organization has an invitation pending at all. `/v1/me`
+ * reads this first, so a Cloud with no pending invitations asks WorkOS
+ * nothing.
+ */
+export async function inviteLookup(
+  db: D1Database,
+  personId: string,
+): Promise<{ verifiedEmail: string | null; anyPending: boolean }> {
+  const row = await db
+    .prepare(
+      `SELECT (SELECT verified_email FROM persons WHERE id = ?1) AS verified_email,
+         EXISTS (
+           SELECT 1 FROM organizations
+           WHERE deleted_at IS NULL AND workos_organization_id IS NOT NULL
+             AND json_array_length(policy, '$.pending_invites') > 0
+         ) AS any_pending`,
+    )
+    .bind(personId)
+    .first<{ verified_email: string | null; any_pending: number }>();
+  return { verifiedEmail: row?.verified_email ?? null, anyPending: row?.any_pending === 1 };
+}
+
+/** Keep the address WorkOS verified for this person. */
+export async function rememberVerifiedEmail(db: D1Database, personId: string, email: string): Promise<void> {
+  await db
+    .prepare("UPDATE persons SET verified_email = ?2 WHERE id = ?1 AND verified_email IS NOT ?2")
+    .bind(personId, email)
+    .run();
+}
+
+/**
+ * Invitations pending in any organization that were sent to `email`, newest
+ * first, at most `limit`. The address only narrows which invitations to ask
+ * WorkOS about; WorkOS still has to say this person accepted one.
+ */
+export async function listPendingInvitesTo(
+  db: D1Database,
+  email: string,
+  limit: number,
+): Promise<{ org: InvitingOrg; invite: PendingInvite }[]> {
   const { results } = await db
     .prepare(
-      `SELECT org.id AS org_id, oo.id AS org_owner_id, org.workos_organization_id, org.policy
+      `SELECT org.id AS org_id, oo.id AS org_owner_id, org.workos_organization_id, invite.value AS invite
        FROM organizations org
        JOIN owners oo ON oo.org_id = org.id AND oo.kind = 'org' AND oo.deleted_at IS NULL
+       JOIN json_each(org.policy, '$.pending_invites') invite
        WHERE org.deleted_at IS NULL
          AND org.workos_organization_id IS NOT NULL
-         AND json_array_length(org.policy, '$.pending_invites') > 0`,
+         AND lower(json_extract(invite.value, '$.email')) = lower(?1)
+       ORDER BY json_extract(invite.value, '$.created_at') DESC
+       LIMIT ?2`,
     )
-    .all<{
-      org_id: string;
-      org_owner_id: string;
-      workos_organization_id: string;
-      policy: string;
-    }>();
+    .bind(email, limit)
+    .all<{ org_id: string; org_owner_id: string; workos_organization_id: string; invite: string }>();
   return results.map((row) => ({
-    orgId: row.org_id,
-    orgOwnerId: row.org_owner_id,
-    workosOrganizationId: row.workos_organization_id,
-    policy: parsePolicy(row.policy),
+    org: { orgId: row.org_id, orgOwnerId: row.org_owner_id, workosOrganizationId: row.workos_organization_id },
+    invite: JSON.parse(row.invite) as PendingInvite,
   }));
 }
 
 /** Apply and consume the exact verified invitation in one transaction. */
 export async function acceptPendingInvite(
   db: D1Database,
-  org: OrgWithPendingInvites,
+  org: InvitingOrg,
   invite: PendingInvite,
   personId: string,
   now: string,

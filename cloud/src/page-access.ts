@@ -25,7 +25,7 @@ export function highest(a: PageRole | null, b: PageRole | null): PageRole | null
 }
 
 /** The D1 handle every access decision uses: the primary, never a replica. */
-export function primary(env: Env): D1Database {
+export function primary(env: Pick<Env, "DB">): D1Database {
   const db = env.DB as D1Database & { withSession?: (constraint: string) => unknown };
   return (db.withSession ? db.withSession("first-primary") : db) as D1Database;
 }

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { App } from "./App";
 import { bridgeApi } from "./api";
 import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./activeTurnSettings";
-import { CONTINUATION_TEXT, INTERRUPTED_EXPLANATION } from "./components/InterruptedMarker";
+import { CONTINUATION_TEXT, DRAFT_FOLLOW_UP, INTERRUPTED_EXPLANATION } from "./components/InterruptedMarker";
 
 // xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
@@ -34,7 +34,8 @@ class MockResizeObserver {
 }
 
 // The mock's cut-off chat, end to end: the sidebar row says so, the transcript
-// explains it, and Continue fills the composer without sending or losing a draft.
+// explains it, and Draft a follow-up fills the composer without sending or
+// losing a draft.
 
 let container: HTMLDivElement;
 let root: Root;
@@ -51,7 +52,7 @@ const cutOffRow = () => [...container.querySelectorAll<HTMLButtonElement>("butto
 const composer = () => [...container.querySelectorAll<HTMLTextAreaElement>("textarea")]
   .find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
 const marker = () => container.querySelector<HTMLElement>("[data-interrupted-marker]");
-const continueButton = () => [...(marker()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(button => button.textContent === "Continue");
+const continueButton = () => [...(marker()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(button => button.textContent === DRAFT_FOLLOW_UP);
 
 async function click(element: Element) {
   await act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
@@ -138,6 +139,19 @@ describe("a chat Bridge closed mid-turn", () => {
     expect(composer()!.value).toBe(`Also rename the table to event_ledger.\n${CONTINUATION_TEXT}`);
     await click(continueButton()!);
     expect(composer()!.value).toBe(`Also rename the table to event_ledger.\n${CONTINUATION_TEXT}`);
+  });
+
+  it("offers the chat's own changes beside the warning and opens the Changes pane, sending nothing", async () => {
+    await openCutOffChat();
+    await settle(6);
+    const review = [...marker()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.startsWith("Review "));
+    expect(review?.textContent).toBe("Review chat changes · 2 files");
+    const submit = vi.spyOn(bridgeApi, "submitInput");
+    await click(review!);
+    const header = container.querySelector<HTMLButtonElement>('button[aria-label^="Review this chat\'s changes"]');
+    expect(header?.getAttribute("aria-pressed"), "the Changes pane is open").toBe("true");
+    expect(submit).not.toHaveBeenCalled();
+    expect(composer()!.value, "reviewing leaves the composer alone").toBe("");
   });
 
   it("stops saying cut off, in the transcript and the sidebar, once the person sends", async () => {

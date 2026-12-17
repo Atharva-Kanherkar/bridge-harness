@@ -3,13 +3,14 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Workspace } from "../types";
+import { bridgeApi } from "../api";
 import { AgentFleet } from "./AgentFleet";
-import { chooseOption, openSelect } from "../testing/select";
+import { chooseMenuItem, menuItems, openMenuItem } from "../testing/controls";
 import { mockResetTerminals, mockSeedTerminal } from "../terminal/mock";
 import { resetTerminalHistoryForTests } from "../terminal/history";
 import type { TerminalRecord } from "../terminal/types";
 
-vi.mock("./TerminalWorkspace", () => ({ TerminalWorkspace: ({ workspaceId, focusRequest }: { workspaceId: string; focusRequest?: { terminalId: string; nonce: number } | null }) => <div data-workspace={workspaceId} data-focus={focusRequest ? `${focusRequest.terminalId}:${focusRequest.nonce}` : ""} /> }));
+vi.mock("./TerminalWorkspace", () => ({ TerminalWorkspace: ({ workspaceId, branch, focusRequest }: { workspaceId: string; branch: string; focusRequest?: { terminalId: string; nonce: number } | null }) => <div data-workspace={workspaceId} data-focus={focusRequest ? `${focusRequest.terminalId}:${focusRequest.nonce}` : ""} data-branch={branch} /> }));
 const workspaces = [{ id: "one", title: "Bridge", branch: "main" }, { id: "two", title: "Bridge worktree", branch: "feature" }] as Workspace[];
 let host: HTMLDivElement;
 let root: Root;
@@ -18,7 +19,7 @@ afterEach(() => { act(() => root.unmount()); host.remove(); mockResetTerminals()
 it("opens the selected checkout and restores workspace selection", async () => {
   act(() => root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="two" onOpenProjects={vi.fn()} onError={vi.fn()} />));
   expect(host.querySelector("[data-workspace]")?.getAttribute("data-workspace")).toBe("two");
-  await chooseOption(host.querySelector<HTMLElement>('[aria-label="Agent Fleet workspace"]')!, "one");
+  await chooseMenuItem(host, "Project", "Bridge");
   expect(host.querySelector("[data-workspace]")?.getAttribute("data-workspace")).toBe("one");
   expect(localStorage.getItem("bridge.agent-fleet.workspace")).toBe("one");
 });
@@ -34,11 +35,11 @@ it("opens Projects when no checkout is connected", () => {
   expect(open).toHaveBeenCalledOnce();
   expect(host.querySelector("[data-workspace]")).toBeNull();
 });
-it("lists checkouts by title and shows the branch once, on the right", async () => {
+it("lists checkouts by title and leaves the branch to the terminal toolbar", async () => {
   act(() => root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="two" onOpenProjects={vi.fn()} onError={vi.fn()} />));
-  const list = await openSelect(host.querySelector<HTMLElement>('[aria-label="Agent Fleet workspace"]')!);
-  expect([...list!.querySelectorAll("[role=option]")].map(o => o.textContent)).toEqual(["Bridge", "Bridge worktree"]);
-  expect(host.textContent).toContain("feature");
+  await openMenuItem(host, "Project", "Bridge");
+  expect(menuItems().map(item => item.textContent)).toEqual(["Bridge", "Bridge worktree"]);
+  expect(host.querySelector("[data-workspace]")?.getAttribute("data-branch")).toBe("feature");
 });
 it("F5 switches to the workspace of a terminal another surface asked to show", () => {
   act(() => root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="one" onOpenProjects={vi.fn()} onError={vi.fn()} />));
@@ -61,6 +62,7 @@ const seedHistory = () => {
   mockSeedTerminal(terminal("codex", { agentId: "codex", title: "codex", status: "closed", closedAt: new Date().toISOString(), lastActiveAt: new Date().toISOString() }));
   mockSeedTerminal(terminal("w2", { workspaceId: "two", agentId: "codex", title: "codex", status: "closed", closedAt: new Date().toISOString() }));
 };
+const historyToggle = () => [...host.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button,header button')].find(button => button.textContent === "History")!;
 const historyRows = () => [...host.querySelectorAll<HTMLElement>("[data-history-row]")].map(row => row.dataset.historyRow);
 async function mountFleet(props: Partial<Parameters<typeof AgentFleet>[0]> = {}) {
   await act(async () => { root.render(<AgentFleet workspaces={workspaces} initialWorkspaceId="one" onOpenProjects={vi.fn()} onError={vi.fn()} {...props} />); });
@@ -87,6 +89,19 @@ it("F2 lists coding-agent sessions by project, never shells, the shown project f
   act(() => other.click());
   expect(historyRows()).toContain("w2");
 });
+it("lists a shell once an agent was typed into it, under its conversation's title", async () => {
+  let changed: (() => void) | undefined;
+  const watch = vi.spyOn(bridgeApi, "onTerminalChanged").mockImplementation(async handler => { changed = () => handler({ sessionId: "one", terminalId: "shell" }); return () => undefined; });
+  const shell = terminal("shell", { command: "claude" });
+  mockSeedTerminal(shell);
+  await mountFleet();
+  expect(historyRows()).toEqual([]);
+  mockSeedTerminal({ ...shell, agentId: "claude", agentStartedAt: new Date().toISOString(), agentTitle: "WAL file growth" });
+  await act(async () => { changed!(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(historyRows()).toEqual(["shell"]);
+  expect(host.querySelector('[data-history-row="shell"]')!.textContent).toContain("WAL file growth");
+  watch.mockRestore();
+});
 it("F5 opening a history row shows that session, switching project when needed", async () => {
   seedHistory();
   await mountFleet();
@@ -103,7 +118,7 @@ it("F5 opening a history row shows that session, switching project when needed",
 it("F4 hides the history rail and remembers it", async () => {
   seedHistory();
   await mountFleet();
-  const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="Agent history"]')!;
+  const toggle = historyToggle();
   expect(toggle.getAttribute("aria-pressed")).toBe("true");
   act(() => toggle.click());
   expect(host.querySelector('aside[aria-label="Agent history"]')).toBeNull();
@@ -146,4 +161,57 @@ it("App keeps terminals out of the main sidebar and routes Archived chats to Age
   expect(app).not.toMatch(/terminals=\{/);
   expect(app).toMatch(/focus=\{fleetFocus\}/);
   expect(app).toMatch(/onOpenTerminal=\{openTerminal\}/);
+});
+
+// feat-immersive-apps: the history rail resizes and folds like the main sidebar.
+const rail = () => host.querySelector<HTMLElement>('aside[aria-label="Agent history"]');
+const handle = () => host.querySelector<HTMLElement>('[role="separator"][aria-label="Resize agent history"]')!;
+const pointer = (target: HTMLElement, type: string, clientX: number) => {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 });
+  Object.defineProperty(event, "pointerId", { value: 1 });
+  act(() => { target.dispatchEvent(event); });
+};
+it("resizes the history rail by keyboard within bounds and remembers the width", async () => {
+  await mountFleet();
+  expect(handle().getAttribute("aria-valuenow")).toBe("256");
+  expect(rail()!.style.getPropertyValue("--rail-w")).toBe("256px");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("272");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("480");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("480");
+  act(() => { handle().dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("200");
+  expect(localStorage.getItem("bridge.agent-fleet.history.width")).toBe("200");
+  act(() => root.unmount());
+  root = createRoot(host);
+  await mountFleet();
+  expect(handle().getAttribute("aria-valuenow")).toBe("200");
+});
+it("drags the rail edge, resets on double click, and folds when dragged past its narrowest", async () => {
+  await mountFleet();
+  pointer(handle(), "pointerdown", 256);
+  pointer(handle(), "pointermove", 356);
+  expect(handle().getAttribute("aria-valuenow")).toBe("356");
+  pointer(handle(), "pointerup", 356);
+  expect(document.body.style.cursor).toBe("");
+  act(() => { handle().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("256");
+  pointer(handle(), "pointerdown", 256);
+  pointer(handle(), "pointermove", 100);
+  expect(rail()).toBeNull();
+  expect(localStorage.getItem("bridge.agent-fleet.history")).toBe("hidden");
+  // Reopening lands at the width the fold started from.
+  act(() => historyToggle().click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(handle().getAttribute("aria-valuenow")).toBe("256");
+});
+it("folds and unfolds the history rail on each toggle request (⌘B)", async () => {
+  await mountFleet({ historyToggleRequest: 0 });
+  expect(rail()).not.toBeNull();
+  await mountFleet({ historyToggleRequest: 1 });
+  expect(rail()).toBeNull();
+  await mountFleet({ historyToggleRequest: 2 });
+  expect(rail()).not.toBeNull();
 });

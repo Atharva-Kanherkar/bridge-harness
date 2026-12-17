@@ -1,86 +1,100 @@
+import { useMemo, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DataGrid, DataGridCell, DataGridHead, DataGridLabel, DataGridOpen, DataGridRow } from "@/components/ui/data-grid";
 import { harnessLabel } from "../utils";
-import { harnessChartDot } from "./harnessMarks";
-import { formatCount, formatPercent, formatTokens, formatUsd } from "../usageReport";
-import { harnessesByMetric, harnessValue, modelSeries, modelsOf } from "../usageGeometry";
-import { EstimateMark, EYEBROW, formatMetric, HarnessName, HeroCaption, Sparkline, TokenComposition, windowTitle, type UsageLayoutProps } from "./UsageLayoutParts";
+import { HarnessMark, harnessChartDot, harnessTintClass } from "./harnessMarks";
+import { formatAxisUsd, formatPercent, formatPeriodLabel, formatTokens, formatUsd, niceScale } from "../usageReport";
+import { harnessesByMetric, modelSeries, modelsOf, periodHarnessValue, stackColumns } from "../usageGeometry";
+import { AxisLabels, formatMetric, LAYOUT_SECTION, PeriodReadout, periodNoun, Sparkline, TokenComposition, useScrub, type UsageLayoutProps } from "./UsageLayoutParts";
 
-// Layout A: an editorial receipt. Typography carries the hierarchy instead of
-// cards: one large figure, a sentence that states the scale, a single ribbon
-// of harness shares, then every model itemised with a leader to its amount.
+// Layout A: the ledger. Stacked columns show the window, then one row per
+// provider with its tokens, share and cost; a row opens to its models.
 
-const ROW = "grid grid-cols-[minmax(0,1fr)_5.5rem_6.5rem_7rem] items-center gap-x-2";
+/** Horizontal room the value axis keeps beside the plot. */
+const AXIS = "mr-12";
 
-export function UsageLedger({ report, windowDays, metric }: UsageLayoutProps) {
-  const format = formatMetric(metric);
+function UsageBars({ report, window, metric }: UsageLayoutProps) {
   const harnesses = harnessesByMetric(report, metric);
-  const metricTotal = metric === "cost" ? report.totals.costMicrousd : report.totals.processedTokens;
-  const periodTotals = report.periods.map(period => (metric === "cost" ? period.costMicrousd : period.tokens));
-  const count = report.harnesses.length;
+  const columns = useMemo(() => stackColumns(report.periods, harnesses.map(entry => entry.harness), metric), [report.periods, harnesses, metric]);
+  const scale = niceScale(Math.max(0, ...columns.map(column => column.total)), 2);
+  const scrub = useScrub(columns.length);
+  const format = formatMetric(metric);
+  const title = `${periodNoun(window)} ${metric === "cost" ? "cost" : "processed tokens"}`;
+  const at = scrub.index === null ? 0 : (scrub.index + 0.5) / columns.length;
+  const label = (index: number) => formatPeriodLabel(columns[index].period, window.resolution, window.timeZone);
+  if (scale.max === 0) return <p className="border-y border-foreground/8 py-16 text-center text-ui text-muted-foreground">No activity in this window.</p>;
 
-  return <div className="space-y-10">
-    <section aria-label="Summary">
-      <div className={EYEBROW}>{windowTitle(windowDays)}</div>
-      <div className="mt-2.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="text-5xl font-light leading-none tracking-display tabular-nums text-foreground">{format(metricTotal)}{metric === "cost" && <EstimateMark report={report} large />}</span>
-        <span className="text-message text-muted-foreground">{metric === "cost" ? "at API rates" : "tokens processed"}</span>
-      </div>
-      <p className="mt-3 max-w-2xl text-body leading-relaxed text-muted-foreground">
-        across <span className="font-medium text-foreground">{count} {count === 1 ? "harness" : "harnesses"}</span> and <span className="font-medium tabular-nums text-foreground">{formatCount(report.totals.records)}</span> requests.{" "}
-        {metric === "tokens"
-          ? <>At API rates that is <span className="font-medium tabular-nums text-foreground">{formatUsd(report.totals.costMicrousd)}</span><EstimateMark report={report} />.</>
-          : <><span className="font-medium tabular-nums text-foreground">{formatTokens(report.totals.processedTokens)}</span> tokens processed.</>}
-      </p>
-      <HeroCaption report={report} metric={metric} requests={false} className="mt-1.5" />
-    </section>
-
-    {harnesses.length > 0 && <section aria-label="By harness">
-      <div className="flex h-2.5 gap-0.75" role="img" aria-label={`Share of ${metric === "cost" ? "cost" : "processed tokens"}: ${harnesses.map(entry => `${harnessLabel(entry.harness)} ${formatPercent(metric === "cost" ? entry.costShare : entry.tokenShare)}`).join(", ")}`}>
-        {harnesses.filter(entry => harnessValue(entry, metric) > 0).map(entry => <span key={entry.harness} className={cn("rounded-sm", harnessChartDot(entry.harness))} style={{ flexGrow: harnessValue(entry, metric) }} />)}
-      </div>
-      <ul className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 @2xl/usage:grid-cols-4">
-        {harnesses.map(entry => <li key={entry.harness}>
-          <span className="flex items-center gap-2 text-ui text-muted-foreground"><span className={cn("size-2 shrink-0 rounded-full", harnessChartDot(entry.harness))} aria-hidden="true" /><HarnessName harness={entry.harness} size={12} /></span>
-          <span className="mt-1 block text-xl tracking-tight tabular-nums text-foreground">{format(harnessValue(entry, metric))}</span>
-          <span className="block text-caption tabular-nums text-muted-foreground">{formatPercent(metric === "cost" ? entry.costShare : entry.tokenShare)} · {metric === "cost" ? `${formatTokens(entry.processedTokens)} tokens` : formatUsd(entry.costMicrousd)}</span>
-        </li>)}
-      </ul>
-    </section>}
-
-    <section aria-label="Itemised by model">
-      <div className={cn(ROW, "border-b border-border pb-2.5")}>
-        <h2 className={EYEBROW}>Itemised by model</h2>
-        <span className={cn(EYEBROW, "text-right")}>Tokens</span>
-        <span className={cn(EYEBROW, "text-right")}>Cost</span>
-        <span className={cn(EYEBROW, "text-right")}>Trend</span>
-      </div>
-      {harnesses.length === 0 && <p className="py-8 text-center text-caption text-muted-foreground">No activity in this window.</p>}
-      {harnesses.map(entry => <div key={entry.harness} className="border-b border-border/60 py-2">
-        <div className={cn(ROW, "h-9")}>
-          <span className="flex min-w-0 items-center gap-2.5 text-ui font-medium text-foreground"><span className={cn("size-2 shrink-0 rounded-full", harnessChartDot(entry.harness))} aria-hidden="true" /><HarnessName harness={entry.harness} /></span>
-          <span className="text-right text-ui tabular-nums text-foreground">{formatTokens(entry.processedTokens)}</span>
-          <span className="text-right text-ui tabular-nums text-foreground">{formatUsd(entry.costMicrousd)}</span>
-          <span className="flex justify-end"><Sparkline values={report.periods.map(period => (metric === "cost" ? period.costByHarness[entry.harness] : period.tokensByHarness[entry.harness]) ?? 0)} harness={entry.harness} area /></span>
-        </div>
-        {modelsOf(report, entry.harness, metric).map(model => <div key={model.model} className={cn(ROW, "h-7 pl-4.5")}>
-          <span className="flex min-w-0 items-center">
-            <span className="truncate font-mono text-caption text-foreground/80">{model.model}</span>
-            {model.costSource === "unpriced" && <span className="ml-2 shrink-0 text-caption text-muted-foreground">unpriced</span>}
-            <span className="mx-3 h-px min-w-4 flex-1 translate-y-1 border-b border-dotted border-border" aria-hidden="true" />
-          </span>
-          <span className="text-right text-ui tabular-nums text-muted-foreground">{formatTokens(model.tokens)}</span>
-          <span className="text-right text-ui tabular-nums text-muted-foreground">{formatUsd(model.costMicrousd)}</span>
-          <span className="flex justify-end"><Sparkline values={modelSeries(model, metric)} harness={entry.harness} className="h-4" /></span>
-        </div>)}
+  return <section aria-label={title}>
+    <div className="relative">
+      {scale.ticks.map(tick => <div key={tick} className="absolute inset-x-0 flex translate-y-1/2 items-center gap-3" style={{ bottom: `${(tick / scale.max) * 100}%` }} aria-hidden="true">
+        <span className="flex-1 border-t border-foreground/9" />
+        <span className="w-9 text-right text-meta tabular-nums text-foreground/65">{metric === "cost" ? formatAxisUsd(tick) : tick === 0 ? "0" : formatTokens(tick)}</span>
       </div>)}
-      {harnesses.length > 0 && <div className={cn(ROW, "h-12 border-t border-border text-body font-medium text-foreground")}>
-        <span>Total</span>
-        <span className="text-right tabular-nums">{formatTokens(report.totals.processedTokens)}</span>
-        <span className="text-right tabular-nums">{formatUsd(report.totals.costMicrousd)}<EstimateMark report={report} /></span>
-        <span className="flex justify-end"><Sparkline values={periodTotals} area /></span>
-      </div>}
-    </section>
+      <div
+        role="group"
+        tabIndex={0}
+        aria-label={`${title} stacked by provider. Use the arrow keys to read one ${window.resolution === "hour" ? "hour" : "day"}.`}
+        onKeyDown={scrub.onKeyDown}
+        onBlur={scrub.clear}
+        onPointerLeave={scrub.clear}
+        className={cn("relative flex h-44 rounded-app outline-none focus-visible:ring-2 focus-visible:ring-ring", AXIS)}
+      >
+        {columns.map((column, index) => <div key={column.period} data-period={column.period} onPointerEnter={() => scrub.setIndex(index)} className={cn("flex h-full min-w-0 flex-1 flex-col justify-end transition-opacity", scrub.index !== null && scrub.index !== index && "opacity-45")}>
+          <div className="mx-auto flex w-18/25 origin-bottom flex-col-reverse overflow-hidden motion-safe:animate-chart-rise" style={{ height: `${(column.total / scale.max) * 100}%` }}>
+            {column.segments.map(segment => <span key={segment.harness} data-series={segment.harness} className={harnessChartDot(segment.harness)} style={{ height: `${(segment.value / column.total) * 100}%` }} />)}
+          </div>
+        </div>)}
+        {scrub.index !== null && <PeriodReadout label={label(scrub.index)} total={columns[scrub.index].total} format={format} at={at}
+          rows={harnesses.map(entry => ({ harness: entry.harness, value: periodHarnessValue(report.periods[scrub.index!], entry.harness, metric) }))} />}
+      </div>
+    </div>
+    <AxisLabels slots count={columns.length} label={label} className={cn("mt-3", AXIS)} />
+  </section>;
+}
 
-    <TokenComposition report={report} />
+/** One provider's models, inside its open row. */
+function ProviderModels({ report, harness, metric }: Pick<UsageLayoutProps, "report" | "metric"> & { harness: string }) {
+  return <ul aria-label={`${harnessLabel(harness)} models`} className="col-span-full grid grid-cols-subgrid pt-1 pb-2">
+    {modelsOf(report, harness, metric).map(model => <li key={model.model} className="col-span-full grid h-8 grid-cols-subgrid items-center text-right text-ui tabular-nums text-foreground/70">
+      <span className="flex min-w-0 items-center gap-2 pr-4 pl-8 text-left">
+        <span className="truncate font-mono text-caption">{model.model}</span>
+        {model.costSource === "unpriced" && <span className="shrink-0 text-meta text-muted-foreground">unpriced</span>}
+        <Sparkline values={modelSeries(model, metric)} harness={harness} className="ml-auto hidden h-4 shrink-0 @2xl/usage:block" />
+      </span>
+      <span>{formatTokens(model.tokens)}</span>
+      <span>{formatPercent(metric === "cost" ? model.costShare : report.totals.processedTokens > 0 ? model.tokens / report.totals.processedTokens : 0)}</span>
+      <span>{formatUsd(model.costMicrousd)}</span>
+      <span />
+    </li>)}
+  </ul>;
+}
+
+export function UsageLedger(props: UsageLayoutProps) {
+  const { report, metric } = props;
+  const [open, setOpen] = useState<string | null>(null);
+  const harnesses = harnessesByMetric(report, metric);
+
+  return <div className="space-y-9">
+    <UsageBars {...props} />
+
+    {harnesses.length > 0 && <DataGrid label="Usage by provider" columns="grid-cols-[minmax(0,2fr)_minmax(4rem,1fr)_minmax(4rem,1fr)_minmax(6.5rem,1fr)_28px]">
+      <DataGridHead><DataGridLabel>Provider</DataGridLabel><DataGridLabel end>Tokens</DataGridLabel><DataGridLabel end>Share</DataGridLabel><DataGridLabel end>Estimated cost</DataGridLabel><DataGridLabel srOnly>Models</DataGridLabel></DataGridHead>
+      {harnesses.map(entry => {
+        const expanded = open === entry.harness;
+        return <DataGridRow key={entry.harness} data-provider={entry.harness}>
+          <DataGridCell lead={<span className={harnessTintClass(entry.harness)}><HarnessMark harness={entry.harness} size={19} /></span>}>
+            <DataGridOpen expanded={expanded} onOpen={() => setOpen(expanded ? null : entry.harness)}>{harnessLabel(entry.harness)}</DataGridOpen>
+          </DataGridCell>
+          <DataGridCell end ink="strong">{formatTokens(entry.processedTokens)}</DataGridCell>
+          <DataGridCell end ink="strong">{formatPercent(metric === "cost" ? entry.costShare : entry.tokenShare)}</DataGridCell>
+          <DataGridCell end ink="strong">{formatUsd(entry.costMicrousd)}</DataGridCell>
+          <div role="cell" className="flex justify-end"><ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" className={cn("shrink-0 text-foreground/50 transition-transform group-hover/row:text-foreground", expanded && "rotate-90")} /></div>
+          {expanded && <ProviderModels report={report} harness={entry.harness} metric={metric} />}
+        </DataGridRow>;
+      })}
+    </DataGrid>}
+
+    <TokenComposition report={report} className={LAYOUT_SECTION} />
   </div>;
 }

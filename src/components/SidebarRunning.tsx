@@ -1,15 +1,19 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { ChevronRight, LayoutGrid } from "lucide-react";
+import { ChevronRight, GitPullRequest } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { chatName } from "./sidebarChats";
 import { formatElapsed, runningDetail, type RunningChat } from "../sidebarRunning";
 import { harnessLabel } from "../utils";
-import type { TrailSummary } from "../protocol/generated/protocol";
+import type { ReviewJob, TrailSummary } from "../protocol/generated/protocol";
+import { reviewRowName, reviewSince, reviewStep } from "../activeReviews";
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { Tip } from "@/components/ui/tooltip";
 import { RowButton } from "@/components/ui/row";
 import { Button } from "@/components/ui/button";
+
+const MissionControlGlyph = APP_GLYPHS["mission-control"];
 
 /**
  * One clock for the whole group, ticking once a second: every row's timer
@@ -75,11 +79,58 @@ function RunningRow({ row, now, active, onOpen, trail, onOpenTrail }: {
   );
 }
 
+/**
+ * A PR review at work: it has no chat of its own, so this row is the one place
+ * in the rail that says it is running. It opens the review's detail.
+ */
+function ReviewRow({ job, since, now, onOpen }: { job: ReviewJob; since: number; now: number; onOpen?: () => void }) {
+  const name = reviewRowName(job);
+  const reviewers = job.harnesses.map(harness => harnessLabel(harness)).join(" and ");
+  return (
+    <div data-review-row-frame={job.id} className="group/row flex shrink-0 items-center rounded-md transition-colors hover:bg-accent">
+      <RowButton size="bare" tone="plain" shape="rounded"
+        onClick={onOpen}
+        data-review-row={job.id}><span className="flex h-11 min-w-0 flex-1 items-center gap-2 pl-2 font-sans">
+        <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+          <Tip label={`Review of ${name}${reviewers ? ` · ${reviewers}` : ""}`}><span className="flex min-w-0 items-center gap-1.5 text-ui leading-4 tracking-snug text-foreground">
+            <GitPullRequest size={12} strokeWidth={1.7} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+            <span className="min-w-0 truncate">{name}</span>
+          </span></Tip>
+          <span className="flex min-w-0 items-center gap-1.5 text-caption leading-3.5 tracking-snug text-muted-foreground">
+            <span data-active-dot aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-info motion-safe:animate-pulse" />
+            <span data-running-elapsed className="shrink-0 tabular-nums text-info">{formatElapsed(now - since)}</span>
+            <span aria-hidden="true">·</span>
+            <span data-review-step={job.status} className="min-w-0 truncate">{reviewStep(job)}</span>
+          </span>
+        </span>
+      </span></RowButton>
+      <span className="mx-2 flex shrink-0 items-center gap-1">
+        {job.harnesses.slice(0, 2).map(harness => <HarnessMark key={harness} harness={harness} size={13} className="text-muted-foreground" />)}
+      </span>
+    </div>
+  );
+}
+
+type ActiveItem =
+  | { kind: "chat"; key: string; since: number; row: RunningChat }
+  | { kind: "review"; key: string; since: number; job: ReviewJob };
+
+/** Chats and reviews in one list, the newest run first. The sort is stable, so
+ *  chats keep their own tie order. */
+function activeItems(rows: readonly RunningChat[], reviews: readonly ReviewJob[], now: number): ActiveItem[] {
+  const items: ActiveItem[] = [
+    ...rows.map(row => ({ kind: "chat" as const, key: row.chat.id, since: row.since, row })),
+    ...reviews.map(job => ({ kind: "review" as const, key: `review:${job.id}`, since: reviewSince(job, now), job })),
+  ];
+  return items.sort((a, b) => b.since - a.since);
+}
+
 const COLLAPSED_KEY = "bridge.sidebar.active.collapsed";
 
 /**
  * The sidebar's Active group: every chat with a turn, a worker or a
- * background task in flight, across projects, above the project tree. A view, not a move: each chat keeps
+ * background task in flight, and every PR review at work, across projects,
+ * above the project tree. A view, not a move: each chat keeps
  * its row in its project folder too. The host renders it only when something
  * runs, so an idle rail shows no empty heading.
  *
@@ -87,8 +138,11 @@ const COLLAPSED_KEY = "bridge.sidebar.active.collapsed";
  * grid button beside the heading opens it. Folded, the group is its heading
  * and a count; the choice holds across launches.
  */
-export function SidebarRunning({ rows, activeSessionId, onOpenSession, onOpenMissionControl, missionControlActive = false, trailBySession, onOpenTrail }: {
+export function SidebarRunning({ rows, reviews = [], activeSessionId, onOpenSession, onOpenReview, onOpenMissionControl, missionControlActive = false, trailBySession, onOpenTrail }: {
   rows: readonly RunningChat[];
+  /** PR reviews at work: they have no chat, so they list here on their own rows. */
+  reviews?: readonly ReviewJob[];
+  onOpenReview?: (job: ReviewJob) => void;
   activeSessionId?: string;
   onOpenSession: (id: string) => void;
   /** Each chat's trail: a running chat on one shows the trail button on hover. */
@@ -104,6 +158,7 @@ export function SidebarRunning({ rows, activeSessionId, onOpenSession, onOpenMis
     return !value;
   });
   const listId = "sidebar-active-list";
+  const items = activeItems(rows, reviews, now);
   return (
     <section aria-label="Active" data-sidebar-running data-collapsed={collapsed || undefined} className="mb-3 shrink-0">
       <div className="flex h-7 items-center gap-1 pr-1">
@@ -118,7 +173,7 @@ export function SidebarRunning({ rows, activeSessionId, onOpenSession, onOpenMis
             <span className="relative size-1.5 rounded-full bg-info" />
           </span>
           <span className="text-meta font-medium tracking-snug text-muted-foreground">Active</span>
-          <span data-active-count className="text-caption tabular-nums text-muted-foreground/60">{rows.length}</span>
+          <span data-active-count className="text-caption tabular-nums text-muted-foreground/60">{items.length}</span>
           <ChevronRight size={12} strokeWidth={1.7} aria-hidden="true" className={clsx("ml-auto shrink-0 text-muted-foreground/70 transition-transform", !collapsed && "rotate-90")} />
         </span></RowButton></Tip>
         {onOpenMissionControl && (
@@ -131,23 +186,25 @@ export function SidebarRunning({ rows, activeSessionId, onOpenSession, onOpenMis
             aria-current={missionControlActive ? "page" : undefined}
             data-open-mission-control
           >
-            <LayoutGrid size={13} strokeWidth={1.6} aria-hidden="true" />
+            <MissionControlGlyph size={13} strokeWidth={1.6} aria-hidden="true" />
           </Button>
         )}
       </div>
       {/* Capped, so a busy afternoon cannot push the project tree off the rail. */}
       {!collapsed && (
         <div id={listId} className="-mr-2 flex max-h-64 flex-col gap-0.5 overflow-y-auto pr-2">
-          {rows.map(row => (
+          {items.map(item => item.kind === "chat" ? (
             <RunningRow
-              key={row.chat.id}
-              row={row}
+              key={item.key}
+              row={item.row}
               now={now}
-              active={row.chat.id === activeSessionId}
-              onOpen={() => onOpenSession(row.chat.id)}
-              trail={trailBySession?.get(row.chat.id)}
+              active={item.row.chat.id === activeSessionId}
+              onOpen={() => onOpenSession(item.row.chat.id)}
+              trail={trailBySession?.get(item.row.chat.id)}
               onOpenTrail={onOpenTrail}
             />
+          ) : (
+            <ReviewRow key={item.key} job={item.job} since={item.since} now={now} onOpen={onOpenReview ? () => onOpenReview(item.job) : undefined} />
           ))}
         </div>
       )}

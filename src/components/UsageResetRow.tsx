@@ -79,7 +79,7 @@ export function UsageResetRow({ snapshot, onUpdated, compact = false }: { snapsh
       setResult(friendlyError(error, "Couldn't use the reset."));
     } finally { setBusy(false); }
   };
-  return <div className={compact ? "mt-2 border-t border-border pt-2 text-caption" : "u-glass-soft rounded-panel p-3 text-caption"}>
+  return <div className={compact ? "mt-2 border-t border-border pt-2 text-caption" : "rounded-app bg-foreground/6 px-4 py-2.5 text-ui"}>
     <div className="flex items-center justify-between gap-3">
       <span className="text-foreground">{compact ? summary : `${harnessLabel(snapshot.provider)} · ${summary}`}</span>
       <Button variant="outline" size="xs" className="shrink-0" tooltip={disabledReason ?? undefined} onClick={() => setConfirming(true)} disabled={disabled}>Use reset</Button>

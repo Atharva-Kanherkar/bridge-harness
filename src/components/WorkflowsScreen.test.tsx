@@ -5,12 +5,13 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
-import type { ForkSessionResult, Workflow, WorkflowOptions, WorkflowRun } from "../protocol/generated/protocol";
+import type { ForkSessionResult, Project, Workflow, WorkflowOptions, WorkflowRun, WorkflowSummary } from "../protocol/generated/protocol";
 import { WorkflowsScreen } from "./WorkflowsScreen";
 import { WorkflowRunView, runSteps } from "./workflows/WorkflowRunView";
 import { harnessRefusal } from "./workflows/WorkflowEditor";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent } from "../types";
+import { chooseMenuItem, openSearch } from "../testing/controls";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -51,7 +52,8 @@ describe("WorkflowsScreen", () => {
   it("keeps native schedules, with their actions, in their own section", async () => {
     await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={() => {}} initialTab="native" />));
     await settle();
-    expect(container.textContent).toContain("Refresh");
+    expect(container.querySelector('button[aria-label="Refresh"]')).not.toBeNull();
+    expect(button("New Claude automation")).toBeDefined();
   });
 
   it("shows the empty state when there are no workflows", async () => {
@@ -95,7 +97,7 @@ describe("drafting", () => {
     const input = document.querySelector<HTMLInputElement>('[aria-label="Describe a job"]')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     await act(async () => { setter.call(input, "Every Friday summarise my invoices"); input.dispatchEvent(new Event("input", { bubbles: true })); });
-    await act(async () => button("Draft it")!.click());
+    await act(async () => button("Draft")!.click());
     await settle();
     expect(draft).toHaveBeenCalledWith("Every Friday summarise my invoices");
     expect(document.body.textContent).toContain("Drafted workflow");
@@ -350,7 +352,7 @@ describe("WorkflowRunView", () => {
     vi.spyOn(bridgeApi, "sessionForest").mockResolvedValue({ entries: [{ id: "entry-1", sequence: 1 }, { id: "entry-2", sequence: 2 }] } as never);
     const fork = vi.spyOn(bridgeApi, "forkSession").mockResolvedValue({ sessionId: "chat-2" } as ForkSessionResult);
     const onContinue = vi.fn();
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={onContinue} />));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onContinue={onContinue} />));
     await settle();
     expect(container.textContent).toContain("Posted the notes.");
     await act(async () => button("Continue in chat")!.click());
@@ -382,7 +384,7 @@ describe("WorkflowRunView", () => {
     const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (sessionId, after = 0) => after > 0 ? [] : [
       { sequence: 1, kind: asWireKind("assistant.message"), itemId: null, data: {}, status: null, role: "assistant", text: `Output from ${sessionId}`, title: null, providerMeta: {} } as unknown as AgentEvent,
     ]);
-    await act(async () => root.render(<WorkflowRunView workflow={multiStepWorkflow} run={multiStepRun} onBack={() => {}} onContinue={() => {}} />));
+    await act(async () => root.render(<WorkflowRunView workflow={multiStepWorkflow} run={multiStepRun} onContinue={() => {}} />));
     await settle();
     expect(stateSpy).not.toHaveBeenCalled();
     expect(replay).toHaveBeenCalledWith("step-session-1", 0, 1000);
@@ -398,7 +400,7 @@ describe("WorkflowRunView", () => {
     vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (_session, after = 0) => after > 0 ? [] : [
       { sequence: 1, kind: asWireKind("assistant.message"), itemId: null, data: {}, status: null, role: "assistant", text: said, title: null, providerMeta: {} } as unknown as AgentEvent,
     ]);
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={() => {}} />));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onContinue={() => {}} />));
     await settle();
     expect(container.querySelector("strong")?.textContent).toBe("Riskiest file:");
     expect(container.querySelector("code")?.textContent).toBe("src/upload.rs");
@@ -418,7 +420,7 @@ describe("WorkflowRunView", () => {
     const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockImplementation(async (_session, after = 0, limit = 500) =>
       history.filter(event => event.sequence > after).slice(0, limit));
     const resolve = vi.spyOn(bridgeApi, "resolveApproval").mockResolvedValue({} as never);
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={{ ...run, status: "waiting_approval", summary: null }} onBack={() => {}} onContinue={() => {}} />));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={{ ...run, status: "waiting_approval", summary: null }} onContinue={() => {}} />));
     await settle();
     expect(replay.mock.calls.length).toBeGreaterThan(1);
     expect(container.textContent).toContain("Slack · slack_send_message");
@@ -465,5 +467,138 @@ describe("WorkflowRunView", () => {
       event(10, "tool.completed", { itemId: "t2", status: "completed" }),
     ]);
     expect(allowed.map(step => step.detail)).toEqual(["allowed by you, then ran"]);
+  });
+});
+
+describe("Workflows library", () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const run = (workflowId: string, status: WorkflowRun["status"], minutes: number, unread = false) => ({ id: `run-${workflowId}`, workflowId, status, triggerKind: "schedule", createdAt: minutesAgo(minutes), startedAt: minutesAgo(minutes), finishedAt: null, unread }) as WorkflowRun;
+  const summary = (id: string, name: string, overrides: Partial<WorkflowSummary>): WorkflowSummary => ({
+    id, name, projectId: "p1", enabled: true, disabledReason: null, approved: true, trigger: { kind: "manual" }, harness: "claude", model: "sonnet",
+    files: "none", updatedAt: minutesAgo(100), nextRunAt: null, lastRun: null, ...overrides,
+  });
+  const rows = [
+    summary("w1", "Inbox triage", { trigger: { kind: "event", event: "gmail_message_received" }, lastRun: run("w1", "waiting_approval", 3, true) }),
+    summary("w2", "Release notes", { harness: "codex", trigger: { kind: "schedule", cron: "0 16 * * 5", timezone: "UTC" }, lastRun: run("w2", "failed", 24, true) }),
+    summary("w3", "Archive stale drafts", { enabled: false, trigger: { kind: "schedule", cron: "0 10 * * 1", timezone: "UTC" }, lastRun: run("w3", "succeeded", 30) }),
+  ];
+  const mountLibrary = async () => {
+    vi.spyOn(bridgeApi, "listWorkflows").mockResolvedValue({ workflows: rows });
+    vi.spyOn(bridgeApi, "listWorkflowRuns").mockResolvedValue({ runs: rows.map(row => row.lastRun!) });
+    await act(async () => root.render(<WorkflowsScreen projects={[{ id: "p1", name: "Bridge" } as Project]} onContinueInChat={() => {}} />));
+    await settle();
+  };
+  const tableRows = () => [...container.querySelectorAll<HTMLElement>('[role="table"] [role="row"]')].slice(1);
+  const names = () => tableRows().map(row => row.querySelector('[role="cell"]')!.textContent!.split(/Claude|Codex/)[0]);
+  const tab = (label: string) => [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find(candidate => candidate.textContent?.startsWith(label))!;
+  const typeInto = (element: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const filterButton = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Filter workflows"]')!;
+
+  it("puts settings and New workflow in the toolbar, above the scroll area", async () => {
+    await mountLibrary();
+    const toolbar = container.querySelector('[data-slot="app-toolbar"]')!;
+    expect(toolbar.textContent).toContain("Workflows");
+    expect(toolbar.querySelector('[aria-label="Workflow settings"]')).not.toBeNull();
+    expect([...toolbar.querySelectorAll("button")].some(candidate => candidate.textContent === "New workflow")).toBe(true);
+    expect(toolbar.closest(".overflow-y-auto")).toBeNull();
+  });
+
+  it("counts every workflow on All and the runs that need you on Inbox", async () => {
+    await mountLibrary();
+    expect(tab("All").textContent).toBe("All3");
+    expect(tab("Inbox").getAttribute("aria-label")).toBe("Inbox, 2 need you");
+  });
+
+  it("fills each row's cells: what it is, what starts it, its last and next run", async () => {
+    await mountLibrary();
+    const [inbox, release, archive] = tableRows().map(row => [...row.querySelectorAll('[role="cell"]')].map(cell => cell.textContent));
+    expect(inbox[0]).toContain("Inbox triage");
+    expect(inbox[0]).toContain("Claude · Bridge");
+    expect(inbox.slice(1, 4)).toEqual(["New email", "Last runWaiting for you3 min ago", "Next runOn event"]);
+    expect(release.slice(1, 4)).toEqual(["Fridays at 16:00", "Last runFailed24 min ago", "Next runNot scheduled"]);
+    expect(archive[3]).toBe("Next runPaused");
+    expect(tableRows()[0].querySelector(".lucide-inbox")).not.toBeNull();
+    expect(tableRows()[2].querySelector(".lucide-archive")).not.toBeNull();
+    // A paused workflow cannot be run from its row.
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="Run Archive stale drafts now"]')!.disabled).toBe(true);
+  });
+
+  it("keeps the run button outside the button that opens the row", async () => {
+    await mountLibrary();
+    const runNow = vi.spyOn(bridgeApi, "runWorkflow");
+    const [first] = tableRows();
+    const runButton = first.querySelector<HTMLButtonElement>('[aria-label="Run Inbox triage now"]')!;
+    const opener = first.querySelector<HTMLButtonElement>("button")!;
+    expect(opener).not.toBe(runButton);
+    expect(opener.closest('[role="cell"]')).toBe(first.querySelector('[role="cell"]'));
+    expect(first.querySelector('button [role="cell"]')).toBeNull();
+    expect(opener.contains(runButton)).toBe(false);
+    await act(async () => runButton.click());
+    await settle();
+    expect(runNow).toHaveBeenCalledWith("w1", expect.any(String), false);
+  });
+
+  it("narrows by name and by state, says when nothing matches, and Clear filters resets both", async () => {
+    await mountLibrary();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Search workflows"]')!.click());
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')!;
+    expect(document.activeElement).toBe(search);
+    await act(async () => typeInto(search, "release"));
+    expect(names()).toEqual(["Release notes"]);
+    await act(async () => typeInto(search, ""));
+    await chooseMenuItem(container, "Filter workflows", "Failed");
+    expect(names()).toEqual(["Release notes"]);
+    expect(filterButton().textContent).toBe("Failed");
+    expect(filterButton().getAttribute("aria-haspopup")).toBe("menu");
+    // Counts are the library's, not the filter's.
+    expect(tab("All").textContent).toBe("All3");
+    expect(tab("Inbox").getAttribute("aria-label")).toBe("Inbox, 2 need you");
+    // Collapsing on blur can move Filter out from under a pointer before click.
+    expect(search.isConnected).toBe(true);
+    await act(async () => typeInto(container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')!, "inbox"));
+    expect(tableRows()).toHaveLength(0);
+    expect(container.querySelector('[role="status"]')!.textContent).toContain("No workflows match “inbox” in Failed.");
+    await act(async () => button("Clear filters")!.click());
+    expect(names()).toEqual(["Inbox triage", "Release notes", "Archive stale drafts"]);
+    expect(filterButton().getAttribute("aria-label")).toBe("Filter workflows: All");
+    expect(container.querySelector('input[aria-label="Search workflows"]')).toBeNull();
+  });
+
+  it("returns focus to Search after Escape", async () => {
+    await mountLibrary();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Search workflows"]')!.click());
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')!;
+    await act(async () => typeInto(search, "inbox"));
+    await act(async () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(container.querySelector('input[aria-label="Search workflows"]')).toBeNull();
+    expect(tableRows()).toHaveLength(3);
+    expect(document.activeElement).toBe(container.querySelector('button[aria-label="Search workflows"]'));
+  });
+
+  it("keeps the tab focused, and the query showing, when returning to All", async () => {
+    await mountLibrary();
+    const search = await openSearch(container, "Search workflows");
+    await act(async () => typeInto(search, "release"));
+    await act(async () => { tab("All").focus(); tab("All").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(document.activeElement).toBe(tab("Inbox"));
+    await act(async () => tab("Inbox").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+    expect(document.activeElement).toBe(tab("All"));
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')?.value).toBe("release");
+    expect(names()).toEqual(["Release notes"]);
+  });
+
+  it("folds the trigger under the name below 760 px and stacks fields below 540 px", async () => {
+    await mountLibrary();
+    const table = container.querySelector<HTMLElement>('[role="table"]')!;
+    expect(table.className).toContain("@min-[760px]/main:grid-cols-[minmax(0,2.3fr)_minmax(0,1.8fr)_minmax(0,1.65fr)_minmax(0,1.3fr)_minmax(36px,max-content)]");
+    expect(table.className).toContain("@min-[540px]/main:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(36px,max-content)]");
+    const [header] = table.querySelectorAll('[role="row"]');
+    expect(header.className).toContain("hidden @min-[540px]/main:grid");
+    expect([...header.children].find(cell => cell.textContent === "Trigger")!.className).toContain("hidden @min-[760px]/main:block");
+    // Below 760 px the trigger rides on the name's second line instead.
+    expect(tableRows()[1].querySelector('[role="cell"]')!.textContent).toContain("Fridays at 16:00");
   });
 });

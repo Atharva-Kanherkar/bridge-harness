@@ -175,6 +175,10 @@ pub(crate) struct SpaceReport {
     pub page_errors: Vec<(String, String)>,
     /// Images could not go up: this Cloud has no image storage configured.
     pub assets_unavailable: bool,
+    /// Pages whose room answered `404` or `403` to a pull, or `403` to a
+    /// push: this person can no longer edit them. A shared page's copy
+    /// (A5b) is wiped or locked on this.
+    pub ended: Vec<String>,
 }
 
 impl SpaceReport {
@@ -242,6 +246,24 @@ pub(crate) fn sync_space(notes: &NotesService, cloud: &mut dyn PageCloud, target
     Ok(report)
 }
 
+/// Bring one page up to its room's head without reading the owner's feed:
+/// for a shared page's copy (A5b), whose owner this person does not sync.
+pub(crate) fn pull_one(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str) -> Result<SpaceReport, CallError> {
+    let mut report = SpaceReport::default();
+    let from = notes
+        .with_db(|db| page_sync(db, page_id))
+        .map_err(|error| {
+            eprintln!("[notes sync] local error: {error}");
+            CallError::Malformed
+        })?
+        .pulled_seq
+        .max(0) as u64;
+    if pull_page(notes, cloud, target, page_id, from, &mut report)? {
+        report.pulled_pages += 1;
+    }
+    Ok(report)
+}
+
 /// Push one page now (before publishing it), registering it with Cloud if it
 /// is new there.
 pub(crate) fn push_page(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str) -> Result<SpaceReport, CallError> {
@@ -276,6 +298,9 @@ fn pull_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             continue;
         }
         for head in &answer.changes {
+            if !release_mirror(notes, cloud, target, &head.page_id, report)? {
+                continue;
+            }
             let pulled = notes.with_db(|db| page_sync(db, &head.page_id)).map_err(local)?.pulled_seq.max(0) as u64;
             if head.head_seq > pulled && pull_page(notes, cloud, target, &head.page_id, pulled, report)? {
                 report.pulled_pages += 1;
@@ -298,6 +323,40 @@ fn pull_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
     }
 }
 
+/// A page this person edited as a shared page's copy (A5b) whose owner's
+/// space now syncs here (they joined the team): send the copy's unsent edits
+/// under that owner, then drop the copy so the page comes into the owner's
+/// space with no second copy. False when the copy has to stay (its edits
+/// were refused), so the page is skipped this pass.
+fn release_mirror(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, report: &mut SpaceReport) -> Result<bool, CallError> {
+    let local = |error: BridgeError| {
+        eprintln!("[notes sync] local error: {error}");
+        CallError::Malformed
+    };
+    let shared: Option<String> = notes
+        .with_db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT s.id FROM pages p JOIN spaces s ON s.id=p.space_id WHERE p.id=?1 AND s.kind='shared'",
+                    params![page_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .map_err(local)?;
+    let Some(shared) = shared else { return Ok(true) };
+    let mirror = SpaceTarget { space: shared, owner_id: target.owner_id.clone() };
+    let mut sent = SpaceReport::default();
+    push_space(notes, cloud, &mirror, Some(page_id), &mut sent)?;
+    let unsent = notes.with_db(|db| dirty_pages(db, &mirror.space, notes.device(), Some(page_id))).map_err(local)?;
+    if !sent.page_errors.is_empty() || !unsent.is_empty() {
+        report.page_errors.extend(sent.page_errors);
+        return Ok(false);
+    }
+    notes.remove_mirror(page_id).map_err(local)?;
+    Ok(true)
+}
+
 /// Bring one page up to its room's head. Answers whether anything applied.
 fn pull_page(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarget, page_id: &str, from: u64, report: &mut SpaceReport) -> Result<bool, CallError> {
     let mut after = from;
@@ -305,7 +364,10 @@ fn pull_page(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTarg
     loop {
         let answer = match cloud.pull(page_id, after) {
             Ok(answer) => answer,
-            Err(CallError::NotFound | CallError::Rejected(_)) => {
+            Err(error @ (CallError::NotFound | CallError::Rejected(_))) => {
+                if matches!(error, CallError::NotFound | CallError::Rejected(403)) {
+                    report.ended.push(page_id.to_owned());
+                }
                 report.page_errors.push((page_id.to_owned(), "Bridge Cloud would not send this page.".into()));
                 return Ok(applied);
             }
@@ -609,6 +671,9 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
                     break;
                 }
                 Err(CallError::Rejected(status)) => {
+                    if status == 403 {
+                        report.ended.push(page_id.clone());
+                    }
                     failed = Some(format!("Bridge Cloud refused this page's changes ({status})."));
                     break;
                 }

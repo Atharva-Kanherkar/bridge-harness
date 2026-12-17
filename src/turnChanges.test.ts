@@ -297,6 +297,39 @@ describe("describeTurnEnds", () => {
     expect(keys.has(2)).toBe(false);
   });
 
+  // Contract: testing/feat-composer-shell-mode.md. A `!` run after a turn is
+  // the person's, so the turn's card and caption stay on the agent's last row.
+  it("never ends a turn on a command the person ran after it", () => {
+    const shell = { type: "commandExecution", command: "git status", origin: "person" };
+    const list = items([
+      ask("add the ledger"),
+      edit("src/ledger.rs", { additions: 3, deletions: 0 }),
+      reply("Added it.", { itemId: "reply-1" }),
+      event("command.started", { itemId: "shell-1", status: "inProgress", data: { ...shell, phase: "running" }, createdAt: "2026-11-20T19:40:00.000Z" }),
+      event("command.completed", { itemId: "shell-1", status: "completed", data: { ...shell, phase: "completed", exitCode: 0, durationMs: 600_000, aggregatedOutput: "clean" }, createdAt: "2026-11-20T19:50:00.000Z" }),
+    ]);
+    const entries = groupItems(list);
+    const replyEntry = entries.find(entry => entry.kind === "item" && entry.item.type === "message" && entry.item.role === "assistant")!;
+    expect(entries.at(-1)?.kind === "item" && entries.at(-1)?.kind === "item" && (entries.at(-1) as { item: ConversationItem }).item.data.origin).toBe("person");
+    expect(turnEndKeys(entries).get(1)).toBe(replyEntry.key);
+    const end = describeTurnEnds(entries, list, { now: Date.parse("2026-11-20T18:20:00.000Z") }).get(replyEntry.key)!;
+    expect(end.changes?.files.map(file => file.path)).toEqual(["src/ledger.rs"]);
+    expect(end.line).not.toMatch(/10m/);
+  });
+
+  // Contract: testing/feat-tool-calls-in-chat.md, T8.
+  it("closes a turn with no row left under the person's message, only when asked to", () => {
+    const list = items([ask("Rename it"), edit("src/a.rs", { additions: 1, deletions: 1 }), ask("only a question"), ask("again"), edit("src/b.rs", { additions: 2, deletions: 0 })]);
+    const messages = groupItems(list.filter(item => item.type === "message"));
+    expect(describeTurnEnds(messages, list, {}).size).toBe(0);
+    const ends = describeTurnEnds(messages, list, { underPrompt: true });
+    expect([...ends].map(([key, end]) => [key, end.changes?.files.map(file => file.path)])).toEqual([[messages[0].key, ["src/a.rs"]], [messages[2].key, ["src/b.rs"]]]);
+    // The turn still running has no end, and a turn with a row of its own keeps it there.
+    expect([...describeTurnEnds(messages, list, { underPrompt: true, liveTurn: 3 }).keys()]).toEqual([messages[0].key]);
+    const whole = groupItems(list);
+    expect([...describeTurnEnds(whole, list, { underPrompt: true }).keys()]).toEqual([...describeTurnEnds(whole, list, {}).keys()]);
+  });
+
   it("keeps the previous object for an end that did not change", () => {
     const list = items(turn);
     const first = describeTurnEnds(groupItems(list), list, { sessionModel: "opus", now: 0 });

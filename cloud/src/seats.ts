@@ -66,7 +66,7 @@ async function membersOf(db: D1Database, orgOwnerId: string): Promise<Member[]> 
 }
 
 /** Whether `personId` is currently a member of the organization. */
-async function isMember(db: D1Database, orgOwnerId: string, personId: string): Promise<boolean> {
+export async function isMember(db: D1Database, orgOwnerId: string, personId: string): Promise<boolean> {
   const row = await db
     .prepare("SELECT 1 AS ok FROM memberships WHERE owner_id = ?1 AND person_id = ?2 LIMIT 1")
     .bind(orgOwnerId, personId)

@@ -780,6 +780,37 @@ fn codex_turn_start_rejection(message: &Value) -> Option<NormalizedEvent> {
     Some(event)
 }
 
+/// Codex answers `thread/backgroundTerminals/terminate` on the event stream.
+/// The request id names the task. Success adds nothing: the command's own
+/// completion ends the row. A refusal, or a process Codex no longer has, is
+/// that task's stop failure.
+fn codex_background_terminate_reply(message: &Value) -> Option<Vec<NormalizedEvent>> {
+    if message.get("method").is_some() {
+        return None;
+    }
+    let item = message
+        .get("id")
+        .and_then(Value::as_str)?
+        .strip_prefix(crate::codex_adapter::BACKGROUND_TERMINATE_REQUEST_PREFIX)?;
+    if let Some(error) = message.get("error") {
+        let reason = error.get("message").and_then(Value::as_str).unwrap_or("Codex refused");
+        // An older Codex has no such method, and says so in JSON-RPC's words.
+        let reason = if error.get("code").and_then(Value::as_i64) == Some(-32601) {
+            crate::codex_adapter::BACKGROUND_TERMINATE_UNSUPPORTED
+        } else {
+            reason
+        };
+        return Some(vec![crate::background_activity::stop_failed_frame(item, reason)]);
+    }
+    if message.pointer("/result/terminated").and_then(Value::as_bool) == Some(false) {
+        return Some(vec![crate::background_activity::stop_failed_frame(
+            item,
+            "Codex no longer has this process",
+        )]);
+    }
+    Some(vec![])
+}
+
 pub fn normalize_codex_message(message: &Value) -> Vec<NormalizedEvent> {
     normalize_codex_message_with_state(message, &mut CodexStreamState::default())
 }
@@ -801,6 +832,9 @@ pub fn normalize_codex_message_with_state(
 }
 
 fn normalize_codex_frame(message: &Value, state: &mut CodexStreamState) -> Vec<NormalizedEvent> {
+    if let Some(events) = codex_background_terminate_reply(message) {
+        return events;
+    }
     if let Some(root) = message.get("_bridgeRootThreadId").and_then(Value::as_str) {
         state.root_thread_id = Some(root.to_owned());
     }
@@ -1943,6 +1977,13 @@ pub fn normalize_claude_message_with_state(
         return events;
     }
     let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
+    // A process Stop the SDK refused is the process's failure, reported on its
+    // own row: never a subagent's, and never a new task.
+    if message.get("type").and_then(Value::as_str) == Some("system") && subtype == "background_task_stop_failed" {
+        let Some(task) = message.get("task_id").and_then(Value::as_str).filter(|task| !task.is_empty()) else { return vec![]; };
+        let reason = message.get("error").and_then(Value::as_str).unwrap_or("Claude did not stop it");
+        return vec![crate::background_activity::stop_failed_frame(&format!("background-task:{task}"), reason)];
+    }
     if message.get("type").and_then(Value::as_str) == Some("system") && subtype == "subagent_stop_failed" {
         let task=message.get("task_id").and_then(Value::as_str).unwrap_or("");
         if task.is_empty() {return vec![];}
@@ -5582,6 +5623,34 @@ mod harness_subagent_tests {
         assert!(normalize_opencode_message_with_state(&status("idle"),&mut state).is_empty());
         assert_eq!(normalize_opencode_message_with_state(&status("busy"),&mut state)[0].kind,"subagent.status");
         assert_eq!(normalize_opencode_message_with_state(&status("idle"),&mut state)[0].kind,"subagent.completed");
+    }
+
+    #[test]
+    fn claude_background_stop_failure_is_not_a_subagent_failure() {
+        let mut state=ClaudeStreamState::default();
+        let events=normalize_claude_message_with_state(&json!({"type":"system","subtype":"background_task_stop_failed","task_id":"b1","error":"Task is not running"}),&mut state);
+        assert_eq!(events.len(),1);
+        assert_eq!(events[0].kind,crate::background_activity::STOP_FAILED_KIND);
+        assert_eq!(events[0].item_id.as_deref(),Some("background-task:b1"));
+        assert_eq!(events[0].text.as_deref(),Some("Task is not running"));
+        assert!(events[0].data.get("subagent").is_none());
+        assert!(normalize_claude_message_with_state(&json!({"type":"system","subtype":"background_task_stop_failed"}),&mut state).is_empty());
+    }
+
+    #[test]
+    fn codex_terminate_replies_report_only_a_stop_that_did_not_happen() {
+        let error=normalize_codex_message(&json!({"id":"bridge-stop-background:exec","error":{"code":-32000,"message":"no such process"}}));
+        assert_eq!(error.len(),1);
+        assert_eq!(error[0].kind,crate::background_activity::STOP_FAILED_KIND);
+        assert_eq!(error[0].item_id.as_deref(),Some("exec"));
+        assert_eq!(error[0].text.as_deref(),Some("no such process"));
+        let old=normalize_codex_message(&json!({"id":"bridge-stop-background:exec","error":{"code":-32601,"message":"Method not found"}}));
+        assert_eq!(old[0].text.as_deref(),Some(crate::codex_adapter::BACKGROUND_TERMINATE_UNSUPPORTED));
+        let missing=normalize_codex_message(&json!({"id":"bridge-stop-background:exec","result":{"terminated":false}}));
+        assert_eq!(missing[0].text.as_deref(),Some("Codex no longer has this process"));
+        assert!(normalize_codex_message(&json!({"id":"bridge-stop-background:exec","result":{"terminated":true}})).is_empty(),"the command's own exit ends the row");
+        // Other replies are untouched.
+        assert!(normalize_codex_message(&json!({"id":"other","result":{"terminated":false}})).is_empty());
     }
 
     #[test]

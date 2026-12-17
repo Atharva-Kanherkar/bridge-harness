@@ -1,5 +1,8 @@
 # Contract: `bridge.visualize` v1 — MCP Apps visuals in chat
 
+> Superseded by [`feat-html-visuals.md`](feat-html-visuals.md): the `visualize`
+> tool, its spec, view and evals were removed in favour of HTML visual replies.
+
 Branch `feat/mcp-apps-visualize`. Delivery step 1 of the locked design in the
 "Render anything visually in chat with MCP Apps" issue, plus the server and
 harness wiring needed for the feature to be reachable from the UI. Locked

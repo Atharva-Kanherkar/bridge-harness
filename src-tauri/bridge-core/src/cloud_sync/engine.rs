@@ -63,6 +63,8 @@ pub(crate) enum PassError {
     /// organization records are gone; the person's own stay.
     DeviceRevoked,
     Unreachable,
+    /// The cloud took a request and did not answer in time.
+    TimedOut,
     Server(u16),
     Rejected(u16),
     Malformed,
@@ -78,6 +80,7 @@ impl PassError {
             Self::SignInAgain => "Bridge Cloud did not accept your sign-in. Sign in to Bridge again to sync.".into(),
             Self::DeviceRevoked => "Bridge Cloud removed this Mac from your devices, so it stopped syncing. Sign in to Bridge again to sync.".into(),
             Self::Unreachable => "Bridge could not reach Bridge Cloud. It will try again.".into(),
+            Self::TimedOut => "Bridge Cloud is busy and did not answer in time. Bridge will try again.".into(),
             Self::Server(status) => format!("Bridge Cloud had a problem (error {status}). Bridge will try again."),
             Self::Rejected(status) => format!("Bridge Cloud refused a request from this version of Bridge (error {status})."),
             Self::Malformed => "Bridge Cloud sent an answer this version of Bridge cannot read.".into(),
@@ -88,7 +91,7 @@ impl PassError {
 
     /// Worth trying again on a timer. A refused sign-in waits for the person.
     pub fn transient(&self) -> bool {
-        matches!(self, Self::Unreachable | Self::Server(_) | Self::Malformed | Self::Local(_))
+        matches!(self, Self::Unreachable | Self::TimedOut | Self::Server(_) | Self::Malformed | Self::Local(_))
     }
 }
 
@@ -99,6 +102,7 @@ impl From<CallError> for PassError {
             CallError::DeviceRevoked => Self::DeviceRevoked,
             CallError::NotFound | CallError::Malformed => Self::Malformed,
             CallError::Unreachable => Self::Unreachable,
+            CallError::TimedOut => Self::TimedOut,
             CallError::Server(status) => Self::Server(status),
             CallError::Rejected(status) => Self::Rejected(status),
             CallError::PersonChanged => Self::PersonChanged,
@@ -396,6 +400,15 @@ impl Pass<'_> {
                 Err(error) => return Err(error.into()),
             }
         }
+        // Copies of pages shared with this person (A5b): unsent edits and
+        // pinned copies. Never an unpinned copy nobody edited.
+        self.same_person()?;
+        let core = self.core;
+        match super::mirror::sync_due(core, self, Utc::now()) {
+            Ok(moved) => self.changed |= moved,
+            Err(CallError::NotFound | CallError::Rejected(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
         if let Some(line) = super::notes::error_line(&errors) {
             let db = self.core.try_db()?;
             store::mark_error(&db, &self.person.id, name, &line)?;
@@ -419,7 +432,7 @@ pub(crate) fn notes_pass(core: &BridgeCore, config: Option<&Config>, auth: &dyn 
     }
     let notes = core.notes.clone();
     let targets = super::notes::bound_targets(&notes)?;
-    if targets.is_empty() {
+    if targets.is_empty() && !super::mirror::has_work(&notes, Utc::now())? {
         return Ok(false);
     }
     let mut pass = Pass::open(core, config, auth, person, on, Vec::new(), Utc::now())?;
@@ -431,6 +444,12 @@ pub(crate) fn notes_pass(core: &BridgeCore, config: Option<&Config>, auth: &dyn 
             Err(CallError::NotFound | CallError::Rejected(_)) => {}
             Err(error) => return Err(error.into()),
         }
+    }
+    pass.same_person()?;
+    match super::mirror::sync_due(core, &mut pass, Utc::now()) {
+        Ok(changed) => moved |= changed,
+        Err(CallError::NotFound | CallError::Rejected(_)) => {}
+        Err(error) => return Err(error.into()),
     }
     Ok(moved)
 }

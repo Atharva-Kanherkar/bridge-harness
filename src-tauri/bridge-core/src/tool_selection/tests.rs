@@ -208,7 +208,7 @@ fn a_plugin_skill_with_the_short_name_of_a_listed_skill_follows_that_skill() {
 #[test]
 fn an_omission_of_bridge_is_refused() {
     for harness in ["claude", "codex", "opencode"] {
-        for name in ["bridge", "Bridge", " bridge "] {
+        for name in ["bridge", "Bridge", " bridge ", "bridge-org", "Bridge-Org", " bridge-org "] {
             let refusal = refused(json!({"harness": harness, "serversOff": [name, "github"]}));
             assert!(refusal.contains("Bridge server"), "{harness} {name:?}: {refusal}");
         }
@@ -223,8 +223,15 @@ fn an_omission_of_bridge_is_refused() {
     // launch never leaves the server out.
     chat_defaults::write(&db, KIND, "c", &json!({"revision": 1, "harness": "claude", "account": null, "serversOff": ["bridge"]})).unwrap();
     assert!(message(launch_for(&db, "c", &CHAT)).contains("Choose its tools again"));
-    let forged = ToolSelectionRow { servers_off: vec!["bridge".into(), "github".into()], ..row(json!({"harness": "claude"})) };
+    let forged = ToolSelectionRow { servers_off: vec!["bridge".into(), "bridge-org".into(), "github".into()], ..row(json!({"harness": "claude"})) };
     assert_eq!(ToolLaunch::from_row(&forged).servers_off, ["github"]);
+    let items = claude_units(
+        &ClaudeSource { servers: vec!["bridge".into(), "bridge-org".into(), "github".into()], ..ClaudeSource::default() },
+        None,
+    );
+    let org_item = items.iter().find(|item| item.id == "bridge-org").expect("bridge-org listed");
+    assert_eq!(org_item.group, "Bridge");
+    assert_eq!(org_item.state, ChatToolState::Fixed);
 }
 
 #[test]

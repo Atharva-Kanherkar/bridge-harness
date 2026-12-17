@@ -26,13 +26,16 @@ async function sha256(text: string): Promise<string> {
 describe("PageRoom schema", () => {
   // Pinned when A0 locked it. Additive only: a new value here means a table
   // or column was added on purpose, and the docs say so.
-  const PAGE_ROOM_SCHEMA_SHA256 = "8b442a7a1077a8ebd44830b02639de8ac16bd465eb9b9bc3cf88d4cb0c48c03e";
-  // A0's statements, unchanged: A2 only appended `version_images`.
+  const PAGE_ROOM_SCHEMA_SHA256 = "37eaa9fa26800802b2eb63cefabb2cd7d30d668c442c1bae4ad2bdfb23af3f0f";
+  // A0's statements, unchanged: A2 only appended `version_images`, and A6
+  // only `issued_tokens`.
   const PAGE_ROOM_A0_SHA256 = "2239eb9c724b21687a09da29fa1b47342ee02866414f5560b12c5b4df99c0c40";
+  const PAGE_ROOM_A2_SHA256 = "8b442a7a1077a8ebd44830b02639de8ac16bd465eb9b9bc3cf88d4cb0c48c03e";
 
   it("is pinned, and only appends to what A0 locked", async () => {
     expect(await sha256(PAGE_ROOM_SCHEMA.join("\n"))).toBe(PAGE_ROOM_SCHEMA_SHA256);
-    expect(await sha256(PAGE_ROOM_SCHEMA.slice(0, -1).join("\n"))).toBe(PAGE_ROOM_A0_SHA256);
+    expect(await sha256(PAGE_ROOM_SCHEMA.slice(0, -1).join("\n"))).toBe(PAGE_ROOM_A2_SHA256);
+    expect(await sha256(PAGE_ROOM_SCHEMA.slice(0, -2).join("\n"))).toBe(PAGE_ROOM_A0_SHA256);
   });
 
   it("makes the contract tables and refuses rows outside it", async () => {

@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::doc::{self, key, OptionDef, PageDoc, PropertyDef, PropertyType, PropsPatch, RecordsPatch, ViewDef};
 use super::ids::{new_id, Hlc};
+use super::revision::{self, Gate};
 use super::{assets, database, jobs, links, notices, projector, store};
 use crate::BridgeError;
 
@@ -120,6 +121,12 @@ pub struct EditPage {
     pub edits: Vec<NoteTextEdit>,
     pub append: Option<NoteAppend>,
     pub allow_deleting_children: bool,
+    /// The revision the caller read (`notes_read`'s `rev`). An agent must
+    /// send it to change a shared page with `edits`; see [`revision`].
+    pub if_rev: Option<String>,
+    /// For a whole-text save on a revision: the drawing (from 1) it changes,
+    /// whose fence must be unchanged since `if_rev`. `None` adds one.
+    pub drawing: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -136,6 +143,9 @@ pub struct UpdateNote {
     pub add_session_id: Option<String>,
     /// Cells to set (`Some`) or clear (`None`) by property id, on a row.
     pub values: Vec<(String, Option<Value>)>,
+    /// The revision the caller read. An agent must send it to change a
+    /// shared page; a field it names that changed since is refused.
+    pub if_rev: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -607,11 +617,11 @@ impl NotesService {
             let Some(first) = first else { return Ok(NoteHistory { versions: Vec::new() }) };
             let (page, _) = doc::load_page(db, id, Some(first - 1))?;
             let mut body = page.body();
-            let mut statement = db.prepare("SELECT seq, hlc, actor, update_bytes, scope FROM page_updates WHERE page_id=?1 AND seq>=?2 ORDER BY seq")?;
-            let rows = statement.query_map(params![id, first], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, String>(4)?)))?;
+            let mut statement = db.prepare("SELECT seq, hlc, actor, update_bytes, scope, person_id FROM page_updates WHERE page_id=?1 AND seq>=?2 ORDER BY seq")?;
+            let rows = statement.query_map(params![id, first], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?)))?;
             let mut versions = Vec::new();
             for row in rows {
-                let (seq, hlc, actor, bytes, scope) = row?;
+                let (seq, hlc, actor, bytes, scope, person_id) = row?;
                 let scope = doc::Scope::parse(&scope);
                 page.apply_scoped(scope, &bytes)?;
                 // A project or chat link is this install's own, not a version
@@ -622,7 +632,7 @@ impl NotesService {
                 }
                 let next = page.body();
                 let (added, removed) = changed_chars(&body, &next);
-                versions.push(NoteVersion { seq, actor, at: hlc_time(&hlc), body_changed: next != body, added, removed, title: page.props().title });
+                versions.push(NoteVersion { seq, actor, at: hlc_time(&hlc), body_changed: next != body, added, removed, title: page.props().title, person_id });
                 body = next;
             }
             versions.reverse();
@@ -803,6 +813,7 @@ impl NotesService {
 
     pub fn edit(&self, edit: EditPage, actor: &str) -> Result<NoteEditResult, BridgeError> {
         self.check_live(&edit.id)?;
+        self.check_not_revoked(&edit.id)?;
         self.check_not_system(&edit.id)?;
         let modes = [edit.text.is_some(), !edit.edits.is_empty(), edit.append.is_some()];
         if modes.iter().filter(|mode| **mode).count() != 1 {
@@ -810,9 +821,16 @@ impl NotesService {
         }
         let mut warnings = Vec::new();
         let allow = edit.allow_deleting_children;
+        let if_rev = edit.if_rev.clone();
         let (note, seq, changed) = if let Some(text) = edit.text {
             let base_seq = edit.base_seq;
+            let drawing = edit.drawing;
             self.write_with(&edit.id, actor, |db, live, current_seq| {
+                // `revision::gate` asks only agents on shared pages, so a
+                // person's editor saves still merge against their own base.
+                if let (Gate::Since(since), Some(number)) = (revision::gate(db, &edit.id, actor, if_rev.as_deref(), current_seq)?, drawing) {
+                    revision::check_drawing(db, &edit.id, since, &live.body(), number)?;
+                }
                 let base = base_seq.unwrap_or(current_seq).min(current_seq);
                 let before = live.body();
                 let update = doc::merge_save(db, &edit.id, base, &text)?;
@@ -826,8 +844,12 @@ impl NotesService {
                 Ok(update)
             })?
         } else if !edit.edits.is_empty() {
-            self.write(&edit.id, actor, |live| {
+            self.write_with(&edit.id, actor, |db, live, current_seq| {
                 let current = live.body();
+                if let Gate::Since(since) = revision::gate(db, &edit.id, actor, if_rev.as_deref(), current_seq)? {
+                    let quoted: Vec<&str> = edit.edits.iter().map(|edit| edit.old_str.as_str()).collect();
+                    revision::check_edits(db, &edit.id, actor, since, &current, &quoted)?;
+                }
                 let next = apply_edits(&current, &edit.edits)?;
                 check_children_kept(&current, &next, allow)?;
                 live.set_body(&next)
@@ -867,6 +889,7 @@ impl NotesService {
 
     pub fn update(&self, mut update: UpdateNote, actor: &str) -> Result<Note, BridgeError> {
         self.check_live(&update.id)?;
+        self.check_not_revoked(&update.id)?;
         self.check_not_system(&update.id)?;
         if let Some(kind) = &update.kind {
             check_kind(kind)?;
@@ -899,14 +922,31 @@ impl NotesService {
         let values = std::mem::take(&mut update.values);
         let props_change = update.parent_id.is_some() || update.clear_parent || update.title.is_some() || update.kind.is_some() || update.tags.is_some()
             || update.workspace_id.is_some() || update.clear_workspace || update.state.is_some() || update.add_session_id.is_some();
+        // The fields this change names, for a revision check.
+        let mut fields: Vec<String> = Vec::new();
+        for (named, field) in [(update.title.is_some(), "title"), (update.kind.is_some(), "kind"), (update.tags.is_some(), "tags"), (update.state.is_some(), "state"), (update.parent_id.is_some() || update.clear_parent, "parentId")] {
+            if named {
+                fields.push(field.to_owned());
+            }
+        }
+        fields.extend(values.iter().map(|(prop, _)| prop.clone()));
+        let if_rev = update.if_rev.take();
         if !values.is_empty() && !props_change {
-            return self.set_values(&update.id, &values, actor);
+            return self.set_values_on(&update.id, &values, actor, if_rev.as_deref());
         }
         let _rename = update.title.is_some().then(|| self.rename_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let mut rename = None;
-        let (note, _, _) = self.write_with(&update.id, actor, |db, live, _| {
+        // Linking a chat alone is this install's bookkeeping, not a change
+        // to what others read, so it never asks for a revision.
+        let checked = !fields.is_empty();
+        let (note, _, _) = self.write_with(&update.id, actor, |db, live, current_seq| {
             let props = live.props();
             if props.deleted_at.is_some() { return Err(invalid("note not found")); }
+            if checked {
+                if let Gate::Since(since) = revision::gate(db, &update.id, actor, if_rev.as_deref(), current_seq)? {
+                    revision::check_fields(db, &update.id, actor, since, live, &fields)?;
+                }
+            }
             // Validation and property changes share the database write lock, so
             // concurrent moves cannot both validate into a cycle.
             if let Some(parent) = &update.parent_id {
@@ -1100,14 +1140,23 @@ impl NotesService {
     /// validated against the schema as it stands at commit time, and a refused
     /// patch writes nothing.
     pub fn set_values(&self, id: &str, patch: &[(String, Option<Value>)], actor: &str) -> Result<Note, BridgeError> {
+        self.set_values_on(id, patch, actor, None)
+    }
+
+    /// [`Self::set_values`] on the revision the caller read.
+    fn set_values_on(&self, id: &str, patch: &[(String, Option<Value>)], actor: &str, if_rev: Option<&str>) -> Result<Note, BridgeError> {
         self.check_live(id)?;
         if patch.is_empty() {
             return Err(invalid("no values to set"));
         }
-        let (note, _, _) = self.write_with(id, actor, |db, live, _| {
+        let fields: Vec<String> = patch.iter().map(|(prop, _)| prop.clone()).collect();
+        let (note, _, _) = self.write_with(id, actor, |db, live, current_seq| {
             let props = live.props();
             if props.deleted_at.is_some() {
                 return Err(invalid("note not found"));
+            }
+            if let Gate::Since(since) = revision::gate(db, id, actor, if_rev, current_seq)? {
+                revision::check_fields(db, id, actor, since, live, &fields)?;
             }
             if props.kind.as_deref() == Some("database") {
                 return Err(invalid("a database has properties, not values"));
@@ -1619,6 +1668,12 @@ impl NotesService {
         })
     }
 
+    /// The page's revision (`<seq>:<update id prefix>`) and whether others can
+    /// change it, which makes an agent's edits carry that revision.
+    pub fn revision(&self, id: &str) -> Result<(String, bool), BridgeError> {
+        self.with_db(|db| Ok((revision::current(db, id)?, revision::is_shared(db, id)?)))
+    }
+
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Note>, BridgeError> {
         self.with_db(|db| {
             let query = filter.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
@@ -1746,6 +1801,24 @@ impl NotesService {
             Ok(())
         } else {
             Err(invalid("note not found"))
+        }
+    }
+
+    /// A shared page whose owner ended this person's access stays on this
+    /// Mac read only (artifacts A5b) until it is copied or removed.
+    fn check_not_revoked(&self, id: &str) -> Result<(), BridgeError> {
+        let revoked: bool = self.with_db(|db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM page_sync ps JOIN pages p ON p.id=ps.page_id JOIN spaces s ON s.id=p.space_id
+                 WHERE ps.page_id=?1 AND s.kind='shared' AND ps.access_revoked_at IS NOT NULL)",
+                params![id],
+                |row| row.get(0),
+            )?)
+        })?;
+        if revoked {
+            Err(invalid("Your access to this shared page ended, so it can't be edited. Save a personal copy to keep working on it."))
+        } else {
+            Ok(())
         }
     }
 

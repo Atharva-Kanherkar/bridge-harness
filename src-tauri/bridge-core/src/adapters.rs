@@ -121,6 +121,19 @@ impl NativeCompaction {
 }
 
 pub type InterruptRequest = Box<dyn FnOnce() -> Result<(), BridgeError> + Send>;
+
+/// The provider's own name for one background process, resolved from the
+/// task's latest stored snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundTaskTarget {
+    /// The task's item id in Bridge, which a stop failure is reported against.
+    pub item_id: String,
+    /// Claude's task id, or Codex's process id.
+    pub provider_id: String,
+    /// The provider thread the process belongs to, when it is not the
+    /// runtime's own (a Codex subagent's thread).
+    pub thread_id: Option<String>,
+}
 /// One read of the MCP servers of a warm chat, run after the adapter map is
 /// released.
 pub type McpListRequest = Box<dyn FnOnce() -> Result<Value, BridgeError> + Send>;
@@ -247,6 +260,15 @@ pub trait AdapterRuntime: Send {
     }
     /// Snapshot a subagent Stop that can run without retaining the adapter map.
     fn stop_subagent_request(&self, _provider_id: &str, _turn_id: Option<&str>) -> Option<InterruptRequest> { None }
+    /// Stop one process this runtime reports as a background task, through
+    /// the provider's own call. The default says why nothing can happen, so a
+    /// Stop on a provider without the call is never a silent no-op.
+    fn stop_background_task(&self, _task: &BackgroundTaskTarget) -> Result<(), BridgeError> {
+        Err(BridgeError::Invalid("This agent cannot stop its background processes".into()))
+    }
+    /// Snapshot a background-task Stop that can run without retaining the
+    /// adapter map. `None` falls back to [`Self::stop_background_task`].
+    fn stop_background_task_request(&self, _task: &BackgroundTaskTarget) -> Option<InterruptRequest> { None }
     /// Snapshot an interrupt that can run without retaining the adapter map.
     /// Unsupported transports use the host's bounded process fallback.
     fn interrupt_request(&self) -> Option<InterruptRequest> { None }
@@ -703,7 +725,7 @@ pub struct StartRequest<'a> {
     /// briefing with a coding agent's tools.
     pub briefing: Option<&'a BriefingRuntimePolicy>,
     /// A top-level chat a person reads, as opposed to a worker or a background
-    /// job. Decides attachments such as `visualize`. A separate axis from
+    /// job. Decides attachments such as the `bridge` server. A separate axis from
     /// `write_mode`: configured chats carry an explicit write authority too.
     pub interactive: bool,
     /// The extra account this chat signs in with: the variables to set and to

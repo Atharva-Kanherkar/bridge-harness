@@ -20,11 +20,17 @@ Bridge checks local sign-in facts. It does not verify your subscription, credits
 
 Finishing agent setup opens the new-chat screen with a short guide above the composer. It has three steps, and each one ticks from what Bridge has recorded, not from a click:
 
-1. **Add a Git project.** Choose a folder that is a Git repository. A plain folder still opens, but the guide says it is not a Git repository, because an isolated worktree needs one, and offers **Choose another folder**.
+1. **Add a Git project.** Choose a folder that is a Git repository. A plain folder still opens, but the guide says it is not a Git repository, because an isolated worktree needs one, and offers **Choose another folder**. Nothing needs reopening if the folder becomes a repository later: see [A folder that becomes a repository](#a-folder-that-becomes-a-repository).
 2. **Describe a first task.** Write it in the composer and send it. While the guide is open and there is no first chat yet, a new chat in a Git project starts with Isolated worktree selected: it runs in its own worktree, a separate checkout of your repository, so its edits go there instead of your own checkout. Switching the work mode to Work on branch, or dismissing the guide, leaves later drafts on your stored default. **Use an example** fills an empty composer with a starter task and never sends it. Chats after the first one use your stored default.
 3. **Changes ready to review.** When a turn of that first chat ends with file changes, the step ticks and the guide points you to that turn's Review button, which is marked in the chat. Pressing the marked Review ends the guide.
 
 **Dismiss** hides the guide for good, and so do **Close** on the finished guide and pressing the marked Review. Only finishing agent setup shows it, so an existing install never sees it. The guide's state is kept in this app's local storage, not in the data folder.
+
+## A folder that becomes a repository
+
+Bridge links a plain folder to Git on its own, in the same chat, once the folder is a repository with at least one commit. It checks every few seconds while a chat in the folder is open, or while the new-chat screen or the new-orchestrator dialog shows it. Choosing a branch and Isolated worktree turn on, and the folder keeps its place in the sidebar. It waits for the first commit because a repository without one has no branch to choose and nothing to start a worktree from. A folder inside another repository stays a plain folder.
+
+**Connect a repository**, in the GitHub pane, does the same for a repository that is already on GitHub. If the folder has no commits of its own, Bridge also brings down the repository's files and checks out its default branch beside the files already there. It never replaces a local file, an ignored one included. When names clash it leaves the folder as it was and lists them. A folder that has commits keeps its own history; only `origin` changes.
 
 ## Where settings live
 
@@ -54,7 +60,7 @@ Any top-level chat can change some settings when you ask: "make the theme light"
 | `newChat.createWorktree` | true, false, or default | new chats |
 | `newChat.activeTurnInput` | steer, queue, or default | new chats |
 
-The list is closed on purpose. A chat cannot change default access, permissions, API keys, accounts, budgets, worker limits or approvals: an agent must never widen what it may do. Workers get neither tool. New-chat changes go through the same checks as [New chat defaults](chat-defaults.md), and only the application-wide defaults change; a project with its own value keeps it, and the chat says so.
+The list is closed on purpose. A chat cannot change default access, permissions, API keys, accounts, budgets, worker limits or approvals: an agent must never widen what it may do. It cannot change **Tool calls in chat** either, which decides how much of its own work you see; that one is yours, in Settings, General. Workers get neither tool. New-chat changes go through the same checks as [New chat defaults](chat-defaults.md), and only the application-wide defaults change; a project with its own value keeps it, and the chat says so.
 
 Appearance and transcript choices are stored by the core (`config/get_app_preferences`, `config/save_app_preferences`) and announced with `config/app_preferences_changed`, so a change from a chat, Settings or another window reaches every window. Each window keeps a copy in localStorage only to paint its first frame. The live eval is `settings_tools_eval` in bridge-core; the test contract is [feat-bridge-control-mcp](../testing/feat-bridge-control-mcp.md).
 

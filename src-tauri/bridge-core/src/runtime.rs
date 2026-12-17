@@ -447,6 +447,7 @@ pub struct BridgeCore {
     pub telemetry_db: Mutex<rusqlite::Connection>,
     pub runtimes: Mutex<HashMap<String, RuntimeSession>>,
     pub(crate) terminal_state: Mutex<Option<crate::terminal_workspace::StateSidecar>>,
+    pub(crate) terminal_captures: Mutex<HashMap<String, crate::terminal_workspace::CommandCapture>>,
     pub adapters: Mutex<HashMap<String, Box<dyn adapters::AdapterRuntime>>>,
     /// Live composer-dictation leases; transient by design.
     pub voice: crate::voice::VoiceService,
@@ -503,6 +504,10 @@ pub struct BridgeCore {
     /// process cannot inherit a claim that a dead token was delivered.
     /// See `session_context`.
     pub session_context: Mutex<crate::session_context::SessionContextLedger>,
+    /// Each chat's running `!` command and the finished runs its agent has
+    /// not been handed yet. In memory, like the frame above. See
+    /// `shell_command`.
+    pub shell_runs: crate::shell_command::ShellRuns,
     pub browser_bridge: Arc<browser_bridge::BrowserBridgeSupervisor>,
     /// Throwaway browser processes on RAM disks. Separate from the bridge above,
     /// which attaches to the user's own browser; boot sweeps any clone a
@@ -531,6 +536,9 @@ pub struct BridgeCore {
     pub team_telemetry: crate::team_telemetry::TeamTelemetryRuntime,
     /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
+    /// The Bridge phone app on the local network: the listener's report,
+    /// signed-in phones and the sign-in throttle. See `phone_link`.
+    pub phone_link: Arc<crate::phone_link::PhoneLinkRuntime>,
     /// Last time each session produced adapter output, used by the worker
     /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
     /// only — process death is already handled by the reader-thread EOF path.
@@ -548,6 +556,9 @@ pub struct BridgeCore {
     /// so the reader thread consults this set to tell "the user asked for
     /// this" apart from a genuine crash before it renders an error to them.
     pub user_stop_requested: Mutex<std::collections::HashSet<String>>,
+    /// `(runtime session, item id)` of every background task the person asked
+    /// to stop and the provider accepted. Its exit is recorded as `stopped`.
+    pub background_stops: Mutex<std::collections::HashSet<(String, String)>>,
     /// Chats whose turn was interrupted to deliver a steer. The error frames
     /// that interrupt provokes are dropped while the turn's end is kept, since
     /// that end is the boundary that delivers the steer.
@@ -624,6 +635,8 @@ pub struct BridgeCore {
     /// The review runner's live state in this process: the steps it runs,
     /// the cancel token of each job it is driving, and its wake signal.
     pub reviews: crate::reviews::ReviewRuntime,
+    /// Bridge Bench: the run in flight and what Git said about old chats.
+    pub bench: crate::bench::BenchRuntime,
     /// The prewarm of a new Claude chat: its reservations and its one warm
     /// process. See [`crate::chat_prewarm`].
     pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
@@ -739,6 +752,7 @@ impl BridgeCore {
         crate::team_telemetry::wake(self);
         // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
+        self.bench.retire();
     }
 
     pub fn is_retired(&self) -> bool {
@@ -878,6 +892,7 @@ impl BridgeCore {
             ),
             runtimes: Mutex::new(HashMap::new()),
             terminal_state: Mutex::new(None),
+            terminal_captures: Mutex::new(HashMap::new()),
             adapters: Mutex::new(HashMap::new()),
             voice: crate::voice::VoiceService::default(),
             input_activity: std::sync::RwLock::new(()),
@@ -920,11 +935,14 @@ impl BridgeCore {
             sync: Default::default(),
             team_telemetry: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
+            shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
             worker_activity_persisted: Mutex::new(HashMap::new()),
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
+            background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
@@ -947,6 +965,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction: crate::early_compaction::Tracker::default(),
             reviews: crate::reviews::ReviewRuntime::default(),
+            bench: crate::bench::BenchRuntime::default(),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         }
     }
@@ -1080,9 +1099,14 @@ impl BridgeCore {
         // Whoever was signed in when Bridge last ran is still the author of
         // what this install writes.
         notes.set_person(crate::bridge_account::stored_user(&connection).ok().flatten().map(|user| user.id));
+        let sync = crate::cloud_sync::SyncRuntime::default();
         {
             let events = events.clone();
+            // A published page that shares its latest version moves its link
+            // once its edits stop (`cloud_sync::share_latest`).
+            let share_latest = sync.share_latest().clone();
             notes.set_listener(Arc::new(move |change: &bridge_protocol::messages::NotePageChanged| {
+                share_latest.touch(&change.page_id);
                 events.publish(crate::events::CoreEvent::NotesPageChanged(change.clone()));
             }));
         }
@@ -1105,6 +1129,7 @@ impl BridgeCore {
             telemetry_db: Mutex::new(telemetry_connection),
             runtimes: Mutex::new(HashMap::new()),
             terminal_state: Mutex::new(None),
+            terminal_captures: Mutex::new(HashMap::new()),
             adapters: Mutex::new(HashMap::new()),
             voice: crate::voice::VoiceService::for_data_dir(&config.data_dir),
             input_activity: std::sync::RwLock::new(()),
@@ -1138,14 +1163,17 @@ impl BridgeCore {
             connector_poller: crate::connector_runs_live::ConnectorPoller::default(),
             attention_presence: crate::attention_presence::PresenceRegistry::default(),
             account: Default::default(),
-            sync: Default::default(),
+            sync,
             team_telemetry: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
+            shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),
             chat_activity: Mutex::new(HashMap::new()),
             worker_activity_persisted: Mutex::new(HashMap::new()),
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
+            background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events,
             notes,
@@ -1168,6 +1196,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction,
             reviews: crate::reviews::ReviewRuntime::default(),
+            bench: crate::bench::BenchRuntime::default(),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         })
     }

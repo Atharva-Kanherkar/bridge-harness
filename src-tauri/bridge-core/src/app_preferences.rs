@@ -29,7 +29,7 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
     macro_rules! merge {
         ($($field:ident),*) => { $(if values.$field.is_some() { next.$field = values.$field; })* };
     }
-    merge!(theme, skin, show_thinking, auto_expand_edits, allow_opencode_app_courier);
+    merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, allow_opencode_app_courier);
     if next == current.values {
         return Ok((current, false));
     }
@@ -69,7 +69,7 @@ pub(crate) fn replace_values(db: &Connection, values: AppPreferenceValues) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bridge_protocol::messages::{ThemePreference, ThemeSkin};
+    use bridge_protocol::messages::{ThemePreference, ThemeSkin, ToolCallsInChat};
 
     #[test]
     fn save_merges_present_keys_and_bumps_the_revision_only_on_change() {
@@ -90,5 +90,22 @@ mod tests {
         assert!(!changed, "an echo of the current value is not a change");
         assert_eq!(again.revision, 2);
         assert_eq!(read(&db).unwrap(), again);
+    }
+
+    #[test]
+    fn every_preference_a_save_carries_is_kept() {
+        // A field left out of `merge!` is accepted, answered and lost.
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        let all = AppPreferenceValues {
+            theme: Some(ThemePreference::Light),
+            skin: Some(ThemeSkin::Graphite),
+            effort_selector: (),
+            show_thinking: Some(false),
+            auto_expand_edits: Some(true),
+            tool_calls_in_chat: Some(ToolCallsInChat::Zen),
+            allow_opencode_app_courier: Some(true),
+        };
+        assert_eq!(save(&db, &all).unwrap().0.values, all);
+        assert_eq!(read(&db).unwrap().values, all);
     }
 }

@@ -30,14 +30,25 @@ fn main() -> ExitCode {
     ) {
         return keychain_read_helper(&helper_args);
     }
-    // The `bridge` MCP server a chat harness spawns for the `visualize` tool:
+    // The `bridge` MCP server a chat harness spawns for Bridge's chat tools:
     // stdio JSON-RPC until the harness closes stdin. Never touches the data
     // directory, so it runs alongside the daemon that owns it.
     if helper_args.first().map(String::as_str) == Some(bridge_core::mcp_apps::HELPER_FLAG) {
         return match bridge_core::mcp_apps::serve_stdio() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("bridged: visualize server stopped: {error}");
+                eprintln!("bridged: bridge MCP server stopped: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    // The `bridge-org` server beside it (#1438): the organization's data,
+    // read through the chat's route as the signed-in person.
+    if helper_args.first().map(String::as_str) == Some(bridge_core::mcp_apps::ORG_HELPER_FLAG) {
+        return match bridge_core::mcp_apps::serve_org_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("bridged: bridge-org MCP server stopped: {error}");
                 ExitCode::FAILURE
             }
         };

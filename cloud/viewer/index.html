@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="same-origin" />
+    <!-- bridge-pages writes the page's title, description and boot data here (cloud/pages/src/html.ts). -->
+    <!--bridge:head-->
+    <script type="module" src="/src/main.tsx"></script>
+  </head>
+  <body class="bg-background text-foreground antialiased">
+    <!-- The page's shape until the viewer's script runs and takes over (App.tsx PageSkeleton). -->
+    <div id="root"><div role="status" aria-busy="true" aria-label="Opening the page" class="animate-skeleton-in mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10"><div class="flex flex-col gap-4"><span class="skeleton-shimmer block h-8 w-3/5 rounded-md"></span><span class="flex flex-col gap-2.5"><span class="skeleton-shimmer block h-3 rounded w-full"></span><span class="skeleton-shimmer block h-3 rounded w-11/12"></span><span class="skeleton-shimmer block h-3 rounded w-10/12"></span><span class="skeleton-shimmer block h-3 rounded w-3/5"></span></span><span class="skeleton-shimmer block h-40 w-full rounded-lg"></span><span class="flex flex-col gap-2.5"><span class="skeleton-shimmer block h-3 rounded w-full"></span><span class="skeleton-shimmer block h-3 rounded w-11/12"></span><span class="skeleton-shimmer block h-3 rounded w-3/5"></span></span></div></div></div>
+  </body>
+</html>

@@ -38,6 +38,7 @@ function full(kind: EventKind, id = crypto.randomUUID()): Record<string, unknown
     tool: { name: "Bash", kind: "builtin", mcp_server: "github", success: true, duration_ms: 12, error_class: "timeout" },
     approval: { decision: "deny", tool: "Bash" },
     pr: { repo: "acme/api", number: 7, state: "open" },
+    failure: { reason: "auth" },
     text: "hello",
   };
 }
@@ -59,7 +60,7 @@ const batch = (events: unknown[], extra: Record<string, unknown> = {}) =>
 const parsed = (kind: EventKind, repo = "acme/api"): TelemetryEvent =>
   parseEvent({ ...full(kind), repo }, "e", DEVICE, NOW).event;
 const kept = (event: TelemetryEvent) =>
-  (["tool", "approval", "pr", "text"] as const).filter((key) => event[key] !== undefined);
+  (["tool", "approval", "pr", "failure", "text"] as const).filter((key) => event[key] !== undefined);
 
 describe("an event", () => {
   it("is accepted with every field, for each kind, normalized", () => {
@@ -117,6 +118,9 @@ describe("an event", () => {
       [{ ...base, approval: { decision: "maybe" } }, "e.approval.decision: one of"],
       [{ ...base, pr: { number: 0 } }, "e.pr.number: 1 or more"],
       [{ ...base, pr: { repo: "nope" } }, "e.pr.repo: owner/name"],
+      [{ ...base, failure: { reason: "aborted" } }, "e.failure.reason: one of usage_limit, rate_limit, auth,"],
+      [{ ...base, failure: {} }, "e.failure.reason: one of"],
+      [{ ...base, failure: { reason: "auth", text: "Please run /login" } }, "e.failure: an object with only reason"],
       [{ ...base, text: 5 }, "e.text: a string of at most 16384 bytes"],
       [{ ...base, text: "é".repeat(8193) }, "e.text: a string of at most 16384 bytes"],
       [{ ...base, tokens: null }, "e.tokens: an object with only"],
@@ -223,16 +227,18 @@ describe("a batch", () => {
 describe("the level filter", () => {
   it("keeps Usage fields at every level and adds each level's own", () => {
     const cases: [EventKind, 1 | 2 | 3 | 4, string[], number][] = [
-      ["prompt", 1, [], 4],
-      ["tool.completed", 1, [], 4],
-      ["tool.completed", 2, ["tool", "approval", "pr"], 1],
-      ["prompt", 2, ["tool", "approval", "pr"], 1],
-      ["prompt", 3, ["tool", "approval", "pr", "text"], 0],
-      ["reply", 3, ["tool", "approval", "pr"], 1],
-      ["tool.io", 3, ["tool", "approval", "pr"], 1],
-      ["reply", 4, ["tool", "approval", "pr", "text"], 0],
-      ["tool.io", 4, ["tool", "approval", "pr", "text"], 0],
-      ["turn.usage", 4, ["tool", "approval", "pr"], 1],
+      ["prompt", 1, [], 5],
+      ["tool.completed", 1, [], 5],
+      ["turn.failed", 1, [], 5],
+      ["turn.failed", 2, ["tool", "approval", "pr", "failure"], 1],
+      ["tool.completed", 2, ["tool", "approval", "pr", "failure"], 1],
+      ["prompt", 2, ["tool", "approval", "pr", "failure"], 1],
+      ["prompt", 3, ["tool", "approval", "pr", "failure", "text"], 0],
+      ["reply", 3, ["tool", "approval", "pr", "failure"], 1],
+      ["tool.io", 3, ["tool", "approval", "pr", "failure"], 1],
+      ["reply", 4, ["tool", "approval", "pr", "failure", "text"], 0],
+      ["tool.io", 4, ["tool", "approval", "pr", "failure", "text"], 0],
+      ["turn.usage", 4, ["tool", "approval", "pr", "failure"], 1],
     ];
     for (const [kind, level, fields, dropped] of cases) {
       const result = filterEvent(parsed(kind), level, null);
@@ -244,12 +250,12 @@ describe("the level filter", () => {
 
   it("keeps only Usage outside the repository scope, and when the repository is unknown", () => {
     expect(kept(filterEvent(parsed("reply", "acme/web"), 4, ["acme/api"]).event)).toEqual([]);
-    expect(kept(filterEvent(parsed("reply", "acme/api"), 4, ["acme/*"]).event)).toEqual(["tool", "approval", "pr", "text"]);
+    expect(kept(filterEvent(parsed("reply", "acme/api"), 4, ["acme/*"]).event)).toEqual(["tool", "approval", "pr", "failure", "text"]);
     const { repo: _repo, ...noRepo } = parsed("reply");
     const result = filterEvent(noRepo, 4, ["acme/*"]);
     expect(kept(result.event)).toEqual([]);
-    expect(result.dropped).toBe(4);
-    expect(kept(filterEvent(noRepo, 4, null).event)).toEqual(["tool", "approval", "pr", "text"]);
+    expect(result.dropped).toBe(5);
+    expect(kept(filterEvent(noRepo, 4, null).event)).toEqual(["tool", "approval", "pr", "failure", "text"]);
     expect(kept(filterEvent(parsed("reply", "acme/web"), 4, []).event)).toEqual([]);
   });
 });
@@ -326,6 +332,31 @@ describe("POST /v1/telemetry:ingest", () => {
     expect(unregistered).toEqual({ status: 403, body: { error: "device_not_registered" } });
   });
 
+  it("answers 503 telemetry_busy with Retry-After, storing nothing, when the store has too much waiting (#1541)", async () => {
+    const org = await organization();
+    await manage(org.member, org.id);
+    await setLevel(org, 2);
+    expect((await ingest(org.member, [fresh("session.started")])).status).toBe(202);
+    await runInDurableObject(storeOf(org.id), (instance: OrgTelemetry) => {
+      Reflect.set(instance, "waitingEvents", 1_000_000);
+    });
+    try {
+      const response = await call("/v1/telemetry:ingest", {
+        method: "POST",
+        token: org.member.token,
+        device: org.member.device,
+        body: { schema: 1, events: [fresh("session.started", { session_id: "session_busy" })] },
+      });
+      expect([response.status, response.headers.get("retry-after"), await response.json()]).toEqual([503, "60", { error: "telemetry_busy" }]);
+      expect(await rows(org.id, "SELECT session_id FROM events WHERE session_id = 'session_busy'")).toEqual([]);
+    } finally {
+      await runInDurableObject(storeOf(org.id), (instance: OrgTelemetry) => {
+        Reflect.set(instance, "waitingEvents", 0);
+      });
+    }
+    expect((await ingest(org.member, [fresh("session.started", { session_id: "session_busy" })])).status).toBe(202);
+  });
+
   it("refuses a person no organization manages, and stores nothing", async () => {
     const org = await organization();
     await setLevel(org, 4);
@@ -367,7 +398,7 @@ describe("POST /v1/telemetry:ingest", () => {
     const prompt = fresh("prompt", { text: "fix the login bug" });
     const tool = fresh("tool.completed", { tool: { name: "Bash", success: false } });
     const answer = await ingest(org.member, [prompt, tool]);
-    expect(answer).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 2 } });
+    expect(answer).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 2, expired: 0 } });
     expect(await rows(org.id, "SELECT kind, text_inline, text_ref, tool, level FROM events ORDER BY kind")).toEqual([
       { kind: "prompt", text_inline: null, text_ref: null, tool: null, level: 1 },
       { kind: "tool.completed", text_inline: null, text_ref: null, tool: null, level: 1 },
@@ -387,7 +418,7 @@ describe("POST /v1/telemetry:ingest", () => {
       fresh("tool.completed", { session_id: "outside", repo: "personal/secret", tool: failed }),
       fresh("prompt", { session_id: "outside", repo: "acme/api", text: "" }),
     ]);
-    expect(answer).toEqual({ status: 202, body: { accepted: 3, duplicates: 0, dropped_fields: 1 } });
+    expect(answer).toEqual({ status: 202, body: { accepted: 3, duplicates: 0, dropped_fields: 1, expired: 0 } });
     expect(await rows(org.id, "SELECT session_id, tool_calls, tool_failures, has_text FROM sessions ORDER BY session_id")).toEqual([
       { session_id: "inside", tool_calls: 1, tool_failures: 1, has_text: 0 },
       { session_id: "outside", tool_calls: 0, tool_failures: 0, has_text: 0 },
@@ -404,11 +435,11 @@ describe("POST /v1/telemetry:ingest", () => {
     ];
     expect(await ingest(org.member, events)).toEqual({
       status: 202,
-      body: { accepted: 2, duplicates: 0, dropped_fields: 0 },
+      body: { accepted: 2, duplicates: 0, dropped_fields: 0, expired: 0 },
     });
     expect(await ingest(org.member, events)).toEqual({
       status: 202,
-      body: { accepted: 0, duplicates: 2, dropped_fields: 0 },
+      body: { accepted: 0, duplicates: 2, dropped_fields: 0, expired: 0 },
     });
     expect(await rows(org.id, "SELECT COUNT(*) AS n FROM events")).toEqual([{ n: 2 }]);
     expect(await rows(org.id, "SELECT turns, output, estimated_microusd FROM rollup_daily WHERE turns > 0")).toEqual([
@@ -429,7 +460,7 @@ describe("POST /v1/telemetry:ingest", () => {
     const answer = await ingest(org.member, [
       fresh("session.started", { person_id: org.owner.sub, org_id: other.id, device_id: "device_other_9" }),
     ]);
-    expect(answer).toEqual({ status: 202, body: { accepted: 1, duplicates: 0, dropped_fields: 3 } });
+    expect(answer).toEqual({ status: 202, body: { accepted: 1, duplicates: 0, dropped_fields: 3, expired: 0 } });
     const [row] = await rows(org.id, "SELECT person_id, device_id, team_ids FROM events");
     expect(row).toEqual({
       person_id: org.member.sub,
@@ -473,7 +504,7 @@ describe("POST /v1/telemetry:ingest", () => {
     await setLevel(org, 1);
     expect(await ingest(org.member, longReplies())).toEqual({
       status: 202,
-      body: { accepted: 65, duplicates: 0, dropped_fields: 65 },
+      body: { accepted: 65, duplicates: 0, dropped_fields: 65, expired: 0 },
     });
   });
 
@@ -484,7 +515,7 @@ describe("POST /v1/telemetry:ingest", () => {
     expect((await ingest(org.member, huge)).status).toBe(413);
     expect(await ingest(org.member, [fresh("reply", { kind: "nope" })])).toEqual({
       status: 400,
-      body: { error: "bad_request", detail: "body.events[0].kind: one of session.started, session.ended, turn.usage, quota.reading, presence.minute, tool.completed, approval.decided, pr.linked, prompt, reply, tool.io" },
+      body: { error: "bad_request", detail: "body.events[0].kind: one of session.started, session.ended, turn.usage, quota.reading, presence.minute, tool.completed, approval.decided, pr.linked, turn.failed, prompt, reply, tool.io" },
     });
   });
 });
@@ -760,7 +791,7 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       }),
       fresh("turn.usage", { harness: "claude", account: {} }),
     ]);
-    expect(ok).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 0 } });
+    expect(ok).toEqual({ status: 202, body: { accepted: 2, duplicates: 0, dropped_fields: 0, expired: 0 } });
     const page = await read<{ by_account: { account_id: string | null; account_label: string | null; account_email: string | null }[] }>(
       org,
       org.member,

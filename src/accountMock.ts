@@ -15,7 +15,8 @@ function move(next: AccountStatus) {
 }
 
 export function mockAccountStatus(): AccountStatus {
-  return { ...status };
+  // The artifacts mock's pages host, so its web links open in Notes.
+  return { ...status, pagesOrigin: "https://pages.bridge.test" };
 }
 
 export function mockBeginAccountSignIn(): BeginAccountSignIn {
@@ -37,9 +38,19 @@ export function mockSignOutAccount(): AccountStatus {
   return mockAccountStatus();
 }
 
-/** No organization manages the demo person: nothing is recorded. */
-export function mockTelemetryStatus(): TeamTelemetryStatus {
-  return { level: 0, scope: {}, pending: 0 };
+/** No organization manages the demo person: nothing is recorded. With
+ *  `?mockBudget=warning` or `?mockBudget=over` an organization records them
+ *  and their own budget is at 82% or past it. */
+export function mockTelemetryStatus(search = typeof location === "undefined" ? "" : location.search): TeamTelemetryStatus {
+  const budget = new URLSearchParams(search).get("mockBudget");
+  if (budget !== "warning" && budget !== "over") return { level: 0, scope: {}, pending: 0 };
+  return {
+    level: 2,
+    scope: {},
+    pending: 0,
+    myUsageUrl: "https://console.example/org_demo/me",
+    budget: { targetKind: "person", name: DEMO_USER.name, percent: budget === "over" ? 104 : 82, state: budget, monthMicrousd: 50_000_000, spentMicrousd: budget === "over" ? 52_000_000 : 41_000_000, month: new Date().toISOString().slice(0, 7) },
+  };
 }
 
 export function onMockAccountChanged(handler: () => void): () => void {

@@ -345,7 +345,7 @@ function PeopleUsageList({ api, org }: ScreenProps) {
       ) : null}
       <Button
         variant="outline"
-        size="sm"
+       
         className={pendingClass(activeBusy === "export") || undefined}
         disabled={!shown || stale || activeBusy !== null}
         onClick={() => void exportCsv()}
@@ -471,7 +471,7 @@ function PeopleUsageList({ api, org }: ScreenProps) {
             {shown.head.next_cursor ? (
               <Button
                 variant="outline"
-                size="sm"
+               
                 className={pendingClass(activeBusy === "more") || undefined}
                 disabled={stale || activeBusy !== null}
                 onClick={() => void more()}

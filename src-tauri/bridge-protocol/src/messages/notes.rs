@@ -655,6 +655,10 @@ pub struct NoteVersion {
     pub added: u32,
     pub removed: u32,
     pub title: Option<String>,
+    /// The Bridge account that wrote it, for a change synced from Cloud
+    /// (A6): an `agent:<harness>` row names the person it acted for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_id: Option<String>,
 }
 
 /// A page's versions, newest first, at most the newest 200.

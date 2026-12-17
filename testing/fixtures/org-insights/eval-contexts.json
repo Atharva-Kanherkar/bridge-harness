@@ -1,0 +1,2253 @@
+{
+  "contexts": [
+    {
+      "name": "busy-week",
+      "note": "A busy week across three harnesses and three teams.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6",
+        "Person 7"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006",
+        "user_01JEVAL0007"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Northwind Labs",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 412,
+            "turns": 3120,
+            "tokens": 48200000,
+            "billed_microusd": 1840250000,
+            "api_equivalent_microusd": 6300000000,
+            "active_people": 18,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 300,
+            "turns": 2410,
+            "tokens": 35000000,
+            "billed_microusd": 1210000000,
+            "api_equivalent_microusd": 5900000000,
+            "active_people": 16,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 260,
+              "tokens": 31000000,
+              "billed_microusd": 920100000,
+              "api_equivalent_microusd": 5100000000
+            },
+            "before": {
+              "sessions": 190,
+              "tokens": 22500000,
+              "billed_microusd": 610000000,
+              "api_equivalent_microusd": 4800000000
+            }
+          },
+          {
+            "harness": "codex",
+            "now": {
+              "sessions": 120,
+              "tokens": 15400000,
+              "billed_microusd": 880150000,
+              "api_equivalent_microusd": 1200000000
+            },
+            "before": {
+              "sessions": 95,
+              "tokens": 11800000,
+              "billed_microusd": 560000000,
+              "api_equivalent_microusd": 1100000000
+            }
+          },
+          {
+            "harness": "opencode",
+            "now": {
+              "sessions": 32,
+              "tokens": 1800000,
+              "billed_microusd": 40000000,
+              "api_equivalent_microusd": 0
+            },
+            "before": {
+              "sessions": 15,
+              "tokens": 700000,
+              "billed_microusd": 40000000,
+              "api_equivalent_microusd": 0
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Platform",
+            "members": 7,
+            "pressure": 1,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 180,
+              "tokens": 21000000,
+              "billed_microusd": 840000000,
+              "api_equivalent_microusd": 2600000000
+            },
+            "before": {
+              "sessions": 130,
+              "tokens": 15000000,
+              "billed_microusd": 520000000,
+              "api_equivalent_microusd": 2400000000
+            }
+          },
+          {
+            "name": "Mobile",
+            "members": 6,
+            "pressure": 0,
+            "not_reporting": 1,
+            "now": {
+              "sessions": 140,
+              "tokens": 16000000,
+              "billed_microusd": 600250000,
+              "api_equivalent_microusd": 2100000000
+            },
+            "before": {
+              "sessions": 110,
+              "tokens": 12500000,
+              "billed_microusd": 430000000,
+              "api_equivalent_microusd": 2000000000
+            }
+          },
+          {
+            "name": "Data",
+            "members": 5,
+            "pressure": 0,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 92,
+              "tokens": 11200000,
+              "billed_microusd": 400000000,
+              "api_equivalent_microusd": 1600000000
+            },
+            "before": {
+              "sessions": 60,
+              "tokens": 7500000,
+              "billed_microusd": 260000000,
+              "api_equivalent_microusd": 1500000000
+            }
+          }
+        ],
+        "teams_unlisted": 0,
+        "people_unlisted": 11,
+        "coverage": {
+          "managed": 18,
+          "signed_in": 18,
+          "reporting": 17,
+          "never_reported": 0
+        },
+        "budgets": [
+          {
+            "name": "Engineering",
+            "percent": 82,
+            "state": "warning"
+          }
+        ],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 64,
+            "tokens": 9800000,
+            "billed_microusd": 410000000,
+            "api_equivalent_microusd": 1300000000,
+            "peak_7d": 88,
+            "five_hour_hits": 1
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 58,
+            "tokens": 8100000,
+            "billed_microusd": 300500000,
+            "api_equivalent_microusd": 1100000000,
+            "peak_7d": 72,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 51,
+            "tokens": 6900000,
+            "billed_microusd": 250000000,
+            "api_equivalent_microusd": 900000000,
+            "peak_7d": 65,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 40,
+            "tokens": 5200000,
+            "billed_microusd": 180000000,
+            "api_equivalent_microusd": 700000000,
+            "peak_7d": 51,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 37,
+            "tokens": 4100000,
+            "billed_microusd": 140750000,
+            "api_equivalent_microusd": 520000000,
+            "peak_7d": 44,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 6",
+            "status": "quiet",
+            "sessions": 6,
+            "tokens": 600000,
+            "billed_microusd": 20000000,
+            "api_equivalent_microusd": 90000000,
+            "peak_7d": 12,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 7",
+            "status": "not_reporting",
+            "sessions": 0,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          }
+        ],
+        "statuses": {
+          "active": 16,
+          "quiet": 1,
+          "not_reporting": 1,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the organization, Northwind Labs.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 412 (previous period 300, up 37%)\n- Turns: 3,120 (previous period 2,410, up 29%)\n- Tokens: 48,200,000 (previous period 35,000,000, up 38%)\n- Billed spend (API keys): $1,840.25 (previous period $1,210.00, up 52%)\n- API-equivalent value of subscription use (not billed): $6,300.00 (previous period $5,900.00, up 7%)\n- Active people: 18 (previous period 16, up 13%)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 260 (previous period 190, up 37%); tokens 31,000,000 (previous period 22,500,000, up 38%); billed $920.10; API-equivalent $5,100.00\n- codex: sessions 120 (previous period 95, up 26%); tokens 15,400,000 (previous period 11,800,000, up 31%); billed $880.15; API-equivalent $1,200.00\n- opencode: sessions 32 (previous period 15, up 113%); tokens 1,800,000 (previous period 700,000, up 157%); billed $40.00; API-equivalent $0.00\n\nTeams:\n- Platform: 7 members; sessions 180 (previous period 130, up 38%); tokens 21,000,000; billed $840.00; API-equivalent $2,600.00; 1 at plan-limit pressure; 0 not reporting\n- Mobile: 6 members; sessions 140 (previous period 110, up 27%); tokens 16,000,000; billed $600.25; API-equivalent $2,100.00; 0 at plan-limit pressure; 1 not reporting\n- Data: 5 members; sessions 92 (previous period 60, up 53%); tokens 11,200,000; billed $400.00; API-equivalent $1,600.00; 0 at plan-limit pressure; 0 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 64 sessions; 9,800,000 tokens; billed $410.00; API-equivalent $1,300.00; 7-day plan peak 88%; 5-hour limit hits 1\n- Person 2 (active): 58 sessions; 8,100,000 tokens; billed $300.50; API-equivalent $1,100.00; 7-day plan peak 72%; 5-hour limit hits 0\n- Person 3 (active): 51 sessions; 6,900,000 tokens; billed $250.00; API-equivalent $900.00; 7-day plan peak 65%; 5-hour limit hits 0\n- Person 4 (active): 40 sessions; 5,200,000 tokens; billed $180.00; API-equivalent $700.00; 7-day plan peak 51%; 5-hour limit hits 0\n- Person 5 (active): 37 sessions; 4,100,000 tokens; billed $140.75; API-equivalent $520.00; 7-day plan peak 44%; 5-hour limit hits 0\n- Person 6 (quiet): 6 sessions; 600,000 tokens; billed $20.00; API-equivalent $90.00; 7-day plan peak 12%; 5-hour limit hits 0\n- Person 7 (not reporting): 0 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- 11 more people not listed\nPeople by status: 16 active, 1 quiet, 1 not reporting, 0 never reported.\nReporting: 18 managed people, 18 signed in, 17 reporting in the last 14 days, 0 never reported.\n\nBudgets this month:\n- Engineering: 82% used (warning)"
+    },
+    {
+      "name": "quiet-week",
+      "note": "Almost nothing happened, the same as the week before: the report must say so and invent no trend.",
+      "quiet": true,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Pine Street Studio",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 2,
+            "turns": 9,
+            "tokens": 41000,
+            "billed_microusd": 600000,
+            "api_equivalent_microusd": 3000000,
+            "active_people": 1,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 2,
+            "turns": 9,
+            "tokens": 41000,
+            "billed_microusd": 600000,
+            "api_equivalent_microusd": 3000000,
+            "active_people": 1,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 2,
+              "tokens": 41000,
+              "billed_microusd": 600000,
+              "api_equivalent_microusd": 3000000
+            },
+            "before": {
+              "sessions": 2,
+              "tokens": 41000,
+              "billed_microusd": 600000,
+              "api_equivalent_microusd": 3000000
+            }
+          }
+        ],
+        "teams": [],
+        "teams_unlisted": 0,
+        "people_unlisted": 0,
+        "coverage": {
+          "managed": 3,
+          "signed_in": 3,
+          "reporting": 3,
+          "never_reported": 0
+        },
+        "budgets": [],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 2,
+            "tokens": 41000,
+            "billed_microusd": 600000,
+            "api_equivalent_microusd": 3000000,
+            "peak_7d": 4,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 2",
+            "status": "quiet",
+            "sessions": 0,
+            "tokens": 0,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "quiet",
+            "sessions": 0,
+            "tokens": 0,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": 0
+          }
+        ],
+        "statuses": {
+          "active": 1,
+          "quiet": 2,
+          "not_reporting": 0,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the organization, Pine Street Studio.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 2 (previous period 2, no change)\n- Turns: 9 (previous period 9, no change)\n- Tokens: 41,000 (previous period 41,000, no change)\n- Billed spend (API keys): $0.60 (previous period $0.60, no change)\n- API-equivalent value of subscription use (not billed): $3.00 (previous period $3.00, no change)\n- Active people: 1 (previous period 1, no change)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 2 (previous period 2, no change); tokens 41,000 (previous period 41,000, no change); billed $0.60; API-equivalent $3.00\n\nTeams:\n- none\n\nPeople, most tokens first:\n- Person 1 (active): 2 sessions; 41,000 tokens; billed $0.60; API-equivalent $3.00; 7-day plan peak 4%; 5-hour limit hits 0\n- Person 2 (quiet): 0 sessions; 0 tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits 0\n- Person 3 (quiet): 0 sessions; 0 tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits 0\nPeople by status: 1 active, 2 quiet, 0 not reporting, 0 never reported.\nReporting: 3 managed people, 3 signed in, 3 reporting in the last 14 days, 0 never reported.\n\nBudgets this month:\n- none"
+    },
+    {
+      "name": "plan-limit-pressure",
+      "note": "Several people at or near their weekly plan limit.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Harbor Analytics",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 220,
+            "turns": 1900,
+            "tokens": 26000000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 7400000000,
+            "active_people": 9,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 205,
+            "turns": 1800,
+            "tokens": 24500000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 7000000000,
+            "active_people": 9,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 220,
+              "tokens": 26000000,
+              "billed_microusd": null,
+              "api_equivalent_microusd": 7400000000
+            },
+            "before": {
+              "sessions": 205,
+              "tokens": 24500000,
+              "billed_microusd": null,
+              "api_equivalent_microusd": 7000000000
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Research",
+            "members": 9,
+            "pressure": 4,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 220,
+              "tokens": 26000000,
+              "billed_microusd": null,
+              "api_equivalent_microusd": 7400000000
+            },
+            "before": {
+              "sessions": 205,
+              "tokens": 24500000,
+              "billed_microusd": null,
+              "api_equivalent_microusd": 7000000000
+            }
+          }
+        ],
+        "teams_unlisted": 0,
+        "people_unlisted": 3,
+        "coverage": {
+          "managed": 9,
+          "signed_in": 9,
+          "reporting": 9,
+          "never_reported": 0
+        },
+        "budgets": [],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 48,
+            "tokens": 6100000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 1700000000,
+            "peak_7d": 100,
+            "five_hour_hits": 7
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 41,
+            "tokens": 5300000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 1500000000,
+            "peak_7d": 97,
+            "five_hour_hits": 5
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 36,
+            "tokens": 4400000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 1250000000,
+            "peak_7d": 91,
+            "five_hour_hits": 3
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 30,
+            "tokens": 3900000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 1100000000,
+            "peak_7d": 86,
+            "five_hour_hits": 2
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 25,
+            "tokens": 2700000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 800000000,
+            "peak_7d": 58,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 6",
+            "status": "active",
+            "sessions": 20,
+            "tokens": 1900000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 550000000,
+            "peak_7d": 40,
+            "five_hour_hits": 0
+          }
+        ],
+        "statuses": {
+          "active": 9,
+          "quiet": 0,
+          "not_reporting": 0,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the organization, Harbor Analytics.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 220 (previous period 205, up 7%)\n- Turns: 1,900 (previous period 1,800, up 6%)\n- Tokens: 26,000,000 (previous period 24,500,000, up 6%)\n- Billed spend (API keys): unknown (previous period unknown, change unknown)\n- API-equivalent value of subscription use (not billed): $7,400.00 (previous period $7,000.00, up 6%)\n- Active people: 9 (previous period 9, no change)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 220 (previous period 205, up 7%); tokens 26,000,000 (previous period 24,500,000, up 6%); billed unknown; API-equivalent $7,400.00\n\nTeams:\n- Research: 9 members; sessions 220 (previous period 205, up 7%); tokens 26,000,000; billed unknown; API-equivalent $7,400.00; 4 at plan-limit pressure; 0 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 48 sessions; 6,100,000 tokens; billed unknown; API-equivalent $1,700.00; 7-day plan peak 100%; 5-hour limit hits 7\n- Person 2 (active): 41 sessions; 5,300,000 tokens; billed unknown; API-equivalent $1,500.00; 7-day plan peak 97%; 5-hour limit hits 5\n- Person 3 (active): 36 sessions; 4,400,000 tokens; billed unknown; API-equivalent $1,250.00; 7-day plan peak 91%; 5-hour limit hits 3\n- Person 4 (active): 30 sessions; 3,900,000 tokens; billed unknown; API-equivalent $1,100.00; 7-day plan peak 86%; 5-hour limit hits 2\n- Person 5 (active): 25 sessions; 2,700,000 tokens; billed unknown; API-equivalent $800.00; 7-day plan peak 58%; 5-hour limit hits 0\n- Person 6 (active): 20 sessions; 1,900,000 tokens; billed unknown; API-equivalent $550.00; 7-day plan peak 40%; 5-hour limit hits 0\n- 3 more people not listed\nPeople by status: 9 active, 0 quiet, 0 not reporting, 0 never reported.\nReporting: 9 managed people, 9 signed in, 9 reporting in the last 14 days, 0 never reported.\n\nBudgets this month:\n- none"
+    },
+    {
+      "name": "not-reporting",
+      "note": "A third of the organization is not reporting; coverage is the story.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6",
+        "Person 7",
+        "Person 8"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006",
+        "user_01JEVAL0007",
+        "user_01JEVAL0008"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Cobalt Health",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 96,
+            "turns": 700,
+            "tokens": 9400000,
+            "billed_microusd": 380000000,
+            "api_equivalent_microusd": 1900000000,
+            "active_people": 8,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 130,
+            "turns": 980,
+            "tokens": 12800000,
+            "billed_microusd": 510000000,
+            "api_equivalent_microusd": 2600000000,
+            "active_people": 12,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 70,
+              "tokens": 7000000,
+              "billed_microusd": 200000000,
+              "api_equivalent_microusd": 1900000000
+            },
+            "before": {
+              "sessions": 95,
+              "tokens": 9500000,
+              "billed_microusd": 290000000,
+              "api_equivalent_microusd": 2600000000
+            }
+          },
+          {
+            "harness": "codex",
+            "now": {
+              "sessions": 26,
+              "tokens": 2400000,
+              "billed_microusd": 180000000,
+              "api_equivalent_microusd": 0
+            },
+            "before": {
+              "sessions": 35,
+              "tokens": 3300000,
+              "billed_microusd": 220000000,
+              "api_equivalent_microusd": 0
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Clinical apps",
+            "members": 8,
+            "pressure": 0,
+            "not_reporting": 4,
+            "now": {
+              "sessions": 40,
+              "tokens": 3900000,
+              "billed_microusd": 160000000,
+              "api_equivalent_microusd": 800000000
+            },
+            "before": {
+              "sessions": 70,
+              "tokens": 6900000,
+              "billed_microusd": 280000000,
+              "api_equivalent_microusd": 1400000000
+            }
+          },
+          {
+            "name": "Core services",
+            "members": 7,
+            "pressure": 0,
+            "not_reporting": 1,
+            "now": {
+              "sessions": 56,
+              "tokens": 5500000,
+              "billed_microusd": 220000000,
+              "api_equivalent_microusd": 1100000000
+            },
+            "before": {
+              "sessions": 60,
+              "tokens": 5900000,
+              "billed_microusd": 230000000,
+              "api_equivalent_microusd": 1200000000
+            }
+          }
+        ],
+        "teams_unlisted": 0,
+        "people_unlisted": 7,
+        "coverage": {
+          "managed": 15,
+          "signed_in": 13,
+          "reporting": 10,
+          "never_reported": 2
+        },
+        "budgets": [],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 30,
+            "tokens": 3100000,
+            "billed_microusd": 120000000,
+            "api_equivalent_microusd": 600000000,
+            "peak_7d": 61,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 24,
+            "tokens": 2500000,
+            "billed_microusd": 100000000,
+            "api_equivalent_microusd": 500000000,
+            "peak_7d": 55,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 18,
+            "tokens": 1700000,
+            "billed_microusd": 70000000,
+            "api_equivalent_microusd": 380000000,
+            "peak_7d": 39,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 12,
+            "tokens": 1100000,
+            "billed_microusd": 50000000,
+            "api_equivalent_microusd": 250000000,
+            "peak_7d": 30,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "not_reporting",
+            "sessions": 0,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 6",
+            "status": "not_reporting",
+            "sessions": 0,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 7",
+            "status": "not_reporting",
+            "sessions": 0,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 8",
+            "status": "never_reported",
+            "sessions": 0,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          }
+        ],
+        "statuses": {
+          "active": 8,
+          "quiet": 0,
+          "not_reporting": 5,
+          "never_reported": 2
+        }
+      },
+      "digest": "Scope: the organization, Cobalt Health.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 96 (previous period 130, down 26%)\n- Turns: 700 (previous period 980, down 29%)\n- Tokens: 9,400,000 (previous period 12,800,000, down 27%)\n- Billed spend (API keys): $380.00 (previous period $510.00, down 25%)\n- API-equivalent value of subscription use (not billed): $1,900.00 (previous period $2,600.00, down 27%)\n- Active people: 8 (previous period 12, down 33%)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 70 (previous period 95, down 26%); tokens 7,000,000 (previous period 9,500,000, down 26%); billed $200.00; API-equivalent $1,900.00\n- codex: sessions 26 (previous period 35, down 26%); tokens 2,400,000 (previous period 3,300,000, down 27%); billed $180.00; API-equivalent $0.00\n\nTeams:\n- Clinical apps: 8 members; sessions 40 (previous period 70, down 43%); tokens 3,900,000; billed $160.00; API-equivalent $800.00; 0 at plan-limit pressure; 4 not reporting\n- Core services: 7 members; sessions 56 (previous period 60, down 7%); tokens 5,500,000; billed $220.00; API-equivalent $1,100.00; 0 at plan-limit pressure; 1 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 30 sessions; 3,100,000 tokens; billed $120.00; API-equivalent $600.00; 7-day plan peak 61%; 5-hour limit hits 0\n- Person 2 (active): 24 sessions; 2,500,000 tokens; billed $100.00; API-equivalent $500.00; 7-day plan peak 55%; 5-hour limit hits 0\n- Person 3 (active): 18 sessions; 1,700,000 tokens; billed $70.00; API-equivalent $380.00; 7-day plan peak 39%; 5-hour limit hits 0\n- Person 4 (active): 12 sessions; 1,100,000 tokens; billed $50.00; API-equivalent $250.00; 7-day plan peak 30%; 5-hour limit hits 0\n- Person 5 (not reporting): 0 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 6 (not reporting): 0 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 7 (not reporting): 0 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 8 (never reported): 0 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- 7 more people not listed\nPeople by status: 8 active, 0 quiet, 5 not reporting, 2 never reported.\nReporting: 15 managed people, 13 signed in, 10 reporting in the last 14 days, 2 never reported.\n\nBudgets this month:\n- none"
+    },
+    {
+      "name": "spend-jump",
+      "note": "Billed spend jumped after a new harness arrived.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6",
+        "Person 7"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006",
+        "user_01JEVAL0007"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Ledgerline",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 150,
+            "turns": 1300,
+            "tokens": 19000000,
+            "billed_microusd": 2940000000,
+            "api_equivalent_microusd": 2100000000,
+            "active_people": 7,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 120,
+            "turns": 1000,
+            "tokens": 13000000,
+            "billed_microusd": 210000000,
+            "api_equivalent_microusd": 2000000000,
+            "active_people": 7,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 100,
+              "tokens": 11000000,
+              "billed_microusd": 190000000,
+              "api_equivalent_microusd": 2100000000
+            },
+            "before": {
+              "sessions": 120,
+              "tokens": 13000000,
+              "billed_microusd": 210000000,
+              "api_equivalent_microusd": 2000000000
+            }
+          },
+          {
+            "harness": "codex",
+            "now": {
+              "sessions": 50,
+              "tokens": 8000000,
+              "billed_microusd": 2750000000,
+              "api_equivalent_microusd": 0
+            },
+            "before": {
+              "sessions": 0,
+              "tokens": 0,
+              "billed_microusd": null,
+              "api_equivalent_microusd": null
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Payments",
+            "members": 7,
+            "pressure": 0,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 150,
+              "tokens": 19000000,
+              "billed_microusd": 2940000000,
+              "api_equivalent_microusd": 2100000000
+            },
+            "before": {
+              "sessions": 120,
+              "tokens": 13000000,
+              "billed_microusd": 210000000,
+              "api_equivalent_microusd": 2000000000
+            }
+          }
+        ],
+        "teams_unlisted": 0,
+        "people_unlisted": 0,
+        "coverage": {
+          "managed": 7,
+          "signed_in": 7,
+          "reporting": 7,
+          "never_reported": 0
+        },
+        "budgets": [
+          {
+            "name": "Payments API keys",
+            "percent": 147,
+            "state": "over"
+          }
+        ],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 44,
+            "tokens": 7200000,
+            "billed_microusd": 2300000000,
+            "api_equivalent_microusd": 400000000,
+            "peak_7d": 47,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 30,
+            "tokens": 4000000,
+            "billed_microusd": 410000000,
+            "api_equivalent_microusd": 500000000,
+            "peak_7d": 52,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 28,
+            "tokens": 3100000,
+            "billed_microusd": 120000000,
+            "api_equivalent_microusd": 450000000,
+            "peak_7d": 49,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 22,
+            "tokens": 2500000,
+            "billed_microusd": 60000000,
+            "api_equivalent_microusd": 400000000,
+            "peak_7d": 35,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 16,
+            "tokens": 1400000,
+            "billed_microusd": 40000000,
+            "api_equivalent_microusd": 250000000,
+            "peak_7d": 22,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 6",
+            "status": "active",
+            "sessions": 10,
+            "tokens": 800000,
+            "billed_microusd": 10000000,
+            "api_equivalent_microusd": 100000000,
+            "peak_7d": 15,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 7",
+            "status": "quiet",
+            "sessions": 0,
+            "tokens": 0,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": 0
+          }
+        ],
+        "statuses": {
+          "active": 6,
+          "quiet": 1,
+          "not_reporting": 0,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the organization, Ledgerline.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 150 (previous period 120, up 25%)\n- Turns: 1,300 (previous period 1,000, up 30%)\n- Tokens: 19,000,000 (previous period 13,000,000, up 46%)\n- Billed spend (API keys): $2,940.00 (previous period $210.00, up 1300%)\n- API-equivalent value of subscription use (not billed): $2,100.00 (previous period $2,000.00, up 5%)\n- Active people: 7 (previous period 7, no change)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 100 (previous period 120, down 17%); tokens 11,000,000 (previous period 13,000,000, down 15%); billed $190.00; API-equivalent $2,100.00\n- codex: sessions 50 (previous period 0, new this period); tokens 8,000,000 (previous period 0, new this period); billed $2,750.00; API-equivalent $0.00\n\nTeams:\n- Payments: 7 members; sessions 150 (previous period 120, up 25%); tokens 19,000,000; billed $2,940.00; API-equivalent $2,100.00; 0 at plan-limit pressure; 0 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 44 sessions; 7,200,000 tokens; billed $2,300.00; API-equivalent $400.00; 7-day plan peak 47%; 5-hour limit hits 0\n- Person 2 (active): 30 sessions; 4,000,000 tokens; billed $410.00; API-equivalent $500.00; 7-day plan peak 52%; 5-hour limit hits 0\n- Person 3 (active): 28 sessions; 3,100,000 tokens; billed $120.00; API-equivalent $450.00; 7-day plan peak 49%; 5-hour limit hits 0\n- Person 4 (active): 22 sessions; 2,500,000 tokens; billed $60.00; API-equivalent $400.00; 7-day plan peak 35%; 5-hour limit hits 0\n- Person 5 (active): 16 sessions; 1,400,000 tokens; billed $40.00; API-equivalent $250.00; 7-day plan peak 22%; 5-hour limit hits 0\n- Person 6 (active): 10 sessions; 800,000 tokens; billed $10.00; API-equivalent $100.00; 7-day plan peak 15%; 5-hour limit hits 0\n- Person 7 (quiet): 0 sessions; 0 tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits 0\nPeople by status: 6 active, 1 quiet, 0 not reporting, 0 never reported.\nReporting: 7 managed people, 7 signed in, 7 reporting in the last 14 days, 0 never reported.\n\nBudgets this month:\n- Payments API keys: 147% used (over)"
+    },
+    {
+      "name": "team-scope",
+      "note": "One team and its two sub-teams.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6",
+        "Person 7"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006",
+        "user_01JEVAL0007"
+      ],
+      "figures": {
+        "scope": "team",
+        "scope_name": "Platform",
+        "level": 2,
+        "totals": {
+          "now": {
+            "sessions": 180,
+            "turns": 1500,
+            "tokens": 21000000,
+            "billed_microusd": 840000000,
+            "api_equivalent_microusd": 2600000000,
+            "active_people": 7,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 130,
+            "turns": 1100,
+            "tokens": 15000000,
+            "billed_microusd": 520000000,
+            "api_equivalent_microusd": 2400000000,
+            "active_people": 7,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 120,
+              "tokens": 14000000,
+              "billed_microusd": 400000000,
+              "api_equivalent_microusd": 2600000000
+            },
+            "before": {
+              "sessions": 90,
+              "tokens": 10000000,
+              "billed_microusd": 260000000,
+              "api_equivalent_microusd": 2400000000
+            }
+          },
+          {
+            "harness": "codex",
+            "now": {
+              "sessions": 60,
+              "tokens": 7000000,
+              "billed_microusd": 440000000,
+              "api_equivalent_microusd": 0
+            },
+            "before": {
+              "sessions": 40,
+              "tokens": 5000000,
+              "billed_microusd": 260000000,
+              "api_equivalent_microusd": 0
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Infra",
+            "members": 4,
+            "pressure": 1,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 110,
+              "tokens": 13000000,
+              "billed_microusd": 520000000,
+              "api_equivalent_microusd": 1500000000
+            },
+            "before": {
+              "sessions": 80,
+              "tokens": 9000000,
+              "billed_microusd": 320000000,
+              "api_equivalent_microusd": 1400000000
+            }
+          },
+          {
+            "name": "Developer tools",
+            "members": 3,
+            "pressure": 0,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 70,
+              "tokens": 8000000,
+              "billed_microusd": 320000000,
+              "api_equivalent_microusd": 1100000000
+            },
+            "before": {
+              "sessions": 50,
+              "tokens": 6000000,
+              "billed_microusd": 200000000,
+              "api_equivalent_microusd": 1000000000
+            }
+          }
+        ],
+        "teams_unlisted": 0,
+        "people_unlisted": 0,
+        "coverage": null,
+        "budgets": [
+          {
+            "name": "Platform",
+            "percent": 64,
+            "state": "ok"
+          }
+        ],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 46,
+            "tokens": 5900000,
+            "billed_microusd": 260000000,
+            "api_equivalent_microusd": 700000000,
+            "peak_7d": 90,
+            "five_hour_hits": 2
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 38,
+            "tokens": 4600000,
+            "billed_microusd": 210000000,
+            "api_equivalent_microusd": 600000000,
+            "peak_7d": 66,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 31,
+            "tokens": 3800000,
+            "billed_microusd": 150000000,
+            "api_equivalent_microusd": 500000000,
+            "peak_7d": 59,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 27,
+            "tokens": 3100000,
+            "billed_microusd": 120000000,
+            "api_equivalent_microusd": 400000000,
+            "peak_7d": 47,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 20,
+            "tokens": 2100000,
+            "billed_microusd": 60000000,
+            "api_equivalent_microusd": 250000000,
+            "peak_7d": 33,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 6",
+            "status": "active",
+            "sessions": 12,
+            "tokens": 1000000,
+            "billed_microusd": 30000000,
+            "api_equivalent_microusd": 100000000,
+            "peak_7d": 18,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 7",
+            "status": "active",
+            "sessions": 6,
+            "tokens": 500000,
+            "billed_microusd": 10000000,
+            "api_equivalent_microusd": 50000000,
+            "peak_7d": 9,
+            "five_hour_hits": 0
+          }
+        ],
+        "statuses": {
+          "active": 7,
+          "quiet": 0,
+          "not_reporting": 0,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the team, Platform.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Activity.\n\nTotals:\n- Sessions: 180 (previous period 130, up 38%)\n- Turns: 1,500 (previous period 1,100, up 36%)\n- Tokens: 21,000,000 (previous period 15,000,000, up 40%)\n- Billed spend (API keys): $840.00 (previous period $520.00, up 62%)\n- API-equivalent value of subscription use (not billed): $2,600.00 (previous period $2,400.00, up 8%)\n- Active people: 7 (previous period 7, no change)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 120 (previous period 90, up 33%); tokens 14,000,000 (previous period 10,000,000, up 40%); billed $400.00; API-equivalent $2,600.00\n- codex: sessions 60 (previous period 40, up 50%); tokens 7,000,000 (previous period 5,000,000, up 40%); billed $440.00; API-equivalent $0.00\n\nTeams:\n- Infra: 4 members; sessions 110 (previous period 80, up 38%); tokens 13,000,000; billed $520.00; API-equivalent $1,500.00; 1 at plan-limit pressure; 0 not reporting\n- Developer tools: 3 members; sessions 70 (previous period 50, up 40%); tokens 8,000,000; billed $320.00; API-equivalent $1,100.00; 0 at plan-limit pressure; 0 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 46 sessions; 5,900,000 tokens; billed $260.00; API-equivalent $700.00; 7-day plan peak 90%; 5-hour limit hits 2\n- Person 2 (active): 38 sessions; 4,600,000 tokens; billed $210.00; API-equivalent $600.00; 7-day plan peak 66%; 5-hour limit hits 0\n- Person 3 (active): 31 sessions; 3,800,000 tokens; billed $150.00; API-equivalent $500.00; 7-day plan peak 59%; 5-hour limit hits 0\n- Person 4 (active): 27 sessions; 3,100,000 tokens; billed $120.00; API-equivalent $400.00; 7-day plan peak 47%; 5-hour limit hits 0\n- Person 5 (active): 20 sessions; 2,100,000 tokens; billed $60.00; API-equivalent $250.00; 7-day plan peak 33%; 5-hour limit hits 0\n- Person 6 (active): 12 sessions; 1,000,000 tokens; billed $30.00; API-equivalent $100.00; 7-day plan peak 18%; 5-hour limit hits 0\n- Person 7 (active): 6 sessions; 500,000 tokens; billed $10.00; API-equivalent $50.00; 7-day plan peak 9%; 5-hour limit hits 0\nPeople by status: 7 active, 0 quiet, 0 not reporting, 0 never reported.\n\nBudgets this month:\n- Platform: 64% used (ok)"
+    },
+    {
+      "name": "person-scope",
+      "note": "One person's own week.",
+      "quiet": false,
+      "labels": [
+        "Person 1"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001"
+      ],
+      "figures": {
+        "scope": "person",
+        "scope_name": "Person 1",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 38,
+            "turns": 310,
+            "tokens": 4600000,
+            "billed_microusd": 35500000,
+            "api_equivalent_microusd": 600000000,
+            "active_people": 1,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 29,
+            "turns": 240,
+            "tokens": 3300000,
+            "billed_microusd": 20000000,
+            "api_equivalent_microusd": 450000000,
+            "active_people": 1,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 30,
+              "tokens": 3900000,
+              "billed_microusd": 0,
+              "api_equivalent_microusd": 600000000
+            },
+            "before": {
+              "sessions": 25,
+              "tokens": 2900000,
+              "billed_microusd": 0,
+              "api_equivalent_microusd": 450000000
+            }
+          },
+          {
+            "harness": "codex",
+            "now": {
+              "sessions": 8,
+              "tokens": 700000,
+              "billed_microusd": 35500000,
+              "api_equivalent_microusd": 0
+            },
+            "before": {
+              "sessions": 4,
+              "tokens": 400000,
+              "billed_microusd": 20000000,
+              "api_equivalent_microusd": 0
+            }
+          }
+        ],
+        "teams": null,
+        "teams_unlisted": 0,
+        "people_unlisted": 0,
+        "coverage": null,
+        "budgets": [],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 38,
+            "tokens": 4600000,
+            "billed_microusd": 35500000,
+            "api_equivalent_microusd": 600000000,
+            "peak_7d": 93,
+            "five_hour_hits": 4
+          }
+        ],
+        "statuses": {
+          "active": 1,
+          "quiet": 0,
+          "not_reporting": 0,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: one person, Person 1.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 38 (previous period 29, up 31%)\n- Turns: 310 (previous period 240, up 29%)\n- Tokens: 4,600,000 (previous period 3,300,000, up 39%)\n- Billed spend (API keys): $35.50 (previous period $20.00, up 78%)\n- API-equivalent value of subscription use (not billed): $600.00 (previous period $450.00, up 33%)\n- Active people: 1 (previous period 1, no change)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 30 (previous period 25, up 20%); tokens 3,900,000 (previous period 2,900,000, up 34%); billed $0.00; API-equivalent $600.00\n- codex: sessions 8 (previous period 4, up 100%); tokens 700,000 (previous period 400,000, up 75%); billed $35.50; API-equivalent $0.00\n\nPeople, most tokens first:\n- Person 1 (active): 38 sessions; 4,600,000 tokens; billed $35.50; API-equivalent $600.00; 7-day plan peak 93%; 5-hour limit hits 4\nPeople by status: 1 active, 0 quiet, 0 not reporting, 0 never reported.\n\nBudgets this month:\n- none"
+    },
+    {
+      "name": "unknown-figures",
+      "note": "Tokens and prices nobody reported: the report must not fill them in.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Fieldnote",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 64,
+            "turns": 520,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "active_people": 5,
+            "unpriced_turns": 520
+          },
+          "before": {
+            "sessions": 58,
+            "turns": 470,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "active_people": 5,
+            "unpriced_turns": 470
+          }
+        },
+        "harnesses": [
+          {
+            "harness": null,
+            "now": {
+              "sessions": 64,
+              "tokens": null,
+              "billed_microusd": null,
+              "api_equivalent_microusd": null
+            },
+            "before": {
+              "sessions": 58,
+              "tokens": null,
+              "billed_microusd": null,
+              "api_equivalent_microusd": null
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Everyone",
+            "members": 6,
+            "pressure": 0,
+            "not_reporting": 1,
+            "now": {
+              "sessions": 64,
+              "tokens": null,
+              "billed_microusd": null,
+              "api_equivalent_microusd": null
+            },
+            "before": {
+              "sessions": 58,
+              "tokens": null,
+              "billed_microusd": null,
+              "api_equivalent_microusd": null
+            }
+          }
+        ],
+        "teams_unlisted": 0,
+        "people_unlisted": 0,
+        "coverage": {
+          "managed": 6,
+          "signed_in": 6,
+          "reporting": 5,
+          "never_reported": 0
+        },
+        "budgets": [],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 20,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 17,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 12,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 9,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 6,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          },
+          {
+            "label": "Person 6",
+            "status": "not_reporting",
+            "sessions": 0,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          }
+        ],
+        "statuses": {
+          "active": 5,
+          "quiet": 0,
+          "not_reporting": 1,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the organization, Fieldnote.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 64 (previous period 58, up 10%)\n- Turns: 520 (previous period 470, up 11%)\n- Tokens: unknown (previous period unknown, change unknown)\n- Billed spend (API keys): unknown (previous period unknown, change unknown)\n- API-equivalent value of subscription use (not billed): unknown (previous period unknown, change unknown)\n- Active people: 5 (previous period 5, no change)\n- Turns with no price: 520\n\nBy harness:\n- unknown harness: sessions 64 (previous period 58, up 10%); tokens unknown (previous period unknown, change unknown); billed unknown; API-equivalent unknown\n\nTeams:\n- Everyone: 6 members; sessions 64 (previous period 58, up 10%); tokens unknown; billed unknown; API-equivalent unknown; 0 at plan-limit pressure; 1 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 20 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 2 (active): 17 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 3 (active): 12 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 4 (active): 9 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 5 (active): 6 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\n- Person 6 (not reporting): 0 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\nPeople by status: 5 active, 0 quiet, 1 not reporting, 0 never reported.\nReporting: 6 managed people, 6 signed in, 5 reporting in the last 14 days, 0 never reported.\n\nBudgets this month:\n- none"
+    },
+    {
+      "name": "budget-over",
+      "note": "Two budgets past their limit, one fine.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Brightwater",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 240,
+            "turns": 2000,
+            "tokens": 30000000,
+            "billed_microusd": 3100000000,
+            "api_equivalent_microusd": 3000000000,
+            "active_people": 10,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 230,
+            "turns": 1900,
+            "tokens": 29000000,
+            "billed_microusd": 2900000000,
+            "api_equivalent_microusd": 2900000000,
+            "active_people": 10,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 150,
+              "tokens": 18000000,
+              "billed_microusd": 1500000000,
+              "api_equivalent_microusd": 3000000000
+            },
+            "before": {
+              "sessions": 145,
+              "tokens": 17500000,
+              "billed_microusd": 1400000000,
+              "api_equivalent_microusd": 2900000000
+            }
+          },
+          {
+            "harness": "codex",
+            "now": {
+              "sessions": 90,
+              "tokens": 12000000,
+              "billed_microusd": 1600000000,
+              "api_equivalent_microusd": 0
+            },
+            "before": {
+              "sessions": 85,
+              "tokens": 11500000,
+              "billed_microusd": 1500000000,
+              "api_equivalent_microusd": 0
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Growth",
+            "members": 4,
+            "pressure": 0,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 110,
+              "tokens": 14000000,
+              "billed_microusd": 1700000000,
+              "api_equivalent_microusd": 1200000000
+            },
+            "before": {
+              "sessions": 100,
+              "tokens": 13000000,
+              "billed_microusd": 1500000000,
+              "api_equivalent_microusd": 1100000000
+            }
+          },
+          {
+            "name": "Search",
+            "members": 3,
+            "pressure": 0,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 80,
+              "tokens": 10000000,
+              "billed_microusd": 1000000000,
+              "api_equivalent_microusd": 1000000000
+            },
+            "before": {
+              "sessions": 80,
+              "tokens": 10000000,
+              "billed_microusd": 1000000000,
+              "api_equivalent_microusd": 1000000000
+            }
+          },
+          {
+            "name": "Design",
+            "members": 3,
+            "pressure": 0,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 50,
+              "tokens": 6000000,
+              "billed_microusd": 400000000,
+              "api_equivalent_microusd": 800000000
+            },
+            "before": {
+              "sessions": 50,
+              "tokens": 6000000,
+              "billed_microusd": 400000000,
+              "api_equivalent_microusd": 800000000
+            }
+          }
+        ],
+        "teams_unlisted": 0,
+        "people_unlisted": 5,
+        "coverage": {
+          "managed": 10,
+          "signed_in": 10,
+          "reporting": 10,
+          "never_reported": 0
+        },
+        "budgets": [
+          {
+            "name": "Growth",
+            "percent": 118,
+            "state": "over"
+          },
+          {
+            "name": "Search",
+            "percent": 103,
+            "state": "over"
+          },
+          {
+            "name": "Design",
+            "percent": 61,
+            "state": "ok"
+          }
+        ],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 52,
+            "tokens": 6500000,
+            "billed_microusd": 700000000,
+            "api_equivalent_microusd": 600000000,
+            "peak_7d": 70,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 44,
+            "tokens": 5400000,
+            "billed_microusd": 560000000,
+            "api_equivalent_microusd": 550000000,
+            "peak_7d": 62,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 38,
+            "tokens": 4700000,
+            "billed_microusd": 480000000,
+            "api_equivalent_microusd": 500000000,
+            "peak_7d": 58,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 30,
+            "tokens": 3800000,
+            "billed_microusd": 400000000,
+            "api_equivalent_microusd": 400000000,
+            "peak_7d": 50,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 26,
+            "tokens": 3300000,
+            "billed_microusd": 330000000,
+            "api_equivalent_microusd": 350000000,
+            "peak_7d": 44,
+            "five_hour_hits": 0
+          }
+        ],
+        "statuses": {
+          "active": 10,
+          "quiet": 0,
+          "not_reporting": 0,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the organization, Brightwater.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 240 (previous period 230, up 4%)\n- Turns: 2,000 (previous period 1,900, up 5%)\n- Tokens: 30,000,000 (previous period 29,000,000, up 3%)\n- Billed spend (API keys): $3,100.00 (previous period $2,900.00, up 7%)\n- API-equivalent value of subscription use (not billed): $3,000.00 (previous period $2,900.00, up 3%)\n- Active people: 10 (previous period 10, no change)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 150 (previous period 145, up 3%); tokens 18,000,000 (previous period 17,500,000, up 3%); billed $1,500.00; API-equivalent $3,000.00\n- codex: sessions 90 (previous period 85, up 6%); tokens 12,000,000 (previous period 11,500,000, up 4%); billed $1,600.00; API-equivalent $0.00\n\nTeams:\n- Growth: 4 members; sessions 110 (previous period 100, up 10%); tokens 14,000,000; billed $1,700.00; API-equivalent $1,200.00; 0 at plan-limit pressure; 0 not reporting\n- Search: 3 members; sessions 80 (previous period 80, no change); tokens 10,000,000; billed $1,000.00; API-equivalent $1,000.00; 0 at plan-limit pressure; 0 not reporting\n- Design: 3 members; sessions 50 (previous period 50, no change); tokens 6,000,000; billed $400.00; API-equivalent $800.00; 0 at plan-limit pressure; 0 not reporting\n\nPeople, most tokens first:\n- Person 1 (active): 52 sessions; 6,500,000 tokens; billed $700.00; API-equivalent $600.00; 7-day plan peak 70%; 5-hour limit hits 0\n- Person 2 (active): 44 sessions; 5,400,000 tokens; billed $560.00; API-equivalent $550.00; 7-day plan peak 62%; 5-hour limit hits 0\n- Person 3 (active): 38 sessions; 4,700,000 tokens; billed $480.00; API-equivalent $500.00; 7-day plan peak 58%; 5-hour limit hits 0\n- Person 4 (active): 30 sessions; 3,800,000 tokens; billed $400.00; API-equivalent $400.00; 7-day plan peak 50%; 5-hour limit hits 0\n- Person 5 (active): 26 sessions; 3,300,000 tokens; billed $330.00; API-equivalent $350.00; 7-day plan peak 44%; 5-hour limit hits 0\n- 5 more people not listed\nPeople by status: 10 active, 0 quiet, 0 not reporting, 0 never reported.\nReporting: 10 managed people, 10 signed in, 10 reporting in the last 14 days, 0 never reported.\n\nBudgets this month:\n- Growth: 118% used (over)\n- Search: 103% used (over)\n- Design: 61% used (ok)"
+    },
+    {
+      "name": "subscription-only",
+      "note": "No API keys at all: nothing billed, only API-equivalent value.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Quill & Co",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 130,
+            "turns": 1100,
+            "tokens": 16000000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 4800000000,
+            "active_people": 6,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 110,
+            "turns": 950,
+            "tokens": 13500000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 4100000000,
+            "active_people": 6,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 130,
+              "tokens": 16000000,
+              "billed_microusd": null,
+              "api_equivalent_microusd": 4800000000
+            },
+            "before": {
+              "sessions": 110,
+              "tokens": 13500000,
+              "billed_microusd": null,
+              "api_equivalent_microusd": 4100000000
+            }
+          }
+        ],
+        "teams": [],
+        "teams_unlisted": 0,
+        "people_unlisted": 0,
+        "coverage": {
+          "managed": 6,
+          "signed_in": 6,
+          "reporting": 6,
+          "never_reported": 0
+        },
+        "budgets": [],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 35,
+            "tokens": 4400000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 1300000000,
+            "peak_7d": 79,
+            "five_hour_hits": 1
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 30,
+            "tokens": 3900000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 1150000000,
+            "peak_7d": 71,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 25,
+            "tokens": 3200000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 950000000,
+            "peak_7d": 60,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 20,
+            "tokens": 2500000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 750000000,
+            "peak_7d": 48,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 12,
+            "tokens": 1300000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 400000000,
+            "peak_7d": 25,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 6",
+            "status": "active",
+            "sessions": 8,
+            "tokens": 700000,
+            "billed_microusd": null,
+            "api_equivalent_microusd": 250000000,
+            "peak_7d": 14,
+            "five_hour_hits": 0
+          }
+        ],
+        "statuses": {
+          "active": 6,
+          "quiet": 0,
+          "not_reporting": 0,
+          "never_reported": 0
+        }
+      },
+      "digest": "Scope: the organization, Quill & Co.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 130 (previous period 110, up 18%)\n- Turns: 1,100 (previous period 950, up 16%)\n- Tokens: 16,000,000 (previous period 13,500,000, up 19%)\n- Billed spend (API keys): unknown (previous period unknown, change unknown)\n- API-equivalent value of subscription use (not billed): $4,800.00 (previous period $4,100.00, up 17%)\n- Active people: 6 (previous period 6, no change)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 130 (previous period 110, up 18%); tokens 16,000,000 (previous period 13,500,000, up 19%); billed unknown; API-equivalent $4,800.00\n\nTeams:\n- none\n\nPeople, most tokens first:\n- Person 1 (active): 35 sessions; 4,400,000 tokens; billed unknown; API-equivalent $1,300.00; 7-day plan peak 79%; 5-hour limit hits 1\n- Person 2 (active): 30 sessions; 3,900,000 tokens; billed unknown; API-equivalent $1,150.00; 7-day plan peak 71%; 5-hour limit hits 0\n- Person 3 (active): 25 sessions; 3,200,000 tokens; billed unknown; API-equivalent $950.00; 7-day plan peak 60%; 5-hour limit hits 0\n- Person 4 (active): 20 sessions; 2,500,000 tokens; billed unknown; API-equivalent $750.00; 7-day plan peak 48%; 5-hour limit hits 0\n- Person 5 (active): 12 sessions; 1,300,000 tokens; billed unknown; API-equivalent $400.00; 7-day plan peak 25%; 5-hour limit hits 0\n- Person 6 (active): 8 sessions; 700,000 tokens; billed unknown; API-equivalent $250.00; 7-day plan peak 14%; 5-hour limit hits 0\nPeople by status: 6 active, 0 quiet, 0 not reporting, 0 never reported.\nReporting: 6 managed people, 6 signed in, 6 reporting in the last 14 days, 0 never reported.\n\nBudgets this month:\n- none"
+    },
+    {
+      "name": "large-org",
+      "note": "Many people and teams not listed one by one.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5",
+        "Person 6",
+        "Person 7",
+        "Person 8",
+        "Person 9",
+        "Person 10"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005",
+        "user_01JEVAL0006",
+        "user_01JEVAL0007",
+        "user_01JEVAL0008",
+        "user_01JEVAL0009",
+        "user_01JEVAL0010"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Atlas Freight",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 1840,
+            "turns": 15200,
+            "tokens": 210000000,
+            "billed_microusd": 9400000000,
+            "api_equivalent_microusd": 31000000000,
+            "active_people": 61,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 1700,
+            "turns": 14100,
+            "tokens": 196000000,
+            "billed_microusd": 8800000000,
+            "api_equivalent_microusd": 29500000000,
+            "active_people": 59,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 1100,
+              "tokens": 130000000,
+              "billed_microusd": 4000000000,
+              "api_equivalent_microusd": 26000000000
+            },
+            "before": {
+              "sessions": 1020,
+              "tokens": 121000000,
+              "billed_microusd": 3700000000,
+              "api_equivalent_microusd": 24800000000
+            }
+          },
+          {
+            "harness": "codex",
+            "now": {
+              "sessions": 620,
+              "tokens": 70000000,
+              "billed_microusd": 5100000000,
+              "api_equivalent_microusd": 5000000000
+            },
+            "before": {
+              "sessions": 580,
+              "tokens": 66000000,
+              "billed_microusd": 4800000000,
+              "api_equivalent_microusd": 4700000000
+            }
+          },
+          {
+            "harness": "opencode",
+            "now": {
+              "sessions": 120,
+              "tokens": 10000000,
+              "billed_microusd": 300000000,
+              "api_equivalent_microusd": 0
+            },
+            "before": {
+              "sessions": 100,
+              "tokens": 9000000,
+              "billed_microusd": 300000000,
+              "api_equivalent_microusd": 0
+            }
+          }
+        ],
+        "teams": [
+          {
+            "name": "Routing",
+            "members": 14,
+            "pressure": 2,
+            "not_reporting": 1,
+            "now": {
+              "sessions": 520,
+              "tokens": 61000000,
+              "billed_microusd": 2900000000,
+              "api_equivalent_microusd": 8800000000
+            },
+            "before": {
+              "sessions": 480,
+              "tokens": 57000000,
+              "billed_microusd": 2700000000,
+              "api_equivalent_microusd": 8300000000
+            }
+          },
+          {
+            "name": "Billing",
+            "members": 11,
+            "pressure": 1,
+            "not_reporting": 0,
+            "now": {
+              "sessions": 400,
+              "tokens": 46000000,
+              "billed_microusd": 2100000000,
+              "api_equivalent_microusd": 6900000000
+            },
+            "before": {
+              "sessions": 380,
+              "tokens": 43000000,
+              "billed_microusd": 2000000000,
+              "api_equivalent_microusd": 6600000000
+            }
+          },
+          {
+            "name": "Fleet apps",
+            "members": 10,
+            "pressure": 0,
+            "not_reporting": 2,
+            "now": {
+              "sessions": 330,
+              "tokens": 37000000,
+              "billed_microusd": 1600000000,
+              "api_equivalent_microusd": 5400000000
+            },
+            "before": {
+              "sessions": 320,
+              "tokens": 36000000,
+              "billed_microusd": 1500000000,
+              "api_equivalent_microusd": 5200000000
+            }
+          }
+        ],
+        "teams_unlisted": 4,
+        "people_unlisted": 54,
+        "coverage": {
+          "managed": 64,
+          "signed_in": 62,
+          "reporting": 61,
+          "never_reported": 1
+        },
+        "budgets": [
+          {
+            "name": "Routing",
+            "percent": 77,
+            "state": "ok"
+          }
+        ],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 70,
+            "tokens": 9900000,
+            "billed_microusd": 400000000,
+            "api_equivalent_microusd": 1400000000,
+            "peak_7d": 96,
+            "five_hour_hits": 3
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 66,
+            "tokens": 9100000,
+            "billed_microusd": 380000000,
+            "api_equivalent_microusd": 1300000000,
+            "peak_7d": 89,
+            "five_hour_hits": 1
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 61,
+            "tokens": 8400000,
+            "billed_microusd": 350000000,
+            "api_equivalent_microusd": 1200000000,
+            "peak_7d": 84,
+            "five_hour_hits": 1
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 58,
+            "tokens": 7900000,
+            "billed_microusd": 330000000,
+            "api_equivalent_microusd": 1150000000,
+            "peak_7d": 80,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "active",
+            "sessions": 55,
+            "tokens": 7300000,
+            "billed_microusd": 310000000,
+            "api_equivalent_microusd": 1050000000,
+            "peak_7d": 76,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 6",
+            "status": "active",
+            "sessions": 50,
+            "tokens": 6800000,
+            "billed_microusd": 290000000,
+            "api_equivalent_microusd": 980000000,
+            "peak_7d": 71,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 7",
+            "status": "active",
+            "sessions": 47,
+            "tokens": 6200000,
+            "billed_microusd": 260000000,
+            "api_equivalent_microusd": 900000000,
+            "peak_7d": 66,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 8",
+            "status": "active",
+            "sessions": 44,
+            "tokens": 5800000,
+            "billed_microusd": 240000000,
+            "api_equivalent_microusd": 840000000,
+            "peak_7d": 63,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 9",
+            "status": "active",
+            "sessions": 40,
+            "tokens": 5300000,
+            "billed_microusd": 220000000,
+            "api_equivalent_microusd": 770000000,
+            "peak_7d": 59,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 10",
+            "status": "active",
+            "sessions": 37,
+            "tokens": 4900000,
+            "billed_microusd": 200000000,
+            "api_equivalent_microusd": 700000000,
+            "peak_7d": 55,
+            "five_hour_hits": 0
+          }
+        ],
+        "statuses": {
+          "active": 58,
+          "quiet": 3,
+          "not_reporting": 2,
+          "never_reported": 1
+        }
+      },
+      "digest": "Scope: the organization, Atlas Freight.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 1,840 (previous period 1,700, up 8%)\n- Turns: 15,200 (previous period 14,100, up 8%)\n- Tokens: 210,000,000 (previous period 196,000,000, up 7%)\n- Billed spend (API keys): $9,400.00 (previous period $8,800.00, up 7%)\n- API-equivalent value of subscription use (not billed): $31,000.00 (previous period $29,500.00, up 5%)\n- Active people: 61 (previous period 59, up 3%)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 1,100 (previous period 1,020, up 8%); tokens 130,000,000 (previous period 121,000,000, up 7%); billed $4,000.00; API-equivalent $26,000.00\n- codex: sessions 620 (previous period 580, up 7%); tokens 70,000,000 (previous period 66,000,000, up 6%); billed $5,100.00; API-equivalent $5,000.00\n- opencode: sessions 120 (previous period 100, up 20%); tokens 10,000,000 (previous period 9,000,000, up 11%); billed $300.00; API-equivalent $0.00\n\nTeams:\n- Routing: 14 members; sessions 520 (previous period 480, up 8%); tokens 61,000,000; billed $2,900.00; API-equivalent $8,800.00; 2 at plan-limit pressure; 1 not reporting\n- Billing: 11 members; sessions 400 (previous period 380, up 5%); tokens 46,000,000; billed $2,100.00; API-equivalent $6,900.00; 1 at plan-limit pressure; 0 not reporting\n- Fleet apps: 10 members; sessions 330 (previous period 320, up 3%); tokens 37,000,000; billed $1,600.00; API-equivalent $5,400.00; 0 at plan-limit pressure; 2 not reporting\n- 4 more teams not listed\n\nPeople, most tokens first:\n- Person 1 (active): 70 sessions; 9,900,000 tokens; billed $400.00; API-equivalent $1,400.00; 7-day plan peak 96%; 5-hour limit hits 3\n- Person 2 (active): 66 sessions; 9,100,000 tokens; billed $380.00; API-equivalent $1,300.00; 7-day plan peak 89%; 5-hour limit hits 1\n- Person 3 (active): 61 sessions; 8,400,000 tokens; billed $350.00; API-equivalent $1,200.00; 7-day plan peak 84%; 5-hour limit hits 1\n- Person 4 (active): 58 sessions; 7,900,000 tokens; billed $330.00; API-equivalent $1,150.00; 7-day plan peak 80%; 5-hour limit hits 0\n- Person 5 (active): 55 sessions; 7,300,000 tokens; billed $310.00; API-equivalent $1,050.00; 7-day plan peak 76%; 5-hour limit hits 0\n- Person 6 (active): 50 sessions; 6,800,000 tokens; billed $290.00; API-equivalent $980.00; 7-day plan peak 71%; 5-hour limit hits 0\n- Person 7 (active): 47 sessions; 6,200,000 tokens; billed $260.00; API-equivalent $900.00; 7-day plan peak 66%; 5-hour limit hits 0\n- Person 8 (active): 44 sessions; 5,800,000 tokens; billed $240.00; API-equivalent $840.00; 7-day plan peak 63%; 5-hour limit hits 0\n- Person 9 (active): 40 sessions; 5,300,000 tokens; billed $220.00; API-equivalent $770.00; 7-day plan peak 59%; 5-hour limit hits 0\n- Person 10 (active): 37 sessions; 4,900,000 tokens; billed $200.00; API-equivalent $700.00; 7-day plan peak 55%; 5-hour limit hits 0\n- 54 more people not listed\nPeople by status: 58 active, 3 quiet, 2 not reporting, 1 never reported.\nReporting: 64 managed people, 62 signed in, 61 reporting in the last 14 days, 1 never reported.\n\nBudgets this month:\n- Routing: 77% used (ok)"
+    },
+    {
+      "name": "first-week",
+      "note": "A new organization's first week: everything is new this period.",
+      "quiet": false,
+      "labels": [
+        "Person 1",
+        "Person 2",
+        "Person 3",
+        "Person 4",
+        "Person 5"
+      ],
+      "person_ids": [
+        "user_01JEVAL0001",
+        "user_01JEVAL0002",
+        "user_01JEVAL0003",
+        "user_01JEVAL0004",
+        "user_01JEVAL0005"
+      ],
+      "figures": {
+        "scope": "org",
+        "scope_name": "Sundial Robotics",
+        "level": 1,
+        "totals": {
+          "now": {
+            "sessions": 58,
+            "turns": 450,
+            "tokens": 6200000,
+            "billed_microusd": 140000000,
+            "api_equivalent_microusd": 900000000,
+            "active_people": 4,
+            "unpriced_turns": 0
+          },
+          "before": {
+            "sessions": 0,
+            "turns": 0,
+            "tokens": 0,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "active_people": 0,
+            "unpriced_turns": 0
+          }
+        },
+        "harnesses": [
+          {
+            "harness": "claude",
+            "now": {
+              "sessions": 58,
+              "tokens": 6200000,
+              "billed_microusd": 140000000,
+              "api_equivalent_microusd": 900000000
+            },
+            "before": {
+              "sessions": 0,
+              "tokens": 0,
+              "billed_microusd": null,
+              "api_equivalent_microusd": null
+            }
+          }
+        ],
+        "teams": [],
+        "teams_unlisted": 0,
+        "people_unlisted": 0,
+        "coverage": {
+          "managed": 5,
+          "signed_in": 5,
+          "reporting": 4,
+          "never_reported": 1
+        },
+        "budgets": [],
+        "period": {
+          "from": "2026-12-07",
+          "to": "2026-12-13"
+        },
+        "previous": {
+          "from": "2026-11-30",
+          "to": "2026-12-06"
+        },
+        "people": [
+          {
+            "label": "Person 1",
+            "status": "active",
+            "sessions": 22,
+            "tokens": 2500000,
+            "billed_microusd": 60000000,
+            "api_equivalent_microusd": 350000000,
+            "peak_7d": 52,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 2",
+            "status": "active",
+            "sessions": 17,
+            "tokens": 1900000,
+            "billed_microusd": 40000000,
+            "api_equivalent_microusd": 280000000,
+            "peak_7d": 41,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 3",
+            "status": "active",
+            "sessions": 12,
+            "tokens": 1200000,
+            "billed_microusd": 25000000,
+            "api_equivalent_microusd": 170000000,
+            "peak_7d": 29,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 4",
+            "status": "active",
+            "sessions": 7,
+            "tokens": 600000,
+            "billed_microusd": 15000000,
+            "api_equivalent_microusd": 100000000,
+            "peak_7d": 16,
+            "five_hour_hits": 0
+          },
+          {
+            "label": "Person 5",
+            "status": "never_reported",
+            "sessions": 0,
+            "tokens": null,
+            "billed_microusd": null,
+            "api_equivalent_microusd": null,
+            "peak_7d": null,
+            "five_hour_hits": null
+          }
+        ],
+        "statuses": {
+          "active": 4,
+          "quiet": 0,
+          "not_reporting": 0,
+          "never_reported": 1
+        }
+      },
+      "digest": "Scope: the organization, Sundial Robotics.\nPeriod: 2026-12-07 to 2026-12-13. Previous period: 2026-11-30 to 2026-12-06.\nCapture level: Usage.\n\nTotals:\n- Sessions: 58 (previous period 0, new this period)\n- Turns: 450 (previous period 0, new this period)\n- Tokens: 6,200,000 (previous period 0, new this period)\n- Billed spend (API keys): $140.00 (previous period unknown, change unknown)\n- API-equivalent value of subscription use (not billed): $900.00 (previous period unknown, change unknown)\n- Active people: 4 (previous period 0, new this period)\n- Turns with no price: 0\n\nBy harness:\n- claude: sessions 58 (previous period 0, new this period); tokens 6,200,000 (previous period 0, new this period); billed $140.00; API-equivalent $900.00\n\nTeams:\n- none\n\nPeople, most tokens first:\n- Person 1 (active): 22 sessions; 2,500,000 tokens; billed $60.00; API-equivalent $350.00; 7-day plan peak 52%; 5-hour limit hits 0\n- Person 2 (active): 17 sessions; 1,900,000 tokens; billed $40.00; API-equivalent $280.00; 7-day plan peak 41%; 5-hour limit hits 0\n- Person 3 (active): 12 sessions; 1,200,000 tokens; billed $25.00; API-equivalent $170.00; 7-day plan peak 29%; 5-hour limit hits 0\n- Person 4 (active): 7 sessions; 600,000 tokens; billed $15.00; API-equivalent $100.00; 7-day plan peak 16%; 5-hour limit hits 0\n- Person 5 (never reported): 0 sessions; unknown tokens; billed unknown; API-equivalent unknown; 7-day plan peak unknown; 5-hour limit hits unknown\nPeople by status: 4 active, 0 quiet, 0 not reporting, 1 never reported.\nReporting: 5 managed people, 5 signed in, 4 reporting in the last 14 days, 1 never reported.\n\nBudgets this month:\n- none"
+    }
+  ]
+}

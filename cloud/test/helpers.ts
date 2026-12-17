@@ -217,3 +217,19 @@ export async function pull(who: SignedIn, query = "", ownerId = who.ownerId) {
     { token: who.token, device: who.device },
   );
 }
+
+/**
+ * Stand in for `bridge-pages`' revocation queue (`PAGES_PURGE`) and record
+ * every batch of tags `bridge-cloud` sends it. Call the returned function to
+ * remove it again.
+ */
+export function recordPurges(): { tags: string[][]; stop: () => void } {
+  const target = env as unknown as { PAGES_PURGE?: { enqueueTags(tags: string[]): Promise<void> } };
+  const tags: string[][] = [];
+  target.PAGES_PURGE = {
+    enqueueTags: async (batch: string[]) => {
+      tags.push([...batch]);
+    },
+  };
+  return { tags, stop: () => delete target.PAGES_PURGE };
+}

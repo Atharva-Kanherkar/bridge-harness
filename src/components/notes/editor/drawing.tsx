@@ -3,7 +3,9 @@
 // agents through `notes_draw`, which the core describes back to them.
 
 import { lazy, Suspense, useMemo, useState } from "react";
+import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { PenLine } from "lucide-react";
+import { clsx } from "clsx";
 import { useDarkTheme } from "../../Markdown";
 import { DRAWING_FENCE, parseScene } from "./drawingScene";
 import { RowButton } from "@/components/ui/row";
@@ -27,10 +29,10 @@ export function DrawingBlock({ body, title, onSave }: { body: string; title?: st
     event.stopPropagation();
     setEditing(true);
   };
-  return <figure contentEditable={false} data-drawing="" className="group/drawing relative m-0 overflow-hidden rounded-lg border border-border bg-card">
+  return <figure contentEditable={false} data-drawing="" className={clsx("group/drawing relative m-0 overflow-hidden rounded-lg font-sans", !count && "border border-dashed border-border")}>
     <RowButton size="bare" tone="default" shape="card" aria-label={count ? "Edit the drawing" : "Start drawing"} onMouseDown={open}><span className="block w-full">
       {count
-        ? <Suspense fallback={<div className="h-40" />}><DrawingPreview scene={scene} dark={dark} /></Suspense>
+        ? <Suspense fallback={<SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full rounded-none" /></SkeletonRegion>}><DrawingPreview scene={scene} dark={dark} /></Suspense>
         : <span className="flex h-40 flex-col items-center justify-center gap-2 text-ui text-muted-foreground"><PenLine size={18} aria-hidden="true" />Empty drawing. Click to draw.</span>}
     </span></RowButton>
     {count > 0 && <span className="pointer-events-none absolute right-2 top-2 inline-flex h-7 items-center gap-1.5 rounded-full bg-muted px-2.5 text-meta text-muted-foreground opacity-0 transition-opacity group-hover/drawing:opacity-100">

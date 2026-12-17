@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
-import { resetArtifactsMock } from "../../artifactsMock";
+import { mockShareArtifact, resetArtifactsMock } from "../../artifactsMock";
 import { mockCreatePage, mockEditPage, mockReadPage, resetMockNotes } from "../../notesMock";
 import { PublishPanel, publishedLabel } from "./PublishPanel";
 
@@ -59,6 +59,25 @@ it("publishes a page once, names a version, and says when nothing changed", asyn
   // The header pill shows the page is live.
   expect(document.body.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe("Published");
   expect(mockReadPage(id).markdown).toBe("Ship it.");
+});
+
+it("offers one link: the public one while it is on, the signed-in one otherwise", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const { id } = await mount();
+  await click("Publish");
+  await click("Publish");
+  const artifact = (await bridgeApi.pageArtifact(id))!;
+  await click("Copy link");
+  expect(writeText).toHaveBeenLastCalledWith(artifact.links.webUrl);
+  // The owner turns the public link on in Share; reopening shows only that link.
+  const shared = mockShareArtifact({ artifactId: artifact.id, publicLink: "viewer" });
+  await click("Published");
+  await click("Published");
+  expect(document.body.textContent).toContain(shared.links.publicUrl!);
+  expect(document.body.textContent).not.toContain(artifact.links.webUrl);
+  await click("Copy link");
+  expect(writeText).toHaveBeenLastCalledWith(shared.links.publicUrl);
 });
 
 it("restores an older version into the page and the link, and deletes one only after asking", async () => {
@@ -135,4 +154,29 @@ it("words the time since publishing", () => {
   expect(publishedLabel("2026-12-11T09:59:40Z", now)).toBe("Published just now");
   expect(publishedLabel("2026-12-11T09:58:00Z", now)).toBe("Published 2m ago");
   expect(publishedLabel("2026-12-11T07:00:00Z", now)).toBe("Published 3h ago");
+});
+
+it("says which versions an agent published, and for whom (A6)", async () => {
+  const { id } = await mount();
+  await click("Publish");
+  await click("Publish");
+  const real = bridgeApi.listArtifactVersions.bind(bridgeApi);
+  vi.spyOn(bridgeApi, "accountStatus").mockResolvedValue({ available: true, state: "signed_in", user: { id: "user_mock", email: "a@example.com", name: "A" } });
+  vi.spyOn(bridgeApi, "listArtifactVersions").mockImplementation(async (...args: Parameters<typeof real>) => {
+    const list = await real(...args);
+    const [first] = list.versions;
+    return { ...list, versions: [
+      { ...first, hash: "b".repeat(64), name: "Agent's", actor: "agent:claude", authorPersonId: "user_mock", isCurrent: false },
+      { ...first, hash: "c".repeat(64), name: "Teammate's agent", actor: "agent:codex", authorPersonId: "user_other", isCurrent: false },
+      first,
+    ] };
+  });
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<PublishPanel pageId={id} flush={vi.fn(async () => true)} onChanged={vi.fn()} />));
+  await settle();
+  await click("Published");
+  expect(versionLabels()[0]).toContain("Claude via you");
+  expect(versionLabels()[1]).toContain("Codex via a teammate");
+  expect(versionLabels()[2]).not.toContain("via");
 });

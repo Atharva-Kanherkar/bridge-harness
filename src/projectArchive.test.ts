@@ -24,6 +24,13 @@ it("reports what the archive did, and warns when a worktree was kept", () => {
   expect(archiveProjectNotice("empty", { archivedChats: 0, bytesFreed: 0, worktreesKept: 0 }).message).toBe("empty was archived. Restore it from Settings > Archived chats.");
 });
 
+it("counts the workspaces when a repository goes with all of them", () => {
+  expect(archiveProjectPrompt("web-app", 5, 3)).toMatch(/^Archive web-app, its 3 workspaces and their 5 chats\?/);
+  expect(archiveProjectNotice("web-app", { archivedChats: 5, bytesFreed: 0, worktreesKept: 0 }, 3).message)
+    .toBe("web-app was archived with 3 workspaces and 5 chats. Restore each workspace from Settings > Archived chats.");
+  expect(archiveProjectNotice("web-app", { archivedChats: 0, bytesFreed: 0, worktreesKept: 0 }, 2).message).toMatch(/^web-app was archived with 2 workspaces\./);
+});
+
 it("says how many chats a restore brought back", () => {
   expect(unarchiveProjectNote("harness", { restoredChats: 2 })).toBe("harness is back with 2 chats. Worktrees were not restored.");
   expect(unarchiveProjectNote("harness", { restoredChats: 0 })).toBe("harness is back.");

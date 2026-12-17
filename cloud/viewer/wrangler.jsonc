@@ -1,0 +1,21 @@
+// bridge-viewer-<env>: the web viewer's built files, and nothing else
+// (docs/artifacts.md, A4). Assets only, with Workers Cache off, so these
+// requests stay free (spike R1). A zone route sends <pages-host>/assets/* here
+// ahead of bridge-pages' custom domain, so the files share the pages origin
+// and its `script-src 'self'`. Build first: `bun run viewer:build`.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bridge-viewer-dev",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./dist", "not_found_handling": "none" },
+  "env": {
+    "staging": {
+      "name": "bridge-viewer-staging",
+      "routes": [{ "pattern": "bridge-pages-staging.agentclash.dev/assets/*", "zone_name": "agentclash.dev" }]
+    },
+    "production": {
+      "name": "bridge-viewer-production",
+      "routes": [{ "pattern": "bridge-pages.agentclash.dev/assets/*", "zone_name": "agentclash.dev" }]
+    }
+  }
+}

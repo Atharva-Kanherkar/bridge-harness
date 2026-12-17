@@ -312,7 +312,9 @@ impl RegistryAcpAdapter {
         .then(|| crate::mcp_apps::ServerLaunch::for_session(request.session_id))
         .flatten()
         {
-            launch = launch.mcp_server(server.acp_entry());
+            for entry in server.acp_entries() {
+                launch = launch.mcp_server(entry);
+            }
         }
         let session = AcpSession::connect(launch).map_err(|error| {
             let mapped = self.error_with(&error, request.account);

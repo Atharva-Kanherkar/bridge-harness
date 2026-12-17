@@ -43,10 +43,17 @@ pub struct SyncRuntime {
     /// "Sync now" asked: the next pass asks `/v1/me` even with nothing on
     /// and its daily check done.
     check_requested: AtomicBool,
+    /// What reading shared pages learned this run (artifacts A5). In memory only.
+    pub(crate) readings: super::shared::Readings,
+    /// Published pages waiting to move their link to the latest version.
+    share_latest: Arc<super::share_latest::Queue>,
     /// The cloud a shared workflow's run confirms membership with, in place
     /// of the configured address and the Bridge account. Tests only.
     #[cfg(test)]
     access: RwLock<Option<CloudAccess>>,
+    /// A stand-in Bridge Cloud for the agent artifact tools. Tests and evals only.
+    #[cfg(test)]
+    agent_port: RwLock<Option<Arc<dyn crate::artifacts_agent::ArtifactsPort>>>,
 }
 
 /// A stand-in cloud for confirming membership before a shared run. Tests only.
@@ -90,6 +97,12 @@ impl SyncRuntime {
         self.check_requested.swap(false, Ordering::SeqCst)
     }
 
+    /// The queue of published pages to move to their latest version. The
+    /// notes change listener feeds it.
+    pub fn share_latest(&self) -> &Arc<super::share_latest::Queue> {
+        &self.share_latest
+    }
+
     fn signal(&self) -> std::sync::MutexGuard<'_, Signal> {
         self.signal.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -104,6 +117,17 @@ impl SyncRuntime {
     #[cfg(test)]
     pub(crate) fn set_access(&self, access: CloudAccess) {
         *self.access.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(access);
+    }
+
+    /// Answer the agent artifact tools from this stand-in. Tests only.
+    #[cfg(test)]
+    pub(crate) fn set_agent_port(&self, port: Arc<dyn crate::artifacts_agent::ArtifactsPort>) {
+        *self.agent_port.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(port);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agent_port(&self) -> Option<Arc<dyn crate::artifacts_agent::ArtifactsPort>> {
+        self.agent_port.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     #[cfg(test)]
@@ -242,6 +266,7 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
         return;
     }
     let (notes_core, notes_config, notes_auth) = (core.clone(), config.clone(), auth.clone());
+    super::share_latest::start(core.clone(), config.clone(), auth.clone());
     let spawned = std::thread::Builder::new().name("bridge-cloud-sync".into()).spawn(move || loop {
         let wait = core.sync.next_wait();
         core.sync.wait(wait);

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SHOW_WORKER_CHATS_STORAGE_KEY } from "../../missionControlSettings";
-import { AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, SHOW_THINKING_STORAGE_KEY } from "../../transcriptSettings";
+import { AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, SHOW_THINKING_STORAGE_KEY, TOOL_CALLS_IN_CHAT_STORAGE_KEY } from "../../transcriptSettings";
 import { AppearancePage } from "./AppearancePage";
 
 let host: HTMLDivElement;
@@ -51,6 +51,32 @@ it("keeps edit activity collapsed by default and persists the opt-in", async () 
   await act(async () => { toggle.click(); });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(localStorage.getItem(AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY)).toBe("false");
+});
+
+// Contract: testing/feat-tool-calls-in-chat.md, T11.
+it("offers the four tool call modes, and a reset once it is not Show all", async () => {
+  await render();
+  const trigger = () => host.querySelector<HTMLButtonElement>('button[aria-label="Tool calls in chat"]')!;
+  const options = () => [...document.querySelectorAll<HTMLElement>('[role="listbox"][aria-label="Tool calls in chat"] [role="option"]')];
+  const reset = () => host.querySelector<HTMLButtonElement>('button[aria-label="Reset tool calls in chat"]');
+  expect(trigger().textContent).toContain("Show all");
+  expect(reset()).toBeNull();
+
+  await act(async () => { trigger().click(); });
+  expect(options().map(option => option.textContent)).toEqual(["Show all", "Hide successful", "Hide all", "Zen"]);
+  await act(async () => {
+    options()[3].dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    options()[3].click();
+  });
+  expect(localStorage.getItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY)).toBe("zen");
+  expect(trigger().textContent).toContain("Zen");
+
+  await act(async () => { reset()!.click(); });
+  expect(localStorage.getItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY)).toBe("showAll");
+  expect(trigger().textContent).toContain("Show all");
+  expect(reset()).toBeNull();
+  // The button that was pressed is gone; the keyboard is not.
+  expect(document.activeElement).toBe(trigger());
 });
 
 it("offers the Omarchy skin only once the shell reports Omarchy, and defaults to it", async () => {

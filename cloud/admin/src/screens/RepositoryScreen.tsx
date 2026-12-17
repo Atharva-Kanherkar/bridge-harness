@@ -7,6 +7,7 @@ import type { BoardMetric, RepoFigures, RepositoryPage, SessionListRow } from ".
 import type { ScreenProps } from "../Console";
 import { Card, failureRate, personHref, Section } from "../rollups";
 import { sessionHref, startedLabel } from "../sessions";
+import { OutsideMark } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { formatMetric, metricValue, TRACK, TrendChart } from "./OverviewScreen";
@@ -116,7 +117,10 @@ function Sessions({ orgId, rows }: { orgId: string; rows: SessionListRow[] }) {
                 <AppLink href={sessionHref(orgId, row.session_id, row.person_id)} className="font-medium tabular-nums">
                   {startedLabel(row.started_at)}
                 </AppLink>
-                <span className="block text-meta text-muted-foreground">{harnessName(row.harness)}</span>
+                <span className="block text-meta text-muted-foreground">
+                  {harnessName(row.harness)}
+                  <OutsideMark outside={row.outside} />
+                </span>
               </td>
               <td className="px-3 py-2">{row.name || row.email || row.person_id}</td>
               <td className={CELL}>{formatCount(row.turns)}</td>
@@ -261,7 +265,7 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
               {page.next_cursor ? (
                 <Button
                   variant="outline"
-                  size="sm"
+                 
                   className={pendingClass(busy === key) || undefined}
                   disabled={stale || busy !== null}
                   onClick={() => void more()}

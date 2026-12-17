@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Brain, Check, FilePlus2, FileText, Folder, GitFork, Globe, ListChecks, Navigation, Pencil, Search, SquareTerminal, Wrench, X } from "lucide-react";
+import { Brain, Check, FilePlus2, FileText, Folder, GitFork, Globe, ListChecks, Navigation, Pencil, Search, Wrench, X } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import type { ToolCallDisplay, ToolGlyph } from "../conversation";
 import { EFFECT_LABEL, type CommandEffect, type CommandStep } from "../transcript/command";
 import { detectStructuredOutput, ghSummary, listRows, runSummary, type GhSummary, type StructuredOutput } from "../transcript/outputRender";
@@ -27,7 +28,7 @@ const TOOL_ICON: Record<ToolGlyph, ReactNode> = {
   "file-plus": <FilePlus2 size={12}/>,
   file: <FileText size={12}/>,
   folder: <Folder size={12}/>,
-  terminal: <SquareTerminal size={12}/>,
+  terminal: <APP_GLYPHS.terminals size={12}/>,
   search: <Search size={12}/>,
   globe: <Globe size={12}/>,
   fork: <GitFork size={12}/>,

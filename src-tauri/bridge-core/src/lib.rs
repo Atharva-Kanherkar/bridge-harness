@@ -25,6 +25,7 @@ pub mod agent_integration;
 pub mod agent_lifecycle;
 pub mod analytics;
 pub mod artifacts;
+pub mod artifacts_agent;
 pub mod attention;
 pub mod attention_presence;
 pub mod attention_wait;
@@ -40,6 +41,7 @@ pub mod delegation_notify;
 pub mod automations;
 pub mod backend_binding;
 mod background_activity;
+pub mod bench;
 pub mod binary;
 pub mod briefing_conformance;
 pub mod briefing_policy;
@@ -156,6 +158,8 @@ pub mod agent_updates;
 pub mod managed_payload;
 pub mod managed_runtime;
 pub mod marketplace;
+/// HTML visual replies: `html_preview` and `html_render` on the `bridge` server.
+pub mod html_render;
 pub mod mcp_apps;
 pub mod notes;
 pub mod outgoing;
@@ -199,6 +203,7 @@ pub mod provider_limit;
 pub mod provider_threads;
 pub mod policy_replay;
 pub mod project_archive;
+pub mod project_layout;
 pub mod project_onboarding;
 pub mod process_ledger;
 pub mod prompt_authority;
@@ -219,6 +224,7 @@ pub mod routing_policy;
 pub mod read_pool;
 mod runtime;
 pub mod secret_interception;
+pub mod shell_command;
 pub mod harness_subagents;
 pub mod session_context;
 pub mod session_forest;
@@ -255,6 +261,8 @@ pub mod usage;
 pub mod usage_pricing;
 pub mod screen_time;
 pub mod usage_insights;
+pub mod org_insights;
+pub mod org_tools;
 pub mod usage_summary;
 mod usage_dashboard;
 pub mod usage_history;
@@ -271,6 +279,7 @@ pub mod reviews;
 pub mod bridge_account;
 pub mod cloud_sync;
 pub mod companion;
+pub mod phone_link;
 pub mod taste;
 pub mod team_telemetry;
 pub mod limit_recovery;
@@ -343,6 +352,10 @@ pub enum BridgeError {
     /// was cut on. Nothing was created in its place.
     #[error("{0}")]
     WorktreeMissing(WorktreeMissing),
+    /// An agent's write on a shared page named no revision, or one the page
+    /// moved past where the write lands (artifacts A6). Nothing was written.
+    #[error("{0}")]
+    NoteRevision(Box<crate::notes::revision::RevisionConflict>),
 }
 
 /// The detail of [`BridgeError::WorktreeMissing`]: the path the chat runs in
@@ -395,6 +408,7 @@ impl From<&BridgeError> for bridge_protocol::ErrorCode {
                 bridge_protocol::ErrorCode::CredentialPolicyViolation
             }
             BridgeError::WorktreeMissing(_) => bridge_protocol::ErrorCode::WorktreeMissing,
+            BridgeError::NoteRevision(_) => bridge_protocol::ErrorCode::ArtifactStale,
         }
     }
 }
@@ -438,6 +452,13 @@ mod tests {
                 }),
                 ErrorCode::WorktreeMissing,
                 1007,
+            ),
+            (
+                BridgeError::NoteRevision(Box::new(crate::notes::revision::RevisionConflict::Required {
+                    current_rev: "1:abcdef01".into(),
+                })),
+                ErrorCode::ArtifactStale,
+                3101,
             ),
         ];
         for (error, expected, expected_code) in cases {

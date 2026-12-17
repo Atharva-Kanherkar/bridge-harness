@@ -6,8 +6,8 @@ import * as z from 'zod'
 import { MIN_MAC_API_VERSION, PHONE_API_VERSION } from '../encryption/constants'
 import { RPC_CODES } from '../rpc/errors'
 
-/** The JSON-RPC protocol this app asks for: 1.102 added the phone link. */
-export const PHONE_RPC_VERSION = { major: 1, minor: 102 } as const
+/** The JSON-RPC protocol this app asks for: 1.113 added the phone link. */
+export const PHONE_RPC_VERSION = { major: 1, minor: 113 } as const
 
 export type Gate = { ok: true } | { ok: false; update: 'mac' | 'phone' }
 

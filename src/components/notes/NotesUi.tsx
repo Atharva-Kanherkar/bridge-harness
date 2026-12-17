@@ -4,7 +4,7 @@
 // anchor) so they scroll with the page and stay inside its accessibility tree.
 
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
-import { Check } from "lucide-react";
+import { Check, WandSparkles } from "lucide-react";
 // clsx rather than cn: tailwind-merge does not know the text-ui and
 // text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
@@ -38,14 +38,14 @@ export function Popover({ open, onClose, label, align = "start", side = "bottom"
     ref={panel}
     role="dialog"
     aria-label={label}
-    className={clsx("absolute z-30 rounded-panel bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border", width, side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5", align === "end" ? "right-0" : "left-0")}
+    className={clsx("absolute z-30 rounded-app border border-foreground/12 bg-popover p-1.5 text-popover-foreground shadow-xl", width, side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5", align === "end" ? "right-0" : "left-0")}
   >
     {children}
   </div>;
 }
 
 export function MenuLabel({ children }: { children: ReactNode }) {
-  return <p className="m-0 px-2.5 pb-1 pt-2 text-caption font-medium text-muted-foreground first:pt-1">{children}</p>;
+  return <p className="m-0 px-2.5 pb-1 pt-2 text-meta font-medium text-muted-foreground first:pt-1">{children}</p>;
 }
 
 export function MenuDivider() {
@@ -69,19 +69,24 @@ export function Option({ selected, onSelect, leading, hint, children }: {
     onClick={onSelect}><span className="flex min-h-8 w-full items-center gap-2.5 px-2.5 text-ui">
     {leading && <span className="grid w-4 shrink-0 place-items-center">{leading}</span>}
     <span data-option-label className="min-w-0 flex-1 truncate">{children}</span>
-    {hint && <span className="shrink-0 text-caption text-muted-foreground">{hint}</span>}
+    {hint && <span className="shrink-0 text-meta text-muted-foreground">{hint}</span>}
     <Check size={14} strokeWidth={2} aria-hidden="true" className={clsx("shrink-0", selected ? "text-foreground" : "invisible")} />
   </span></RowButton>;
 }
 
 /** A quiet text action. `active` keeps it lit while its popover is open. */
 export function Pill({ children, active = false, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean; loading?: boolean }) {
-  return <Button variant="quiet" size="sm" shape="round" data-pressed={active ? "" : undefined} {...props}>{children}</Button>;
+  return <Button variant="ghost" data-pressed={active ? "" : undefined} {...props}>{children}</Button>;
 }
 
 /** The one filled action in a popover: ink on paper, paper on ink. */
 export function PrimaryButton({ children, busy, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean }) {
-  return <Button variant="default" size="sm" shape="round" loading={busy} {...props}>{children}</Button>;
+  return <Button loading={busy} {...props}>{children}</Button>;
+}
+
+/** Opens and closes the Notes agent beside the page. */
+export function AskAi({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return <Button variant="outline" aria-pressed={open} onClick={onToggle}><WandSparkles aria-hidden="true" />Ask AI</Button>;
 }
 
 /** Open is a ring, doing is half full, done is a check; inbox and archived are dashed. */
@@ -100,9 +105,28 @@ export function StatusGlyph({ state, size = 14 }: { state: string; size?: number
 /** A textarea that grows with its text instead of scrolling inside itself. */
 export function useAutoGrow(ref: RefObject<HTMLTextAreaElement>, value: string, active = true) {
   useLayoutEffect(() => {
+    if (ref.current && active) fitHeight(ref.current);
+  }, [ref, value, active]);
+  // The same words wrap differently in a new width, and once their font has
+  // loaded, so both measure again.
+  useEffect(() => {
     const box = ref.current;
     if (!box || !active) return;
-    box.style.height = "auto";
-    box.style.height = `${box.scrollHeight}px`;
-  }, [ref, value, active]);
+    const refit = () => fitHeight(box);
+    let width = box.clientWidth;
+    const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (box.clientWidth === width) return;
+      width = box.clientWidth;
+      refit();
+    });
+    resized?.observe(box);
+    const fonts = (document as Partial<Pick<Document, "fonts">>).fonts;
+    fonts?.addEventListener("loadingdone", refit);
+    return () => { resized?.disconnect(); fonts?.removeEventListener("loadingdone", refit); };
+  }, [ref, active]);
+}
+
+function fitHeight(box: HTMLTextAreaElement) {
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight}px`;
 }

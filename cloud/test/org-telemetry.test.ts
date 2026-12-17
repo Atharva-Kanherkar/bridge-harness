@@ -7,6 +7,9 @@ import { describe, expect, it } from "vitest";
 import {
   contentObjectKey,
   EVENT_KINDS,
+  FAILURE_REASONS,
+  type ExportedEvent,
+  INGEST_QUEUE,
   INLINE_TEXT_BYTES,
   PROMPT_BACKFILL,
   SCHEMA,
@@ -81,7 +84,7 @@ function randomEvent(rng: Random, n: number): TelemetryEvent {
   }
   if (kind === "quota.reading") {
     event.quota = { plan: "max" };
-    if (rng.chance(0.9)) event.quota.used_percent = rng.chance(0.3) ? 100 : rng.int(101);
+    if (rng.chance(0.9)) event.quota.used_percent = rng.chance(0.5) ? 100 : rng.int(101);
     if (rng.chance(0.85)) event.quota.window = rng.pick(["5h", "7d", "7d_model"] as const);
     if (rng.chance(0.6)) event.quota.resets_at = rng.pick(["2026-12-01T15:00:00.000Z", "2026-12-02T20:00:00.000Z"]);
     // Readings that share a moment, so ties are decided too.
@@ -101,6 +104,7 @@ function randomEvent(rng: Random, n: number): TelemetryEvent {
   if (kind === "approval.decided" && rng.chance(0.8)) {
     event.approval = { decision: rng.pick(["allow", "deny", "auto"] as const), tool: "Bash" };
   }
+  if (kind === "turn.failed") event.failure = { reason: rng.pick(FAILURE_REASONS) };
   if ((kind === "prompt" || kind === "reply") && rng.chance(0.7)) event.text = rng.chance(0.1) ? "" : `text ${n}`;
   return event;
 }
@@ -129,6 +133,19 @@ const ROLLED_KINDS = "kind IN ('turn.usage', 'session.started', 'presence.minute
 
 /** Each derived table next to the same table recounted from `events`. */
 const PAIRS: [string, string][] = [
+  // Turns from agents run outside Bridge, their cost, and their sessions (#1540).
+  [
+    `SELECT day, person_id, harness, model, repo, billing_mode, outside_turns, outside_microusd
+     FROM rollup_daily WHERE outside_turns > 0 ORDER BY 1, 2, 3, 4, 5, 6`,
+    `SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, COALESCE(model, '') AS model,
+       COALESCE(repo, '') AS repo, COALESCE(billing_mode, '') AS billing_mode, COUNT(*) AS outside_turns,
+       SUM(COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))) AS outside_microusd
+     FROM events WHERE kind = 'turn.usage' AND origin = 'import' GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
+  ],
+  [
+    "SELECT person_id, session_id FROM sessions WHERE outside = 1 ORDER BY 1, 2",
+    "SELECT DISTINCT person_id, session_id FROM events WHERE origin = 'import' AND session_id IS NOT NULL ORDER BY 1, 2",
+  ],
   // The search index holds exactly the prompts with text (#1432).
   [
     "SELECT event_id, body FROM events_fts ORDER BY 1",
@@ -257,10 +274,31 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "61f8eb87b97da9a174c41ddfacb6cd440c7f1dfeea191b66c8ee25384af6d408";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "d1cb1727a6f0bb12c2412f13ae9e2a27e60f0dd44b6a1922ddb93f800524453b";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
+  });
+});
+
+const contextInput = (scope: string) => ({ scope, period: { from: "2026-12-07", to: "2026-12-13" }, digest: "Scope: the organization.", labels: {}, created_by: "user_a" });
+
+describe("org insight contexts (#1437)", () => {
+  it("are swept once expired, when the next context is saved", async () => {
+    const orgId = newOrg();
+    const store = storeOf(orgId);
+    const at = Date.parse("2026-12-14T09:00:00Z");
+    const day = 24 * 60 * 60 * 1000;
+    const first = (await store.saveInsightContext(orgId, contextInput("org"), at, day)) as { context_id: string };
+    const second = (await store.saveInsightContext(orgId, contextInput("team:team_a"), at + day / 2, day)) as { context_id: string };
+    const kept = () =>
+      runInDurableObject(store, (_instance: OrgTelemetry, state) =>
+        state.storage.sql.exec<{ context_id: string }>("SELECT context_id FROM insight_contexts ORDER BY created_at").toArray().map((row) => row.context_id),
+      );
+    expect(await kept()).toEqual([first.context_id, second.context_id]);
+    // A day after the first: it has expired, the second has not.
+    const third = (await store.saveInsightContext(orgId, contextInput("org"), at + day, day)) as { context_id: string };
+    expect(await kept()).toEqual([second.context_id, third.context_id]);
   });
 });
 
@@ -292,7 +330,7 @@ describe("rollups", () => {
         const person = rng.pick(people);
         const memberOf = teams.filter(() => rng.chance(0.5));
         const result = await storeOf(orgId).ingest(source(orgId, person, memberOf), rng.shuffled(events));
-        if ("refused" in result) throw new Error("refused");
+        if ("refused" in result || "busy" in result) throw new Error("refused");
         expect(result.accepted + result.duplicates, `seed ${seed}`).toBe(events.length);
         sent.push(...events.filter((event) => !sent.some((other) => other.event_id === event.event_id)));
       }
@@ -445,6 +483,25 @@ describe("long bodies", () => {
       return { text, key: state.storage.kv.get("content_key") ?? null };
     });
     expect(shredded).toEqual({ text: null, key: null });
+  });
+
+  it("an erase while a body is being written: the body is sealed again under the new key, so it still reads", async () => {
+    const orgId = newOrg();
+    const event: TelemetryEvent = { event_id: eventId(1), kind: "prompt", at: "2026-12-03T09:00:00.000Z", text: "e".repeat(4000) };
+    const read = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+      // Make the data key first, so the erase has one to delete.
+      await instance.ingest(source(orgId), [{ event_id: eventId(9), kind: "prompt", at: event.at, text: "k".repeat(3000) }]);
+      const r2 = gatedBucket();
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const writing = instance.ingest(source(orgId), [event]);
+      await r2.waitForPut();
+      await instance.eraseTelemetry(orgId, { personId: "user_admin", deviceId: "device_admin" }, Date.now());
+      r2.open();
+      expect(await writing).toEqual({ accepted: 1, duplicates: 0 });
+      Reflect.set(instance, "env", env);
+      return instance.readText(orgId, eventId(1));
+    });
+    expect(read).toBe(event.text);
   });
 
   it(`stay in the row up to ${INLINE_TEXT_BYTES} bytes`, async () => {
@@ -1310,6 +1367,7 @@ describe("the people list and person page", () => {
       unpriced_turns: 0,
       active_minutes: 0,
       active_days: 2,
+      ledgers: { bridge_microusd: 4000, all_microusd: 4000, outside_microusd: null, outside_turns: 0 },
     });
     expect(view.trend.map((row) => [row.day, row.harness, row.sessions, row.turns, row.tokens, row.api_equivalent_microusd])).toEqual([
       ["2026-12-20", "claude", 1, 1, 500, 3000],
@@ -1457,3 +1515,288 @@ describe("the people list and person page", () => {
     expect(Math.max(...timings), timings.map((ms) => Math.round(ms)).join(", ")).toBeLessThan(1000);
   }, 120_000);
 });
+
+/**
+ * The R2 bucket with `put` held at a gate until `open()`, counting puts. A
+ * `failNext` put throws instead.
+ */
+function gatedBucket() {
+  const gate = latch();
+  const arrived = latch();
+  const state = { puts: 0, failNext: false };
+  const bucket = {
+    put: async (...args: Parameters<R2Bucket["put"]>) => {
+      state.puts += 1;
+      arrived.open();
+      await gate.opened;
+      if (state.failNext) {
+        state.failNext = false;
+        throw new Error("r2 down");
+      }
+      return env.TELEMETRY_CONTENT.put(...args);
+    },
+    get: (...args: Parameters<R2Bucket["get"]>) => env.TELEMETRY_CONTENT.get(...args),
+    delete: (...args: Parameters<R2Bucket["delete"]>) => env.TELEMETRY_CONTENT.delete(...args),
+    list: (...args: Parameters<R2Bucket["list"]>) => env.TELEMETRY_CONTENT.list(...args),
+  };
+  return { bucket, state, open: gate.open, waitForPut: () => arrived.opened };
+}
+
+/** A promise that settles when `open` is called. */
+function latch(): { opened: Promise<void>; open: () => void } {
+  const handle = { open: () => undefined as void };
+  const opened = new Promise<void>((resolve) => {
+    handle.open = resolve;
+  });
+  return { opened, open: () => handle.open() };
+}
+
+/** Whichever comes first: the promise, or `"still waiting"` after `ms`. */
+const within = <T>(promise: Promise<T>, ms: number): Promise<T | "still waiting"> =>
+  Promise.race([promise, new Promise<"still waiting">((resolve) => setTimeout(() => resolve("still waiting"), ms))]);
+
+const long = (n: number, text = "p".repeat(3000)): TelemetryEvent => ({ event_id: eventId(n), kind: "prompt", at: "2026-12-03T09:00:00.000Z", text });
+const turn = (n: number): TelemetryEvent => ({
+  event_id: eventId(n),
+  kind: "turn.usage",
+  at: "2026-12-03T09:00:00.000Z",
+  harness: "claude",
+  model: "claude-sonnet-4-5",
+  tokens: { output: 10 },
+});
+
+describe("a burst of batches (#1541)", () => {
+
+  it("a batch without long text is stored while another batch's R2 writes are slow", async () => {
+    const orgId = newOrg();
+    const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+      const r2 = gatedBucket();
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const slow = instance.ingest(source(orgId), [long(1)]);
+      await r2.waitForPut();
+      const quick = await within(instance.ingest(source(orgId, "user_b"), [turn(2)]), 2000);
+      r2.open();
+      const slowDone = await slow;
+      Reflect.set(instance, "env", env);
+      return { quick, slowDone, text: await instance.readText(orgId, eventId(1)) };
+    });
+    expect(outcome).toEqual({ quick: { accepted: 1, duplicates: 0 }, slowDone: { accepted: 1, duplicates: 0 }, text: long(1).text });
+  });
+
+  it("turns a batch away, storing nothing, when more events wait than the store can take in time", async () => {
+    const orgId = newOrg();
+    const before = INGEST_QUEUE.maxWaitingEvents;
+    INGEST_QUEUE.maxWaitingEvents = 3;
+    try {
+      const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+        const r2 = gatedBucket();
+        Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+        const waiting = instance.ingest(source(orgId), [long(1), turn(2)]);
+        await r2.waitForPut();
+        const turnedAway = await instance.ingest(source(orgId), [turn(3), turn(4)]);
+        const small = await within(instance.ingest(source(orgId), [turn(5)]), 2000);
+        r2.open();
+        const first = await waiting;
+        Reflect.set(instance, "env", env);
+        const stored = state.storage.sql.exec<{ event_id: string }>("SELECT event_id FROM events ORDER BY event_id").toArray();
+        return { turnedAway, small, first, stored: stored.map((row) => row.event_id) };
+      });
+      expect(outcome).toEqual({
+        turnedAway: { busy: true, retry_after_s: 5 },
+        small: { accepted: 1, duplicates: 0 },
+        first: { accepted: 2, duplicates: 0 },
+        stored: [eventId(1), eventId(2), eventId(5)],
+      });
+    } finally {
+      INGEST_QUEUE.maxWaitingEvents = before;
+    }
+  });
+
+  it("writes a body two batches both carry once, and stores the event once", async () => {
+    const orgId = newOrg();
+    const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry) => {
+      const r2 = gatedBucket();
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const first = instance.ingest(source(orgId), [long(1)]);
+      await r2.waitForPut();
+      const second = instance.ingest(source(orgId), [long(1), turn(2)]);
+      r2.open();
+      const results = await Promise.all([first, second]);
+      Reflect.set(instance, "env", env);
+      // Either batch may reach the queue first; between them, 2 events stored and 1 duplicate.
+      const sum = (field: "accepted" | "duplicates") => results.reduce((total, result) => total + ("accepted" in result ? result[field] : 0), 0);
+      return { stored: sum("accepted"), duplicates: sum("duplicates"), puts: r2.state.puts, text: await instance.readText(orgId, eventId(1)) };
+    });
+    expect(outcome).toEqual({
+      stored: 2,
+      duplicates: 1,
+      puts: 1,
+      text: long(1).text,
+    });
+  });
+
+  it("fails every batch waiting on a body R2 would not take, stores none of them, and takes the next try", async () => {
+    const orgId = newOrg();
+    const outcome = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      const r2 = gatedBucket();
+      r2.state.failNext = true;
+      Reflect.set(instance, "env", { ...env, TELEMETRY_CONTENT: r2.bucket });
+      const first = instance.ingest(source(orgId), [long(1)]).then(() => "stored", (error: Error) => error.message);
+      await r2.waitForPut();
+      const second = instance.ingest(source(orgId), [long(1), turn(2)]).then(() => "stored", (error: Error) => error.message);
+      r2.open();
+      const failed = await Promise.all([first, second]);
+      const rowsAfterFailure = state.storage.sql.exec("SELECT event_id FROM events").toArray().length;
+      const retried = await instance.ingest(source(orgId), [long(1), turn(2)]);
+      Reflect.set(instance, "env", env);
+      return { failed, rowsAfterFailure, retried, inFlight: (Reflect.get(instance, "bodies") as Map<string, unknown>).size };
+    });
+    expect(outcome).toEqual({ failed: ["r2 down", "r2 down"], rowsAfterFailure: 0, retried: { accepted: 2, duplicates: 0 }, inFlight: 0 });
+  });
+
+  it("a content sweep leaves a body whose batch has not stored its row yet", async () => {
+    const orgId = newOrg();
+    const survivors = await runInDurableObject(storeOf(orgId), async (instance: OrgTelemetry, state) => {
+      await instance.ingest(source(orgId), [turn(1)]);
+      const key = contentObjectKey(orgId, long(2));
+      await env.TELEMETRY_CONTENT.put(key, new Uint8Array([1, 2, 3]));
+      const bodies = Reflect.get(instance, "bodies") as Map<string, Promise<void>>;
+      const sweep = Reflect.get(instance, "sweepContent") as (orgId: string, nowMs: number) => Promise<number>;
+      bodies.set(key, Promise.resolve());
+      state.storage.kv.put("content_sweep", { next_at: 0 });
+      await sweep.call(instance, orgId, Date.now());
+      const whileWriting = (await env.TELEMETRY_CONTENT.get(key)) !== null;
+      bodies.delete(key);
+      state.storage.kv.put("content_sweep", { next_at: 0 });
+      await sweep.call(instance, orgId, Date.now());
+      return { whileWriting, after: (await env.TELEMETRY_CONTENT.get(key)) !== null };
+    });
+    expect(survivors).toEqual({ whileWriting: true, after: false });
+  });
+});
+
+describe("two cost ledgers: Bridge, and all agents with those run outside Bridge (#1540)", () => {
+  const day = "2026-12-03";
+  const minuteOf = (minute: number) => `${day}T09:${String(minute).padStart(2, "0")}:00.000Z`;
+  const range = { from: "2026-12-01", to: "2026-12-04" };
+  const boardOf = (orgId: string) =>
+    storeOf(orgId).board(orgId, range, { people: null, teams: null, harness: null, tz: "UTC", names: true, coverage: null });
+
+  it("splits cost by where the agent ran, and labels sessions from outside Bridge", async () => {
+    const orgId = newOrg();
+    const events: TelemetryEvent[] = [
+      { event_id: eventId(1), kind: "session.started", at: minuteOf(0), session_id: "in_bridge", origin: "bridge", harness: "claude" },
+      { event_id: eventId(2), kind: "turn.usage", at: minuteOf(1), session_id: "in_bridge", origin: "bridge", harness: "claude",
+        model: "claude-sonnet-5", billing_mode: "api_key", tokens: { output: 10 }, cost: { estimated_microusd: 100 } },
+      { event_id: eventId(3), kind: "session.started", at: minuteOf(2), session_id: "terminal", origin: "import", harness: "claude" },
+      { event_id: eventId(4), kind: "turn.usage", at: minuteOf(3), session_id: "terminal", origin: "import", harness: "claude",
+        model: "claude-sonnet-5", billing_mode: "unknown", tokens: { output: 4 }, cost: { estimated_microusd: 40, price_source: "model_priced" } },
+      // A model with no rate: counted as a turn from outside Bridge, priced nowhere.
+      { event_id: eventId(5), kind: "turn.usage", at: minuteOf(4), session_id: "terminal", origin: "import", harness: "claude",
+        model: "mystery", billing_mode: "unknown", tokens: { output: 2 } },
+    ];
+    await storeOf(orgId).ingest(source(orgId), events);
+
+    const board = await boardOf(orgId);
+    if ("refused" in board) throw new Error("refused");
+    expect(board.kpis.ledgers).toEqual({ bridge_microusd: 100, all_microusd: 140, outside_microusd: 40, outside_turns: 2 });
+    // The billed figure is unchanged: it never counted turns of unknown billing.
+    expect(board.kpis.billed_microusd).toBe(100);
+    expect(board.kpis.unpriced_turns).toBe(1);
+
+    const person = await storeOf(orgId).person(orgId, range, "user_a");
+    if ("refused" in person) throw new Error("refused");
+    expect(person.kpis.ledgers).toEqual(board.kpis.ledgers);
+
+    const page = await storeOf(orgId).sessions(orgId, range, { people: null }, null, 10);
+    if ("refused" in page) throw new Error("refused");
+    expect(Object.fromEntries(page.rows.map((row) => [row.session_id, row.outside]))).toEqual({ in_bridge: false, terminal: true });
+    await expectRollupsMatchEvents(orgId);
+  });
+
+  it("leaves the ledgers empty, not zero, when nothing was priced", async () => {
+    const orgId = newOrg();
+    await storeOf(orgId).ingest(source(orgId), [
+      { event_id: eventId(1), kind: "turn.usage", at: minuteOf(1), origin: "bridge", harness: "codex", tokens: { output: 1 } },
+    ]);
+    const board = await boardOf(orgId);
+    if ("refused" in board) throw new Error("refused");
+    expect(board.kpis.ledgers).toEqual({ bridge_microusd: null, all_microusd: null, outside_microusd: null, outside_turns: 0 });
+  });
+
+  it("adds up for random usage: Bridge plus outside is all, and each equals a recount", async () => {
+    const orgId = newOrg();
+    const rng = random(1540);
+    const events = Array.from({ length: 400 }, (_, index) => {
+      const event = randomEvent(rng, 1_540_000 + index);
+      return { ...event, origin: index % 3 === 0 ? ("import" as const) : ("bridge" as const) };
+    });
+    await storeOf(orgId).ingest(source(orgId), events);
+    await expectRollupsMatchEvents(orgId);
+    const board = await boardOf(orgId);
+    if ("refused" in board) throw new Error("refused");
+    const recount = await runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) =>
+      state.storage.sql
+        .exec<{ all: number; outside: number; outside_turns: number }>(
+          `SELECT SUM(${EVENT_COST}) AS "all",
+             SUM(CASE WHEN origin = 'import' THEN ${EVENT_COST} END) AS outside,
+             SUM(origin = 'import') AS outside_turns
+           FROM events WHERE kind = 'turn.usage' AND substr(at, 1, 10) BETWEEN ? AND ?`,
+          range.from,
+          range.to,
+        )
+        .one(),
+    );
+    expect(board.kpis.ledgers).toEqual({
+      bridge_microusd: recount.all - recount.outside,
+      all_microusd: recount.all,
+      outside_microusd: recount.outside,
+      outside_turns: recount.outside_turns,
+    });
+  });
+
+  it("fills once from the events of a store that predates the outside columns", async () => {
+    const orgId = newOrg();
+    const rng = random(1541);
+    const events = Array.from({ length: 300 }, (_, index) => ({ ...randomEvent(rng, 1_541_000 + index), origin: index % 2 ? ("import" as const) : undefined }));
+    await storeOf(orgId).ingest(source(orgId), events);
+    const before = await boardOf(orgId);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      // As a store from before the columns: none of them, and no mark.
+      const sql = state.storage.sql;
+      sql.exec("ALTER TABLE rollup_daily DROP COLUMN outside_turns");
+      sql.exec("ALTER TABLE rollup_daily DROP COLUMN outside_microusd");
+      sql.exec("ALTER TABLE sessions DROP COLUMN outside");
+      state.storage.kv.delete("rollup_outside_v1");
+      const fill = () => (instance as unknown as { fillOutside(): void }).fillOutside();
+      fill();
+      // A second start adds nothing.
+      fill();
+    });
+    await expectRollupsMatchEvents(orgId);
+    expect(await boardOf(orgId)).toEqual(before);
+  });
+});
+
+describe("why a turn failed (#1439)", () => {
+  it("is kept on the event, and a store from before it gains the column and keeps its rows", async () => {
+    const orgId = newOrg();
+    const worked: TelemetryEvent = { event_id: eventId(1_439_001), kind: "turn.usage", at: "2026-12-01T10:00:00.000Z", session_id: "s", harness: "codex" };
+    await storeOf(orgId).ingest(source(orgId), [worked]);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("ALTER TABLE events DROP COLUMN failure");
+      state.storage.kv.delete("events_failure_v1");
+      const add = () => (instance as unknown as { addFailureColumn(): void }).addFailureColumn();
+      add();
+      add();
+    });
+    const failed: TelemetryEvent = { ...worked, event_id: eventId(1_439_002), at: "2026-12-01T10:05:00.000Z", kind: "turn.failed", failure: { reason: "auth" } };
+    expect(await storeOf(orgId).ingest(source(orgId), [failed])).toEqual({ accepted: 1, duplicates: 0 });
+    const page = (await storeOf(orgId).exportEvents(orgId, { from: "2026-12-01", to: "2026-12-01", kinds: null, textKinds: [] }, null)) as unknown as {
+      events: ExportedEvent[];
+    };
+    expect(page.events.map((event) => [event.kind, event.failure])).toEqual([["turn.usage", null], ["turn.failed", { reason: "auth" }]]);
+  });
+});
+
+const EVENT_COST = "COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd'))";

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { pinsClassicLook, SCREEN_VIEWS } from "./classicLook";
+import { pinsClassicLook, SCREEN_VIEWS, windowLook } from "./classicLook";
 import { APP_VIEWS, type AppView } from "./navigationHistory";
 
 const SETTINGS = new Set<AppView>(["settings", "archives", "saved-setups", "briefing-settings"]);
@@ -10,13 +10,12 @@ const look = (view: AppView, { paradigm = "single", hasSession = false, personal
 } = {}) => pinsClassicLook({ view, paradigm, hasSession, settingsView: SETTINGS.has(view), personalAppId });
 
 describe("pinsClassicLook", () => {
-  it("pins Mission Control, with or without a selected chat", () => {
-    expect(look("mission-control")).toBe(true);
-    expect(look("mission-control", { hasSession: true })).toBe(true);
-  });
-
-  it("pins the grid paradigm, which renders Mission Control in the workspace", () => {
-    expect(look("workspace", { paradigm: "grid", hasSession: true })).toBe(true);
+  it("leaves Mission Control's toolbar and lists on the standard; its stage pins itself", () => {
+    expect(look("mission-control")).toBe(false);
+    expect(look("mission-control", { hasSession: true })).toBe(false);
+    expect(look("workspace", { paradigm: "grid", hasSession: true })).toBe(false);
+    const stage = readFileSync(join(__dirname, "components/MissionControl.tsx"), "utf8");
+    expect(stage).toMatch(/<LookProvider look="chat"><div data-look="classic"/);
   });
 
   it("pins the New chat screen", () => {
@@ -45,5 +44,16 @@ describe("pinsClassicLook", () => {
     ahead.delete("personal-app");
     expect([...ahead].sort()).toEqual([...SCREEN_VIEWS].sort());
     expect(chain).toContain("settingsView ?");
+  });
+});
+
+describe("windowLook", () => {
+  it("keeps chat and New chat on chat's controls", () => {
+    expect(windowLook({ view: "workspace", paradigm: "single" })).toBe("chat");
+  });
+
+  it("puts every other screen on the standard", () => {
+    for (const view of APP_VIEWS.filter(view => view !== "workspace")) expect(windowLook({ view, paradigm: "single" }), view).toBe("app");
+    expect(windowLook({ view: "workspace", paradigm: "grid" })).toBe("app");
   });
 });

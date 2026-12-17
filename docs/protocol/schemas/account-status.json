@@ -64,6 +64,13 @@
         "null"
       ]
     },
+    "pagesOrigin": {
+      "description": "The origin shared pages open on (`https://<pages-host>`), so a pasted `/a/` or `/p/` link to it opens in Notes. None when this build's Bridge Cloud has no known pages host.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "state": {
       "$ref": "#/definitions/AccountState"
     },

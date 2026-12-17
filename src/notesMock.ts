@@ -171,6 +171,7 @@ export function seedMockReadingList(): string {
 
 /** Back to the seeded notes. Tests call this between cases. */
 export function resetMockNotes(): void {
+  sharedSpace.clear();
   uploads = new Map();
   assets = new Map();
   counter = 0;
@@ -212,6 +213,13 @@ function searchHaystack(needle: string, text: string): boolean {
   return words.every(word => tokens.some(token => token.startsWith(word)));
 }
 
+/** Pages in the mock's `shared` space (A5b): copies of pages shared with me,
+ *  which stay out of the Notes list as they do in core. */
+const sharedSpace = new Set<string>();
+export function mockMarkShared(id: string): void {
+  sharedSpace.add(id);
+}
+
 export function mockListNotes(params: ListNotesParams = {}): NotesList {
   const query = params.query?.trim().toLowerCase();
   const notes = pages
@@ -223,6 +231,7 @@ export function mockListNotes(params: ListNotesParams = {}): NotesList {
     .filter(page => !params.tags?.length || params.tags.every(tag => page.note.tags.includes(tag)))
     .filter(page => !query || searchHaystack(query, `${page.note.title ?? ""}\n${page.history[page.history.length - 1]}`))
     .filter(page => page.note.id !== systemDatabaseId)
+    .filter(page => !sharedSpace.has(page.note.id))
     .map(page => clone(page.note));
   return { notes, jobs: clone(jobs), root: settings.root, systemDatabaseId };
 }
@@ -675,6 +684,11 @@ export function mockFinishAsset(params: { uploadId: string; mime: string }): Not
   const path = `assets/${mockHash(data)}.${ext}`;
   assets.set(path, { path, mime: params.mime, data });
   return { path, mime: params.mime, size: Math.floor((data.replace(/=+$/, "").length * 3) / 4) };
+}
+
+/** An image a sync brought down (A5b): stored under the path its Markdown names. */
+export function mockStoreAsset(path: string, mime: string, data: string): void {
+  assets.set(path, { path, mime, data });
 }
 
 export function mockReadAsset(path: string): NoteAssetData {
@@ -1491,7 +1505,7 @@ export function mockQueryDatabase(params: QueryDatabaseParams): DatabaseQueryRes
   const plan: Plan = { database, today };
   checkQuery(plan, filter, sorts, groupBy);
   const query = params.query?.trim();
-  const candidates = pages.filter(page => !page.deleted && (database.database!.scope === "space" ? page.note.id !== database.note.id : page.note.parentId === database.note.id));
+  const candidates = pages.filter(page => !page.deleted && !sharedSpace.has(page.note.id) && (database.database!.scope === "space" ? page.note.id !== database.note.id : page.note.parentId === database.note.id));
   const rows = candidates
     .filter(page => !query || searchHaystack(query, `${page.note.title ?? ""}\n${page.history[page.history.length - 1]}`))
     .filter(page => filter == null || matches(plan, page, filter));

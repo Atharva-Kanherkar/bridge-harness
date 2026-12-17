@@ -1,7 +1,6 @@
-import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
 import { SkeletonRows } from "@/components/ui/skeleton";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, Clock, Pause, Pencil, Play, Plus, RefreshCw, Rocket, Trash2, X } from "lucide-react";
+import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check, ChevronDown, CircleAlert, CircleCheck, CircleDashed, Clock3, Pause, PencilLine, Play, Plus, RefreshCw, RotateCcw, Trash2, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { AutomationAction, AutomationActionResult, AutomationCapability, AutomationCatalog, AutomationProvider, SaveAutomationParams, UnifiedAutomation } from "../types";
@@ -11,8 +10,12 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Segmented } from "@/components/ui/segmented";
-import { RowButton } from "@/components/ui/row";
+import { Badge } from "@/components/ui/badge";
+import { FilterMenu } from "@/components/ui/filter-menu";
+import { ListRow } from "@/components/ui/list-row";
+import { PaneState } from "@/components/ui/pane";
+import { cn } from "@/lib/utils";
+import { HarnessMark } from "./harnessMarks";
 import { useNow } from "../useNow";
 
 const PROVIDER_LABELS: Record<AutomationProvider, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", opencode: "OpenCode" };
@@ -32,8 +35,8 @@ function relativeTime(epochMs: number | null, now: number): string | null {
 
 type DraftState = SaveAutomationParams & { mode: "create" | "edit" };
 
-/** `embedded` renders inside the Workflows page: no page frame, a quiet header. */
-export function AutomationsPanel({ initialCatalog, embedded = false }: { initialCatalog?: AutomationCatalog; embedded?: boolean } = {}) {
+/** The providers' own schedules, as a tab of the Workflows screen. */
+export function AutomationsPanel({ initialCatalog }: { initialCatalog?: AutomationCatalog } = {}) {
   const [catalog, setCatalog] = useState<AutomationCatalog | undefined>(initialCatalog);
   const [provider, setProvider] = useState<AutomationProvider | "all">("all");
   const [status, setStatus] = useState<UnifiedAutomation["status"] | "all">("all");
@@ -113,70 +116,69 @@ export function AutomationsPanel({ initialCatalog, embedded = false }: { initial
     }
   };
 
-  const actions = <>
-    {canCreateClaude && <Button size="xs" disabled={busy} onClick={openCreate}><Plus size={13}/>New Claude automation</Button>}
-    <Button size="xs" variant="secondary" disabled={busy} onClick={() => void refresh()}><RefreshCw size={13}/>Refresh</Button>
-  </>;
-  return <div className={embedded ? "" : "h-full min-h-0 overflow-y-auto"}>
-    <div className={embedded ? "" : SCREEN_CONTENT}>
-      {embedded
-        ? <div className="flex flex-wrap items-center gap-3"><span className="flex-1" />{actions}</div>
-        : <ScreenHeading title="Scheduled tasks" action={actions} />}
-
-      <div className="mt-5 flex flex-wrap gap-2">
-        <Segmented label="Filter automations by provider" className="w-fit flex-wrap" value={provider} options={(["all", ...(catalog?.providers ?? []).map(state => state.provider)] as Array<AutomationProvider | "all">).map(value => ({ value, label: value === "all" ? "All providers" : providerLabel(value) }))} onChange={setProvider} />
-        <Segmented label="Filter automations by status" className="w-fit flex-wrap" value={status} options={(["all", "active", "paused"] as const).map(value => ({ value, label: value === "all" ? "All statuses" : value[0].toUpperCase() + value.slice(1) }))} onChange={setStatus} />
+  return <div className="mt-4">
+    <div className="flex flex-wrap items-center gap-1.5">
+      <FilterMenu label="Filter automations by provider" value={provider} onChange={setProvider}
+        options={[{ value: "all", label: "All providers" }, ...(catalog?.providers ?? []).map(state => ({ value: state.provider, label: providerLabel(state.provider) }))]} />
+      <FilterMenu label="Filter automations by status" value={status} onChange={setStatus}
+        options={[{ value: "all", label: "All statuses" }, { value: "active", label: "Active" }, { value: "paused", label: "Paused" }]} />
+      <div className="ml-auto flex flex-wrap items-center gap-1.5">
+        <Button variant="ghost" size="icon" aria-label="Refresh" tooltip="Refresh" disabled={busy} onClick={() => void refresh()}><RefreshCw aria-hidden="true"/></Button>
+        {canCreateClaude && <Button variant="outline" disabled={busy} onClick={openCreate}><Plus aria-hidden="true"/>New Claude automation</Button>}
       </div>
+    </div>
 
-      {failure && <div className="mt-3 flex items-start gap-2 rounded-panel border border-destructive/30 bg-destructive/10 px-3 py-2 text-caption text-destructive"><AlertTriangle className="mt-0.5 shrink-0" size={12}/><span className="min-w-0 break-words">{failure}</span></div>}
-      {loading && !catalog && <SkeletonRows label="Reading native schedules" rows={4} lead="icon" trailing className="mt-4" />}
-      {!loading && !catalog && <div className="flex min-h-56 flex-col items-center justify-center gap-3 text-center text-xs text-muted-foreground"><p>Bridge could not read the native schedules.</p><Button size="xs" variant="secondary" onClick={() => void refresh()}><RefreshCw size={11}/>Try again</Button></div>}
-      {catalog && automations.length === 0 && <p className="py-16 text-center text-xs text-muted-foreground">{catalog.automations.length === 0 ? "No native automations yet." : "No automations match these filters."}</p>}
-      {catalog && automations.length > 0 && <div className="mt-4 divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">{automations.map(automation => {
-        const key = `${automation.provider}:${automation.id}`;
-        const open = expanded === key;
-        const nextRun = relativeTime(automation.nextRunAt, now);
-        const lastRun = relativeTime(automation.lastRunAt, now);
-        return <article key={key} className={`px-4 py-3.5 transition-colors ${open ? "bg-accent" : "hover:bg-accent"}`}>
-          <RowButton size="bare" tone="plain" aria-expanded={open} onClick={() => setExpanded(open ? undefined : key)} className="items-start"><span className="flex w-full items-start gap-3.5 text-foreground">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-tile border border-border bg-accent text-muted-foreground"><Clock size={15}/></div>
-            <div className="min-w-0 flex-1"><div className="flex items-center gap-2"><h3 className="truncate text-ui font-semibold tracking-snug text-foreground">{automation.name}</h3><span className={`inline-flex shrink-0 rounded-full border px-1.5 py-0.5 text-caption font-medium ${automation.status === "active" ? "border-success/30 bg-success/10 text-success" : automation.status === "paused" ? "border-warning/30 bg-warning/10 text-warning" : "border-border bg-muted text-muted-foreground"}`}>{automation.status}</span></div><p className={`mt-1 text-meta leading-relaxed text-muted-foreground ${open ? "" : "truncate"}`}>{automation.schedule.human}{!automation.recurring && " · one-shot"}</p><div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground"><span className="rounded-full border border-border bg-muted px-2 py-0.5 text-caption text-muted-foreground">{providerLabel(automation.provider)}</span>{nextRun && <span>next {nextRun}</span>}{lastRun && <span>last ran {lastRun}</span>}{automation.model && <span className="font-mono">{automation.model}</span>}</div></div>
-            <ChevronDown size={13} className={`mt-1 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}/>
-          </span></RowButton>
-          {open && <div className="mt-3 rounded-panel border border-border bg-background p-3.5 text-caption text-muted-foreground sm:ml-[50px]">
-            <p className="mb-1.5 text-meta font-medium text-muted-foreground">Prompt</p><p className="whitespace-pre-wrap break-words leading-relaxed">{automation.prompt}</p>
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-caption"><span>{automation.schedule.kind}: {automation.schedule.expression}</span>{automation.effort && <span>effort {automation.effort}</span>}</div>
-            {automation.cwds.length > 0 && <div className="mt-2.5 flex flex-wrap gap-1.5">{automation.cwds.map(cwd => <span key={cwd} className="rounded-full border border-border bg-card px-2 py-0.5 font-mono text-caption">{cwd}</span>)}</div>}
-            {automation.runs.length > 0 && <ul className="mt-2.5 space-y-1">{automation.runs.map(run => <li key={run.id} className="flex items-start gap-2"><span className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${run.status.toLowerCase().includes("complete") ? "bg-success" : run.status.toLowerCase().includes("fail") ? "bg-destructive" : "bg-muted-foreground/40"}`}/><span>{run.title ?? run.id}{run.summary && ` — ${run.summary}`}</span></li>)}</ul>}
-            <div className="mt-3 flex flex-wrap gap-1.5">
-              {supports(automation.provider, "edit") && <Button size="xs" variant="secondary" disabled={busy} onClick={() => openEdit(automation)}><Pencil size={10}/>Edit</Button>}
-              {supports(automation.provider, "runNow") && <Button size="xs" disabled={busy} onClick={() => void act(automation, "runNow")}><Rocket size={10}/>Run now</Button>}
-              {automation.status === "active" && supports(automation.provider, "pause") && <Button size="xs" variant="secondary" disabled={busy} onClick={() => void act(automation, "pause")}><Pause size={10}/>Pause</Button>}
-              {automation.status === "paused" && supports(automation.provider, "resume") && <Button size="xs" disabled={busy} onClick={() => void act(automation, "resume")}><Play size={10}/>Resume</Button>}
-              {supports(automation.provider, "delete") && <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmDelete(automation)}><Trash2 size={10}/>Delete</Button>}
-            </div>
-          </div>}
-        </article>;
-      })}</div>}
-      <details className="mt-5 text-caption text-muted-foreground">
-        <summary className="min-h-8 w-fit cursor-pointer rounded py-1.5">Provider support</summary>
-      <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card" aria-label="Automation provider capabilities">
+    {failure && <div role="alert" className="mt-4 flex items-start gap-3 rounded-control bg-destructive/10 px-4 py-3 text-ui text-destructive"><AlertTriangle size={15} strokeWidth={1.6} className="mt-0.5 shrink-0" aria-hidden="true"/><span className="min-w-0 break-words">{failure}</span></div>}
+    {loading && !catalog && <SkeletonRows label="Reading native schedules" rows={4} lead="icon" trailing className="mt-4" />}
+    {!loading && !catalog && <PaneState plain role="alert" icon={Clock3} title="Bridge could not read the native schedules." action={<Button variant="outline" onClick={() => void refresh()}><RefreshCw aria-hidden="true"/>Try again</Button>} />}
+    {catalog && automations.length === 0 && <PaneState plain role="status" icon={Clock3} title={catalog.automations.length === 0 ? "No native automations yet." : "No automations match these filters."} />}
+    {catalog && automations.length > 0 && <div className="mt-2">{automations.map(automation => {
+      const key = `${automation.provider}:${automation.id}`;
+      const open = expanded === key;
+      const nextRun = relativeTime(automation.nextRunAt, now);
+      const lastRun = relativeTime(automation.lastRunAt, now);
+      const can = (capability: AutomationCapability) => supports(automation.provider, capability);
+      return <article key={key} className="border-b border-foreground/8 last:border-0">
+        <ListRow rule="none" lead={<HarnessMark harness={automation.provider} size={17}/>} title={automation.name} expanded={open} onOpen={() => setExpanded(open ? undefined : key)} chevron={false}
+          badge={automation.status !== "active" && <Badge variant={automation.status === "paused" ? "warning" : "muted"}>{automation.status}</Badge>}
+          description={[providerLabel(automation.provider), `${automation.schedule.human}${automation.recurring ? "" : " · one-shot"}`, nextRun && `next ${nextRun}`, lastRun && `last ran ${lastRun}`, automation.model].filter(Boolean).join(" · ")}
+          end={<ChevronDown size={15} strokeWidth={1.6} aria-hidden="true" className={cn("pointer-events-none text-foreground/50 transition-transform", open && "rotate-180")}/>} />
+        {open && <div className="pb-5 pl-8.5 text-ui text-foreground/75">
+          <p className="max-w-3xl leading-relaxed whitespace-pre-wrap break-words">{automation.prompt}</p>
+          <p className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-meta text-foreground/65"><span>{automation.schedule.kind}: {automation.schedule.expression}</span>{automation.effort && <span>effort {automation.effort}</span>}{automation.cwds.map(cwd => <span key={cwd} className="break-all">{cwd}</span>)}</p>
+          {automation.runs.length > 0 && <ul className="mt-3 space-y-1.5">{automation.runs.map(run => {
+            const said = run.status.toLowerCase();
+            const glyph = said.includes("complete") ? { icon: CircleCheck, tint: "text-success" } : said.includes("fail") ? { icon: CircleAlert, tint: "text-destructive" } : { icon: CircleDashed, tint: "text-foreground/50" };
+            return <li key={run.id} className="flex items-start gap-2.5 text-meta leading-5">{createElement(glyph.icon, { size: 15, strokeWidth: 1.6, "aria-label": run.status, className: cn("mt-0.5 shrink-0", glyph.tint) })}<span className="min-w-0 break-words">{run.title ?? run.id}{run.summary && `: ${run.summary}`}</span></li>;
+          })}</ul>}
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {can("runNow") && <Button variant="outline" disabled={busy} onClick={() => void act(automation, "runNow")}><Play aria-hidden="true"/>Run now</Button>}
+            {automation.status === "paused" && can("resume") && <Button variant="outline" disabled={busy} onClick={() => void act(automation, "resume")}><RotateCcw aria-hidden="true"/>Resume</Button>}
+            {can("edit") && <Button variant="ghost" disabled={busy} onClick={() => openEdit(automation)}><PencilLine aria-hidden="true"/>Edit</Button>}
+            {automation.status === "active" && can("pause") && <Button variant="ghost" disabled={busy} onClick={() => void act(automation, "pause")}><Pause aria-hidden="true"/>Pause</Button>}
+            {can("delete") && <Button variant="destructive-ghost" disabled={busy} onClick={() => setConfirmDelete(automation)}><Trash2 aria-hidden="true"/>Delete</Button>}
+          </div>
+        </div>}
+      </article>;
+    })}</div>}
+
+    <details className="group/support mt-6 text-ui text-foreground/70">
+      <summary className="flex h-control w-fit cursor-default list-none items-center gap-2 rounded-control text-ui font-medium outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"><ChevronDown size={14} strokeWidth={1.6} aria-hidden="true" className="-rotate-90 transition-transform group-open/support:rotate-0"/>Provider support</summary>
+      <div aria-label="Automation provider capabilities" role="group">
         {(catalog?.providers ?? []).map(state => {
           // An unreadable store's detail is the read error itself.
           const detail = state.available ? state.detail : friendlyError(state.detail, `${providerLabel(state.provider)}'s automations are unreadable.`);
-          return <section key={state.provider} className="px-4 py-3" aria-label={`${providerLabel(state.provider)} automation support`}>
-          <div className="flex items-center justify-between gap-2 text-caption font-medium text-foreground"><span>{providerLabel(state.provider)}</span><span className={`h-1.5 w-1.5 rounded-full ${state.available ? "bg-success" : "bg-muted-foreground/40"}`}/></div>
-          <Tip label={detail}><p className="mt-1 text-caption leading-relaxed text-muted-foreground">{state.available ? `${state.count} native schedule${state.count === 1 ? "" : "s"}` : detail}</p></Tip>
-          <div className="mt-2 flex flex-wrap gap-1">{state.available && state.capabilities.length ? state.capabilities.map(capability => <span key={capability} className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-caption text-muted-foreground">{capabilityLabel(capability)}</span>) : <span className="text-caption text-muted-foreground">No native automation controls</span>}</div>
+          const can = state.available && state.capabilities.length ? state.capabilities.map(capabilityLabel).join(", ") : "No native automation controls";
+          return <section key={state.provider} aria-label={`${providerLabel(state.provider)} automation support`}>
+            <ListRow lead={<HarnessMark harness={state.provider} size={17}/>} title={providerLabel(state.provider)}
+              description={<Tip label={detail}><span>{state.available ? `${state.count} native schedule${state.count === 1 ? "" : "s"}` : detail}{` · ${can}`}</span></Tip>} />
           </section>;
         })}
       </div>
+    </details>
+    {!!results.length && <div role="status" className="u-glass-popover fixed right-5 bottom-5 z-40 w-80 max-w-[calc(100vw-2.5rem)] rounded-float p-3.5"><Button variant="ghost" size="icon-compact" aria-label="Dismiss automation results" tooltip="Dismiss" onClick={() => setResults([])} className="absolute top-2 right-2"><X aria-hidden="true"/></Button>{results.map(result => <p key={result.key} className="flex gap-2 py-1 pr-7 text-meta text-foreground/70"><Check size={14} strokeWidth={1.6} aria-hidden="true" className="mt-0.5 shrink-0 text-success"/><span><b className="font-medium text-foreground">{providerLabel(result.provider)}:</b> {result.message}</span></p>)}</div>}
 
-      </details>
-      {!!results.length && <div className="u-glass-popover fixed bottom-5 right-5 z-40 w-80 max-w-[calc(100vw-2.5rem)] rounded-float p-3.5"><Button variant="quiet" size="icon-xs" aria-label="Dismiss automation results" tooltip="Dismiss" onClick={() => setResults([])} className="absolute right-1 top-1"><X aria-hidden="true"/></Button>{results.map(result => <p key={result.key} className="flex gap-2 py-1 text-caption text-muted-foreground"><Check size={12} className="shrink-0 text-success"/><span><b className="text-foreground">{providerLabel(result.provider)}:</b> {result.message}</span></p>)}</div>}
-    </div>
-
-    <Dialog open={!!draft} onOpenChange={open => { if (!open && !busy) setDraft(undefined); }}>{draft && <DialogContent showCloseButton={!busy}><DialogHeader><DialogTitle>{draft.mode === "create" ? "New Claude automation" : "Edit Claude automation"}</DialogTitle><DialogDescription>Saved directly to Claude Code's native schedule file. Claude Code remains responsible for execution.</DialogDescription></DialogHeader><DialogPanel><div className="space-y-3"><label className="block text-caption font-medium text-muted-foreground">Prompt<Textarea aria-label="Automation prompt" className="mt-1" value={draft.prompt} onChange={event => setDraft(current => current ? { ...current, prompt: event.target.value } : current)}/></label><label className="block text-caption font-medium text-muted-foreground">Cron schedule<Input mono aria-label="Automation cron schedule" className="mt-1" value={draft.scheduleExpression} onChange={event => setDraft(current => current ? { ...current, scheduleExpression: event.target.value } : current)}/>{!!draft.scheduleExpression.trim() && !looksLikeCron(draft.scheduleExpression) && <p className="mt-1 text-caption text-destructive">{CRON_HINT}</p>}</label><label className="flex items-center gap-2 text-caption text-muted-foreground"><Checkbox checked={draft.recurring} onCheckedChange={checked => setDraft(current => current ? { ...current, recurring: checked === true } : current)}/>Recurring</label></div></DialogPanel><DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</Button><Button loading={busy} disabled={!draft.prompt.trim() || !looksLikeCron(draft.scheduleExpression)} onClick={() => void saveDraft()}>Save in Claude Code</Button></DialogFooter></DialogContent>}</Dialog>
-    <Dialog open={!!confirmDelete} onOpenChange={open => { if (!open && !busy) setConfirmDelete(undefined); }}>{confirmDelete && <DialogContent showCloseButton={!busy}><DialogHeader><DialogTitle>Delete this automation?</DialogTitle><DialogDescription>This removes it from {providerLabel(confirmDelete.provider)}'s native schedule. There is no undo from Bridge.</DialogDescription></DialogHeader><DialogPanel><p className="rounded-panel border border-border bg-muted p-3 text-caption text-foreground">{confirmDelete.name}</p></DialogPanel><DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setConfirmDelete(undefined)}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => void act(confirmDelete, "delete")}>Delete</Button></DialogFooter></DialogContent>}</Dialog>
+    <Dialog open={!!draft} onOpenChange={open => { if (!open && !busy) setDraft(undefined); }}>{draft && <DialogContent showCloseButton={!busy}><DialogHeader><DialogTitle>{draft.mode === "create" ? "New Claude automation" : "Edit Claude automation"}</DialogTitle><DialogDescription>Saved directly to Claude Code's native schedule file. Claude Code remains responsible for execution.</DialogDescription></DialogHeader><DialogPanel><div className="space-y-3"><label className="block text-meta font-medium text-muted-foreground">Prompt<Textarea aria-label="Automation prompt" className="mt-1" value={draft.prompt} onChange={event => setDraft(current => current ? { ...current, prompt: event.target.value } : current)}/></label><label className="block text-meta font-medium text-muted-foreground">Cron schedule<Input mono aria-label="Automation cron schedule" className="mt-1" value={draft.scheduleExpression} onChange={event => setDraft(current => current ? { ...current, scheduleExpression: event.target.value } : current)}/>{!!draft.scheduleExpression.trim() && !looksLikeCron(draft.scheduleExpression) && <p className="mt-1 text-meta text-destructive">{CRON_HINT}</p>}</label><label className="flex items-center gap-2 text-meta text-muted-foreground"><Checkbox checked={draft.recurring} onCheckedChange={checked => setDraft(current => current ? { ...current, recurring: checked === true } : current)}/>Recurring</label></div></DialogPanel><DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</Button><Button loading={busy} disabled={!draft.prompt.trim() || !looksLikeCron(draft.scheduleExpression)} onClick={() => void saveDraft()}>Save in Claude Code</Button></DialogFooter></DialogContent>}</Dialog>
+    <Dialog open={!!confirmDelete} onOpenChange={open => { if (!open && !busy) setConfirmDelete(undefined); }}>{confirmDelete && <DialogContent showCloseButton={!busy}><DialogHeader><DialogTitle>Delete this automation?</DialogTitle><DialogDescription>This removes it from {providerLabel(confirmDelete.provider)}'s native schedule. There is no undo from Bridge.</DialogDescription></DialogHeader><DialogPanel><p className="rounded-control bg-foreground/6 px-4 py-3 text-ui text-foreground">{confirmDelete.name}</p></DialogPanel><DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setConfirmDelete(undefined)}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => void act(confirmDelete, "delete")}>Delete</Button></DialogFooter></DialogContent>}</Dialog>
   </div>;
 }

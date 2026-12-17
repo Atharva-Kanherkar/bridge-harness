@@ -126,6 +126,14 @@ describe("shell flags", () => {
     expect(source).not.toMatch(/^import \{ RightRailPreview \}/m);
     expect(source).toContain('import("./previews/RightRailPreview")');
   });
+
+  it("mounts every window inside one tooltip group", () => {
+    // Without the provider each tooltip waits its full delay, even when the
+    // pointer only moved to the next button on the same toolbar.
+    const source = readFileSync(join(__dirname, "main.tsx"), "utf8");
+    expect(source).toContain("root.render(<TooltipProvider>");
+    expect(source.match(/root\.render\(/g)).toHaveLength(1);
+  });
 });
 
 // ── The dock in the real App ─────────────────────────────────────────────────
@@ -1112,9 +1120,9 @@ describe("the dock in the session view", () => {
   });
 
   // Contract: selection opens a side chat. Selecting prose in the transcript
-  // raises an "Ask aside" chip; clicking it opens the side chat with the
+  // raises "Ask in side chat"; clicking it opens the side chat with the
   // excerpt quoted as its first message — the parent conversation untouched.
-  it("offers Ask aside on a transcript selection and quotes the excerpt", async () => {
+  it("offers Ask in side chat on a transcript selection and quotes the excerpt", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
     // Earlier cases leave this a new chat, whose transcript is only its
@@ -1139,23 +1147,23 @@ describe("the dock in the session view", () => {
     selection.addRange(range);
     await act(async () => { document.dispatchEvent(new Event("selectionchange")); });
     await settle(2);
-    const chip = container.querySelector<HTMLButtonElement>("[data-ask-aside-chip]");
-    expect(chip).not.toBeNull();
-    await click(chip!);
+    const ask = [...document.body.querySelectorAll<HTMLButtonElement>("[data-selection-actions] button")].find(button => button.textContent === "Ask in side chat");
+    expect(ask).toBeTruthy();
+    await click(ask!);
     await settle(4);
     const aside = document.body.querySelector<HTMLElement>('div[role="dialog"][aria-label^="Aside with"]')!;
     expect(aside).not.toBeNull();
     const expectedQuote = (selectable!.textContent ?? "").trim();
     expect(aside.textContent).toContain(expectedQuote);
-    // The selection is spent and the chip gone.
+    // The selection is spent and the bar gone.
     expect(window.getSelection()!.isCollapsed).toBe(true);
-    expect(container.querySelector("[data-ask-aside-chip]")).toBeNull();
+    expect(document.body.querySelector("[data-selection-actions]")).toBeNull();
   });
 
-  // The chip speaks only for its own transcript: the parent conversation stays
+  // The bar speaks only for its own transcript: the parent conversation stays
   // mounted under an aside panel, and the chrome carries selectable text of
   // its own, so a selection anchored outside the transcript must not raise it.
-  it("does not offer Ask aside for selections outside the transcript", async () => {
+  it("offers nothing for selections outside the transcript", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
     const title = [...container.querySelectorAll("h1, h2")].find(node => (node.textContent ?? "").trim().length > 3);
@@ -1167,7 +1175,7 @@ describe("the dock in the session view", () => {
     selection.addRange(range);
     await act(async () => { document.dispatchEvent(new Event("selectionchange")); });
     await settle(2);
-    expect(container.querySelector("[data-ask-aside-chip]")).toBeNull();
+    expect(document.body.querySelector("[data-selection-actions]")).toBeNull();
   });
 
   // An image on the composer is not stranded by the side-chat command: the
@@ -1216,7 +1224,7 @@ describe("the dock in the session view", () => {
     await mountApp();
     await openFromLauncher("Pulls");
     await settle(4);
-    await click(container.querySelector<HTMLButtonElement>("section[aria-label='GitHub repository'] .divide-y button")!);
+    await click(container.querySelector<HTMLButtonElement>("section[aria-label='GitHub repository'] [data-slot='data-grid'] button")!);
     await settle(4);
     const location = [...container.querySelectorAll<HTMLButtonElement>("section[aria-label='Review threads'] button")].find(button => button.textContent?.includes("src/api.ts"))!;
     expect(location).toBeTruthy();
@@ -1240,6 +1248,159 @@ describe("the dock in the session view", () => {
     await click(document.body.querySelector<HTMLElement>('[role="option"][aria-label^="Mission Control"]')!);
     expect(appTitleBar()).not.toBeNull();
     expect(container.querySelector('button[aria-label="Toggle dock"]')).toBeNull();
+  });
+
+  it("opens every app full screen without the chat sidebar, with Home back to chats", async () => {
+    await mountApp();
+    const sidebarHidden = () => container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden") != null;
+    const home = () => appTitleBar()?.querySelector<HTMLButtonElement>('button[aria-label="Back to chats"]') ?? null;
+    expect(sidebarHidden()).toBe(false);
+    expect(home()).toBeNull();
+    for (const app of ["Terminals", "Usage", "Mission Control"]) {
+      await click(container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
+      await click(launcherOption(app)!);
+      await settle(2);
+      expect(sidebarHidden(), app).toBe(true);
+      // No drawer to open either: Home is the way out at every width.
+      expect(appTitleBar()?.querySelector('button[aria-label="Open navigation"]'), app).toBeNull();
+      expect(home(), app).not.toBeNull();
+      await click(home()!);
+      await settle(2);
+      expect(sidebarHidden(), `${app} home`).toBe(false);
+    }
+  });
+
+  describe("Mission Control's own sidebar", () => {
+    const sidebarHidden = () => container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden, [inert]") != null;
+    const board = () => container.querySelector<HTMLElement>('main[aria-label="Mission Control"]');
+    const toolbarButton = (label: string) => container.querySelector<HTMLButtonElement>(`header[data-slot="app-toolbar"] button[aria-label="${label}"]`);
+    const openApp = async (name: string) => {
+      // The Apps row is in the sidebar, which an app may have put away.
+      await key({ key: "k", code: "KeyK", metaKey: true });
+      await settle(2);
+      await click(launcherOption(name)!);
+      await settle(2);
+    };
+    const openBoard = async () => {
+      await openApp("Mission Control");
+      for (let round = 0; round < 100 && !board(); round++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      expect(board()).not.toBeNull();
+    };
+    const commandB = () => key({ key: "b", code: "KeyB", metaKey: true });
+
+    it("opens and closes from the toolbar, the sidebar's header and ⌘B", async () => {
+      await mountApp();
+      await openBoard();
+      expect(sidebarHidden(), "it still opens full screen").toBe(true);
+
+      await click(toolbarButton("Show sidebar")!);
+      expect(sidebarHidden()).toBe(false);
+      expect(board(), "the board stays").not.toBeNull();
+      expect(toolbarButton("Back to chats"), "Home stays").not.toBeNull();
+      // Above drawer width the open sidebar's header has these, so they are not drawn twice.
+      expect(toolbarButton("Show sidebar")!.closest(".sm\\:hidden")).not.toBeNull();
+      expect(toolbarButton("Back")!.closest(".sm\\:hidden")).not.toBeNull();
+
+      await click(container.querySelector('aside button[aria-label="Hide sidebar"]')!);
+      expect(sidebarHidden()).toBe(true);
+      expect(toolbarButton("Show sidebar")!.closest(".sm\\:hidden")).toBeNull();
+
+      await commandB();
+      expect(sidebarHidden()).toBe(false);
+      await commandB();
+      expect(sidebarHidden()).toBe(true);
+    });
+
+    it("keeps its state apart from the chats' sidebar, and across a visit elsewhere", async () => {
+      await mountApp();
+      const preference = () => localStorage.getItem("bridge.sidebar.collapsed");
+      await openBoard();
+      expect(preference(), "a closed board sidebar is not a closed chat sidebar").toBe("0");
+      await click(toolbarButton("Back to chats")!);
+      expect(sidebarHidden()).toBe(false);
+
+      // The other way round: chats without a sidebar, the board with one.
+      await commandB();
+      expect(sidebarHidden()).toBe(true);
+      expect(preference()).toBe("1");
+      await openBoard();
+      await commandB();
+      expect(sidebarHidden()).toBe(false);
+      expect(preference()).toBe("1");
+      await click(toolbarButton("Back to chats")!);
+      expect(sidebarHidden()).toBe(true);
+      await openBoard();
+      expect(sidebarHidden(), "the board's sidebar is as it was left").toBe(false);
+      await openApp("Usage");
+      expect(sidebarHidden(), "another app has none").toBe(true);
+      await commandB();
+      expect(sidebarHidden(), "and ⌘B brings none").toBe(true);
+    });
+
+    it("takes a chat dragged from the open sidebar onto the board", async () => {
+      await mountApp();
+      await openBoard();
+      await click(toolbarButton("Show sidebar")!);
+      const onBoard = () => [...board()!.querySelectorAll<HTMLElement>("[data-session-id], [data-queue-id]")].map(tile => tile.dataset.sessionId ?? tile.dataset.queueId);
+      const before = onBoard();
+      const data = new Map<string, string>();
+      const dataTransfer = { get types() { return [...data.keys()]; }, getData: (type: string) => data.get(type) ?? "", setData: (type: string, value: string) => data.set(type, value), effectAllowed: "none", dropEffect: "none" };
+      const drag = async (target: Element, type: string) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+        await act(async () => { target.dispatchEvent(event); });
+      };
+      let dragged: string | undefined;
+      let row: Element | undefined;
+      for (const candidate of container.querySelectorAll('aside [draggable="true"]')) {
+        data.clear();
+        await drag(candidate, "dragstart");
+        dragged = data.get("application/x-bridge-sidebar-chat");
+        if (dragged && !before.includes(dragged)) { row = candidate; break; }
+        await drag(candidate, "dragend");
+      }
+      expect(row, "the mock has an idle chat in the sidebar").toBeDefined();
+      await drag(board()!, "dragover");
+      await drag(board()!, "drop");
+      await settle(2);
+      expect(onBoard()).toContain(dragged);
+    });
+
+    it("opens as a drawer in a narrow window", async () => {
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(width < 40rem)", media: query, addEventListener() {}, removeEventListener() {} }));
+      try {
+        await mountApp();
+        await openBoard();
+        await click(toolbarButton("Show sidebar")!);
+        expect(container.querySelector('button[aria-label="Close navigation"]'), "the drawer's scrim").not.toBeNull();
+        expect(sidebarHidden()).toBe(false);
+        await click(container.querySelector('button[aria-label="Close navigation"]')!);
+        expect(sidebarHidden()).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  it("gives Workflows' own toolbar the Home and history controls the title bar carried", async () => {
+    await mountApp();
+    const sidebarHidden = () => container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden") != null;
+    await click(container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
+    await click(launcherOption("Workflows")!);
+    let toolbar: Element | null = null;
+    for (let round = 0; round < 100 && !(toolbar = container.querySelector('header[data-slot="app-toolbar"]')); round++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    }
+    expect(toolbar).not.toBeNull();
+    expect(sidebarHidden()).toBe(true);
+    // One chrome row: the toolbar replaces the title bar instead of stacking under it.
+    expect(container.querySelectorAll('header[data-tauri-drag-region="deep"]')).toHaveLength(1);
+    expect(toolbar!.querySelector('button[aria-label="Open navigation"]')).toBeNull();
+    const home = toolbar!.querySelector<HTMLButtonElement>('button[aria-label="Back to chats"]');
+    expect(home).not.toBeNull();
+    await click(home!);
+    await settle(2);
+    expect(sidebarHidden()).toBe(false);
   });
 
   it("gives Settings the sidebar's place and returns from its Back row", async () => {

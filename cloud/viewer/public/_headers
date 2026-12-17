@@ -1,0 +1,6 @@
+# Served by bridge-viewer-<env> on <pages-host>/assets/*. Every file name
+# carries a content hash, so it never changes.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+  Cross-Origin-Resource-Policy: same-origin

@@ -61,30 +61,72 @@ struct OverviewSummary {
     }
 }
 
+/// The number a page is about, and the window it covers. The label carries
+/// "Estimated", so the amount drops the sign that says the same; a partial
+/// total keeps it.
+struct UsageHeadline: View {
+    let cost: Metric?
+    let tokens: Metric?
+    var costLabel: String? = nil
+    var tokenLabel: String? = nil
+    // Usage without a price leads with its tokens instead of an empty amount.
+    private var known: Metric? { cost.flatMap { $0.value == nil || $0.status == "unavailable" ? nil : $0 } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.title(cost: tokens == nil ? cost : known)).foregroundColor(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if let known = known {
+                    headline(costLabel ?? Self.amount(known))
+                    if let tokens = tokens { aside(tokenLabel ?? Self.count(tokens)) }
+                } else if let tokens = tokens {
+                    headline(tokenLabel ?? Self.count(tokens))
+                    if cost != nil { aside("No price yet") }
+                } else {
+                    headline("Unavailable")
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+    private func headline(_ label: String) -> some View {
+        Text(label).font(MenuType.headline).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+    }
+    private func aside(_ label: String) -> some View {
+        Text(label).foregroundColor(.secondary).monospacedDigit().lineLimit(1)
+    }
+
+    static func title(cost: Metric?) -> String {
+        guard let cost = cost else { return "Tokens · 30 days" }
+        return cost.source == "estimated" ? "Estimated API cost · 30 days" : "API cost · 30 days"
+    }
+    static func amount(_ metric: Metric) -> String {
+        let label = moneyLabel(metric)
+        return label.hasPrefix("≈ ") ? String(label.dropFirst(2)) : label
+    }
+    static func count(_ metric: Metric) -> String {
+        let label = compactCountLabel(metric, unit: "tokens")
+        return label == "Unavailable" ? "Tokens unavailable" : label
+    }
+}
+
 struct OverviewSummaryCard: View {
     let presentation: Presentation
     var body: some View {
         let summary = OverviewSummary(presentation)
         let settings = presentation.settings
         if summary.providerCount > 0 && (settings.showCost || settings.showTokens) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Usage & Spend · 30d").font(.system(size: 12, weight: .semibold)).foregroundColor(.secondary)
-                if settings.showCost {
-                    Text(summary.costLabel).font(.system(size: 23, weight: .bold)).monospacedDigit()
-                    Text("\(summary.costProviderCount) of \(summary.providerCount) providers have spend")
-                        .foregroundColor(.secondary)
-                }
-                if settings.showTokens { Text(summary.tokenLabel).foregroundColor(.secondary) }
+            VStack(alignment: .leading, spacing: 4) {
+                UsageHeadline(cost: settings.showCost ? summary.cost : nil,
+                              tokens: settings.showTokens ? summary.tokens : nil,
+                              costLabel: summary.costPartial && summary.cost.value != nil ? summary.costLabel : nil,
+                              tokenLabel: summary.tokensPartial && summary.tokens.value != nil ? summary.tokenLabel : nil)
+                Text("\(settings.showCost ? summary.costProviderCount : summary.tokenProviderCount) of \(summary.providerCount) providers reporting")
+                    .foregroundColor(.secondary)
                 if settings.showCost && summary.usesModelCostSubtotal {
-                    Text("Known costs only; unpriced usage excluded").font(.system(size: 10)).foregroundColor(.secondary)
-                } else if settings.showCost && summary.cost.source == "estimated" {
-                    Text("Includes estimated API cost").font(.system(size: 10)).foregroundColor(.secondary)
+                    Text("Known costs only; unpriced usage excluded").foregroundColor(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color.accentColor.opacity(0.07))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("overview-usage-spend")
         }

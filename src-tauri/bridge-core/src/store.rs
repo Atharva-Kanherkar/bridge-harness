@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 134;
+const LATEST_SCHEMA_VERSION: i64 = 139;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1058,6 +1058,18 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // The chat list's layout: pinned chats and the manual order. See
             // `chat_layout`.
             134 => crate::chat_layout::install_store(&transaction)?,
+            135 => crate::team_telemetry::budget::install(&transaction)?,
+            // The collector also reads `error` entries, for why a turn failed.
+            136 => crate::team_telemetry::outbox::install_failed_turns(&transaction)?,
+            // Project groups and where each project, folder and checkout sits
+            // in the rail. See `project_layout`.
+            137 => crate::project_layout::install_store(&transaction)?,
+            // Benchmark tasks mined from the person's chats, their runs and
+            // graded results. See `bench`.
+            138 => crate::bench::store::install_store(&transaction)?,
+            // Phones paired with this Mac for the phone link: public device
+            // keys and ticket hashes only. See `phone_link::registry`.
+            139 => crate::phone_link::install_registry(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -4296,7 +4308,7 @@ fn session_entries_to_events(
                     .get("protocolVersion")
                     .and_then(serde_json::Value::as_i64)
                     .is_some();
-            let provider_meta = error_forest_identity(
+            let provider_meta = forest_identity(
                 &entry.id, &entry.kind, payload.get("providerMeta").unwrap_or(&serde_json::json!({})),
             );
             AgentEvent {
@@ -5398,8 +5410,13 @@ pub(crate) fn session_event_with_repository_state(
     Ok(stored)
 }
 
-fn error_forest_identity(entry_id: &str, kind: &str, provider_meta: &serde_json::Value) -> serde_json::Value {
-    if !matches!(kind, "error" | "runtime.failed") { return provider_meta.clone(); }
+/// Stamps the forest entry id on the events that carry no id of their own.
+///
+/// An error and a harness's own compaction reach the transcript twice, once
+/// live and once from the forest. Neither has a provider item id, so this is
+/// the only name both copies share. The stored payload stays as it was written.
+fn forest_identity(entry_id: &str, kind: &str, provider_meta: &serde_json::Value) -> serde_json::Value {
+    if !matches!(kind, "error" | "runtime.failed" | crate::agent::NATIVE_COMPACTION_KIND) { return provider_meta.clone(); }
     let mut meta = provider_meta.as_object().cloned().unwrap_or_default();
     meta.insert("bridgeEntryId".into(), serde_json::Value::String(entry_id.to_owned()));
     serde_json::Value::Object(meta)
@@ -5552,7 +5569,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         title: event.title.clone(),
         text: event.text.clone(),
         data: event.data.clone(),
-        provider_meta: error_forest_identity(&entry.id, &event.kind, provider_meta),
+        provider_meta: forest_identity(&entry.id, &event.kind, provider_meta),
         created_at: entry.created_at,
     })
 }
@@ -5902,6 +5919,29 @@ mod tests {
         assert_eq!(replayed[0].provider_meta, live.provider_meta);
         let second = session_event(&db, "s", &event, &json!({"adapter":"codex"})).unwrap();
         assert_ne!(second.provider_meta["bridgeEntryId"], live.provider_meta["bridgeEntryId"]);
+    }
+
+    #[test]
+    fn harness_compactions_keep_their_forest_identity_live_and_on_replay() {
+        let db = open(Path::new(":memory:")).unwrap();
+        db.execute("INSERT INTO sessions(id,harness,label,status,metric_source) VALUES('s','claude','Chat','ready','reported')", []).unwrap();
+        let mut event = crate::agent::NormalizedEvent::new(crate::agent::NATIVE_COMPACTION_KIND);
+        event.status = Some("completed".into());
+        event.data = json!({"harness":"claude","trigger":"auto","preTokens":199_318,"postTokens":18_246});
+        let live = session_event(&db, "s", &event, &json!({"adapter":"claude"})).unwrap();
+        let entries = session_entries(&db, "s").unwrap();
+        assert_eq!(live.provider_meta["bridgeEntryId"], entries[0].id);
+        assert_eq!(live.provider_meta["adapter"], "claude");
+        // History written before the stamp has none, so replay derives it.
+        assert!(entries[0].payload["providerMeta"].get("bridgeEntryId").is_none());
+        let replayed = session_entries_to_events(&db, entries).unwrap();
+        assert_eq!(replayed[0].provider_meta, live.provider_meta);
+        // The same figures twice are still two compactions.
+        let second = session_event(&db, "s", &event, &json!({"adapter":"claude"})).unwrap();
+        assert_ne!(second.provider_meta["bridgeEntryId"], live.provider_meta["bridgeEntryId"]);
+        // Every other kind already has a name both copies share.
+        let turn = session_event(&db, "s", &crate::agent::NormalizedEvent::new("turn.completed"), &json!({})).unwrap();
+        assert!(turn.provider_meta.get("bridgeEntryId").is_none());
     }
 
     #[test]

@@ -47,6 +47,13 @@ describe("groupItems", () => {
     ])).toEqual(["group", "reasoning", "message"]);
   });
 
+  it("keeps a command the person ran out of the agent's run", () => {
+    const person = item("activity", { data: { type: "commandExecution", command: "git status", origin: "person" } });
+    const rendered = groupItems([item("activity"), person, item("activity")]);
+    expect(rendered.map(entry => entry.kind)).toEqual(["group", "item", "group"]);
+    expect(rendered[1].kind === "item" && rendered[1].item).toBe(person);
+  });
+
   it("does not let a plan update split a run", () => {
     expect(shape([
       item("activity"),

@@ -52,6 +52,8 @@ pub enum CoreEvent {
     /// One shell ended — exit, kill, or explicit close. Clients re-list the
     /// workspace's terminals rather than trusting a rebuilt roster.
     TerminalExited { session_id: String, terminal_id: String },
+    /// Refetch hint: a terminal became an agent session or got a title.
+    TerminalChanged { session_id: String, terminal_id: String },
     /// Transient provider usage tick for the ambient meter.
     AccountUsage {
         provider: String,
@@ -137,6 +139,9 @@ pub enum CoreEvent {
     AppsChanged,
     /// Refetch hint: a chat was pinned, unpinned or moved in the chat list.
     ChatLayoutChanged,
+    /// Refetch hint: a project group changed, or a project, folder or
+    /// checkout moved or folded.
+    ProjectLayoutChanged,
     /// Refetch hint: the app preferences record moved.
     AppPreferencesChanged,
     /// Refetch hint: who is signed in to Bridge changed, or a sign-in started
@@ -154,6 +159,8 @@ pub enum CoreEvent {
     ReviewJobUpdated { job: bridge_protocol::messages::ReviewJob },
     /// A reviewer pass did something (a message, a tool, a refusal).
     ReviewActivity { job_id: String, entry: bridge_protocol::messages::ReviewActivityEntry },
+    /// A benchmark run or one of its tasks moved on.
+    BenchProgress { progress: bridge_protocol::messages::BenchProgress },
 }
 
 impl CoreEvent {
@@ -170,6 +177,7 @@ impl CoreEvent {
             CoreEvent::SessionOutput { .. } => NotificationName::SessionOutput,
             CoreEvent::TerminalFrame(_) => NotificationName::TerminalFrame,
             CoreEvent::TerminalExited { .. } => NotificationName::TerminalExited,
+            CoreEvent::TerminalChanged { .. } => NotificationName::TerminalChanged,
             CoreEvent::AccountUsage { .. } => NotificationName::AccountUsage,
             CoreEvent::VoiceTranscript(_) => NotificationName::VoiceTranscript,
             CoreEvent::ManagedAgentChanged { .. } => NotificationName::ManagedAgentChanged,
@@ -192,6 +200,7 @@ impl CoreEvent {
             CoreEvent::AttentionChanged => NotificationName::AttentionChanged,
             CoreEvent::AppsChanged => NotificationName::AppsChanged,
             CoreEvent::ChatLayoutChanged => NotificationName::ChatLayoutChanged,
+            CoreEvent::ProjectLayoutChanged => NotificationName::ProjectLayoutChanged,
             CoreEvent::AppPreferencesChanged => NotificationName::AppPreferencesChanged,
             CoreEvent::AccountChanged => NotificationName::AccountChanged,
             CoreEvent::SyncChanged => NotificationName::SyncChanged,
@@ -199,13 +208,14 @@ impl CoreEvent {
             CoreEvent::WorkflowRunChanged { .. } => NotificationName::WorkflowRunChanged,
             CoreEvent::ReviewJobUpdated { .. } => NotificationName::ReviewJobUpdated,
             CoreEvent::ReviewActivity { .. } => NotificationName::ReviewActivity,
+            CoreEvent::BenchProgress { .. } => NotificationName::BenchProgress,
         }
     }
 
     /// The wire payload, exactly as today's `app.emit` serializes it.
     pub fn payload(&self) -> Value {
         match self {
-            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
+            CoreEvent::StateChanged | CoreEvent::AdaptersChanged | CoreEvent::AttentionChanged | CoreEvent::AppsChanged | CoreEvent::ChatLayoutChanged | CoreEvent::ProjectLayoutChanged | CoreEvent::AppPreferencesChanged | CoreEvent::AccountChanged | CoreEvent::SyncChanged => Value::Null,
             CoreEvent::Agent(event) => serde_json::to_value(event).expect("agent event serializes"),
             CoreEvent::LearningJobChanged(payload) => payload.clone(),
             // The scope only. Rebuilding a record from the hint would leave a
@@ -219,7 +229,8 @@ impl CoreEvent {
                 "terminalId": terminal_id,
                 "data": data,
             }),
-            CoreEvent::TerminalExited { session_id, terminal_id } => serde_json::json!({
+            CoreEvent::TerminalExited { session_id, terminal_id }
+            | CoreEvent::TerminalChanged { session_id, terminal_id } => serde_json::json!({
                 "sessionId": session_id,
                 "terminalId": terminal_id,
             }),
@@ -278,6 +289,7 @@ impl CoreEvent {
             CoreEvent::WorkflowRunChanged { run } => serde_json::json!({ "run": run }),
             CoreEvent::ReviewJobUpdated { job } => serde_json::json!({ "job": job }),
             CoreEvent::ReviewActivity { job_id, entry } => serde_json::json!({ "jobId": job_id, "entry": entry }),
+            CoreEvent::BenchProgress { progress } => serde_json::to_value(progress).unwrap_or(serde_json::Value::Null),
         }
     }
 
@@ -307,6 +319,7 @@ struct ReconciliationState {
     attention_changed: bool,
     apps_changed: bool,
     chat_layout_changed: bool,
+    project_layout_changed: bool,
     app_preferences_changed: bool,
     account_changed: bool,
     sync_changed: bool,
@@ -385,6 +398,9 @@ impl EventReceiver {
         }
         if state.chat_layout_changed {
             events.push(CoreEvent::ChatLayoutChanged);
+        }
+        if state.project_layout_changed {
+            events.push(CoreEvent::ProjectLayoutChanged);
         }
         if state.app_preferences_changed {
             events.push(CoreEvent::AppPreferencesChanged);
@@ -523,6 +539,7 @@ impl EventBus {
                 CoreEvent::AttentionChanged => state.attention_changed = true,
                 CoreEvent::AppsChanged => state.apps_changed = true,
                 CoreEvent::ChatLayoutChanged => state.chat_layout_changed = true,
+                CoreEvent::ProjectLayoutChanged => state.project_layout_changed = true,
                 CoreEvent::AppPreferencesChanged => state.app_preferences_changed = true,
                 CoreEvent::AccountChanged => state.account_changed = true,
                 CoreEvent::SyncChanged => state.sync_changed = true,
@@ -536,12 +553,14 @@ impl EventBus {
                     state.review_jobs_changed.insert(job.id.clone(), job.clone());
                 }
                 // Each entry is its own news; a client that lagged rereads
-                // `reviews/review_activity`.
+                // `reviews/review_activity` or `bench/bench_run`.
                 CoreEvent::ReviewActivity { .. }
+                | CoreEvent::BenchProgress { .. }
                 | CoreEvent::Agent(_)
                 | CoreEvent::SessionOutput { .. }
                 | CoreEvent::TerminalFrame(_)
                 | CoreEvent::TerminalExited { .. }
+                | CoreEvent::TerminalChanged { .. }
                 | CoreEvent::AccountUsage { .. }
                 | CoreEvent::VoiceTranscript(_)
                 | CoreEvent::SessionStartup { .. } => {}
@@ -752,6 +771,10 @@ mod tests {
                 session_id: "s".into(),
                 terminal_id: "t1".into(),
             },
+            CoreEvent::TerminalChanged {
+                session_id: "s".into(),
+                terminal_id: "t1".into(),
+            },
             CoreEvent::TerminalFrame(bridge_protocol::messages::TerminalFrame {
                 workspace_id: "w".into(),
                 terminal_id: "t1".into(),
@@ -819,12 +842,22 @@ mod tests {
             CoreEvent::AttentionChanged,
             CoreEvent::AppsChanged,
             CoreEvent::ChatLayoutChanged,
+            CoreEvent::ProjectLayoutChanged,
             CoreEvent::AppPreferencesChanged,
             CoreEvent::AccountChanged,
             CoreEvent::SyncChanged,
             CoreEvent::WorkflowsChanged { workflow_id: "w1".into() },
             CoreEvent::WorkflowRunChanged { run: run_fixture() },
             CoreEvent::ReviewJobUpdated { job: review_job_fixture() },
+            CoreEvent::BenchProgress {
+                progress: bridge_protocol::messages::BenchProgress {
+                    run_id: "run-1".into(),
+                    task_id: Some("task-1".into()),
+                    phase: bridge_protocol::messages::BenchPhase::Grading,
+                    verdict: None,
+                    tier: None,
+                },
+            },
             CoreEvent::ReviewActivity {
                 job_id: "job-1".into(),
                 entry: bridge_protocol::messages::ReviewActivityEntry {

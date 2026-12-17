@@ -24,8 +24,10 @@ pub(crate) enum CallError {
     DeviceRevoked,
     /// 404 on an owner: not a member any more, or the owner is gone.
     NotFound,
-    /// No answer: offline, a timeout, a refused connection.
+    /// No answer: offline, a refused connection, a connection that would not open in time.
     Unreachable,
+    /// Connected, but no answer in time: the cloud is busy, not out of reach.
+    TimedOut,
     /// 5xx or 429: the cloud's problem; try again later.
     Server(u16),
     /// Any other 4xx: this build sent something the cloud does not take.
@@ -168,6 +170,30 @@ struct PushAnswer {
 pub(crate) struct Refusal {
     pub status: u16,
     pub code: String,
+    /// The answer's `Retry-After`, in whole seconds, when it gave one.
+    pub retry_after: Option<Duration>,
+}
+
+impl Refusal {
+    pub fn new(status: u16, code: impl Into<String>) -> Self {
+        Self { status, code: code.into(), retry_after: None }
+    }
+}
+
+/// Why a request got no answer. A request that connected and then ran out of
+/// time is `TimedOut`, so a busy cloud is not worded as an offline Mac.
+fn no_answer(error: reqwest::Error) -> CallError {
+    if error.is_timeout() && !error.is_connect() {
+        CallError::TimedOut
+    } else {
+        CallError::Unreachable
+    }
+}
+
+/// `Retry-After` given in seconds; an HTTP date is not read.
+fn retry_after(response: &reqwest::blocking::Response) -> Option<Duration> {
+    let value = response.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    value.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
 
 pub(crate) struct Client {
@@ -196,7 +222,7 @@ impl Client {
             .bearer_auth(token)
             .header("x-bridge-device", device_id)
             .send()
-            .map_err(|_| CallError::Unreachable)?;
+            .map_err(no_answer)?;
         let status = response.status().as_u16();
         match status {
             200..=299 => Ok(response),
@@ -219,24 +245,65 @@ impl Client {
         device_id: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<Result<serde_json::Value, Refusal>, CallError> {
+        self.json_call_with(method, path, token, device_id, &[], body)
+    }
+
+    /// [`Self::json_call`] with extra headers.
+    pub fn json_call_with(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        device_id: &str,
+        headers: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<Result<serde_json::Value, Refusal>, CallError> {
         let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token).header("x-bridge-device", device_id);
+        for (name, value) in headers {
+            request = request.header(*name, value.as_str());
+        }
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let response = request.send().map_err(no_answer)?;
         let status = response.status().as_u16();
         match status {
             200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
             401 => Err(unauthorized(response)),
             _ => {
+                let retry_after = retry_after(&response);
                 let code = response
                     .json::<serde_json::Value>()
                     .ok()
                     .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
                     .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
                     .unwrap_or_default();
-                Ok(Err(Refusal { status, code }))
+                Ok(Err(Refusal { status, code, retry_after }))
             }
+        }
+    }
+
+    /// A JSON call that keeps the body of a refusal too: its status and
+    /// whatever JSON came back. A 401 still ends the call so a session
+    /// refreshes its token, as [`Self::json_call`] does.
+    pub fn json_answer(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        device_id: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value), CallError> {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token).header("x-bridge-device", device_id);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().map_err(no_answer)?;
+        let status = response.status().as_u16();
+        match status {
+            200..=299 => response.json().map(|value| (status, value)).map_err(|_| CallError::Malformed),
+            401 => Err(unauthorized(response)),
+            _ => Ok((status, response.json().unwrap_or(serde_json::Value::Null))),
         }
     }
 
@@ -478,6 +545,28 @@ impl Client {
         Ok(AssetDownload { mime, bytes })
     }
 
+    /// An anonymous GET on the pages host (`origin`, which the caller takes
+    /// from its configuration): a public link's bundle or image. No token or
+    /// device id goes with it. A redirect is a refusal, not followed.
+    pub fn pages_get(&self, origin: &str, path: &str) -> Result<AssetDownload, CallError> {
+        let response = self.http.get(format!("{origin}{path}")).send().map_err(no_answer)?;
+        match response.status().as_u16() {
+            200..=299 => {}
+            404 => return Err(CallError::NotFound),
+            status @ (429 | 500..=599) => return Err(CallError::Server(status)),
+            status => return Err(CallError::Rejected(status)),
+        }
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(|value| value.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let bytes = response.bytes().map_err(|_| CallError::Unreachable)?.to_vec();
+        Ok(AssetDownload { mime, bytes })
+    }
+
     /// PUT to a presigned R2 URL. No token: the signature is the credential.
     /// Only `https://*.r2.cloudflarestorage.com` is accepted, so a bad answer
     /// cannot send this Mac's bytes elsewhere.
@@ -494,7 +583,7 @@ impl Client {
             }
             request = request.header(name.as_str(), value.as_str());
         }
-        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let response = request.send().map_err(no_answer)?;
         match response.status().as_u16() {
             // 412: an earlier try already put these exact bytes.
             200..=299 | 412 => Ok(()),
@@ -523,19 +612,20 @@ impl Client {
         for (name, value) in headers {
             request = request.header(*name, value.as_str());
         }
-        let response = request.send().map_err(|_| CallError::Unreachable)?;
+        let response = request.send().map_err(no_answer)?;
         let status = response.status().as_u16();
         match status {
             200..=299 => response.json().map(Ok).map_err(|_| CallError::Malformed),
             401 => Err(unauthorized(response)),
             _ => {
+                let retry_after = retry_after(&response);
                 let code = response
                     .json::<serde_json::Value>()
                     .ok()
                     .and_then(|body| body.get("error")?.as_str().map(str::to_owned))
                     .filter(|code| code.len() <= 64 && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
                     .unwrap_or_default();
-                Ok(Err(Refusal { status, code }))
+                Ok(Err(Refusal { status, code, retry_after }))
             }
         }
     }

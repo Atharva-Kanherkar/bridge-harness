@@ -14,6 +14,10 @@ workspace = true
 
 [dependencies]
 bridge-protocol = { path = "../bridge-protocol" }
+# The phone link's handshake, frames and sign-in, shared with the phone app's
+# golden vectors.
+bridge-phone-link = { path = "../bridge-phone-link" }
+rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "0.9"

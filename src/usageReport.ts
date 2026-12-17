@@ -159,6 +159,12 @@ export function formatUsd(micro: number): string {
   return CURRENCY.format(usd);
 }
 
+/** A chart axis: whole dollars, cents only where the scale needs them. */
+export function formatAxisUsd(micro: number): string {
+  const usd = microToUsd(micro);
+  return Number.isInteger(usd) ? `$${INTEGER.format(usd)}` : CURRENCY.format(usd);
+}
+
 export function formatCount(value: number): string {
   return INTEGER.format(Math.round(value));
 }

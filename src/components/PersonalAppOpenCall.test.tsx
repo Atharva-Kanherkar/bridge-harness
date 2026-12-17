@@ -6,7 +6,7 @@ import { bridgeApi } from "../api";
 import { MOCK_APP_HASH, MOCK_APP_OPEN_ID, mockGetPersonalAppOpen } from "../personalAppMock";
 import { reportView, resetRetention, RETAINED_VIEWS } from "../mcp-apps/retention";
 import { CLOSED_BEFORE_SENT, CLOSED_WHILE_SENDING, PersonalAppOpenCard, WRITE_DECLINED, WRITE_WAITING } from "./PersonalAppOpenCall";
-import { VisualActionsContext } from "./VisualCall";
+import { FrameActionsContext } from "../mcp-apps/frameActions";
 
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall; input?: unknown } = {};
@@ -39,16 +39,16 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); resetRetention(); });
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 async function render(readOnly = false) {
-  act(() => root.render(<VisualActionsContext.Provider value={{ ask: vi.fn() }}><PersonalAppOpenCard sessionId="session-1" openId={MOCK_APP_OPEN_ID} contentHash={MOCK_APP_HASH} readOnly={readOnly} /></VisualActionsContext.Provider>));
+  act(() => root.render(<FrameActionsContext.Provider value={{ ask: vi.fn() }}><PersonalAppOpenCard sessionId="session-1" openId={MOCK_APP_OPEN_ID} contentHash={MOCK_APP_HASH} readOnly={readOnly} /></FrameActionsContext.Provider>));
   await settle();
 }
-const button = (text: string) => [...container.querySelectorAll("button")].find(node => node.textContent?.includes(text));
+const button = (text: string) => [...document.body.querySelectorAll("button")].find(node => node.textContent?.includes(text));
 
 it("shows the locked version, its connection and that writes ask first, prefilled", async () => {
   await render();
-  expect(container.textContent).toContain("v1");
-  expect(container.textContent).toContain("claude.ai Slack · via Claude Code");
-  expect(container.textContent).toContain("Writes ask first");
+  expect(document.body.textContent).toContain("v1");
+  expect(document.body.textContent).toContain("claude.ai Slack · via Claude Code");
+  expect(document.body.textContent).toContain("Writes ask first");
   expect(frame.input).toEqual({ query: "Ada" });
 });
 
@@ -60,8 +60,8 @@ it("a write waits in the sheet with the exact JSON and sends only on approval", 
   let result: unknown;
   const waiting = callView("slack_send_message", { text: "hi", recipient: "Ada" }).then(value => { result = value; });
   await settle();
-  expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe(exact);
-  expect(container.textContent).toContain("slack_send_message on claude.ai Slack via Codex");
+  expect(document.body.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe(exact);
+  expect(document.body.textContent).toContain("slack_send_message on claude.ai Slack via Codex");
   expect(call).toHaveBeenCalledTimes(1);
   expect(call.mock.calls[0][0].approvalToken).toBeUndefined();
   await expect(callView("slack_send_message", { text: "again" })).rejects.toThrow("waiting for approval");
@@ -70,19 +70,19 @@ it("a write waits in the sheet with the exact JSON and sends only on approval", 
   await settle(); await waiting;
   expect(call).toHaveBeenLastCalledWith(expect.objectContaining({ tool: "slack_send_message", approvalToken: "t1" }));
   expect(result).toEqual({ content: [{ type: "text", text: "sent" }] });
-  expect(container.querySelector('[aria-label="Exact arguments"]')).toBeNull();
+  expect(document.body.querySelector('[aria-label="Exact arguments"]')).toBeNull();
 });
 
 it("the write sheet and the access details name the account and project", async () => {
   vi.mocked(bridgeApi.getPersonalAppOpen).mockResolvedValueOnce({ ...open(), harness: "codex", account: "work", cwd: "/tmp/qa-work" });
   vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce({ kind: "approvalRequired", token: "t1", harness: "codex", account: "work", cwd: "/tmp/qa-work", server: "claude.ai Slack", tool: "slack_send_message", argumentsJson: exact });
   await render();
-  expect(container.textContent).toContain("claude.ai Slack · via Codex · work account · project qa-work");
-  expect(container.querySelector("details")!.textContent).toContain("Account: work");
-  expect(container.querySelector("details")!.textContent).toContain("Project: /tmp/qa-work");
+  expect(document.body.textContent).toContain("claude.ai Slack · via Codex · work account · project qa-work");
+  expect(document.body.querySelector("details")!.textContent).toContain("Account: work");
+  expect(document.body.querySelector("details")!.textContent).toContain("Project: /tmp/qa-work");
   const waiting = callView("slack_send_message", { text: "hi", recipient: "Ada" });
   await settle();
-  expect(container.querySelector('[role="dialog"]')!.textContent).toContain("slack_send_message on claude.ai Slack via Codex, work account, project /tmp/qa-work. Nothing is sent until you send it.");
+  expect(document.body.querySelector('[role="dialog"]')!.textContent).toContain("slack_send_message on claude.ai Slack via Codex, work account, project /tmp/qa-work. Send makes this real request. Nothing is sent until you send it.");
   act(() => button("Cancel")!.click());
   await expect(waiting).rejects.toThrow(WRITE_DECLINED);
 });
@@ -92,7 +92,7 @@ it("an approval for the person's own login says so", async () => {
   await render();
   const waiting = callView("slack_send_message", { text: "hi" });
   await settle();
-  expect(container.querySelector('[role="dialog"]')!.textContent).toContain("via Claude Code, your own login, user-wide.");
+  expect(document.body.querySelector('[role="dialog"]')!.textContent).toContain("via Claude Code, your own login, user-wide.");
   act(() => button("Cancel")!.click());
   await expect(waiting).rejects.toThrow(WRITE_DECLINED);
 });
@@ -132,7 +132,7 @@ describe("one write at a time, each call settled once", () => {
     expect(call).toHaveBeenCalledTimes(1);
     offer.resolve(offered("t1", '{"text":"hi"}'));
     await settle();
-    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"hi"}');
+    expect(document.body.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"hi"}');
   });
 
   it("two different writes: only the first is offered and the sheet shows its exact arguments", async () => {
@@ -144,7 +144,7 @@ describe("one write at a time, each call settled once", () => {
     await settle();
     expect(call).toHaveBeenCalledTimes(1);
     expect(call.mock.calls[0][0].arguments).toEqual({ text: "one" });
-    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"one"}');
+    expect(document.body.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"one"}');
     expect(log).toEqual([`two rejected: ${WRITE_WAITING}`]);
   });
 
@@ -159,7 +159,7 @@ describe("one write at a time, each call settled once", () => {
     expect(log, "the second answers first").toEqual([`two rejected: ${WRITE_WAITING}`]);
     first.resolve(offered("t1", '{"text":"one"}'));
     await settle();
-    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"one"}');
+    expect(document.body.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"one"}');
     act(() => button("Cancel")!.click());
     await settle();
     expect(log).toEqual([`two rejected: ${WRITE_WAITING}`, `one rejected: ${WRITE_DECLINED}`]);
@@ -177,7 +177,7 @@ describe("one write at a time, each call settled once", () => {
     const third = callView("slack_send_message", { text: "third" });
     await settle();
     expect(call).toHaveBeenCalledTimes(3);
-    expect(container.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"third"}');
+    expect(document.body.querySelector('[aria-label="Exact arguments"]')?.textContent).toBe('{"text":"third"}');
     act(() => button("Cancel")!.click());
     await expect(third).rejects.toThrow(WRITE_DECLINED);
   });
@@ -195,7 +195,7 @@ describe("one write at a time, each call settled once", () => {
     offer.resolve(offered("t1", '{"text":"hi"}'));
     await settle();
     expect(log, "no second settlement").toHaveLength(1);
-    expect(container.querySelector('[aria-label="Exact arguments"]')).toBeNull();
+    expect(document.body.querySelector('[aria-label="Exact arguments"]')).toBeNull();
   });
 
   it("every call settles exactly once across approve, deny, refusal, failure and unmount", async () => {
@@ -239,7 +239,7 @@ describe("one write at a time, each call settled once", () => {
 
 it("the frame is held while a write waits, past the bound, and released like any other after", async () => {
   vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce(offered("t1", '{"text":"hi"}'));
-  const viewNode = () => container.querySelector('[data-testid="view"]');
+  const viewNode = () => document.body.querySelector('[data-testid="view"]');
   const others = (count: number) => act(() => {
     for (let index = 0; index < count; index += 1) { const key = Symbol(`other ${index}`); reportView(key, true); reportView(key, false); }
   });
@@ -275,7 +275,87 @@ it("reads answer at once, need isolation, and history is read-only", async () =>
 it("says when an app runs through OpenCode", async () => {
   vi.mocked(bridgeApi.getPersonalAppOpen).mockResolvedValueOnce({ ...open(), harness: "opencode" });
   await render();
-  expect(container.textContent).toContain("via OpenCode");
-  expect(container.textContent).toContain("Less safe");
-  expect(container.textContent).toContain("own discretion");
+  expect(document.body.textContent).toContain("via OpenCode");
+  expect(document.body.textContent).toContain("Less safe");
+  expect(document.body.textContent).toContain("own discretion");
+});
+
+describe("the approval is modal", () => {
+  const offer = (): Answer => offered("t1", exact);
+  const key = (name: string) => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
+
+  it("renders outside the card as a modal dialog, with focus on Cancel and the exact arguments", async () => {
+    vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce(offer());
+    await render();
+    const waiting = callView("slack_send_message", { text: "hi", recipient: "Ada" });
+    await settle();
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(container.contains(dialog), "portalled over the window, not inside the card").toBe(false);
+    expect(dialog.getAttribute("aria-label")).toBe("Confirm connector action");
+    expect(dialog.querySelector('[aria-label="Exact arguments"]')!.textContent).toBe(exact);
+    await settle();
+    expect(document.activeElement?.textContent, "the safe choice has focus").toContain("Cancel");
+    act(() => button("Cancel")!.click());
+    await expect(waiting).rejects.toThrow(WRITE_DECLINED);
+    await settle();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("Escape declines once and sends nothing", async () => {
+    const call = vi.spyOn(bridgeApi, "callPersonalAppTool").mockResolvedValueOnce(offer());
+    await render();
+    const log: string[] = [];
+    track(callView("slack_send_message", { text: "hi" }), log, "write");
+    await settle(); await settle();
+    key("Escape");
+    await settle();
+    key("Escape");
+    await settle();
+    expect(log).toEqual([`write rejected: ${WRITE_DECLINED}`]);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+describe("an open that cannot be read", () => {
+  it("offers Try again in a chat card, and reads again without repeating any call", async () => {
+    vi.mocked(bridgeApi.getPersonalAppOpen).mockReset().mockRejectedValueOnce(new Error("This app is unavailable here")).mockResolvedValue(open());
+    const call = vi.spyOn(bridgeApi, "callPersonalAppTool");
+    await render();
+    expect(document.body.querySelector('[role="alert"]')).not.toBeNull();
+    act(() => button("Try again")!.click());
+    await settle();
+    expect(bridgeApi.getPersonalAppOpen).toHaveBeenCalledTimes(2);
+    expect(document.body.querySelector("[data-testid=view]")).not.toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("in the pane asks for a fresh open once on its own, then leaves it to Try again", async () => {
+    vi.mocked(bridgeApi.getPersonalAppOpen).mockReset().mockRejectedValue(new Error("This app is unavailable here"));
+    const asked: boolean[] = [];
+    let automatic = true;
+    const onExpired = (manual: boolean) => { asked.push(manual); if (manual) return true; const did = automatic; automatic = false; return did; };
+    const show = () => act(() => root.render(<PersonalAppOpenCard openId={MOCK_APP_OPEN_ID} contentHash={MOCK_APP_HASH} readOnly={false} onExpired={onExpired} />));
+    show();
+    await settle();
+    expect(asked, "the pane reopened it without asking").toEqual([false]);
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    // The fresh open fails too: now the person decides.
+    act(() => root.render(<div />));
+    show();
+    await settle();
+    expect(document.body.querySelector('[role="alert"]')!.textContent).toContain("This app couldn't open");
+    act(() => button("Try again")!.click());
+    expect(asked).toEqual([false, false, true]);
+  });
+
+  it("a saved app says approving sends a real request, and never that writes are only shown", async () => {
+    vi.mocked(bridgeApi.isolateAppPreviews).mockResolvedValue(false);
+    act(() => root.render(<PersonalAppOpenCard openId={MOCK_APP_OPEN_ID} contentHash={MOCK_APP_HASH} readOnly={false} />));
+    vi.mocked(bridgeApi.getPersonalAppOpen).mockResolvedValue({ ...open(), prefill: undefined });
+    await settle();
+    expect(document.body.textContent).toContain("approving it sends a real request to claude.ai Slack");
+    expect(document.body.textContent).toContain("approving one sends a real request");
+    expect(document.body.textContent).not.toContain("Writes still show what would be sent");
+  });
 });

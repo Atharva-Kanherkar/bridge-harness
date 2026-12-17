@@ -26,6 +26,12 @@ export interface Env {
    */
   TELEMETRY_CONTENT_KEY?: string;
   /**
+   * `on` lets the daily telemetry retention run delete events past each
+   * organization's window (#1436). Anything else, or unset, keeps every
+   * event: a due run deletes nothing and waits a day.
+   */
+  TELEMETRY_RETENTION?: string;
+  /**
    * Base64 of 32 random bytes (`wrangler secret put ARTIFACT_TOKEN_KEY`). It
    * encrypts each artifact's public link token so its owner can copy the link
    * again from any Mac. `_PREV` is read too while a key rotates. Unset,
@@ -34,6 +40,14 @@ export interface Env {
    */
   ARTIFACT_TOKEN_KEY?: string;
   ARTIFACT_TOKEN_KEY_PREV?: string;
+  /**
+   * Base64 of at least 32 random bytes (`wrangler secret put PAGE_TOKEN_KEY`):
+   * signs page tokens for cloud sandbox agents (A6). Unset, minting answers
+   * 503 `tokens_unavailable`. `PAGE_TOKEN_KEY_PREV` only verifies, for the
+   * hour after a rotation.
+   */
+  PAGE_TOKEN_KEY?: string;
+  PAGE_TOKEN_KEY_PREV?: string;
   /**
    * The `bridge-pages` Worker's revocation queue (A4). Absent, purges are
    * skipped: public pages already expire from the edge cache in 30 s.
@@ -102,4 +116,12 @@ export interface Env {
    * production host.
    */
   PAGES_ORIGIN?: string;
+  /**
+   * Cloudflare Email Service (`"send_email": [{ "name": "EMAIL" }]`) for
+   * budget alerts (#1434), sent from `BUDGET_EMAIL_FROM` on an onboarded
+   * domain. Either unset: an email alert fails with "Email is not set up",
+   * shown on its budget, and Slack and webhook alerts are unaffected.
+   */
+  EMAIL?: import("./org-telemetry").EmailSender;
+  BUDGET_EMAIL_FROM?: string;
 }

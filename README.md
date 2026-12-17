@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>The last coding agent you'll ever need.</strong><br/>
-  Claude Code, Codex, Cursor, OpenCode, and Grok, running as one team in one window, on your own subscriptions.<br/>
+  Claude Code, Codex, Cursor, OpenCode, Grok, and Pi, running as one team in one window, on your own subscriptions.<br/>
   Your rules gate every write, every worker returns a structured result, and the evidence behind each result is kept.
 </p>
 
@@ -115,6 +115,9 @@ Narrow work goes to a cheap tier and only the hard parts reach an expensive one.
 | OpenCode | `opencode` | Yes |
 | Cursor | `cursor-agent` | Yes |
 | Grok | `grok` | Install it yourself |
+| Pi | `pi` (Pi 1.1+, from `@earendil-works/pi-coding-agent`) | Install it yourself |
+
+Any other agent in the [ACP Registry](https://agentclientprotocol.com/get-started/registry) can be added from **Settings, Coding agents, More agents**. See [docs/managed-agent-runtimes.md](docs/managed-agent-runtimes.md#agents-from-the-acp-registry) and, for Pi's provider setup and permission scope, [docs/pi-harness.md](docs/pi-harness.md).
 
 Sign-in always runs the vendor's own login command. Bridge never collects, stores, or logs your provider credentials.
 
@@ -195,6 +198,10 @@ credential-free job, and publishes only after every gate passes. See the
 recovery.
 
 </details>
+
+## Credits
+
+Huge thanks to [Excalidraw](https://github.com/excalidraw/excalidraw). Every drawing in Bridge Notes and on shared note pages is drawn with it. It is a wonderful open source project, and Bridge would look a lot plainer without it. If you like the hand-drawn look, go give them a star.
 
 ## License
 

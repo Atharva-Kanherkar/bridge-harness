@@ -17,6 +17,10 @@ export interface NarrationInput {
   hasPendingWork: boolean;
   /** Some item in the transcript is now streaming or in progress. */
   streaming: boolean;
+  /** The turn is doing work this chat is set not to draw. Nothing on screen
+   *  says so, so the row stays and says it, where it would otherwise hand
+   *  over to the tool rows. A drawn stream still takes over. */
+  hiddenWork?: boolean;
   /** A model switch is in flight: the incoming model's display label. Wins
    *  over every other label, and mounts the row even with no pending work —
    *  the switch is Bridge's own activity, not the agent's. */
@@ -66,7 +70,7 @@ function phaseLabel(_phase: SessionStartupPhase | null): string {
 }
 
 export function computeNarration(input: NarrationInput): NarrationView {
-  const { hasPendingWork, streaming, switchingToLabel, compactingSince, latestPhase, startedAt, streamStartedAt, now, reducedMotion } = input;
+  const { hasPendingWork, streaming, hiddenWork = false, switchingToLabel, compactingSince, latestPhase, startedAt, streamStartedAt, now, reducedMotion } = input;
   // A switch in flight owns the row outright: it mounts without pending work,
   // never collapses (there is no stream to hand off to), and outranks the
   // phase labels — whatever the old provider is doing behind the scenes, the
@@ -103,12 +107,13 @@ export function computeNarration(input: NarrationInput): NarrationView {
   const lingering = streamStartedAt !== null && now - streamStartedAt < COLLAPSE_LINGER_MS;
   const mounted = hasPendingWork && (!streaming || lingering);
   if (!mounted) return { ...MOUNTED_NONE, reducedMotion };
-  const collapsed = streamStartedAt !== null;
+  const unseen = hiddenWork && !streaming;
+  const collapsed = streamStartedAt !== null && !unseen;
   const elapsedMs = startedAt !== null ? Math.max(0, now - startedAt) : 0;
   return {
     mounted: true,
     collapsed,
-    label: collapsed ? "" : phaseLabel(latestPhase),
+    label: collapsed ? "" : unseen ? "Working" : phaseLabel(latestPhase),
     showElapsed: !collapsed && elapsedMs >= ELAPSED_VISIBLE_AFTER_MS,
     elapsedSeconds: Math.floor(elapsedMs / 1000),
     reducedMotion,

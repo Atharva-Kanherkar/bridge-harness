@@ -10,6 +10,8 @@ export type BackgroundTaskKind = "running" | "watching";
 
 export interface BackgroundTaskView {
   key: string;
+  /** The task's own item id, which a Stop names. `key` can be its launcher's call id. */
+  itemId?: string;
   kind: BackgroundTaskKind;
   /** What the agent said the task is for, before any shell. */
   label: string;
@@ -20,6 +22,8 @@ export interface BackgroundTaskView {
   outputTail: string[];
   /** Files the command redirects its output into, by name. */
   logFiles: string[];
+  /** The provider's refusal of the person's last Stop, and when it arrived. */
+  stopFailure?: { reason: string; at: string };
 }
 
 /// A provider's tool name is not a description of the work.
@@ -61,6 +65,7 @@ export function describeBackgroundTask(item: ConversationItem, now: number): Bac
   const news = call.progress ?? outputTail.at(-1) ?? (logFiles.length ? `Writing to ${logFiles.at(-1)}` : undefined);
   return {
     key: backgroundTaskKey(item),
+    itemId: item.itemId,
     kind: call.passive ? "watching" : "running",
     label,
     command: call.command,
@@ -68,6 +73,7 @@ export function describeBackgroundTask(item: ConversationItem, now: number): Bac
     detail: news && news !== label ? news : undefined,
     outputTail,
     logFiles,
+    ...(call.stopError ? { stopFailure: { reason: call.stopError, at: call.stopFailedAt ?? "" } } : {}),
   };
 }
 
@@ -79,8 +85,9 @@ export type BackgroundOutcome = "done" | "failed" | "stopped";
 export function backgroundOutcome(item: ConversationItem): BackgroundOutcome | undefined {
   const call = toolCallDisplay(item);
   if (call.status === "running") return undefined;
-  if (call.status === "failed" || (call.exitCode !== undefined && call.exitCode !== 0)) return "failed";
+  // A stop the person asked for exits non-zero; it is still their stop.
   if (item.status === "stopped") return "stopped";
+  if (call.status === "failed" || (call.exitCode !== undefined && call.exitCode !== 0)) return "failed";
   return call.status === "completed" && !call.statusLabel ? "done" : undefined;
 }
 
