@@ -167,6 +167,23 @@ fn a_failed_send_keeps_the_draft_and_discard_sends_nothing() {
 }
 
 #[test]
+fn another_person_on_this_mac_never_sees_or_sends_the_drafts() {
+    let cloud = cloud();
+    let mac = Mac::new(&cloud);
+    mac.chat("chat_1", false);
+    let (status, _) = playbooks::propose_from_chat(&mac.core, "chat_1", &json!({ "title": "Lint", "text": "Run the linter.", "team": TEAM }));
+    assert_eq!(status, 200);
+    let draft = mac.drafts().remove(0);
+    mac.core.db.lock().unwrap().execute("UPDATE bridge_account SET user_id='bo'", []).unwrap();
+    assert!(mac.drafts().is_empty());
+    let send = wire::ResolvePlaybookDraftParams { draft_id: draft.draft_id.clone(), action: PlaybookDraftAction::Send, target_owner_id: None };
+    assert!(playbooks::resolve_draft(&mac.core, &send).unwrap_err().to_string().contains("gone"));
+    assert!(proposals(&cloud).is_empty());
+    mac.core.db.lock().unwrap().execute("UPDATE bridge_account SET user_id='ana'", []).unwrap();
+    assert_eq!(mac.drafts().len(), 1, "Ana's draft waits for her");
+}
+
+#[test]
 fn a_chat_draft_is_refused_when_incognito_unknown_or_too_many() {
     let cloud = cloud();
     let mac = Mac::new(&cloud);

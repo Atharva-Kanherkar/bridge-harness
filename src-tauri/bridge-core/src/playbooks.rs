@@ -48,6 +48,7 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS playbook_drafts (
              id TEXT PRIMARY KEY,
+             person_id TEXT NOT NULL,
              org_id TEXT NOT NULL,
              org_name TEXT NOT NULL,
              target_owner_id TEXT,
@@ -59,7 +60,8 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
              session_id TEXT NOT NULL,
              created_at TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS idx_playbook_drafts_session ON playbook_drafts(session_id);",
+         CREATE INDEX IF NOT EXISTS idx_playbook_drafts_session ON playbook_drafts(session_id);
+         CREATE INDEX IF NOT EXISTS idx_playbook_drafts_person ON playbook_drafts(person_id, created_at);",
     )?;
     Ok(())
 }
@@ -200,9 +202,17 @@ fn draft_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<wire::PlaybookDraft> {
 
 const DRAFT_COLUMNS: &str = "id, org_id, org_name, target_owner_id, target_name, title, text, rule_kind, reason, session_id, created_at";
 
+/// The signed-in person, whose drafts these are; none when signed out.
+fn person(db: &Connection) -> Result<Option<String>, BridgeError> {
+    Ok(crate::bridge_account::stored_user(db)?.map(|user| user.id))
+}
+
+/// The signed-in person's drafts, newest first. Another person who signs in
+/// on this Mac never sees, sends or discards them.
 pub fn drafts(db: &Connection) -> Result<Vec<wire::PlaybookDraft>, BridgeError> {
-    let mut statement = db.prepare(&format!("SELECT {DRAFT_COLUMNS} FROM playbook_drafts ORDER BY created_at DESC, id"))?;
-    let rows = statement.query_map([], draft_of)?.collect::<Result<Vec<_>, _>>()?;
+    let Some(person) = person(db)? else { return Ok(Vec::new()) };
+    let mut statement = db.prepare(&format!("SELECT {DRAFT_COLUMNS} FROM playbook_drafts WHERE person_id=?1 ORDER BY created_at DESC, id"))?;
+    let rows = statement.query_map([person], draft_of)?.collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
@@ -216,7 +226,8 @@ pub fn list_drafts(core: &Arc<BridgeCore>) -> Result<wire::PlaybookDrafts, Bridg
 pub fn resolve_draft(core: &Arc<BridgeCore>, params: &wire::ResolvePlaybookDraftParams) -> Result<wire::ResolvePlaybookDraftResult, BridgeError> {
     let draft = {
         let db = core.try_db()?;
-        db.query_row(&format!("SELECT {DRAFT_COLUMNS} FROM playbook_drafts WHERE id=?1"), [&params.draft_id], draft_of)
+        let person = person(&db)?.unwrap_or_default();
+        db.query_row(&format!("SELECT {DRAFT_COLUMNS} FROM playbook_drafts WHERE id=?1 AND person_id=?2"), params![params.draft_id, person], draft_of)
             .optional()?
             .ok_or_else(|| BridgeError::Invalid(NO_DRAFT.into()))?
     };
@@ -284,6 +295,7 @@ fn draft_from_chat(core: &Arc<BridgeCore>, session_id: &str, args: &Value) -> Re
     if crate::incognito::stored_is_incognito(&db, session_id).map_err(|error| (500, error.to_string()))? {
         return Err((403, INCOGNITO.into()));
     }
+    let person = person(&db).map_err(|error| (500, error.to_string()))?.ok_or_else(|| (503, SIGN_IN.to_owned()))?;
     let orgs = organizations(&db);
     let org = pick_org(&orgs, text(args, "org")).map_err(|message| (400, message))?.clone();
     let proposal = validate(text(args, "title").unwrap_or_default(), text(args, "text").unwrap_or_default(), text(args, "rule_kind"), &[], text(args, "reason"))
@@ -296,7 +308,7 @@ fn draft_from_chat(core: &Arc<BridgeCore>, session_id: &str, args: &Value) -> Re
     if count("SELECT COUNT(*) FROM playbook_drafts WHERE session_id=?1", &[&session_id])? >= MAX_DRAFTS_PER_CHAT {
         return Err((429, format!("This chat already drafted {MAX_DRAFTS_PER_CHAT} playbooks. The person can send or discard them in Taste rules.")));
     }
-    if count("SELECT COUNT(*) FROM playbook_drafts", &[])? >= MAX_DRAFTS {
+    if count("SELECT COUNT(*) FROM playbook_drafts WHERE person_id=?1", &[&person])? >= MAX_DRAFTS {
         return Err((429, format!("{MAX_DRAFTS} playbook drafts are waiting already. The person can send or discard them in Taste rules.")));
     }
     let draft = wire::PlaybookDraft {
@@ -313,8 +325,9 @@ fn draft_from_chat(core: &Arc<BridgeCore>, session_id: &str, args: &Value) -> Re
         created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
     db.execute(
-        &format!("INSERT INTO playbook_drafts ({DRAFT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+        &format!("INSERT INTO playbook_drafts (person_id, {DRAFT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"),
         params![
+            person,
             draft.draft_id,
             draft.org_id,
             draft.org_name,
