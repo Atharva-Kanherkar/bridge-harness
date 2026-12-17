@@ -691,6 +691,9 @@ const NO_STORE = { "cache-control": "no-store" };
 const FINDING_ID = /^fnd_[0-9a-f]{32}$/;
 const HARNESS_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const MAX_DRAFT_BYTES = 16 * 1024;
+/** A tool a metric may name: an identifier, never a phrase a device made up. */
+const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
+const metricTools = (tools: { tool: string }[]) => [...new Set(tools.map((row) => row.tool))].filter((tool) => tool !== "unnamed" && TOOL_NAME.test(tool));
 
 const telemetryOff = () => new HttpError(409, "playbook_telemetry_off", "Agent telemetry is off for this organization.");
 const contextGone = () => new HttpError(404, "playbook_context_not_found", "Fetch a new context and draft again.");
@@ -752,7 +755,7 @@ export async function playbookContextHandler(ctx: Context): Promise<Response> {
         created_by: ctx.caller.personId,
         level,
         people,
-        tools: figures.tools.map((row) => row.tool),
+        tools: metricTools(figures.tools),
       },
       ctx.now,
       PLAYBOOK_CONTEXT_LIMITS.ttlMs,
@@ -771,7 +774,7 @@ export async function playbookContextHandler(ctx: Context): Promise<Response> {
       evidence: names.filter((name) => name.startsWith("E")),
       live: names.filter((name) => name.startsWith("L")),
       untrusted,
-      tools: figures.tools.map((row) => row.tool),
+      tools: metricTools(figures.tools),
     },
     undefined,
     NO_STORE,

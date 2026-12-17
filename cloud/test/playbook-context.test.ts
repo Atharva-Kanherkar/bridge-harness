@@ -542,7 +542,8 @@ describe("the #1595 review: what a context may read and what a draft may keep", 
     const { org } = await world();
     for (const tool of ["user@example.org", "https://evil.example/collect", "Write"]) {
       const fetched = await context(org, org.owner, org.teamA);
-      expect(fetched.body.tools).toContain("payments-mcp.charge_card");
+      // Only identifiers: the tool whose name carries an injection is shown, never offered.
+      expect(fetched.body.tools).toEqual(["payments-mcp.charge_card"]);
       const posted = await draft(org, org.owner, { context_id: fetched.body.context_id, harness: "claude", model: "m", proposal: proposal({ primary_metric: { kind: "tool_failure_rate", tool } }) });
       expect([posted.status, posted.body.kind], tool).toEqual([422, "label"]);
     }
