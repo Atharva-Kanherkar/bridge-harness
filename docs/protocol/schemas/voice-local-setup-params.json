@@ -6,6 +6,13 @@
     "confirmDownload": {
       "description": "Setup is a large explicit download; callers must affirm the user action.",
       "type": "boolean"
+    },
+    "modelId": {
+      "description": "Optional local model id from the catalog; defaults to the active/default model.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

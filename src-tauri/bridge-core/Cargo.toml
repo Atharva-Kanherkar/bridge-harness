@@ -52,7 +52,8 @@ base64 = "0.22"
 regex = "1"
 shell-words = "1.1"
 semver = "1"
-reqwest = { version = "0.13", features = ["blocking", "json"] }
+reqwest = { version = "0.13", features = ["blocking", "json", "multipart"] }
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 zeroize = "1"
 cap-std = "4.0.2"
 # Archive handling for managed runtime payloads. Entries are validated before

@@ -121,6 +121,9 @@ export type BridgeMethod =
   | "voice/voice_local_status"
   | "voice/voice_local_setup"
   | "voice/voice_local_remove"
+  | "voice/voice_config_get"
+  | "voice/voice_config_set"
+  | "voice/voice_cloud_key_set"
   | "sessions/archive_chat"
   | "sessions/get_chat_layout"
   | "sessions/arrange_chats"
@@ -628,6 +631,9 @@ export const BRIDGE_METHODS = [
   { method: "voice/voice_local_status", domain: "voice", command: "voice_local_status" },
   { method: "voice/voice_local_setup", domain: "voice", command: "voice_local_setup" },
   { method: "voice/voice_local_remove", domain: "voice", command: "voice_local_remove" },
+  { method: "voice/voice_config_get", domain: "voice", command: "voice_config_get" },
+  { method: "voice/voice_config_set", domain: "voice", command: "voice_config_set" },
+  { method: "voice/voice_cloud_key_set", domain: "voice", command: "voice_cloud_key_set" },
   { method: "sessions/archive_chat", domain: "sessions", command: "archive_chat" },
   { method: "sessions/get_chat_layout", domain: "sessions", command: "get_chat_layout" },
   { method: "sessions/arrange_chats", domain: "sessions", command: "arrange_chats" },
@@ -1268,6 +1274,9 @@ export interface BridgeMethodParams {
   "voice/voice_local_status": undefined;
   "voice/voice_local_setup": VoiceLocalSetupParams;
   "voice/voice_local_remove": VoiceLocalRemoveParams;
+  "voice/voice_config_get": undefined;
+  "voice/voice_config_set": VoiceConfigSetParams;
+  "voice/voice_cloud_key_set": VoiceCloudKeySetParams;
   "memory/save_memory_record": SaveMemoryRecordParams;
   "memory/list_memory_records": ListMemoryRecordsParams;
   "memory/delete_memory_record": DeleteMemoryRecordParams;
@@ -1777,6 +1786,9 @@ export interface BridgeMethodResults {
   "voice/voice_local_status": VoiceLocalStatusResult;
   "voice/voice_local_setup": VoiceLocalStatusResult;
   "voice/voice_local_remove": VoiceLocalStatusResult;
+  "voice/voice_config_get": VoiceConfigResult;
+  "voice/voice_config_set": VoiceConfigResult;
+  "voice/voice_cloud_key_set": VoiceConfigResult;
   "sessions/archive_chat": ArchiveChatResult;
   "sessions/get_chat_layout": ChatLayout;
   "sessions/arrange_chats": ChatLayout;
@@ -5684,6 +5696,39 @@ export type VoiceAudioEncoding = "pcm_s16_le";
 
 export type VoiceAvailability = "ready" | "needsSetup" | "unsupported" | "failed";
 
+export interface VoiceCloudModelInfo {
+  description: string;
+  id: string;
+  name: string;
+  provider: VoiceCloudProviderId;
+  streaming: boolean;
+}
+
+export type VoiceCloudProviderId = "deepgram" | "groq" | "openai" | "soniox" | "elevenlabs" | "mistral";
+
+export interface VoiceCloudProviderInfo {
+  description: string;
+  hasApiKey: boolean;
+  id: VoiceCloudProviderId;
+  models: VoiceCloudModelInfo[];
+  name: string;
+  streaming: boolean;
+}
+
+export interface VoiceLocalModelInfo {
+  active: boolean;
+  description: string;
+  downloadBytes: number;
+  family: string;
+  id: string;
+  installed: boolean;
+  languages: string[];
+  license: string;
+  licenseUrl: string;
+  name: string;
+  streaming: boolean;
+}
+
 export type VoiceLocalSetupState = "notInstalled" | "downloadingRuntime" | "downloadingModel" | "installing" | "ready" | "failed" | "unsupported";
 
 export type VoiceProcessingLocation = "onDevice" | "remote";
@@ -5702,7 +5747,7 @@ export interface VoiceProviderCapability {
   unavailableReason?: string | null;
 }
 
-export type VoiceProviderId = "local" | "codex";
+export type VoiceProviderId = "local" | "cloud" | "codex";
 
 export type VoiceRecoveryAction = "setup" | "retry";
 
@@ -7122,6 +7167,7 @@ export interface VoiceCapabilitiesResult {
 }
 
 export interface VoiceStartParams {
+  language?: string | null;
   ownerKey: string;
   provider: VoiceProviderId;
   sessionId?: string | null;
@@ -7167,10 +7213,35 @@ export interface VoiceLocalStatusResult {
 
 export interface VoiceLocalSetupParams {
   confirmDownload: boolean;
+  modelId?: string | null;
 }
 
 export interface VoiceLocalRemoveParams {
   confirmRemoval: boolean;
+  modelId?: string | null;
+}
+
+export interface VoiceConfigResult {
+  cloudModelId: string;
+  cloudProvider: VoiceCloudProviderId;
+  cloudProviders: VoiceCloudProviderInfo[];
+  language: string;
+  localModelId: string;
+  localModels: VoiceLocalModelInfo[];
+  provider: VoiceProviderId;
+}
+
+export interface VoiceConfigSetParams {
+  cloudModelId?: string | null;
+  cloudProvider?: VoiceCloudProviderId | null;
+  language?: string | null;
+  localModelId?: string | null;
+  provider?: VoiceProviderId | null;
+}
+
+export interface VoiceCloudKeySetParams {
+  apiKey?: string | null;
+  provider: VoiceCloudProviderId;
 }
 
 export interface SaveMemoryRecordParams {

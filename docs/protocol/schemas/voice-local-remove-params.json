@@ -4,8 +4,15 @@
   "additionalProperties": false,
   "properties": {
     "confirmRemoval": {
-      "description": "Removal deletes the installed runtime and model from Bridge's data dir.",
+      "description": "Removal deletes the installed runtime and/or model from Bridge's data dir.",
       "type": "boolean"
+    },
+    "modelId": {
+      "description": "Optional specific local model id to remove. Omit to remove all local models and runtime.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

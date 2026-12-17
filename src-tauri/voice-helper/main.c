@@ -1,139 +1,97 @@
-// Bridge's isolated sherpa-onnx streaming helper.
+// Bridge's isolated, persistent-warm native Metal speech helper.
 //
-// The helper is deliberately tiny: it loads the explicitly installed,
-// checksum-pinned sherpa-onnx 1.13.8 runtime at run time, owns one recognizer
-// and one take, and speaks a bounded binary protocol over stdin/stdout. It
-// never opens a microphone, network connection, credential store, or log file.
-// Dropping/killing the process releases every native inference allocation.
+// Loads the explicitly installed, checksum-pinned transcribe.cpp runtime
+// (libtranscribe.dylib + ggml-metal) at run time via dlopen/dlsym, keeps one
+// model warm across multiple dictation takes, and speaks a bounded binary
+// protocol over stdin/stdout. Never opens a microphone, network connection,
+// credential store, or log file. Killing the process releases all allocations.
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-// Minimal ABI declarations copied from sherpa-onnx v1.13.8's public C header.
-// Keep these layouts pinned with the runtime version in voice/sherpa.rs.
-typedef struct {
-  const char *encoder;
-  const char *decoder;
-  const char *joiner;
-} SherpaOnnxOnlineTransducerModelConfig;
+#include "transcribe.h"
+#include "transcribe/parakeet.h"
 
 typedef struct {
-  const char *encoder;
-  const char *decoder;
-} SherpaOnnxOnlineParaformerModelConfig;
-
-typedef struct {
-  const char *model;
-} SherpaOnnxOnlineZipformer2CtcModelConfig;
-
-typedef struct {
-  const char *model;
-} SherpaOnnxOnlineNemoCtcModelConfig;
-
-typedef struct {
-  const char *model;
-} SherpaOnnxOnlineToneCtcModelConfig;
-
-typedef struct {
-  SherpaOnnxOnlineTransducerModelConfig transducer;
-  SherpaOnnxOnlineParaformerModelConfig paraformer;
-  SherpaOnnxOnlineZipformer2CtcModelConfig zipformer2_ctc;
-  const char *tokens;
-  int32_t num_threads;
-  const char *provider;
-  int32_t debug;
-  const char *model_type;
-  const char *modeling_unit;
-  const char *bpe_vocab;
-  const char *tokens_buf;
-  int32_t tokens_buf_size;
-  SherpaOnnxOnlineNemoCtcModelConfig nemo_ctc;
-  SherpaOnnxOnlineToneCtcModelConfig t_one_ctc;
-} SherpaOnnxOnlineModelConfig;
-
-typedef struct {
-  int32_t sample_rate;
-  int32_t feature_dim;
-} SherpaOnnxFeatureConfig;
-
-typedef struct {
-  const char *graph;
-  int32_t max_active;
-} SherpaOnnxOnlineCtcFstDecoderConfig;
-
-typedef struct {
-  const char *dict_dir;
-  const char *lexicon;
-  const char *rule_fsts;
-} SherpaOnnxHomophoneReplacerConfig;
-
-typedef struct {
-  SherpaOnnxFeatureConfig feat_config;
-  SherpaOnnxOnlineModelConfig model_config;
-  const char *decoding_method;
-  int32_t max_active_paths;
-  int32_t enable_endpoint;
-  float rule1_min_trailing_silence;
-  float rule2_min_trailing_silence;
-  float rule3_min_utterance_length;
-  const char *hotwords_file;
-  float hotwords_score;
-  SherpaOnnxOnlineCtcFstDecoderConfig ctc_fst_decoder_config;
-  const char *rule_fsts;
-  const char *rule_fars;
-  float blank_penalty;
-  const char *hotwords_buf;
-  int32_t hotwords_buf_size;
-  SherpaOnnxHomophoneReplacerConfig hr;
-} SherpaOnnxOnlineRecognizerConfig;
-
-typedef struct SherpaOnnxOnlineRecognizer SherpaOnnxOnlineRecognizer;
-typedef struct SherpaOnnxOnlineStream SherpaOnnxOnlineStream;
-
-typedef struct {
-  const char *text;
-  const char *tokens;
-  const char *const *tokens_arr;
-  float *timestamps;
-  int32_t count;
-  const char *json;
-} SherpaOnnxOnlineRecognizerResult;
-
-typedef struct {
-  const SherpaOnnxOnlineRecognizer *(*create_recognizer)(
-      const SherpaOnnxOnlineRecognizerConfig *);
-  void (*destroy_recognizer)(const SherpaOnnxOnlineRecognizer *);
-  const SherpaOnnxOnlineStream *(*create_stream)(
-      const SherpaOnnxOnlineRecognizer *);
-  void (*destroy_stream)(const SherpaOnnxOnlineStream *);
-  void (*accept_waveform)(const SherpaOnnxOnlineStream *, int32_t,
-                          const float *, int32_t);
-  int32_t (*is_ready)(const SherpaOnnxOnlineRecognizer *,
-                      const SherpaOnnxOnlineStream *);
-  void (*decode)(const SherpaOnnxOnlineRecognizer *,
-                 const SherpaOnnxOnlineStream *);
-  const SherpaOnnxOnlineRecognizerResult *(*get_result)(
-      const SherpaOnnxOnlineRecognizer *, const SherpaOnnxOnlineStream *);
-  void (*destroy_result)(const SherpaOnnxOnlineRecognizerResult *);
-  void (*input_finished)(const SherpaOnnxOnlineStream *);
-} SherpaApi;
+  void (*log_set)(transcribe_log_callback, void *);
+  transcribe_status (*init_backends)(const char *);
+  void (*model_load_params_init)(struct transcribe_model_load_params *);
+  transcribe_status (*model_load_file)(const char *,
+                                       const struct transcribe_model_load_params *,
+                                       struct transcribe_model **);
+  void (*model_free)(struct transcribe_model *);
+  void (*capabilities_init)(struct transcribe_capabilities *);
+  transcribe_status (*model_get_capabilities)(const struct transcribe_model *,
+                                              struct transcribe_capabilities *);
+  bool (*model_accepts_ext_kind)(const struct transcribe_model *,
+                                 transcribe_ext_slot, uint32_t);
+  void (*session_params_init)(struct transcribe_session_params *);
+  transcribe_status (*session_init)(struct transcribe_model *,
+                                    const struct transcribe_session_params *,
+                                    struct transcribe_session **);
+  void (*session_free)(struct transcribe_session *);
+  void (*run_params_init)(struct transcribe_run_params *);
+  transcribe_status (*run)(struct transcribe_session *, const float *, int,
+                           const struct transcribe_run_params *);
+  const char *(*full_text)(const struct transcribe_session *);
+  void (*stream_params_init)(struct transcribe_stream_params *);
+  void (*stream_update_init)(struct transcribe_stream_update *);
+  void (*stream_text_init)(struct transcribe_stream_text *);
+  transcribe_status (*stream_begin)(struct transcribe_session *,
+                                    const struct transcribe_run_params *,
+                                    const struct transcribe_stream_params *);
+  transcribe_status (*stream_feed)(struct transcribe_session *, const float *,
+                                   int, struct transcribe_stream_update *);
+  transcribe_status (*stream_finalize)(struct transcribe_session *,
+                                       struct transcribe_stream_update *);
+  transcribe_status (*stream_reset)(struct transcribe_session *);
+  transcribe_status (*stream_get_text)(const struct transcribe_session *,
+                                       struct transcribe_stream_text *);
+  void (*parakeet_buffered_stream_ext_init)(
+      struct transcribe_parakeet_buffered_stream_ext *);
+} TranscribeApi;
 
 enum {
   COMMAND_APPEND = 1,
   COMMAND_FINISH = 2,
   COMMAND_CANCEL = 3,
+  COMMAND_START = 4,
+  COMMAND_SHUTDOWN = 5,
   RESPONSE_READY = 0x80,
   RESPONSE_PARTIAL = 0x81,
   RESPONSE_FINAL = 0x82,
   RESPONSE_CLOSED = 0x83,
+  RESPONSE_STREAM_STARTED = 0x84,
+  RESPONSE_ACK = 0x85,
   RESPONSE_ERROR = 0xff,
   MAX_AUDIO_BYTES = 64 * 1024,
   MAX_TEXT_BYTES = 64 * 1024,
+  MAX_LANG_BYTES = 32,
+  // 130 seconds at 16 kHz mono float32 (just above the 120s session cap).
+  MAX_OFFLINE_SAMPLES = 16000 * 130,
+  // Trigger live partial decodes on fast offline models every 500 ms of audio.
+  OFFLINE_PARTIAL_STRIDE_SAMPLES = 8000,
+  // Skip further live partial decodes on slow offline models if decode > 220ms.
+  OFFLINE_PARTIAL_MAX_MS = 220,
 };
+
+static double now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000.0 + ts.tv_nsec / 1000000.0;
+}
+
+static void silent_log(transcribe_log_level level, const char *msg, void *ud) {
+  (void)level;
+  (void)msg;
+  (void)ud;
+}
 
 static int write_all(const void *bytes, size_t length) {
   const unsigned char *cursor = bytes;
@@ -149,10 +107,10 @@ static int write_all(const void *bytes, size_t length) {
 static int read_all(void *bytes, size_t length) {
   unsigned char *cursor = bytes;
   while (length > 0) {
-    size_t read = fread(cursor, 1, length, stdin);
-    if (read == 0) return 0;
-    cursor += read;
-    length -= read;
+    size_t count = fread(cursor, 1, length, stdin);
+    if (count == 0) return 0;
+    cursor += count;
+    length -= count;
   }
   return 1;
 }
@@ -200,163 +158,394 @@ static int load_symbol(void *library, const char *name, void *target,
 #define LOAD(api, library, field, symbol)                                      \
   load_symbol((library), (symbol), &(api).field, sizeof((api).field))
 
-static int load_api(void *library, SherpaApi *api) {
+static int load_api(void *library, TranscribeApi *api) {
   memset(api, 0, sizeof *api);
-  return LOAD(*api, library, create_recognizer,
-              "SherpaOnnxCreateOnlineRecognizer") &&
-         LOAD(*api, library, destroy_recognizer,
-              "SherpaOnnxDestroyOnlineRecognizer") &&
-         LOAD(*api, library, create_stream, "SherpaOnnxCreateOnlineStream") &&
-         LOAD(*api, library, destroy_stream,
-              "SherpaOnnxDestroyOnlineStream") &&
-         LOAD(*api, library, accept_waveform,
-              "SherpaOnnxOnlineStreamAcceptWaveform") &&
-         LOAD(*api, library, is_ready, "SherpaOnnxIsOnlineStreamReady") &&
-         LOAD(*api, library, decode, "SherpaOnnxDecodeOnlineStream") &&
-         LOAD(*api, library, get_result,
-              "SherpaOnnxGetOnlineStreamResult") &&
-         LOAD(*api, library, destroy_result,
-              "SherpaOnnxDestroyOnlineRecognizerResult") &&
-         LOAD(*api, library, input_finished,
-              "SherpaOnnxOnlineStreamInputFinished");
-}
-
-static int emit_result(const SherpaApi *api,
-                       const SherpaOnnxOnlineRecognizer *recognizer,
-                       const SherpaOnnxOnlineStream *stream, uint8_t kind) {
-  const SherpaOnnxOnlineRecognizerResult *result =
-      api->get_result(recognizer, stream);
-  if (!result) return 0;
-  size_t length = bounded_length(result->text, MAX_TEXT_BYTES);
-  int ok = length <= MAX_TEXT_BYTES &&
-           write_frame(kind, result->text ? result->text : "",
-                       (uint32_t)length);
-  api->destroy_result(result);
+  int ok =
+      LOAD(*api, library, log_set, "transcribe_log_set") &&
+      LOAD(*api, library, init_backends, "transcribe_init_backends") &&
+      LOAD(*api, library, model_load_params_init,
+           "transcribe_model_load_params_init") &&
+      LOAD(*api, library, model_load_file, "transcribe_model_load_file") &&
+      LOAD(*api, library, model_free, "transcribe_model_free") &&
+      LOAD(*api, library, capabilities_init, "transcribe_capabilities_init") &&
+      LOAD(*api, library, model_get_capabilities,
+           "transcribe_model_get_capabilities") &&
+      LOAD(*api, library, model_accepts_ext_kind,
+           "transcribe_model_accepts_ext_kind") &&
+      LOAD(*api, library, session_params_init,
+           "transcribe_session_params_init") &&
+      LOAD(*api, library, session_init, "transcribe_session_init") &&
+      LOAD(*api, library, session_free, "transcribe_session_free") &&
+      LOAD(*api, library, run_params_init, "transcribe_run_params_init") &&
+      LOAD(*api, library, run, "transcribe_run") &&
+      LOAD(*api, library, full_text, "transcribe_full_text") &&
+      LOAD(*api, library, stream_params_init, "transcribe_stream_params_init") &&
+      LOAD(*api, library, stream_update_init, "transcribe_stream_update_init") &&
+      LOAD(*api, library, stream_text_init, "transcribe_stream_text_init") &&
+      LOAD(*api, library, stream_begin, "transcribe_stream_begin") &&
+      LOAD(*api, library, stream_feed, "transcribe_stream_feed") &&
+      LOAD(*api, library, stream_finalize, "transcribe_stream_finalize") &&
+      LOAD(*api, library, stream_reset, "transcribe_stream_reset") &&
+      LOAD(*api, library, stream_get_text, "transcribe_stream_get_text");
+  // Optional family extension initializer (present in 0.6.0+).
+  (void)LOAD(*api, library, parakeet_buffered_stream_ext_init,
+             "transcribe_parakeet_buffered_stream_ext_init");
   return ok;
 }
 
+static int emit_text(const char *text, uint8_t kind) {
+  const char *s = text ? text : "";
+  size_t length = bounded_length(s, MAX_TEXT_BYTES);
+  if (length > MAX_TEXT_BYTES) return 0;
+  return write_frame(kind, s, (uint32_t)length);
+}
+
+static const char *trim_leading_space(const char *s) {
+  if (!s) return "";
+  while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') ++s;
+  return s;
+}
+
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    fprintf(stderr, "usage: bridge-voice-helper RUNTIME_DIR MODEL_DIR\n");
+  if (argc < 3 || argc > 5) {
+    fprintf(stderr,
+            "usage: bridge-voice-helper RUNTIME_DIR MODEL_FILE [THREADS]\n");
     return 2;
   }
 
-  char library_path[4096], encoder[4096], decoder[4096], joiner[4096],
-      tokens[4096];
+  int threads = 4;
+  if (argc >= 4) {
+    char *end = NULL;
+    long parsed = strtol(argv[3], &end, 10);
+    if (argv[3][0] && (!end || !*end) && parsed >= 1 && parsed <= 16) {
+      threads = (int)parsed;
+    }
+  }
+
+  char library_path[4096];
   if (!path_join(library_path, sizeof library_path, argv[1],
-                 "lib/libsherpa-onnx-c-api.dylib") ||
-      !path_join(encoder, sizeof encoder, argv[2], "encoder.int8.onnx") ||
-      !path_join(decoder, sizeof decoder, argv[2], "decoder.int8.onnx") ||
-      !path_join(joiner, sizeof joiner, argv[2], "joiner.int8.onnx") ||
-      !path_join(tokens, sizeof tokens, argv[2], "tokens.txt")) {
+                 "libtranscribe.dylib")) {
     return fail("path_too_long");
   }
 
   void *library = dlopen(library_path, RTLD_NOW | RTLD_LOCAL);
   if (!library) return fail("runtime_unavailable");
-  SherpaApi api;
+
+  TranscribeApi api;
   if (!load_api(library, &api)) {
     dlclose(library);
     return fail("runtime_incompatible");
   }
 
-  SherpaOnnxOnlineRecognizerConfig config;
-  memset(&config, 0, sizeof config);
-  config.feat_config.sample_rate = 16000;
-  config.feat_config.feature_dim = 80;
-  config.model_config.transducer.encoder = encoder;
-  config.model_config.transducer.decoder = decoder;
-  config.model_config.transducer.joiner = joiner;
-  config.model_config.tokens = tokens;
-  config.model_config.num_threads = 4;
-  config.model_config.provider = "cpu";
-  config.decoding_method = "greedy_search";
-  config.enable_endpoint = 0;
+  api.log_set(silent_log, NULL);
+  if (api.init_backends(argv[1]) != TRANSCRIBE_OK) {
+    dlclose(library);
+    return fail("backend_init_failed");
+  }
 
-  const SherpaOnnxOnlineRecognizer *recognizer =
-      api.create_recognizer(&config);
-  if (!recognizer) {
+  struct transcribe_model_load_params lp;
+  api.model_load_params_init(&lp);
+  struct transcribe_model *model = NULL;
+  if (api.model_load_file(argv[2], &lp, &model) != TRANSCRIBE_OK || !model) {
     dlclose(library);
     return fail("model_load_failed");
   }
-  const SherpaOnnxOnlineStream *stream = api.create_stream(recognizer);
-  if (!stream) {
-    api.destroy_recognizer(recognizer);
-    dlclose(library);
-    return fail("stream_start_failed");
+
+  struct transcribe_capabilities caps;
+  api.capabilities_init(&caps);
+  bool supports_streaming = false;
+  if (api.model_get_capabilities(model, &caps) == TRANSCRIBE_OK) {
+    supports_streaming = caps.supports_streaming;
   }
+
+  struct transcribe_session_params sp;
+  api.session_params_init(&sp);
+  sp.n_threads = threads;
+  struct transcribe_session *session = NULL;
+  if (api.session_init(model, &sp, &session) != TRANSCRIBE_OK || !session) {
+    api.model_free(model);
+    dlclose(library);
+    return fail("session_init_failed");
+  }
+
+  // Preallocated scratch buffers: zero malloc/free per audio chunk.
+  unsigned char *raw_buf = malloc(MAX_AUDIO_BYTES);
+  float *float_buf = malloc((MAX_AUDIO_BYTES / 2) * sizeof(float));
+  float *offline_pcm = NULL;
+  size_t offline_cap = 0;
+  size_t offline_len = 0;
+  size_t last_partial_samples = 0;
+  bool offline_partials_enabled = true;
+  char last_partial_text[MAX_TEXT_BYTES + 1];
+  last_partial_text[0] = '\0';
+
+  if (!raw_buf || !float_buf) {
+    free(raw_buf);
+    free(float_buf);
+    api.session_free(session);
+    api.model_free(model);
+    dlclose(library);
+    return fail("oom");
+  }
+
+  // Pre-compile Metal compute pipelines on a tiny 160 ms silent buffer so the
+  // user's very first dictation take has zero shader-compilation stall.
+  {
+    static const float warmup_pcm[2560] = {0};
+    struct transcribe_run_params wrp;
+    api.run_params_init(&wrp);
+    wrp.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
+    if (supports_streaming) {
+      struct transcribe_stream_params wstp;
+      api.stream_params_init(&wstp);
+      if (api.stream_begin(session, &wrp, &wstp) == TRANSCRIBE_OK) {
+        struct transcribe_stream_update wupd;
+        api.stream_update_init(&wupd);
+        (void)api.stream_feed(session, warmup_pcm, 2560, &wupd);
+        (void)api.stream_finalize(session, &wupd);
+        (void)api.stream_reset(session);
+      }
+    } else {
+      (void)api.run(session, warmup_pcm, 2560, &wrp);
+    }
+  }
+
   if (!write_frame(RESPONSE_READY, NULL, 0)) goto io_error;
+
+  bool stream_active = false;
+  char active_lang[MAX_LANG_BYTES + 1];
+  active_lang[0] = '\0';
+
+  struct transcribe_run_params rp;
+  api.run_params_init(&rp);
+  rp.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
 
   for (;;) {
     unsigned char header[5];
-    if (!read_all(header, sizeof header)) goto io_error;
+    if (!read_all(header, sizeof header)) {
+      // Clean EOF when parent closes stdin on shutdown.
+      break;
+    }
+    uint8_t cmd = header[0];
     uint32_t length = (uint32_t)header[1] | ((uint32_t)header[2] << 8) |
                       ((uint32_t)header[3] << 16) |
                       ((uint32_t)header[4] << 24);
-    if (header[0] == COMMAND_APPEND) {
-      if (length == 0 || length > MAX_AUDIO_BYTES || (length & 1) != 0) {
+
+    if (cmd == COMMAND_SHUTDOWN) {
+      if (length != 0) {
+        fail("invalid_shutdown_frame");
+        break;
+      }
+      (void)write_frame(RESPONSE_CLOSED, NULL, 0);
+      break;
+    } else if (cmd == COMMAND_START) {
+      if (length > MAX_LANG_BYTES) {
+        fail("invalid_start_frame");
+        break;
+      }
+      active_lang[0] = '\0';
+      if (length > 0) {
+        if (!read_all(active_lang, length)) goto io_error;
+        active_lang[length] = '\0';
+      }
+      if (stream_active && supports_streaming) {
+        (void)api.stream_reset(session);
+      }
+      api.run_params_init(&rp);
+      rp.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
+      if (active_lang[0] && strcmp(active_lang, "auto") != 0) {
+        rp.language = active_lang;
+      }
+
+      offline_len = 0;
+      last_partial_samples = 0;
+      offline_partials_enabled = true;
+      last_partial_text[0] = '\0';
+
+      if (supports_streaming) {
+        struct transcribe_stream_params stp;
+        api.stream_params_init(&stp);
+        struct transcribe_parakeet_buffered_stream_ext pk_buf;
+        if (api.parakeet_buffered_stream_ext_init &&
+            api.model_accepts_ext_kind(
+                model, TRANSCRIBE_EXT_SLOT_STREAM,
+                TRANSCRIBE_EXT_KIND_PARAKEET_BUFFERED_STREAM)) {
+          // Low-latency buffered streaming (560ms total vs 2080ms default).
+          api.parakeet_buffered_stream_ext_init(&pk_buf);
+          pk_buf.left_ms = 2400;
+          pk_buf.chunk_ms = 320;
+          pk_buf.right_ms = 240;
+          stp.family = &pk_buf.ext;
+        }
+        transcribe_status st = api.stream_begin(session, &rp, &stp);
+        if (st != TRANSCRIBE_OK) {
+          // Retry without language hint in case model rejects regional alias.
+          rp.language = NULL;
+          st = api.stream_begin(session, &rp, &stp);
+        }
+        if (st != TRANSCRIBE_OK) {
+          fail("stream_start_failed");
+          break;
+        }
+      }
+      stream_active = true;
+      if (!write_frame(RESPONSE_STREAM_STARTED, NULL, 0)) goto io_error;
+    } else if (cmd == COMMAND_APPEND) {
+      if (!stream_active || length == 0 || length > MAX_AUDIO_BYTES ||
+          (length & 1) != 0) {
         fail("invalid_audio_frame");
         break;
       }
-      unsigned char *pcm = malloc(length);
-      float *samples = malloc((length / 2) * sizeof(float));
-      if (!pcm || !samples || !read_all(pcm, length)) {
-        free(pcm);
-        free(samples);
-        goto io_error;
+      if (!read_all(raw_buf, length)) goto io_error;
+      uint32_t n_samples = length / 2;
+      for (uint32_t i = 0; i < n_samples; ++i) {
+        uint16_t bits =
+            (uint16_t)raw_buf[i * 2] | ((uint16_t)raw_buf[i * 2 + 1] << 8);
+        float_buf[i] = (float)(int16_t)bits / 32768.0f;
       }
-      for (uint32_t i = 0; i < length / 2; ++i) {
-        uint16_t bits = (uint16_t)pcm[i * 2] | ((uint16_t)pcm[i * 2 + 1] << 8);
-        samples[i] = (float)(int16_t)bits / 32768.0f;
+
+      if (supports_streaming) {
+        struct transcribe_stream_update upd;
+        api.stream_update_init(&upd);
+        if (api.stream_feed(session, float_buf, (int)n_samples, &upd) !=
+            TRANSCRIBE_OK) {
+          fail("stream_feed_failed");
+          break;
+        }
+        if (upd.result_changed) {
+          struct transcribe_stream_text txt;
+          api.stream_text_init(&txt);
+          if (api.stream_get_text(session, &txt) != TRANSCRIBE_OK) {
+            fail("stream_text_failed");
+            break;
+          }
+          const char *clean = trim_leading_space(txt.full_text);
+          if (!emit_text(clean, RESPONSE_PARTIAL)) goto io_error;
+        } else {
+          if (!write_frame(RESPONSE_ACK, NULL, 0)) goto io_error;
+        }
+      } else {
+        if (offline_len + n_samples > MAX_OFFLINE_SAMPLES) {
+          fail("audio_limit_exceeded");
+          break;
+        }
+        if (offline_len + n_samples > offline_cap) {
+          size_t next_cap = offline_cap ? offline_cap * 2 : 16000 * 16;
+          while (next_cap < offline_len + n_samples) next_cap *= 2;
+          if (next_cap > MAX_OFFLINE_SAMPLES) next_cap = MAX_OFFLINE_SAMPLES;
+          float *grown = realloc(offline_pcm, next_cap * sizeof(float));
+          if (!grown) {
+            fail("oom");
+            break;
+          }
+          offline_pcm = grown;
+          offline_cap = next_cap;
+        }
+        memcpy(offline_pcm + offline_len, float_buf, n_samples * sizeof(float));
+        offline_len += n_samples;
+
+        // Live streaming partials for fast offline models (SenseVoice,
+        // Parakeet TDT, Whisper Tiny). Auto-disables if decode exceeds 220ms.
+        bool emitted = false;
+        if (offline_partials_enabled &&
+            offline_len - last_partial_samples >=
+                OFFLINE_PARTIAL_STRIDE_SAMPLES) {
+          last_partial_samples = offline_len;
+          double t0 = now_ms();
+          transcribe_status st =
+              api.run(session, offline_pcm, (int)offline_len, &rp);
+          double elapsed = now_ms() - t0;
+          if (elapsed > OFFLINE_PARTIAL_MAX_MS) {
+            offline_partials_enabled = false;
+          }
+          if (st == TRANSCRIBE_OK) {
+            const char *clean = trim_leading_space(api.full_text(session));
+            size_t len = bounded_length(clean, MAX_TEXT_BYTES);
+            if (len <= MAX_TEXT_BYTES && strcmp(clean, last_partial_text) != 0) {
+              memcpy(last_partial_text, clean, len);
+              last_partial_text[len] = '\0';
+              if (!write_frame(RESPONSE_PARTIAL, clean, (uint32_t)len))
+                goto io_error;
+              emitted = true;
+            }
+          }
+        }
+        if (!emitted) {
+          if (!write_frame(RESPONSE_ACK, NULL, 0)) goto io_error;
+        }
       }
-      api.accept_waveform(stream, 16000, samples, (int32_t)(length / 2));
-      free(samples);
-      free(pcm);
-      while (api.is_ready(recognizer, stream)) api.decode(recognizer, stream);
-      if (!emit_result(&api, recognizer, stream, RESPONSE_PARTIAL))
-        goto io_error;
-    } else if (header[0] == COMMAND_FINISH) {
-      if (length != 0) {
+    } else if (cmd == COMMAND_FINISH) {
+      if (!stream_active || length != 0) {
         fail("invalid_finish_frame");
         break;
       }
-      float *tail = calloc(16000, sizeof(float));
-      if (!tail) goto io_error;
-      api.accept_waveform(stream, 16000, tail, 16000);
-      free(tail);
-      api.input_finished(stream);
-      while (api.is_ready(recognizer, stream)) api.decode(recognizer, stream);
-      if (!emit_result(&api, recognizer, stream, RESPONSE_FINAL) ||
-          !write_frame(RESPONSE_CLOSED, NULL, 0))
+      const char *final_text = "";
+      if (supports_streaming) {
+        struct transcribe_stream_update fupd;
+        api.stream_update_init(&fupd);
+        if (api.stream_finalize(session, &fupd) != TRANSCRIBE_OK) {
+          fail("stream_finalize_failed");
+          break;
+        }
+        struct transcribe_stream_text txt;
+        api.stream_text_init(&txt);
+        if (api.stream_get_text(session, &txt) == TRANSCRIBE_OK) {
+          final_text = trim_leading_space(txt.full_text);
+        }
+      } else if (offline_len > 0) {
+        transcribe_status st =
+            api.run(session, offline_pcm, (int)offline_len, &rp);
+        if (st != TRANSCRIBE_OK && rp.language != NULL) {
+          rp.language = NULL;
+          st = api.run(session, offline_pcm, (int)offline_len, &rp);
+        }
+        if (st != TRANSCRIBE_OK) {
+          fail("offline_run_failed");
+          break;
+        }
+        final_text = trim_leading_space(api.full_text(session));
+      }
+      stream_active = false;
+      offline_len = 0;
+      last_partial_samples = 0;
+      last_partial_text[0] = '\0';
+      if (!emit_text(final_text, RESPONSE_FINAL) ||
+          !write_frame(RESPONSE_CLOSED, NULL, 0)) {
         goto io_error;
-      api.destroy_stream(stream);
-      api.destroy_recognizer(recognizer);
-      dlclose(library);
-      return 0;
-    } else if (header[0] == COMMAND_CANCEL) {
+      }
+    } else if (cmd == COMMAND_CANCEL) {
       if (length != 0) {
         fail("invalid_cancel_frame");
         break;
       }
-      (void)write_frame(RESPONSE_CLOSED, NULL, 0);
-      api.destroy_stream(stream);
-      api.destroy_recognizer(recognizer);
-      dlclose(library);
-      return 0;
+      if (stream_active && supports_streaming) {
+        (void)api.stream_reset(session);
+      }
+      stream_active = false;
+      offline_len = 0;
+      last_partial_samples = 0;
+      last_partial_text[0] = '\0';
+      if (!write_frame(RESPONSE_CLOSED, NULL, 0)) goto io_error;
     } else {
       fail("unknown_command");
       break;
     }
   }
 
-  api.destroy_stream(stream);
-  api.destroy_recognizer(recognizer);
+  free(offline_pcm);
+  free(float_buf);
+  free(raw_buf);
+  api.session_free(session);
+  api.model_free(model);
   dlclose(library);
-  return 1;
+  return 0;
 
 io_error:
-  api.destroy_stream(stream);
-  api.destroy_recognizer(recognizer);
+  free(offline_pcm);
+  free(float_buf);
+  free(raw_buf);
+  api.session_free(session);
+  api.model_free(model);
   dlclose(library);
   return errno == 0 ? 1 : errno;
 }

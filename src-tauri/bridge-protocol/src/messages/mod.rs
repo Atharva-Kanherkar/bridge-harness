@@ -348,6 +348,9 @@ typed_methods![
     (VoiceLocalStatus, _, VoiceLocalStatusResult),
     (VoiceLocalSetup, VoiceLocalSetupParams, VoiceLocalStatusResult),
     (VoiceLocalRemove, VoiceLocalRemoveParams, VoiceLocalStatusResult),
+    (VoiceConfigGet, _, VoiceConfigResult),
+    (VoiceConfigSet, VoiceConfigSetParams, VoiceConfigResult),
+    (VoiceCloudKeySet, VoiceCloudKeySetParams, VoiceConfigResult),
     // memory
     (SaveMemoryRecord, SaveMemoryRecordParams, MemoryRecord),
     (ListMemoryRecords, ListMemoryRecordsParams, ListMemoryRecordsResult),

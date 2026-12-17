@@ -3,6 +3,9 @@
 //! Local speech is independent of coding sessions. The legacy Codex transport
 //! remains explicit and experimental; there is no cross-provider fallback.
 
+pub mod catalog;
+pub mod cloud;
+pub mod config;
 pub mod local;
 pub mod sherpa;
 
@@ -39,15 +42,41 @@ pub struct VoiceService {
     pub(crate) admission: Mutex<()>,
     pub local: local::LocalVoiceService,
     pub local_install: sherpa::InstallManager,
+    pub cloud: cloud::CloudVoiceService,
+    pub config: config::VoiceConfigStore,
+    data_dir: Option<std::path::PathBuf>,
 }
 
 impl VoiceService {
     pub fn for_data_dir(data_dir: &std::path::Path) -> Self {
+        let config = config::VoiceConfigStore::for_data_dir(data_dir);
+        let cfg = config.get();
+        let provider = sherpa::installed_provider(
+            data_dir,
+            &cfg.local_model_id,
+            Some(cfg.language.clone()),
+        );
         Self {
-            local: local::LocalVoiceService::new(sherpa::installed_provider(data_dir)),
+            local: local::LocalVoiceService::new(provider),
             local_install: sherpa::InstallManager::new(data_dir.to_path_buf()),
+            cloud: cloud::CloudVoiceService::default(),
+            config,
+            data_dir: Some(data_dir.to_path_buf()),
             ..Self::default()
         }
+    }
+
+    pub fn refresh_local_provider(&self) {
+        let Some(data_dir) = self.data_dir.as_deref() else {
+            return;
+        };
+        let cfg = self.config.get();
+        let provider = sherpa::installed_provider(
+            data_dir,
+            &cfg.local_model_id,
+            Some(cfg.language),
+        );
+        self.local.set_provider(provider);
     }
 }
 
@@ -91,7 +120,9 @@ fn capability(
         state,
         processing: match provider {
             wire::VoiceProviderId::Local => wire::VoiceProcessingLocation::OnDevice,
-            wire::VoiceProviderId::Codex => wire::VoiceProcessingLocation::Remote,
+            wire::VoiceProviderId::Cloud | wire::VoiceProviderId::Codex => {
+                wire::VoiceProcessingLocation::Remote
+            }
         },
         supported_locales: vec![],
         recovery_action: match state {
@@ -105,6 +136,46 @@ fn capability(
         channels: CHANNELS,
         max_chunk_bytes: MAX_CHUNK_BYTES,
         max_session_bytes: MAX_SESSION_BYTES,
+    }
+}
+
+pub fn build_config_result(core: &BridgeCore) -> wire::VoiceConfigResult {
+    let cfg = core.voice.config.get();
+    let local_models = catalog::LOCAL_MODELS
+        .iter()
+        .map(|spec| wire::VoiceLocalModelInfo {
+            id: spec.id.to_owned(),
+            name: spec.name.to_owned(),
+            family: spec.family.to_owned(),
+            description: spec.description.to_owned(),
+            streaming: spec.streaming,
+            languages: spec.languages.iter().map(|s| (*s).to_owned()).collect(),
+            download_bytes: spec.download_bytes,
+            installed: core.voice.local_install.is_model_installed(spec.id),
+            active: cfg.local_model_id == spec.id,
+            license: spec.license.to_owned(),
+            license_url: spec.license_url.to_owned(),
+        })
+        .collect();
+    let cloud_providers = catalog::CLOUD_PROVIDERS
+        .iter()
+        .map(|spec| wire::VoiceCloudProviderInfo {
+            id: spec.id,
+            name: spec.name.to_owned(),
+            description: spec.description.to_owned(),
+            has_api_key: core.voice.config.has_cloud_api_key(spec.id),
+            streaming: spec.streaming,
+            models: catalog::models_for_cloud_provider(spec.id),
+        })
+        .collect();
+    wire::VoiceConfigResult {
+        provider: cfg.provider,
+        local_model_id: cfg.local_model_id,
+        cloud_provider: cfg.cloud_provider,
+        cloud_model_id: cfg.cloud_model_id,
+        language: cfg.language,
+        local_models,
+        cloud_providers,
     }
 }
 
@@ -133,7 +204,11 @@ pub fn capabilities(
         session_id: params.session_id,
         // Probing cannot opt a user into a provider or an external account.
         selected_provider: None,
-        providers: vec![core.voice.local.capability(), codex],
+        providers: vec![
+            core.voice.local.capability(),
+            core.voice.cloud.capability(&core.voice.config),
+            codex,
+        ],
     })
 }
 
@@ -210,6 +285,7 @@ pub fn start(
     // daemon and desktop callers, so immediate retries still failed.
     if !core.voice.sessions.lock().unwrap().is_empty()
         || (params.provider != wire::VoiceProviderId::Local && core.voice.local.is_busy())
+        || (params.provider != wire::VoiceProviderId::Cloud && core.voice.cloud.is_busy())
     {
         return Err(BridgeError::Invalid(
             "A dictation is active or still releasing its engine".into(),
@@ -217,6 +293,12 @@ pub fn start(
     }
     if params.provider == wire::VoiceProviderId::Local {
         return core.voice.local.start(params, core.events.clone());
+    }
+    if params.provider == wire::VoiceProviderId::Cloud {
+        return core
+            .voice
+            .cloud
+            .start(params, &core.voice.config, core.events.clone());
     }
     let session_id = params.session_id.as_deref().ok_or_else(|| {
         BridgeError::Invalid("Experimental Codex dictation requires a coding session".into())
@@ -295,6 +377,9 @@ pub fn append(core: &BridgeCore, params: wire::VoiceAppendParams) -> Result<(), 
     if core.voice.local.contains(&params.voice_session_id) {
         return core.voice.local.append(params);
     }
+    if core.voice.cloud.contains(&params.voice_session_id) {
+        return core.voice.cloud.append(params);
+    }
     let bytes = decode_audio(&params)?;
     // Serialize writes for one voice session and commit the sequence only
     // after the provider accepted the frame. A failed or partial transport
@@ -351,6 +436,9 @@ pub fn stop(core: &BridgeCore, params: wire::VoiceStopParams) -> Result<(), Brid
     if core.voice.local.contains(&params.voice_session_id) {
         return core.voice.local.stop(&params.voice_session_id);
     }
+    if core.voice.cloud.contains(&params.voice_session_id) {
+        return core.voice.cloud.stop(&params.voice_session_id);
+    }
     let session_id = core
         .voice
         .sessions
@@ -380,6 +468,10 @@ pub fn stop(core: &BridgeCore, params: wire::VoiceStopParams) -> Result<(), Brid
 pub fn cancel(core: &BridgeCore, params: wire::VoiceCancelParams) -> Result<(), BridgeError> {
     if core.voice.local.contains(&params.voice_session_id) {
         core.voice.local.cancel(&params.voice_session_id);
+        return Ok(());
+    }
+    if core.voice.cloud.contains(&params.voice_session_id) {
+        core.voice.cloud.cancel(&params.voice_session_id);
         return Ok(());
     }
     let Some(voice) = core
@@ -514,6 +606,7 @@ mod tests {
         let result = start(&core, wire::VoiceStartParams {
             owner_key: "draft".into(), session_id: Some("provider-thread".into()),
             provider: wire::VoiceProviderId::Codex,
+            language: None,
         });
         assert!(result.unwrap_err().to_string().contains("disabled"));
         assert!(core.voice.sessions.lock().unwrap().is_empty());

@@ -800,6 +800,27 @@
       "resultSchema": "voice-local-status-result.json"
     },
     {
+      "command": "voice_config_get",
+      "domain": "voice",
+      "method": "voice/voice_config_get",
+      "paramsSchema": null,
+      "resultSchema": "voice-config-result.json"
+    },
+    {
+      "command": "voice_config_set",
+      "domain": "voice",
+      "method": "voice/voice_config_set",
+      "paramsSchema": "voice-config-set-params.json",
+      "resultSchema": "voice-config-result.json"
+    },
+    {
+      "command": "voice_cloud_key_set",
+      "domain": "voice",
+      "method": "voice/voice_cloud_key_set",
+      "paramsSchema": "voice-cloud-key-set-params.json",
+      "resultSchema": "voice-config-result.json"
+    },
+    {
       "command": "archive_chat",
       "domain": "sessions",
       "method": "sessions/archive_chat",

@@ -3824,7 +3824,8 @@ pub fn voice_stop(core: &Arc<BridgeCore>, params: wire::VoiceStopParams) -> Resu
 pub fn voice_cancel(core: &Arc<BridgeCore>, params: wire::VoiceCancelParams) -> Result<(), BridgeError> { crate::voice::cancel(core, params) }
 
 pub fn voice_local_status(core: &Arc<BridgeCore>) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
-    Ok(core.voice.local_install.status())
+    let cfg = core.voice.config.get();
+    Ok(core.voice.local_install.status(&cfg.local_model_id))
 }
 
 pub fn voice_local_setup(core: &Arc<BridgeCore>, params: wire::VoiceLocalSetupParams) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
@@ -3832,7 +3833,13 @@ pub fn voice_local_setup(core: &Arc<BridgeCore>, params: wire::VoiceLocalSetupPa
         return Err(BridgeError::Invalid("Local dictation setup requires explicit download confirmation".into()));
     }
     let _admission = core.voice.admission.lock().unwrap();
-    core.voice.local_install.start(&core.voice.local)
+    let cfg = core.voice.config.get();
+    let model_id = params.model_id.unwrap_or(cfg.local_model_id);
+    core.voice.local_install.start_setup(
+        &model_id,
+        Some(cfg.language),
+        core.voice.local.provider_slot(),
+    )
 }
 
 pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemoveParams) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
@@ -3841,7 +3848,41 @@ pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemove
     }
     // Serialize the busy check and file removal with admitting a new take.
     let _admission = core.voice.admission.lock().unwrap();
-    core.voice.local_install.remove(&core.voice.local)
+    let cfg = core.voice.config.get();
+    core.voice.local_install.remove(
+        params.model_id.as_deref(),
+        &cfg.local_model_id,
+        &core.voice.local,
+    )
+}
+
+pub fn voice_config_get(core: &Arc<BridgeCore>) -> Result<wire::VoiceConfigResult, BridgeError> {
+    Ok(crate::voice::build_config_result(core))
+}
+
+pub fn voice_config_update(
+    core: &Arc<BridgeCore>,
+    params: wire::VoiceConfigSetParams,
+) -> Result<wire::VoiceConfigResult, BridgeError> {
+    let _admission = core.voice.admission.lock().unwrap();
+    if core.voice.local.is_busy() || core.voice.cloud.is_busy() {
+        return Err(BridgeError::Invalid(
+            "Finish or cancel active dictation before changing voice settings".into(),
+        ));
+    }
+    core.voice.config.update(params)?;
+    core.voice.refresh_local_provider();
+    Ok(crate::voice::build_config_result(core))
+}
+
+pub fn voice_cloud_key_set(
+    core: &Arc<BridgeCore>,
+    params: wire::VoiceCloudKeySetParams,
+) -> Result<wire::VoiceConfigResult, BridgeError> {
+    core.voice
+        .config
+        .set_cloud_api_key(params.provider, params.api_key.as_deref())?;
+    Ok(crate::voice::build_config_result(core))
 }
 
 /// Submit user input and let Bridge decide what to do with it: start a turn,

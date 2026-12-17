@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import type { VoiceProviderId } from "../../protocol/generated/protocol";
 import { useVoiceDictation } from "../../useVoiceDictation";
 import { VoiceControls, VoiceStatus } from "../VoiceControls";
 import { SettingsBlockRow, TextButton } from "./kit";
@@ -6,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useLatest } from "../../useLatest";
 
 /** Uses production capture and transcription, without creating or sending a chat. */
-export function VoiceMicrophoneTest({ onActiveChange }: { onActiveChange(active: boolean): void }) {
+export function VoiceMicrophoneTest({ onActiveChange, provider = "local" }: { onActiveChange(active: boolean): void; provider?: VoiceProviderId }) {
   const ownerKey = `voice-test:${useId()}`;
   const [text, setText] = useState("");
   const draft = useRef({ text: "", revision: 0 });
@@ -16,7 +17,7 @@ export function VoiceMicrophoneTest({ onActiveChange }: { onActiveChange(active:
     draft.current = { text: value, revision: draft.current.revision + 1 };
     setText(value);
   };
-  const voice = useVoiceDictation({ ownerKey, provider: "local",
+  const voice = useVoiceDictation({ ownerKey, provider,
     readDraft: () => ({ ...draft.current, ownerKey,
       selectionStart: input.current?.selectionStart ?? draft.current.text.length,
       selectionEnd: input.current?.selectionEnd ?? draft.current.text.length }),
@@ -61,11 +62,11 @@ export function VoiceMicrophoneTest({ onActiveChange }: { onActiveChange(active:
         className="block min-h-14 w-full" />
       <VoiceStatus {...voice} />
       <div className="mt-1 flex items-center justify-between gap-2">
-        <span className="text-meta text-muted-foreground">Audio stays on this Mac.</span>
+        <span className="text-meta text-muted-foreground">{provider === "cloud" ? "Audio streams to your selected cloud provider." : "Audio stays on this Mac."}</span>
         <div className="flex items-center gap-1">
           {text && !voice.active && <TextButton onClick={() => update("")}>Clear test</TextButton>}
           <VoiceControls state={voice.state} available={voice.available} unavailableReason={voice.unavailableReason}
-            providerLabel="Test microphone · local English dictation" error={voice.error} recovery={voice.recovery}
+            providerLabel={provider === "cloud" ? "Test microphone · cloud dictation" : "Test microphone · local dictation"} error={voice.error} recovery={voice.recovery}
             onStart={() => void voice.start()} onStop={() => void voice.stop()} onCancel={voice.cancel} onRetry={voice.retry} />
         </div>
       </div>

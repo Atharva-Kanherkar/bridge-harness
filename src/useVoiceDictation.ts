@@ -36,9 +36,9 @@ export function useVoiceDictation(options: Options) {
   const [listening, setListening] = useState(false);
   const [subscriptionError, setSubscriptionError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
-  // Local speech never touches the chat, so only the experimental Codex
+  // Local and cloud speech never touch the chat, so only the experimental Codex
   // transport re-probes (and cancels) as the session or its turn changes.
-  const bound = options.provider !== "local";
+  const bound = options.provider === "codex";
   const sessionScope = bound ? [options.sessionId, options.harness, options.kind, options.runtimeStatus, options.working] : [];
   const scope = JSON.stringify([options.provider, ...sessionScope, refresh]);
   const cancelScope = JSON.stringify([options.ownerKey, options.sessionId, options.provider, ...sessionScope]);

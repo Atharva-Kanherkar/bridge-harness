@@ -11,6 +11,7 @@ helper="$output_dir/bridge-voice-helper-$target"
 
 mkdir -p "$output_dir"
 cc -std=c11 -O2 -Wall -Wextra -Werror \
+  -I"$project_root/src-tauri/voice-helper" \
   "$project_root/src-tauri/voice-helper/main.c" \
   -o "$helper"
 chmod 700 "$helper"
