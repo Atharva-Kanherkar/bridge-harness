@@ -248,7 +248,10 @@ in Settings rather than "Not listening yet." forever.
   device stands in for it on this listener only. It may call only the phone
   allowlist (`PHONE_METHODS` in `phone.rs`: chats, approvals, attention and
   terminals; never settings, accounts, keys, sync, pairing or workflow
-  management) and hears only its notifications. A method off the list reads
+  management) and hears only its notifications. It may start a chat
+  (`sessions/create_configured_chat_session`), which can name a model and an
+  access level for that chat. That grants nothing new: the same phone already
+  has a shell. It cannot change the Mac's defaults. A method off the list reads
   exactly like an unknown one.
 - **Revoking** a phone, resetting pairing or turning the switch off closes
   that phone's socket within one poll.
