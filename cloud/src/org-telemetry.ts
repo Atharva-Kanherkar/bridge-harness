@@ -110,6 +110,10 @@ import {
   PLAYBOOK_COLUMNS,
   PLAYBOOK_SCHEMA,
   playbookOf,
+  publishHoldKey,
+  PUBLISH_HOLD_MS,
+  reachingView,
+  type ReachingPlaybook,
   playbookRow,
   withEdits,
   type Playbook,
@@ -6256,15 +6260,15 @@ export class OrgTelemetry extends DurableObject<Env> {
     return playbookOf(row);
   }
 
-  /** Which of `ids` are sessions in this store, of `personId` when given. */
-  async knownSessions(orgId: string, ids: string[], personId: string | null): Promise<string[] | OtherOrganization> {
+  /** Which of `ids` are sessions in this store, of `people` when given (`null` is everyone). */
+  async knownSessions(orgId: string, ids: string[], people: string[] | null): Promise<string[] | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     return this.ctx.storage.sql
       .exec<{ session_id: string }>(
         `SELECT DISTINCT session_id FROM sessions
-         WHERE session_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR person_id = ?2)`,
+         WHERE session_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR person_id IN (SELECT value FROM json_each(?2)))`,
         JSON.stringify(ids),
-        personId,
+        people === null ? null : JSON.stringify(people),
       )
       .toArray()
       .map((row) => row.session_id);
@@ -6301,7 +6305,7 @@ export class OrgTelemetry extends DurableObject<Env> {
    * A member's own proposals (every open one and the 50 newest closed), and
    * the live playbooks on the owners that reach them.
    */
-  async myPlaybooks(orgId: string, personId: string, reaching: string[]): Promise<{ proposals: Playbook[]; active: Playbook[] } | OtherOrganization> {
+  async myPlaybooks(orgId: string, personId: string, reaching: string[]): Promise<{ proposals: Playbook[]; active: ReachingPlaybook[] } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
     const proposals = sql
@@ -6324,13 +6328,51 @@ export class OrgTelemetry extends DurableObject<Env> {
         JSON.stringify(reaching),
       )
       .toArray();
-    return { proposals: proposals.map(playbookOf), active: active.map(playbookOf) };
+    // Live ones are someone else's work: what reaches the person, not the evidence behind it.
+    return { proposals: proposals.map(playbookOf), active: active.map((row) => reachingView(playbookOf(row))) };
+  }
+
+  /** The publish holding `playbookId` now, if one does. */
+  private publishHold(playbookId: string, nowMs: number): { token: string; at: number } | null {
+    const hold = this.ctx.storage.kv.get<{ token: string; at: number }>(publishHoldKey(playbookId));
+    return hold && nowMs - hold.at < PUBLISH_HOLD_MS && nowMs >= hold.at ? hold : null;
   }
 
   /**
-   * Publish a candidate with the publisher's edits: it becomes active and
-   * names the record publishing wrote (null for a recommendation). Refused
-   * when it is no longer a candidate, or the edits make it a duplicate.
+   * Hold a candidate for one publish, before it writes anything: refused when
+   * it is no longer a candidate, another publish holds it, or the edited text
+   * is a duplicate. Only the holder writes the rule record, finishes the
+   * publish, or takes the record back.
+   */
+  async holdForPublish(orgId: string, playbookId: string, hash: string, token: string, nowMs: number): Promise<{ held: true } | { refusal: PlaybookRefusal; playbook_id?: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync((): { held: true } | { refusal: PlaybookRefusal; playbook_id?: string } => {
+      const row = playbookRow(sql, playbookId);
+      if (!row) return { refusal: "not_found" };
+      if (row.status !== "candidate") return { refusal: "playbook_closed" };
+      if (this.publishHold(playbookId, nowMs) !== null) return { refusal: "playbook_busy" };
+      const duplicate = duplicateOf(sql, hash, playbookId);
+      if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      this.ctx.storage.kv.put(publishHoldKey(playbookId), { token, at: nowMs });
+      return { held: true };
+    });
+  }
+
+  /** Let go of a hold this publish took, when it could not finish. */
+  async releasePublish(orgId: string, playbookId: string, token: string): Promise<{ released: boolean } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const hold = this.ctx.storage.kv.get<{ token: string; at: number }>(publishHoldKey(playbookId));
+    if (hold?.token !== token) return { released: false };
+    this.ctx.storage.kv.delete(publishHoldKey(playbookId));
+    return { released: true };
+  }
+
+  /**
+   * Publish a candidate this publish holds, with the publisher's edits: it
+   * becomes active and names the record publishing wrote (null for a
+   * recommendation). Refused when the hold is not this publish's any more,
+   * it is no longer a candidate, or the edits make it a duplicate.
    */
   async publishPlaybook(
     orgId: string,
@@ -6341,6 +6383,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     recordId: string | null,
     comment: string | null,
     nowMs: number,
+    token: string,
   ): Promise<Playbook | { refusal: PlaybookRefusal; playbook_id?: string } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
@@ -6349,8 +6392,11 @@ export class OrgTelemetry extends DurableObject<Env> {
       const row = playbookRow(sql, playbookId);
       if (!row) return { refusal: "not_found" };
       if (row.status !== "candidate") return { refusal: "playbook_closed" };
+      const hold = this.ctx.storage.kv.get<{ token: string; at: number }>(publishHoldKey(playbookId));
+      if (hold?.token !== token) return { refusal: "playbook_busy" };
       const duplicate = duplicateOf(sql, hash, playbookId);
       if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      this.ctx.storage.kv.delete(publishHoldKey(playbookId));
       const next = withEdits(row, edits);
       sql.exec(
         `UPDATE playbooks SET status = 'active', title = ?, text = ?, rule_kind = ?, path_globs = ?, required = ?, primary_metric = ?,
@@ -6401,6 +6447,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       if (!row || (author !== null && row.author_person_id !== author)) return "not_found";
       const from: readonly PlaybookStatus[] = to === "retired" ? ["active", "flagged"] : ["candidate"];
       if (!from.includes(row.status)) return "playbook_closed";
+      // A candidate being published is decided by that publish.
+      if (to !== "retired" && this.publishHold(playbookId, nowMs) !== null) return "playbook_busy";
       sql.exec(
         `UPDATE playbooks SET status = ?, decided_by = CASE WHEN ? = 'withdrawn' THEN decided_by ELSE ? END,
            decided_at = CASE WHEN ? = 'withdrawn' THEN decided_at ELSE ? END, comment = COALESCE(?, comment),

@@ -300,10 +300,13 @@ fn team_section(db: &Connection, session_id: &str, exclusions: &mut Vec<(String,
         return section;
     }
     section.text.push_str(TEAM_HEADING);
+    // Room for the left-out line is kept back, so a rule that does not fit is
+    // always counted. Every length here is in bytes, as across the packet.
+    let notice = team_left_out(team.len()).len() + 1;
     let mut left_out = 0usize;
     for rule in &team {
         let line = team_line(rule);
-        if section.text.len() + line.len() + 1 > TEAM_RULES_MAX_CHARS {
+        if section.text.len() + line.len() + 1 + notice > TEAM_RULES_MAX_CHARS {
             exclusions.push((rule.id.clone(), EXCLUDE_OVER_BUDGET));
             left_out += 1;
             continue;
@@ -555,7 +558,9 @@ pub fn for_session(
         });
     }
 
-    let packet = if selected.is_empty() {
+    // A team section that selected no rule still says how many were left
+    // out: the agent should know the organization set rules it cannot see.
+    let packet = if selected.is_empty() && team.text.is_empty() {
         None
     } else {
         let mut text = String::new();

@@ -714,6 +714,26 @@ fn a_linked_pull_request_is_sent_again_only_when_its_state_changes() {
     assert!(!serde_json::to_string(&mac.outbox()).unwrap().contains("secret-branch"));
 }
 
+/// The person's directory: `owners` with the organization each belongs to.
+fn directory(mac: &Mac, owners: &[(&str, &str)]) {
+    let rows: Vec<crate::cloud_sync::store::CloudOwnerRow> = owners
+        .iter()
+        .map(|(owner, org)| crate::cloud_sync::store::CloudOwnerRow {
+            owner_id: (*owner).into(),
+            kind: "team".into(),
+            name: (*owner).into(),
+            org_id: Some((*org).into()),
+            parent_owner_id: None,
+            role: "member".into(),
+            workos_organization_id: None,
+        })
+        .collect();
+    let db = mac.core.db.lock().unwrap();
+    let tx = db.unchecked_transaction().unwrap();
+    crate::cloud_sync::store::replace_owners(&tx, PERSON, &rows, Utc::now()).unwrap();
+    tx.commit().unwrap();
+}
+
 /// A memory packet that went to `session`, as its retrieval audit records it:
 /// `team` rules an admin set, then one of the person's own.
 fn packet_audit(mac: &Mac, id: &str, session: &str, team: usize, at: DateTime<Utc>) {
@@ -732,6 +752,7 @@ fn packet_audit(mac: &Mac, id: &str, session: &str, team: usize, at: DateTime<Ut
 #[test]
 fn a_packet_with_team_rules_sends_rule_delivered_at_level_two() {
     let mac = Mac::managed(2);
+    directory(&mac, &[("own_team", ORG)]);
     mac.tick(None, t(0));
     mac.session("chat", "claude", Some(&mac.acme), t(1));
     packet_audit(&mac, "audit-1", "chat", 2, t(2));
@@ -750,6 +771,40 @@ fn a_packet_with_team_rules_sends_rule_delivered_at_level_two() {
 }
 
 #[test]
+fn rule_delivered_names_only_this_organizations_rules_and_owners_still_in_the_directory() {
+    // Review of #1589: a person in two organizations got both's rules in one
+    // packet, and every id went to the managing organization's collector.
+    let mac = Mac::managed(2);
+    directory(&mac, &[("own_team", ORG), ("own_beta_team", "org_beta")]);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    let mut rules: Vec<Value> =
+        (0..40).map(|n| json!({ "owner_id": "own_beta_team", "record_id": format!("pbk_beta_{n:02}") })).collect();
+    rules.push(json!({ "owner_id": "own_team", "record_id": "pbk_ours" }));
+    rules.push(json!({ "owner_id": "own_left", "record_id": "pbk_left" }));
+    mac.sql(
+        "INSERT INTO memory_retrieval_audits (id, scope_key, recipient_session_id, objective_hash, candidate_count, selected_ids, exclusions,
+           token_estimate, created_at, team_rules) VALUES ('audit-mixed', 'account:local', 'chat', 'h', 1, '[]', '[]', 10, ?1, ?2)",
+        params![t(2).to_rfc3339(), Value::Array(rules).to_string()],
+    );
+    // Only another organization's rules, or an owner since left: nothing to send.
+    mac.sql(
+        "INSERT INTO memory_retrieval_audits (id, scope_key, recipient_session_id, objective_hash, candidate_count, selected_ids, exclusions,
+           token_estimate, created_at, team_rules) VALUES ('audit-theirs', 'account:local', 'chat', 'h', 1, '[]', '[]', 10, ?1, ?2)",
+        params![
+            t(3).to_rfc3339(),
+            json!([{ "owner_id": "own_beta_team", "record_id": "pbk_beta" }, { "owner_id": "own_left", "record_id": "pbk_left" }]).to_string()
+        ],
+    );
+    mac.tick(None, t(4));
+    let outbox = mac.outbox();
+    let delivered = of_kind(&outbox, "rule.delivered");
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert_eq!(delivered[0]["rules"], json!([{ "owner_id": "own_team", "record_id": "pbk_ours" }]), "the cap applies after the filter");
+    assert!(!serde_json::to_string(&outbox).unwrap().contains("beta"));
+}
+
+#[test]
 fn below_level_two_no_rule_delivered_is_sent() {
     let mac = Mac::managed(1);
     mac.tick(None, t(0));
@@ -763,6 +818,7 @@ fn below_level_two_no_rule_delivered_is_sent() {
 #[test]
 fn rule_delivered_carries_at_most_32_rules() {
     let mac = Mac::managed(2);
+    directory(&mac, &[("own_team", ORG)]);
     mac.tick(None, t(0));
     mac.session("chat", "claude", Some(&mac.acme), t(1));
     packet_audit(&mac, "audit-1", "chat", 40, t(2));

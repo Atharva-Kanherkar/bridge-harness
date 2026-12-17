@@ -1235,6 +1235,18 @@ pub(crate) fn pull_requests(reader: &Connection, pass: &Pass<'_>, sessions: &mut
 /// organization or teams set (playbooks, Team Dashboard 16): which rules
 /// reached which session, by id. It is what a playbook's adherence is measured
 /// from; the packet's text never leaves the Mac.
+/// The organization's own team and organization owners, as the signed-in
+/// person's directory lists them now: an owner they have left is not one.
+fn owners_of(reader: &Connection, org_id: Option<&str>) -> Result<std::collections::HashSet<String>, BridgeError> {
+    let Some(org_id) = org_id else { return Ok(std::collections::HashSet::new()) };
+    let Some(user) = crate::bridge_account::stored_user(reader)? else { return Ok(std::collections::HashSet::new()) };
+    Ok(crate::cloud_sync::store::list_owners(reader, &user.id)?
+        .into_iter()
+        .filter(|owner| owner.kind != "person" && owner.org_id.as_deref() == Some(org_id))
+        .map(|owner| owner.owner_id)
+        .collect())
+}
+
 pub(crate) fn rule_deliveries(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let end = || -> Result<Option<(String, i64)>, BridgeError> {
         Ok(reader
@@ -1265,6 +1277,7 @@ pub(crate) fn rule_deliveries(reader: &Connection, pass: &Pass<'_>, sessions: &m
         .collect::<Result<_, _>>()?;
     let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
     let mut batch = Batch { position: pair(&after_time, after_rowid), events: Vec::new(), more };
+    let ours = owners_of(reader, pass.telemetry.org_id.as_deref())?;
     for (rowid, audit_id, session_id, team_rules, created) in rows {
         batch.position = pair(&created, rowid);
         let Some(at) = after_since(pass, parse_time(&created)) else { continue };
@@ -1281,6 +1294,9 @@ pub(crate) fn rule_deliveries(reader: &Connection, pass: &Pass<'_>, sessions: &m
                     record_id: item.get("record_id")?.as_str()?.to_owned(),
                 })
             })
+            // Only this organization's rules go to its collector: a person
+            // in a second organization gets that one's rules in the same packet.
+            .filter(|rule| ours.contains(&rule.owner_id))
             .take(MAX_DELIVERED_RULES)
             .collect();
         if rules.is_empty() {

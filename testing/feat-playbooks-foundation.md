@@ -202,3 +202,17 @@ curl -sS -X POST "$API/v1/organizations/$ORG/playbooks/proposals" \
 curl -sS -X POST "$API/v1/organizations/$ORG/playbooks/$ID:publish" -H "authorization: Bearer $MEMBER" -H "x-bridge-device: $MEMBER_DEVICE" -d '{}'
 # expect 403 role_required
 ```
+
+## Review fixes (#1589 review)
+
+Each fix has a regression test that fails on the code before the fix.
+
+| Finding | Test |
+|---|---|
+| Two concurrent publishes: the loser removed the winner's rule | `playbook-routes.test.ts` "lets one of two concurrent publishes win..." |
+| A refused `via` still changed the playbook | `playbook-routes.test.ts` "changes nothing when via is not web or chat..." |
+| Evidence accepted sessions outside the admin's directory scope | `playbook-routes.test.ts` "takes only sessions in the writer's telemetry scope as evidence..." |
+| Members were shown evidence and reasons of active rules | `playbook-routes.test.ts` "shows a member the rules that reach them..." |
+| Held Required rules did not reach a chat with every switch off | `cloud_sync::tests::org::a_held_required_rule_reaches_the_chat_packet_with_every_switch_off` |
+| A rule over the byte budget left no packet and no "left out" line | `taste::chat_rules_tests::a_team_rule_too_long_for_the_budget_is_still_counted_in_the_packet` |
+| `rule.delivered` named a second organization's rules | `team_telemetry::tests::rule_delivered_names_only_this_organizations_rules_and_owners_still_in_the_directory` |

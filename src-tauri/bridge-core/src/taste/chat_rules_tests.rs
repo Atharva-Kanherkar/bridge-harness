@@ -278,6 +278,73 @@ fn team_rules_left_out_for_space_are_counted_in_the_packet() {
 }
 
 #[test]
+fn a_team_rule_too_long_for_the_budget_is_still_counted_in_the_packet() {
+    // Review of #1589: one 2,000-character Required rule and nothing else
+    // left no packet at all, so the agent never heard a rule was left out.
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    team_rule(
+        &db,
+        "own_org",
+        "pbk_long",
+        CODE_KIND,
+        &"x".repeat(2_000),
+        true,
+        &[],
+        1,
+    );
+    let text = packet(&db, "reviewed").expect("a packet that says a rule was left out");
+    assert!(text.starts_with(TEAM_HEADING), "{text}");
+    assert!(section(&text, TEAM_HEADING).is_empty());
+    assert!(
+        text.contains("1 more team rule was left out for space."),
+        "{text}"
+    );
+
+    // Multibyte text is counted in bytes, like the rest of the packet: 800
+    // characters of 2 bytes fit; 1,000 of 2 bytes do not, and are counted.
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    team_rule(
+        &db,
+        "own_org",
+        "pbk_fits",
+        CODE_KIND,
+        &"é".repeat(800),
+        true,
+        &[],
+        2,
+    );
+    team_rule(
+        &db,
+        "own_team",
+        "pbk_over",
+        CODE_KIND,
+        &"é".repeat(1_000),
+        false,
+        &[],
+        1,
+    );
+    let text = packet(&db, "reviewed").unwrap();
+    let team = section(&text, TEAM_HEADING);
+    assert_eq!(team.len(), 1, "{text}");
+    assert!(team[0].contains(&"é".repeat(800)));
+    assert!(
+        text.contains("1 more team rule was left out for space."),
+        "{text}"
+    );
+    let rules_part =
+        &text[..text.find("left out for space.").unwrap() + "left out for space.".len() + 1];
+    assert!(
+        rules_part.len() <= crate::memory_packet::MAX_PACKET_CHARS / 2,
+        "{} bytes",
+        rules_part.len()
+    );
+}
+
+#[test]
 #[ignore = "live: runs a real harness; set BRIDGE_TASTE_LIVE_HARNESS"]
 fn live_chat_follows_code_rules() {
     use crate::adapters::{AdapterRegistry, ShutdownReason, StartRequest, TurnContext};

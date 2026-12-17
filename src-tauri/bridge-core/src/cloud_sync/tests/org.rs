@@ -819,6 +819,89 @@ fn a_company_that_holds_personal_sync_off_reaches_an_install_with_every_switch_o
 }
 
 #[test]
+fn a_held_required_rule_reaches_the_chat_packet_with_every_switch_off() {
+    // Review of #1589: the rule arrived in shared_records, but the chat's
+    // team rules read only switched-on collections, so no agent saw it.
+    let cloud = FakeCloud::start();
+    cloud.sign_in("ana", "tok_ana", "sess_ana");
+    cloud.with(|state| {
+        state.org_owners.push("own_org_acme".into());
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "personal_sync": "off" }));
+        state
+            .locked
+            .insert(("own_org_acme".into(), "tr_required".into()));
+    });
+    cloud.seed(
+        "own_org_acme",
+        "taste_rule",
+        "tr_required",
+        json!({ "kind": "code_prefer", "body": "Run bun test before pushing", "status": "active" }),
+    );
+    let install = Install::new(None, "tok_ana");
+    install.sign_in("ana");
+    let taste: Arc<dyn Collection> = Arc::new(super::super::taste_rules::TasteRules::default());
+    held(engine::run(
+        &install.core,
+        Some(&cloud.config),
+        &install.auth,
+        std::slice::from_ref(&taste),
+        chrono::Utc::now(),
+    ));
+    super::status::acknowledge_managed_notice_with(&install.core, Some(&cloud.config), true)
+        .unwrap();
+    synced(engine::run(
+        &install.core,
+        Some(&cloud.config),
+        &install.auth,
+        std::slice::from_ref(&taste),
+        chrono::Utc::now(),
+    ));
+    let db = install.core.db.lock().unwrap();
+    assert!(
+        !store::collection_enabled(&db, "ana", "taste_rule").unwrap(),
+        "the switch stays off"
+    );
+    let rules = crate::taste::chat_rules::team_for_chat(&db, "sess_held").unwrap();
+    assert_eq!(
+        rules
+            .iter()
+            .map(|rule| (rule.body.as_str(), rule.locked))
+            .collect::<Vec<_>>(),
+        vec![("Run bun test before pushing", true)]
+    );
+    let packet = crate::memory_packet::for_session(
+        &db,
+        bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE,
+        "sess_held",
+        crate::memory_packet::Retrieval::PacketOnly,
+    )
+    .unwrap()
+    .expect("a packet with the team rule");
+    assert!(
+        packet.text.contains("Run bun test before pushing"),
+        "{}",
+        packet.text
+    );
+    drop(db);
+
+    // A company that holds nothing leaves the shared rules to the switch.
+    cloud.with(|state| state.org_policy = None);
+    engine::run(
+        &install.core,
+        Some(&cloud.config),
+        &install.auth,
+        std::slice::from_ref(&taste),
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    let db = install.core.db.lock().unwrap();
+    assert!(crate::taste::chat_rules::team_for_chat(&db, "sess_held")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn a_company_that_holds_nothing_leaves_an_install_with_every_switch_off_as_it_was() {
     let cloud = bens_cloud();
     cloud.with(|state| state.managed_org = Some("org_1".into()));

@@ -22,6 +22,7 @@ import {
 } from "./playbook-store";
 import { policyRefusal } from "./policy";
 import type { Context } from "./routes";
+import { telemetryAccess } from "./telemetry-access";
 import { ORG_ID, OWNER_ID, readJson, strictObject, strictQuery } from "./validate";
 
 /**
@@ -76,6 +77,8 @@ function refused(refusal: PlaybookRefusal, existing?: string): never {
       throw new HttpError(409, "playbook_duplicate", existing ? `The same playbook is already open: ${existing}` : "The same playbook is already open.");
     case "too_many_proposals":
       throw new HttpError(409, "too_many_proposals", "You already have 5 open proposals. Withdraw one or wait for an admin.");
+    case "playbook_busy":
+      throw new HttpError(409, "playbook_busy", "Someone is publishing this playbook right now.");
   }
 }
 
@@ -273,12 +276,21 @@ function playbookPath(ctx: Context): string {
   return playbookId;
 }
 
-/** Evidence must name sessions of this organization, and of the author when a member proposes. */
-async function checkEvidence(ctx: Context, orgId: string, items: Evidence[], personId: string | null): Promise<void> {
+/**
+ * Evidence must name sessions the writer may see: their own when they
+ * propose as a member, and those in their telemetry scope when they write as
+ * an admin. A session outside it reads the same as one that does not exist.
+ */
+async function checkEvidence(ctx: Context, orgId: string, items: Evidence[], as: "member" | "admin"): Promise<void> {
   if (items.length === 0) return;
-  const known = await answered<"knownSessions">(storeFor(ctx, orgId).knownSessions(orgId, items.map((item) => item.id), personId));
+  let people: string[] | null = [ctx.caller.personId];
+  if (as === "admin") {
+    const access = await telemetryAccess(ctx.env.DB, ctx.caller.personId, orgId);
+    people = access === null ? [] : access.people;
+  }
+  const known = await answered<"knownSessions">(storeFor(ctx, orgId).knownSessions(orgId, items.map((item) => item.id), people));
   items.forEach((item, index) => {
-    if (!known.includes(item.id)) throw badRequest(`body.evidence[${index}]: not one of ${personId === null ? "this organization's" : "your"} sessions`);
+    if (!known.includes(item.id)) throw badRequest(`body.evidence[${index}]: not a session you can see`);
   });
 }
 
@@ -368,13 +380,27 @@ async function publish(ctx: Context, org: OrgAccess, access: OwnerAccess, playbo
   const row = withEdits(rowOf(playbook), edits);
   const hash = await contentHash(playbook.kind, playbook.target_owner_id, row.text);
   const recordId = playbook.kind === "rule" ? playbook.playbook_id : null;
-  if (recordId !== null) await writeRule(ctx, access, recordId, row);
-  const result = await answered<"publishPlaybook">(store.publishPlaybook(org.org.id, playbook.playbook_id, edits, hash, ctx.caller.personId, recordId, comment, ctx.now));
-  if ("refusal" in result) {
-    if (recordId !== null) await removeRule(ctx, access, recordId);
-    refused(result.refusal, result.playbook_id);
+  // Hold the candidate first: a second publish, or a dismiss, is refused
+  // before it can touch the record this one writes.
+  const token = crypto.randomUUID();
+  const held = await answered<"holdForPublish">(store.holdForPublish(org.org.id, playbook.playbook_id, hash, token, ctx.now));
+  if ("refusal" in held) refused(held.refusal, held.playbook_id);
+  let wrote = false;
+  try {
+    if (recordId !== null) {
+      await writeRule(ctx, access, recordId, row);
+      wrote = true;
+    }
+    const result = await answered<"publishPlaybook">(store.publishPlaybook(org.org.id, playbook.playbook_id, edits, hash, ctx.caller.personId, recordId, comment, ctx.now, token));
+    if ("refusal" in result) {
+      // Only reachable once the hold lapsed: the record is this publish's own.
+      if (wrote && recordId !== null) await removeRule(ctx, access, recordId);
+      refused(result.refusal, result.playbook_id);
+    }
+    return result;
+  } finally {
+    await store.releasePublish(org.org.id, playbook.playbook_id, token);
   }
-  return result;
 }
 
 function rowOf(playbook: Playbook): PlaybookRow {
@@ -484,7 +510,7 @@ export async function createPlaybookHandler(ctx: Context): Promise<Response> {
   const access = await targetAccess(ctx, org.org.id, input.target_owner_id);
   requireWrite(access);
   input.target_kind = access.owner.kind === "org" ? "org" : "team";
-  await checkEvidence(ctx, org.org.id, input.evidence, null);
+  await checkEvidence(ctx, org.org.id, input.evidence, "admin");
   const { via: from, ...stored } = input;
   const store = storeFor(ctx, org.org.id);
   const hash = await contentHash(stored.kind, stored.target_owner_id, stored.text);
@@ -508,7 +534,7 @@ export async function proposePlaybookHandler(ctx: Context): Promise<Response> {
   // admin who reaches a team only as an admin may still propose to it.
   if (access.role === null && !access.canWrite) throw notFound();
   input.target_kind = access.owner.kind === "org" ? "org" : "team";
-  await checkEvidence(ctx, org.org.id, input.evidence, ctx.caller.personId);
+  await checkEvidence(ctx, org.org.id, input.evidence, "member");
   const { via: from, ...stored } = input;
   const hash = await contentHash(stored.kind, stored.target_owner_id, stored.text);
   const made = await answered<"createPlaybook">(storeFor(ctx, org.org.id).createPlaybook(org.org.id, newPlaybookId(), stored, hash, ctx.now));
@@ -554,9 +580,10 @@ export async function dismissPlaybookHandler(ctx: Context): Promise<Response> {
   requireWrite(access);
   const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), ["comment", "via"], "body");
   const comment = text(body.comment, "comment", MAX_COMMENT, false);
+  const from = via(body.via);
   const result = await answered<"closePlaybook">(storeFor(ctx, org.org.id).closePlaybook(org.org.id, playbook.playbook_id, "dismissed", ctx.caller.personId, comment, ctx.now));
   if ("refusal" in result) refused(result.refusal);
-  await audit(ctx, org, "playbook.dismiss", result, { via: via(body.via) });
+  await audit(ctx, org, "playbook.dismiss", result, { via: from });
   return json(200, { playbook: result });
 }
 
@@ -566,11 +593,12 @@ export async function withdrawPlaybookHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const playbookId = playbookPath(ctx);
   const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), ["via"], "body");
+  const from = via(body.via);
   const result = await answered<"closePlaybook">(
     storeFor(ctx, org.org.id).closePlaybook(org.org.id, playbookId, "withdrawn", ctx.caller.personId, null, ctx.now, ctx.caller.personId),
   );
   if ("refusal" in result) refused(result.refusal);
-  await audit(ctx, org, "playbook.withdraw", result, { via: via(body.via) });
+  await audit(ctx, org, "playbook.withdraw", result, { via: from });
   return json(200, { playbook: result });
 }
 
@@ -580,10 +608,11 @@ export async function retirePlaybookHandler(ctx: Context): Promise<Response> {
   requireWrite(access);
   const body = strictObject(await readJson(ctx.request, MAX_JSON_BYTES), ["comment", "via"], "body");
   const comment = text(body.comment, "comment", MAX_COMMENT, false);
+  const from = via(body.via);
   if (playbook.status !== "active" && playbook.status !== "flagged") refused("playbook_closed");
   if (playbook.published_record_id !== null) await removeRule(ctx, access, playbook.published_record_id);
   const result = await answered<"closePlaybook">(storeFor(ctx, org.org.id).closePlaybook(org.org.id, playbook.playbook_id, "retired", ctx.caller.personId, comment, ctx.now));
   if ("refusal" in result) refused(result.refusal);
-  await audit(ctx, org, "playbook.retire", result, { via: via(body.via) });
+  await audit(ctx, org, "playbook.retire", result, { via: from });
   return json(200, { playbook: result });
 }

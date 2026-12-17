@@ -2,7 +2,9 @@
 // publish, dismiss, withdraw and retire; what publishing a rule writes on the
 // target owner; the locks, the policy, the duplicates and the audit rows.
 
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import type { OrgTelemetry } from "../src/org-telemetry";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { callJson, FakeWorkOS, makeKey, pull, push, type SigningKey } from "./helpers";
 import { join, orgFixture, type Org, type Person } from "./org-fixture";
@@ -165,7 +167,7 @@ describe("writing a playbook by hand", () => {
     await bad({ kind: "mcp_setup", target_owner_id: org.teamA, title: "Linear", text: "Connect Linear", required: true }, "only for a rule");
     await bad({ kind: "model_default", target_owner_id: org.teamA, title: "Opus for refactors", text: "Use it" }, "body.harness");
     await bad(rule(org.teamA, { primary_metric: { kind: "tool_failure_rate" } }), "primary_metric.tool");
-    await bad(rule(org.teamA, { evidence: [{ kind: "session", id: "nope" }] }), "not one of this organization's sessions");
+    await bad(rule(org.teamA, { evidence: [{ kind: "session", id: "nope" }] }), "not a session you can see");
     await bad(rule(org.teamA, { via: "phone" }), "body.via");
   });
 
@@ -282,7 +284,7 @@ describe("member proposals", () => {
     const { org, tess } = await world();
     const refused = await propose(org, tess, rule(org.teamA, { evidence: [{ kind: "session", id: "someone-elses" }] }));
     expect(refused.status).toBe(400);
-    expect(refused.body.detail).toContain("not one of your sessions");
+    expect(refused.body.detail).toContain("not a session you can see");
   });
 });
 
@@ -338,5 +340,93 @@ describe("the queue and what reaches people", () => {
     expect(made.body.error).toBe("policy_collections_allowed");
     const queue = await list(org, org.owner);
     expect(queue.body.playbooks.map((item) => item.status)).toEqual(["candidate"]);
+  });
+});
+
+const storeOf = (orgId: string) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(orgId));
+
+/** A session of `person` in the organization's store. */
+async function session(org: Org, personId: string, sessionId: string): Promise<void> {
+  await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
+    const at = new Date().toISOString();
+    state.storage.sql.exec(
+      "INSERT INTO sessions (person_id, session_id, harness, repo, started_at, first_at, turns, tool_calls, tool_failures) VALUES (?, ?, 'claude', 'acme/web', ?, ?, 1, 0, 0)",
+      personId,
+      sessionId,
+      at,
+      at,
+    );
+  });
+}
+
+describe("races, refused requests and what a member is shown", () => {
+  it("lets one of two concurrent publishes win, and the record holds the winner's text, locked", async () => {
+    const { org, tess } = await world();
+    const made = await propose(org, tess, rule(org.teamA));
+    const id = made.body.playbook.playbook_id;
+    const [first, second] = await Promise.all([
+      act(org, org.admin, id, "publish", { text: "The org admin's wording of this rule.", required: true }),
+      act(org, org.teamAdmin, id, "publish", { text: "The team admin's wording of this rule.", required: true }),
+    ]);
+    expect([first.status, second.status].toSorted()).toEqual([200, 409]);
+    const winner = first.status === 200 ? first : second;
+    const loser = first.status === 200 ? second : first;
+    expect(["playbook_busy", "playbook_closed"]).toContain(loser.body.error);
+    const record = (await pull(tess, "", org.teamA)).body.records.find((item) => item.id === id) as unknown as {
+      deleted: boolean;
+      locked: boolean;
+      payload: Record<string, unknown> | null;
+    };
+    expect(record.deleted).toBe(false);
+    expect(record.locked).toBe(true);
+    expect(record.payload?.body).toBe(winner.body.playbook.text);
+    const active = (await list(org, org.admin, "active")).body.playbooks.find((item) => item.playbook_id === id);
+    expect(active?.text).toBe(winner.body.playbook.text);
+    // A dismiss after the publish finished is refused as decided, not busy.
+    expect((await act(org, org.admin, id, "dismiss")).body.error).toBe("playbook_closed");
+  });
+
+  it("changes nothing when via is not web or chat, on retire, dismiss and withdraw", async () => {
+    const { org, tess } = await world();
+    const live = (await write(org, org.admin, { ...rule(org.teamA), required: true, publish: true })).body.playbook;
+    const open = (await propose(org, tess, rule(org.teamA, { text: "Name branches after the ticket." }))).body.playbook;
+    const before = await auditActions(org.ownerId);
+    for (const [who, id, verb] of [
+      [org.admin, live.playbook_id, "retire"],
+      [org.admin, open.playbook_id, "dismiss"],
+      [tess, open.playbook_id, "withdraw"],
+    ] as const) {
+      const refusedVia = await act(org, who, id, verb, { via: "invalid" });
+      expect(refusedVia.status, verb).toBe(400);
+    }
+    expect(await auditActions(org.ownerId)).toEqual(before);
+    const record = (await pull(tess, "", org.teamA)).body.records.find((item) => item.id === live.playbook_id) as unknown as { deleted: boolean; locked: boolean };
+    expect(record).toMatchObject({ deleted: false, locked: true });
+    expect((await list(org, org.admin, "active")).body.playbooks.map((item) => item.playbook_id)).toContain(live.playbook_id);
+    expect((await list(org, org.admin, "candidates")).body.playbooks.map((item) => item.playbook_id)).toContain(open.playbook_id);
+  });
+
+  it("takes only sessions in the writer's telemetry scope as evidence, refused like an unknown one", async () => {
+    const { org, bea, tess } = await world();
+    await callJson(`/v1/organizations/${org.id}/policy`, { method: "PATCH", ...as(org.owner), body: { telemetry_level: 2 } });
+    await session(org, bea.sub, "s_team_b");
+    await session(org, tess.sub, "s_team_a");
+    const outOfScope = await write(org, org.teamAdmin, rule(org.teamA, { evidence: [{ kind: "session", id: "s_team_b" }] }));
+    const unknown = await write(org, org.teamAdmin, rule(org.teamA, { evidence: [{ kind: "session", id: "s_nowhere" }] }));
+    expect(outOfScope.status).toBe(400);
+    expect(outOfScope.body.detail).toBe(unknown.body.detail);
+    expect((await write(org, org.admin, rule(org.teamA, { text: "Org admins see every session.", evidence: [{ kind: "session", id: "s_team_b" }] }))).status).toBe(201);
+  });
+
+  it("shows a member the rules that reach them, never the evidence or people behind them", async () => {
+    const { org, tess } = await world();
+    await callJson(`/v1/organizations/${org.id}/policy`, { method: "PATCH", ...as(org.owner), body: { telemetry_level: 2 } });
+    await session(org, org.admin.sub, "s_admins_own");
+    const made = await write(org, org.admin, { ...rule(org.ownerId, { reason: "Seen in the admin's session.", evidence: [{ kind: "session", id: "s_admins_own" }] }), publish: true });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const reaching = (await mine(org, tess)).body.active.find((item) => item.playbook_id === made.body.playbook.playbook_id) as unknown as Record<string, unknown>;
+    expect(reaching).toMatchObject({ title: "Use bun test", text: made.body.playbook.text, required: false });
+    for (const field of ["evidence", "reason", "author_person_id", "decided_by", "comment", "primary_metric"]) expect(reaching, field).not.toHaveProperty(field);
+    expect(JSON.stringify(reaching)).not.toContain("s_admins_own");
   });
 });

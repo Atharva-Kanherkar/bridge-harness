@@ -161,7 +161,27 @@ export interface PlaybookEdits {
   primary_metric?: PrimaryMetric | null;
 }
 
-export type PlaybookRefusal = "not_found" | "playbook_closed" | "playbook_duplicate" | "too_many_proposals";
+export type PlaybookRefusal = "not_found" | "playbook_closed" | "playbook_duplicate" | "too_many_proposals" | "playbook_busy";
+
+/** How long a publish holds its candidate while it writes the rule record. */
+export const PUBLISH_HOLD_MS = 2 * 60 * 1000;
+
+/** The kv key a publish in progress holds a candidate under. */
+export const publishHoldKey = (playbookId: string) => `playbook_publishing:${playbookId}`;
+
+/**
+ * What a member sees of a live playbook that reaches them: the rule as it
+ * reaches their agent, never the evidence, reason or people behind it.
+ */
+export type ReachingPlaybook = Pick<
+  Playbook,
+  "playbook_id" | "kind" | "status" | "target_owner_id" | "target_kind" | "title" | "text" | "rule_kind" | "path_globs" | "required" | "harness" | "model" | "created_at" | "published_at"
+>;
+
+export function reachingView(playbook: Playbook): ReachingPlaybook {
+  const { playbook_id, kind, status, target_owner_id, target_kind, title, text, rule_kind, path_globs, required, harness, model, created_at, published_at } = playbook;
+  return { playbook_id, kind, status, target_owner_id, target_kind, title, text, rule_kind, path_globs, required, harness, model, created_at, published_at };
+}
 
 export const newPlaybookId = () => `pbk_${crypto.randomUUID().replaceAll("-", "")}`;
 
