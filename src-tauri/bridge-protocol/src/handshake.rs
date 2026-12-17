@@ -548,10 +548,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
 /// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
 /// 1.114 daemon refuses a 1.115 client.
+/// **1.116 runs HTML blocks with state** (artifacts A9):
+/// `artifacts/get_artifact_storage`, `set_artifact_storage`,
+/// `delete_artifact_storage` and `list_artifact_storage`, the
+/// `storage_conflict` error detail, and the `storage_keys`, `storage_bytes`
+/// and `personal_bytes` quotas. Additive: a 1.115 client still pairs and never
+/// calls them; a 1.115 daemon refuses a 1.116 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: MEMORY_TOPICS_MINOR,
+    minor: BLOCK_STORAGE_MINOR,
 };
+
+/// The minor that added interactive blocks' storage.
+pub const BLOCK_STORAGE_MINOR: u32 = 116;
 
 /// The minor that added memory clean-up suggestions and topics.
 pub const MEMORY_TOPICS_MINOR: u32 = 115;
@@ -1985,11 +1994,29 @@ mod tests {
     }
 
     #[test]
+    fn block_storage_is_additive_over_1_115() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        let storage = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
+        assert_eq!(BLOCK_STORAGE_MINOR, MEMORY_TOPICS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, storage);
+        assert!(storage.accepts(before), "a 1.115 client never calls the block storage methods");
+        assert!(!before.accepts(storage), "a 1.116 client calls artifacts/get_artifact_storage");
+        for method in [
+            "artifacts/get_artifact_storage",
+            "artifacts/set_artifact_storage",
+            "artifacts/delete_artifact_storage",
+            "artifacts/list_artifact_storage",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn memory_topics_is_additive_over_1_114() {
         let before = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
         let topics = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
         assert_eq!(MEMORY_TOPICS_MINOR, LIVE_PAGES_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, topics);
+        assert!(PROTOCOL_VERSION.accepts(topics));
         assert!(topics.accepts(before), "a 1.114 client never calls the clean-up or topic methods");
         assert!(!before.accepts(topics), "a 1.115 client reads memory/get_cleanup_suggestions");
         for method in ["memory/get_cleanup_suggestions", "memory/clean_up", "memory/get_topics"] {

@@ -239,6 +239,29 @@ fn published_link<'a>(notes: &'a NotesService, owner_id: &str) -> impl Fn(&str) 
     }
 }
 
+/// The page's HTML blocks' `shared` state for the bundle (A9), so a public
+/// reader sees it as of this publish. A page without HTML blocks asks
+/// nothing. A failed read publishes without it rather than not at all: the
+/// reader then sees empty `shared` state until the next publish.
+fn shared_state(notes: &NotesService, cloud: &mut Cloud<'_>, page_id: &str) -> Option<publish::SharedState> {
+    let markdown = notes.read(page_id).ok()?.markdown;
+    if publish::html_block_ids(&markdown).is_empty() {
+        return None;
+    }
+    let path = super::page_storage::snapshot_path(page_id).ok()?;
+    match cloud.json(Method::GET, &path, None) {
+        Ok(Ok(answer)) => super::page_storage::snapshot_answer(&answer).ok().flatten(),
+        Ok(Err(refusal)) => {
+            eprintln!("[artifacts] publishing without the blocks' shared state ({} {})", refusal.status, refusal.code);
+            None
+        }
+        Err(error) => {
+            eprintln!("[artifacts] publishing without the blocks' shared state: {error}");
+            None
+        }
+    }
+}
+
 fn remember_artifact(notes: &NotesService, page_id: &str, artifact_id: Option<&str>) -> Result<()> {
     notes.with_db(|db| {
         db.execute("UPDATE page_sync SET artifact_id=?2 WHERE page_id=?1", params![page_id, artifact_id])?;
@@ -262,7 +285,8 @@ pub fn publish_as(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams, 
     let page_id = segment(&params.page_id)?.to_owned();
     let target = page_target(&notes, &mut cloud, &page_id)?;
     let room_seq = push(&notes, &mut cloud, &target, &page_id)?;
-    let bundle = publish::build(&notes, &page_id, &published_link(&notes, &target.owner_id))?;
+    let shared = shared_state(&notes, &mut cloud, &page_id);
+    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref())?;
     let answer = cloud.expect(Method::POST, &format!("/v1/pages/{page_id}/artifact"), Some(json!({})), 0)?;
     let artifact: wire::Artifact = parse(answer.get("artifact"))?;
     remember_artifact(&notes, &page_id, Some(&artifact.id))?;
@@ -326,7 +350,8 @@ pub(crate) fn publish_latest(core: &BridgeCore, config: &Config, auth: &dyn supe
     if let Some(next) = last.map(|last| last + latest_spacing()).filter(|next| *next > now) {
         return Ok(LatestOutcome::RetryAt(next));
     }
-    let bundle = publish::build(&notes, &page_id, &published_link(&notes, &target.owner_id))?;
+    let shared = shared_state(&notes, &mut cloud, &page_id);
+    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref())?;
     if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) {
         return Ok(LatestOutcome::Skipped("the link is current"));
     }

@@ -13,7 +13,10 @@ import { ArrowUpRight, FileText, Info, Lightbulb, MessageSquareWarning, OctagonA
 // text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { assetUrl } from "./assets";
-import { RichFence, richFenceKind } from "../../Markdown";
+import { RichFence, richFenceKind, useDarkTheme } from "../../Markdown";
+import { InteractiveBlock, type SharedConsent } from "../../interactive/InteractiveBlock";
+import { bridgeStorage } from "../../interactive/bridgeStorage";
+import { editorHtmlBlockId } from "../../interactive/editorBlocks";
 import { DrawingBlock, isDrawingFence, readsAsDrawing } from "./drawing";
 import { Callout, CALLOUT_KINDS, DatabaseEmbed, PageLink, WikiLink, type CalloutKind } from "./blocks";
 import { useResetOnChange } from "../../../useResetOnChange";
@@ -28,6 +31,9 @@ export interface EditorPages {
   pages?: () => { id: string; title: string }[];
   /** A database's live table, for a `<database>` block. */
   renderDatabase?: (id: string, view: string | null) => ReactNode;
+  /** Set once Bridge may run HTML blocks (A9): the page their state is kept
+   *  on, and who to ask before a `shared` write. Unset, they stay static. */
+  interactiveBlocks?: { pageId: string; consent: (blockId: string) => SharedConsent | null };
 }
 export const EditorPagesContext = createContext<EditorPages>({ title: () => undefined, open: () => undefined });
 
@@ -295,9 +301,16 @@ function useCursorInside(editor: ReactNodeViewProps["editor"], getPos: ReactNode
 // A fence chat draws as a figure (Mermaid, diagram, math, HTML) draws the same
 // way here, through the chat's own renderer. The source stays in the document,
 // hidden, and comes back while the cursor is in it.
+/** An HTML block that runs, keeping its state on the page's room. */
+function InteractiveFence({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]> }) {
+  const dark = useDarkTheme();
+  return <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
+}
+
 function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   const lang = String(node.attrs.language ?? "");
   const body = node.textContent;
+  const blocks = useContext(EditorPagesContext).interactiveBlocks;
   const inside = useCursorInside(editor, getPos, node.nodeSize);
   const drawing = isDrawingFence(lang) && readsAsDrawing(body) && !inside;
   const figure = drawing || (!!richFenceKind(lang) && body.trim() !== "" && !inside);
@@ -322,10 +335,14 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   return <NodeViewWrapper data-language={lang || undefined}>
     {drawing && <DrawingBlock body={body} onSave={save} />}
     {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
-      <RichFence lang={lang} body={body} />
+      {blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos())} blocks={blocks} /> : <RichFence lang={lang} body={body} />}
     </div>}
     <pre hidden={figure}><NodeViewContent<"code"> as="code" className={lang ? `language-${lang}` : undefined} /></pre>
   </NodeViewWrapper>;
+}
+
+function blockIdAt(doc: Parameters<typeof editorHtmlBlockId>[0], at: number | undefined): string {
+  return (typeof at === "number" ? editorHtmlBlockId(doc, at) : null) ?? "html-1";
 }
 
 export const NoteCodeBlock = CodeBlock.extend({

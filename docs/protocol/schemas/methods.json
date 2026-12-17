@@ -2319,6 +2319,34 @@
       "resultSchema": "agent-artifact-change.json"
     },
     {
+      "command": "get_artifact_storage",
+      "domain": "artifacts",
+      "method": "artifacts/get_artifact_storage",
+      "paramsSchema": "get-artifact-storage-params.json",
+      "resultSchema": "artifact-storage-value.json"
+    },
+    {
+      "command": "set_artifact_storage",
+      "domain": "artifacts",
+      "method": "artifacts/set_artifact_storage",
+      "paramsSchema": "set-artifact-storage-params.json",
+      "resultSchema": "artifact-storage-written.json"
+    },
+    {
+      "command": "delete_artifact_storage",
+      "domain": "artifacts",
+      "method": "artifacts/delete_artifact_storage",
+      "paramsSchema": "delete-artifact-storage-params.json",
+      "resultSchema": "artifact-storage-deleted.json"
+    },
+    {
+      "command": "list_artifact_storage",
+      "domain": "artifacts",
+      "method": "artifacts/list_artifact_storage",
+      "paramsSchema": "list-artifact-storage-params.json",
+      "resultSchema": "artifact-storage-list.json"
+    },
+    {
       "command": "summary",
       "domain": "usage",
       "method": "usage/summary",
@@ -3700,7 +3728,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 115
+    "minor": 116
   },
   "reserved": {
     "cancel": "$/cancel",

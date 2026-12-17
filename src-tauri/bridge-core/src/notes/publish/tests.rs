@@ -169,3 +169,53 @@ fn a_bundle_too_large_is_refused_in_plain_words() {
     let error = fits(MAX_BUNDLE_BYTES + 1).unwrap_err().to_string();
     assert!(error.contains("too large to publish (11 MB; the limit is 10 MB)"), "{error}");
 }
+
+// ---------------------------------------------------------------- HTML blocks (A9)
+
+#[test]
+fn html_block_ids_match_the_shared_vectors() {
+    let vectors: Value = serde_json::from_str(include_str!("../../../../../testing/fixtures/html-block-ids.json")).unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert!(cases.len() >= 10);
+    for case in cases {
+        let expected: Vec<String> = serde_json::from_value(case["ids"].clone()).unwrap();
+        assert_eq!(html_block_ids(case["markdown"].as_str().unwrap()), expected, "{}", case["name"]);
+    }
+}
+
+fn state(blocks: &[(&str, &[(&str, &str)])]) -> SharedState {
+    blocks.iter().map(|(block, rows)| (block.to_string(), rows.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect())).collect()
+}
+
+#[test]
+fn the_shared_snapshot_keeps_the_page_blocks_only_and_is_left_out_when_empty() {
+    let (_dir, notes) = service();
+    let body = "Counter\n\n```html id=calc\n<button>+1</button>\n```\n\n```html\n<i></i>\n```\n";
+    let page = notes.create(CreatePage { title: Some("Tools".into()), content: Some(body.into()), ..Default::default() }, PERSON).unwrap().id;
+    let plain = build(&notes, &page, &none).unwrap();
+    assert!(bundle_json(&plain).get("sharedSnapshot").is_none());
+    let empty = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[]), ("gone", &[("k", "v")])]))).unwrap();
+    assert_eq!(empty.sha256, plain.sha256, "no shared state for the page's blocks leaves the bundle as it was");
+    let shared = state(&[("html-2", &[("b", "2"), ("a", "1")]), ("calc", &[("count", "3")]), ("removed", &[("k", "v")])]);
+    let first = build_with_shared(&notes, &page, &none, Some(&shared)).unwrap();
+    let value = bundle_json(&first);
+    assert_eq!(value["sharedSnapshot"], json!({"calc": {"count": "3"}, "html-2": {"a": "1", "b": "2"}}));
+    assert!(String::from_utf8(first.bytes.clone()).unwrap().contains(r#""sharedSnapshot":{"calc":{"count":"3"},"html-2":{"a":"1","b":"2"}}"#), "sorted");
+    let again = build_with_shared(&notes, &page, &none, Some(&shared)).unwrap();
+    assert_eq!(again.sha256, first.sha256, "the same state hashes the same");
+    let changed = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[("count", "4")])]))).unwrap();
+    assert_ne!(changed.sha256, first.sha256, "a new value is a new version");
+}
+
+#[test]
+fn a_shared_snapshot_over_two_mib_is_left_out() {
+    let (_dir, notes) = service();
+    let page = notes.create(CreatePage { title: Some("Big".into()), content: Some("```html id=log\n<i></i>\n```\n".into()), ..Default::default() }, PERSON).unwrap().id;
+    let chunk = "x".repeat(256 * 1024);
+    let rows: Vec<(String, String)> = (0..9).map(|index| (format!("k{index}"), chunk.clone())).collect();
+    let big: SharedState = [("log".to_owned(), rows.into_iter().collect())].into_iter().collect();
+    let bundle = build_with_shared(&notes, &page, &none, Some(&big)).unwrap();
+    assert!(bundle_json(&bundle).get("sharedSnapshot").is_none());
+    let fits: SharedState = [("log".to_owned(), [("k".to_owned(), chunk)].into_iter().collect())].into_iter().collect();
+    assert!(bundle_json(&build_with_shared(&notes, &page, &none, Some(&fits)).unwrap()).get("sharedSnapshot").is_some());
+}

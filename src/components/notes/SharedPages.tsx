@@ -22,6 +22,10 @@ import { RowButton } from "@/components/ui/row";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { Markdown, useDarkTheme } from "../Markdown";
+import { InteractiveBlock } from "../interactive/InteractiveBlock";
+import { bridgeStorage } from "../interactive/bridgeStorage";
+import { sharedConsent } from "../interactive/stores";
+import { useIsolatedPreviews } from "../interactive/useIsolation";
 import { parseScene } from "./editor/drawingScene";
 import { NoteOutline } from "./NoteOutline";
 import { Pill, PrimaryButton } from "./NotesUi";
@@ -197,9 +201,10 @@ function SharedRow({ artifact, mine, active, onOpen }: { artifact: Artifact; min
 
 // ---------------------------------------------------------------- reader
 
-/** The reading split into Markdown runs and the Notes blocks between them. */
-export function readingParts(markdown: string): BundlePiece[] {
-  return splitBundlePieces(markdown, { notices: false });
+/** The reading split into Markdown runs and the Notes blocks between them.
+ *  `interactive` runs HTML blocks (A9); otherwise they stay static Markdown. */
+export function readingParts(markdown: string, interactive = false): BundlePiece[] {
+  return splitBundlePieces(markdown, { notices: false, interactive });
 }
 
 type ReaderState =
@@ -230,6 +235,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
 }) {
   const [state, setState] = useState<ReaderState>({ kind: "loading" });
   const stateKind = useLatest(state.kind);
+  const isolated = useIsolatedPreviews();
   const [copying, setCopying] = useState(false);
   const sheet = useRef<HTMLDivElement>(null);
   const ticket = useRef(0);
@@ -322,7 +328,11 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const { reading } = state;
   const artifact = reading.artifact;
   const browserUrl = webUrl ?? artifact.links.webUrl;
-  const parts = readingParts(reading.markdown);
+  // A public link reaches no room, so its blocks stay static here.
+  // Asked before a shared write: whoever may make one, except the owner.
+  const asks = artifact.viewerRole === "commenter" || artifact.viewerRole === "editor" || (artifact.viewerRole === "viewer" && artifact.allowViewerSharedStorage);
+  const blocks = isolated && !publicLink ? { pageId: artifact.pageId, asks } : null;
+  const parts = readingParts(reading.markdown, blocks !== null);
   return <div ref={sheet} className="relative">
     <NoteOutline area={sheet} />
     <article aria-label={reading.title || "Shared page"} className="mx-auto w-full max-w-note flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
@@ -353,13 +363,24 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
           }
         } : undefined}
       >
-        <ReadingBody pieces={parts} reading={reading} />
+        <ReadingBody pieces={parts} reading={reading} blocks={blocks} />
       </div>
     </article>
   </div>;
 }
 
-function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: ArtifactReading }) {
+type ReadingBlocks = { pageId: string; asks: boolean } | null;
+
+/** An HTML block of a shared page, its state in the page's room. Readers who
+ *  may not write `shared` get the room's refusal, not a prompt. */
+function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks> }) {
+  const dark = useDarkTheme();
+  return <div className="font-sans">
+    <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} />
+  </div>;
+}
+
+function ReadingBody({ pieces, reading, blocks }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks }) {
   return <>
     {pieces.map((piece, index) => {
       const key = `${piece.kind}-${index}`;
@@ -383,13 +404,15 @@ function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: Arti
               {piece.summary || "Toggle"}
             </summary>
             <div className="note-md mt-3 pl-5">
-              <ReadingBody pieces={piece.pieces} reading={reading} />
+              <ReadingBody pieces={piece.pieces} reading={reading} blocks={blocks} />
             </div>
           </details>;
         case "database":
           return <Markdown key={key} text={`**${piece.title || "Database"}**`} />;
         case "notice":
           return null;
+        case "html":
+          return blocks ? <ReadingHtml key={key} html={piece.html} blockId={piece.blockId} blocks={blocks} /> : null;
       }
     })}
   </>;

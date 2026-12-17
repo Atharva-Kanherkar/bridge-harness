@@ -1150,6 +1150,22 @@ pub fn dispatch(
             let p: wire::PinSharedPageParams = decode(method, params)?;
             reply_artifact(api::pin_shared_page(core, &p))
         }
+        MethodName::GetArtifactStorage => {
+            let p: wire::GetArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::get_artifact_storage(core, &p))
+        }
+        MethodName::SetArtifactStorage => {
+            let p: wire::SetArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::set_artifact_storage(core, &p))
+        }
+        MethodName::DeleteArtifactStorage => {
+            let p: wire::DeleteArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::delete_artifact_storage(core, &p))
+        }
+        MethodName::ListArtifactStorage => {
+            let p: wire::ListArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::list_artifact_storage(core, &p))
+        }
         MethodName::RemoveSharedPage => {
             let p: wire::RemoveSharedPageParams = decode(method, params)?;
             reply_artifact(api::remove_shared_page(core, &p))

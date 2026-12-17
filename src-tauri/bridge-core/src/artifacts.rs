@@ -28,6 +28,10 @@ pub enum ArtifactError {
     PolicyRefused { reason: String },
     /// An organization admin took the artifact down.
     TakedownActive { reason: String },
+    /// An interactive block's `ifRev` no longer matched (A9).
+    StorageConflict { current_rev: u64, current_value: Option<String> },
+    /// The page keeps no block state: it is not synced with Bridge Cloud.
+    PageNotSynced,
     /// A runtime failure underneath, keeping its own code.
     Runtime(BridgeError),
 }
@@ -44,6 +48,10 @@ impl ArtifactError {
             }
             Self::PolicyRefused { reason } => wire::ArtifactErrorDetail::PolicyRefused { reason: reason.clone() },
             Self::TakedownActive { reason } => wire::ArtifactErrorDetail::TakedownActive { reason: reason.clone() },
+            Self::StorageConflict { current_rev, current_value } => {
+                wire::ArtifactErrorDetail::StorageConflict { current_rev: *current_rev, current_value: current_value.clone() }
+            }
+            Self::PageNotSynced => wire::ArtifactErrorDetail::NotAvailable,
             Self::Runtime(_) => return None,
         })
     }
@@ -74,11 +82,21 @@ impl fmt::Display for ArtifactError {
                 "policy_people_outside_org" => {
                     write!(formatter, "Your organization does not allow sharing pages with people outside it.")
                 }
+                "storage_write_refused" => {
+                    write!(formatter, "Only people who can comment on this page can change what everyone sees in its blocks.")
+                }
                 _ => write!(formatter, "Your organization's policy does not allow this for shared pages ({reason})."),
             },
             Self::TakedownActive { reason } => {
                 write!(formatter, "An organization admin took this page down: {reason}")
             }
+            Self::StorageConflict { current_rev, .. } => {
+                write!(formatter, "This block's value changed since it was read (now at revision {current_rev}).")
+            }
+            Self::PageNotSynced => write!(
+                formatter,
+                "Blocks keep their state on pages synced with Bridge Cloud. Turn on Notes sync for this page's space first."
+            ),
             Self::Runtime(error) => write!(formatter, "{error}"),
         }
     }
@@ -110,6 +128,8 @@ impl From<&ArtifactError> for bridge_protocol::ErrorCode {
             ArtifactError::QuotaExceeded { .. } => ErrorCode::ArtifactQuotaExceeded,
             ArtifactError::PolicyRefused { .. } => ErrorCode::ArtifactPolicyRefused,
             ArtifactError::TakedownActive { .. } => ErrorCode::ArtifactTakedownActive,
+            ArtifactError::StorageConflict { .. } => ErrorCode::ArtifactStale,
+            ArtifactError::PageNotSynced => ErrorCode::ArtifactNotAvailable,
             ArtifactError::Runtime(error) => ErrorCode::from(error),
         }
     }
@@ -163,6 +183,22 @@ mod tests {
                 ArtifactError::TakedownActive { reason: "phishing".into() },
                 3104,
                 json!({"kind": "takedown_active", "reason": "phishing"}),
+            ),
+            (
+                ArtifactError::StorageConflict { current_rev: 4, current_value: Some("7".into()) },
+                3101,
+                json!({"kind": "storage_conflict", "currentRev": 4, "currentValue": "7"}),
+            ),
+            (
+                ArtifactError::StorageConflict { current_rev: 0, current_value: None },
+                3101,
+                json!({"kind": "storage_conflict", "currentRev": 0, "currentValue": null}),
+            ),
+            (ArtifactError::PageNotSynced, 3100, json!({"kind": "not_available"})),
+            (
+                ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::PersonalBytes, limit: 524_288, used: 524_000 },
+                3102,
+                json!({"kind": "quota_exceeded", "resource": "personal_bytes", "limit": 524_288, "used": 524_000}),
             ),
         ];
         for (error, code, detail) in cases {
