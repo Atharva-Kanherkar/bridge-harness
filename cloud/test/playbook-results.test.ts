@@ -69,6 +69,10 @@ interface Seed {
   rest: number;
   /** Share of the team's sessions after publishing that got the rule. */
   delivered: number;
+  /** The level the team's sessions were sent at: below 2 nothing reports a delivery. Default 2. */
+  level?: number;
+  /** Deliveries land in a session started before publishing, not the day's own. */
+  intoOldSessions?: boolean;
 }
 
 /**
@@ -107,6 +111,8 @@ async function seed(org: Org, playbookId: string, teamId: string, s: Seed): Prom
         }
         const rate = person.team ? (offset < 0 ? s.before : s.after) : s.others;
         const at = `${day}T12:00:00.000Z`;
+        // Ingest rolls failed turns up as it stores them; the seed does both.
+        sql.exec("INSERT INTO rollup_outcome_daily (day, person_id, turn_failures) VALUES (?, ?, ?)", day, person.id, Math.round(rate * 10));
         for (let n = 0; n < Math.round(rate * 10); n += 1) {
           event += 1;
           sql.exec(
@@ -118,16 +124,31 @@ async function seed(org: Org, playbookId: string, teamId: string, s: Seed): Prom
         }
         if (person.team && offset >= 0) {
           const session = `s_${person.id}_${offset}`;
+          const level = s.level ?? 2;
           sql.exec("INSERT INTO sessions (person_id, session_id, harness, started_at, first_at) VALUES (?, ?, 'claude', ?, ?)", person.id, session, at, at);
+          event += 1;
+          sql.exec(
+            "INSERT INTO events (event_id, kind, at, person_id, device_id, team_ids, session_id, level) VALUES (?, 'session.started', ?, ?, 'dev', '[]', ?, ?)",
+            `00000000-0000-8000-8000-${String(event).padStart(12, "0")}`,
+            at,
+            person.id,
+            session,
+            level,
+          );
           // The first `delivered` share of each person's days got the rule.
-          if (offset < Math.round(s.delivered * 30)) {
+          if (level >= 2 && offset < Math.round(s.delivered * 30)) {
+            const into = s.intoOldSessions ? `s_${person.id}_old` : session;
+            if (s.intoOldSessions && offset === 0) {
+              const old = new Date(published - 3 * DAY).toISOString();
+              sql.exec("INSERT INTO sessions (person_id, session_id, harness, started_at, first_at) VALUES (?, ?, 'claude', ?, ?)", person.id, into, old, old);
+            }
             event += 1;
             sql.exec(
               "INSERT INTO events (event_id, kind, at, person_id, device_id, team_ids, session_id, rules, level) VALUES (?, 'rule.delivered', ?, ?, 'dev', '[]', ?, ?, 2)",
               `00000000-0000-8000-8000-${String(event).padStart(12, "0")}`,
               at,
               person.id,
-              session,
+              into,
               JSON.stringify([{ owner_id: teamId, record_id: playbookId }]),
             );
           }
@@ -226,5 +247,99 @@ describe("a playbook's before and after card", () => {
     expect((await card(org, org.teamAdmin, id)).status).toBe(200);
     expect((await card(org, org.member, id)).status).toBe(404);
     expect((await callJson(`/v1/organizations/${org.id}/playbooks/${id}/review`, as(org.member))).status).toBe(404);
+  });
+});
+
+const OWNER = { personId: "user_owner", deviceId: "dev_owner" };
+const resultsRows = (orgId: string) =>
+  runInDurableObject(storeOf(orgId), (_store: OrgTelemetry, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM playbook_results").one().n);
+
+describe("the #1591 review: what a card may claim", () => {
+
+  it("drops a stored card with the telemetry it was counted from", async () => {
+    const org = await organization();
+    const id = await publishRule(org, org.teamA);
+    await seed(org, id, org.teamA, { before: 0.3, after: 0.1, others: 0.3, team: 6, rest: 6, delivered: 0.8 });
+    await run(org.id, Date.now());
+    expect((await card(org, org.admin, id)).body.result?.verdict).toBe("likely_helped");
+    await storeOf(org.id).eraseTelemetry(org.id, OWNER, Date.now());
+    expect(await resultsRows(org.id)).toBe(0);
+    const after = (await card(org, org.admin, id)).body.result;
+    expect([after?.verdict, after?.reason, after?.counts.treatment.after.sessions]).toEqual(["not_enough_data", "too_few_sessions", 0]);
+  });
+
+  it("drops stored cards when one person's telemetry is deleted", async () => {
+    const org = await organization();
+    const id = await publishRule(org, org.teamA);
+    await seed(org, id, org.teamA, { before: 0.3, after: 0.1, others: 0.3, team: 6, rest: 6, delivered: 0.8 });
+    await run(org.id, Date.now());
+    expect(await resultsRows(org.id)).toBe(1);
+    await storeOf(org.id).deletePersonTelemetry(org.id, "user_team_0", "all", OWNER, false, Date.now());
+    expect(await resultsRows(org.id)).toBe(0);
+    expect((await card(org, org.admin, id)).body.result?.counts.treatment.after.people).toBe(5);
+  });
+
+  it("counts a delivery only in the session it went to, among the sessions since publishing", async () => {
+    const org = await organization();
+    const id = await publishRule(org, org.teamA);
+    // Every delivery went into one session each person started before publishing.
+    await seed(org, id, org.teamA, { before: 0.3, after: 0.1, others: 0.3, team: 6, rest: 6, delivered: 1, intoOldSessions: true });
+    const result = (await card(org, org.admin, id)).body.result;
+    expect([result?.adherence, result?.adoption, result?.verdict, result?.reason]).toEqual([0, "not_adopted", "not_enough_data", "not_adopted"]);
+  });
+
+  it("flags nothing unused and claims no adoption when the team sends below Activity", async () => {
+    const org = await organization();
+    const id = await publishRule(org, org.teamA);
+    await seed(org, id, org.teamA, { before: 0.3, after: 0.3, others: 0.3, team: 6, rest: 6, delivered: 0, level: 1 });
+    expect(await run(org.id, Date.now())).toEqual({ measured: 1, flagged: 0 });
+    expect(await statusOf(org, id)).toBe("active");
+    const result = (await card(org, org.admin, id)).body.result;
+    expect([result?.adoption, result?.adherence, result?.never_used, result?.reason]).toEqual(["unknown", null, false, "delivery_unknown"]);
+  });
+
+  it("keeps the verdict when retention removes the events behind the before window", async () => {
+    const org = await organization();
+    const id = await publishRule(org, org.teamA);
+    // The team started worse than everyone else: losing both baselines to retention would erase that.
+    await seed(org, id, org.teamA, { before: 0.3, after: 0.1, others: 0.1, team: 6, rest: 6, delivered: 0.8 });
+    await run(org.id, Date.now());
+    const first = (await card(org, org.admin, id)).body.result;
+    await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM events WHERE at < ?", new Date(Date.now() - 30 * DAY).toISOString());
+    });
+    await run(org.id, Date.now());
+    const later = (await card(org, org.admin, id)).body.result;
+    expect(first?.verdict).toBe("likely_helped");
+    expect([later?.verdict, later?.estimate]).toEqual([first?.verdict, first?.estimate]);
+    expect(later?.adherence).toBeCloseTo(first?.adherence ?? -1, 5);
+  });
+
+  it("measures every live playbook over two days when there are more than the daily cap", async () => {
+    const org = await organization();
+    const id = await publishRule(org, org.teamA);
+    await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
+      const sql = state.storage.sql;
+      // Copies of the live one, each published a minute earlier, by column name.
+      const changed: Record<string, string> = {
+        playbook_id: "'pbk_' || printf('%032d', ?1)",
+        text: "text || ?1",
+        content_hash: "content_hash || ?1",
+        published_at: "?2",
+      };
+      const columns = sql.exec<{ name: string }>("PRAGMA table_info(playbooks)").toArray().map((column) => column.name);
+      const values = columns.map((name) => changed[name] ?? name);
+      for (let n = 1; n <= 50; n += 1) {
+        sql.exec(
+          `INSERT INTO playbooks (${columns.join(", ")}) SELECT ${values.join(", ")} FROM playbooks WHERE playbook_id = ?3`,
+          String(n),
+          new Date(Date.now() - n * 60_000).toISOString(),
+          id,
+        );
+      }
+    });
+    expect((await run(org.id, Date.now())).measured).toBe(50);
+    expect((await run(org.id, Date.now() + DAY)).measured).toBe(50);
+    expect(await resultsRows(org.id)).toBe(51);
   });
 });

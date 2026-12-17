@@ -617,7 +617,12 @@ export async function playbookResultsHandler(ctx: Context): Promise<Response> {
 /** GET /v1/organizations/:org_id/playbooks/:playbook_id/review: reach, context cost and conflicts. */
 export async function reviewPlaybookHandler(ctx: Context): Promise<Response> {
   const { org, playbook } = await reviewable(ctx);
-  const review = await answered<"reviewPlaybook">(storeFor(ctx, org.org.id).reviewPlaybook(org.org.id, playbook.playbook_id, ctx.now));
+  // The desktop names each rule's owner in its line, so the byte sum needs the names.
+  const owners = await ctx.env.DB.prepare("SELECT id, name FROM owners WHERE id IN (?1, ?2)")
+    .bind(org.orgOwnerId, playbook.target_owner_id)
+    .all<{ id: string; name: string }>();
+  const names = Object.fromEntries(owners.results.map((row) => [row.id, row.name]));
+  const review = await answered<"reviewPlaybook">(storeFor(ctx, org.org.id).reviewPlaybook(org.org.id, playbook.playbook_id, ctx.now, names));
   if (review === null) throw notFound();
   return json(200, { playbook_id: playbook.playbook_id, ...review });
 }

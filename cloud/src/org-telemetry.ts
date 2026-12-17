@@ -125,6 +125,7 @@ import {
 } from "./playbook-store";
 import {
   afterDaysFor,
+  bytesOf,
   CONFLICT_OVERLAP,
   CONTEXT_BUDGET_TOKENS,
   flagReasonOf,
@@ -133,6 +134,9 @@ import {
   MEASURE_WINDOW_DAYS,
   overlap,
   shortfall,
+  TEAM_HEADING,
+  TEAM_RULES_MAX_BYTES,
+  teamLine,
   tokensOf,
   type GroupStats,
   type MeasureResult,
@@ -860,6 +864,16 @@ export const SCHEMA = [
     PRIMARY KEY (day, person_id, harness, kind, server, name)
   )`,
   "CREATE INDEX IF NOT EXISTS rollup_tool_daily_person ON rollup_tool_daily (person_id, day)",
+  // Failed turns and decided approvals by day (#1440): a playbook's before
+  // window outlives the events it was counted from, so its rate is read here.
+  `CREATE TABLE IF NOT EXISTS rollup_outcome_daily (
+    day TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    turn_failures INTEGER NOT NULL DEFAULT 0,
+    approvals INTEGER NOT NULL DEFAULT 0,
+    denials INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, person_id)
+  )`,
   // Plan readings by day: the highest used_percent per window, readings with a value only.
   `CREATE TABLE IF NOT EXISTS rollup_quota_daily (
     day TEXT NOT NULL,
@@ -1025,6 +1039,12 @@ type PlaybookMetricRow = PlaybookInput["primary_metric"];
 export interface PlaybookReview {
   reach: { sessions: number; people: number; days: number };
   context: { tokens: number; live_tokens: number; budget: number };
+  /**
+   * The desktop's team section without this rule: its heading and the live
+   * rules' lines, in UTF-8 bytes, against its cap. Adding this rule's line
+   * and newline past `budget` means a rule is left out of every chat.
+   */
+  section: { bytes: number; budget: number; owner_name: string | null };
   conflicts: { playbook_id: string; title: string; target_owner_id: string; overlap: number }[];
 }
 const DECISIONS_LAST_RUN_KEY = "decisions_last_run";
@@ -1740,6 +1760,11 @@ const OUTSIDE_FILLED = "rollup_outside_v1";
 const FAILURE_COLUMN = "events_failure_v1";
 /** Set once `events.rules` is there (#1440). */
 const RULES_COLUMN = "events_rules_v1";
+/** Whether `rollup_outcome_daily` holds every failed turn and decided approval stored before it existed (#1440). */
+const OUTCOMES_FILLED = "rollup_outcome_v1";
+const OUTCOME_UPSERT = `INSERT INTO rollup_outcome_daily (day, person_id, turn_failures, approvals, denials) VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT (day, person_id) DO UPDATE SET turn_failures = turn_failures + excluded.turn_failures,
+    approvals = approvals + excluded.approvals, denials = denials + excluded.denials`;
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -1770,6 +1795,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillOutside();
     this.addFailureColumn();
     this.addRulesColumn();
+    this.fillOutcomes();
     this.mapFtsRows();
     void ctx.blockConcurrencyWhile(async () => {
       const now = Date.now();
@@ -1859,6 +1885,23 @@ export class OrgTelemetry extends DurableObject<Env> {
       const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map((row) => row.name));
       if (!existing.has("failure")) sql.exec("ALTER TABLE events ADD COLUMN failure TEXT");
       kv.put(FAILURE_COLUMN, 1);
+    });
+  }
+
+  /** Fill `rollup_outcome_daily` once from the events of a store that predates it. One transaction. */
+  private fillOutcomes(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(OUTCOMES_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_outcome_daily");
+      sql.exec(
+        `INSERT INTO rollup_outcome_daily (day, person_id, turn_failures, approvals, denials)
+         SELECT substr(at, 1, 10), person_id, SUM(kind = 'turn.failed'), SUM(kind = 'approval.decided'),
+           SUM(kind = 'approval.decided' AND json_extract(approval, '$.decision') = 'deny')
+         FROM events WHERE kind = 'turn.failed' OR (kind = 'approval.decided' AND approval IS NOT NULL) GROUP BY 1, 2`,
+      );
+      kv.put(OUTCOMES_FILLED, 1);
     });
   }
 
@@ -2314,6 +2357,11 @@ export class OrgTelemetry extends DurableObject<Env> {
         sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
         sql.exec(TEAM_PERSON_UPSERT, day, teamId, source.personId, ...dims, ...values);
       }
+    }
+    if (event.kind === "turn.failed") sql.exec(OUTCOME_UPSERT, event.at.slice(0, 10), source.personId, 1, 0, 0);
+    // The level filter removes `approval` where activity is not allowed.
+    if (event.kind === "approval.decided" && event.approval !== undefined) {
+      sql.exec(OUTCOME_UPSERT, event.at.slice(0, 10), source.personId, 0, 1, event.approval.decision === "deny" ? 1 : 0);
     }
     if (event.kind === "session.started" || event.kind === "turn.usage") {
       const turn = event.kind === "turn.usage";
@@ -5522,6 +5570,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     const at = iso(nowMs);
     forgetFindingAlerts(sql, personId);
     const removed = deletePersonRows(sql, personId);
+    // Playbook cards were counted from them too (#1440): computed afresh when next read.
+    sql.exec("DELETE FROM playbook_results");
     let renamed = sql.exec("UPDATE seats SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE playbooks SET author_person_id = ?, updated_at = ? WHERE author_person_id = ?", tombstone, at, personId).rowsWritten;
@@ -5639,6 +5689,8 @@ export class OrgTelemetry extends DurableObject<Env> {
         forgetFindingAlerts(sql, next.person_id);
         if (next.scope === "all") next.rollup_rows += deletePersonRows(sql, next.person_id);
         else for (const table of CONTENT_TABLES) next.rollup_rows += sql.exec(`DELETE FROM ${table} WHERE person_id = ?`, next.person_id).rowsWritten;
+        // Playbook cards were counted from their sessions too (#1440).
+        sql.exec("DELETE FROM playbook_results");
         kv.put(`${STORE_AUDIT_PREFIX}${next.audit_id}`, personDeletionAuditOf(orgId, next, nowMs));
         kv.delete(key);
         return next;
@@ -5687,6 +5739,8 @@ export class OrgTelemetry extends DurableObject<Env> {
       for (const table of TELEMETRY_TABLES) sql.exec(`DELETE FROM ${table}`);
       // Reports are read from telemetry: they go with it (#1437).
       for (const table of INSIGHT_TABLES) sql.exec(`DELETE FROM ${table}`);
+      // So are playbook cards (#1440); a card is computed afresh when next read.
+      sql.exec("DELETE FROM playbook_results");
       const running = kv.get<RetentionRun>(RETENTION_RUN_KEY);
       if (running && running.events > 0) {
         kv.put(`${STORE_AUDIT_PREFIX}retention_${running.due}`, retentionAuditOf(orgId, running, nowMs));
@@ -6579,24 +6633,14 @@ export class OrgTelemetry extends DurableObject<Env> {
         add(row.day, row.num ?? 0, row.den ?? 0);
       }
     } else if (metric.kind === "turn_failure_rate") {
+      // Both sides from rollups, which retention leaves: the events behind a
+      // before window are often gone by the time its after window is full.
       for (const row of rows(`SELECT day, 0 AS num, SUM(turns) AS den FROM rollup_daily WHERE day >= ? AND day < ? AND ${among} GROUP BY day`, fromDay, toDay, who)) add(row.day, 0, row.den ?? 0);
-      for (const row of rows(
-        `SELECT substr(at, 1, 10) AS day, COUNT(*) AS num, 0 AS den FROM events
-         WHERE kind = 'turn.failed' AND at >= ? AND at < ? AND ${among} GROUP BY 1`,
-        fromDay,
-        toDay,
-        who,
-      )) {
+      for (const row of rows(`SELECT day, SUM(turn_failures) AS num, 0 AS den FROM rollup_outcome_daily WHERE day >= ? AND day < ? AND ${among} GROUP BY day`, fromDay, toDay, who)) {
         add(row.day, row.num ?? 0, 0);
       }
     } else {
-      for (const row of rows(
-        `SELECT substr(at, 1, 10) AS day, SUM(json_extract(approval, '$.decision') = 'deny') AS num, COUNT(*) AS den FROM events
-         WHERE kind = 'approval.decided' AND at >= ? AND at < ? AND ${among} GROUP BY 1`,
-        fromDay,
-        toDay,
-        who,
-      )) {
+      for (const row of rows(`SELECT day, SUM(denials) AS num, SUM(approvals) AS den FROM rollup_outcome_daily WHERE day >= ? AND day < ? AND ${among} GROUP BY day`, fromDay, toDay, who)) {
         add(row.day, row.num ?? 0, row.den ?? 0);
       }
     }
@@ -6649,28 +6693,31 @@ export class OrgTelemetry extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const isRule = row.kind === "rule" && row.published_record_id !== null;
     const deliveredTo = `FROM events, json_each(events.rules) AS delivered
-       WHERE events.kind = 'rule.delivered' AND json_extract(delivered.value, '$.record_id') = ?`;
-    const lastUsed = isRule ? sql.exec<{ at: string | null }>(`SELECT MAX(events.at) AS at ${deliveredTo}`, row.published_record_id).one().at : null;
-    let adherence: { in_scope: number; delivered: number } | null = null;
+       WHERE events.kind = 'rule.delivered' AND json_extract(delivered.value, '$.record_id') = ? AND json_extract(delivered.value, '$.owner_id') = ?`;
+    const lastUsed = isRule ? sql.exec<{ at: string | null }>(`SELECT MAX(events.at) AS at ${deliveredTo}`, row.published_record_id, row.target_owner_id).one().at : null;
+    let adherence: { in_scope: number; reporting: number; delivered: number } | null = null;
     if (isRule) {
-      const who = JSON.stringify(treatment);
-      const inScope = sql
-        .exec<{ n: number }>(
-          "SELECT COUNT(*) AS n FROM sessions WHERE COALESCE(started_at, first_at) >= ? AND person_id IN (SELECT value FROM json_each(?))",
-          published,
-          who,
-        )
-        .one().n;
-      const delivered = sql
-        .exec<{ n: number }>(
-          `SELECT COUNT(DISTINCT events.person_id || ':' || events.session_id) AS n ${deliveredTo}
-             AND events.at >= ? AND events.session_id IS NOT NULL AND events.person_id IN (SELECT value FROM json_each(?))`,
+      // One set of sessions for both sides: the team's since publishing and
+      // since the oldest event retention left. Of those, the ones that sent
+      // anything at Activity or above could report a delivery; a delivery
+      // counts only in its own session, by person, session, owner and record.
+      const oldest = sql.exec<{ at: string | null }>("SELECT MIN(at) AS at FROM events").one().at;
+      const since = oldest !== null && oldest > published ? oldest : published;
+      const counted = sql
+        .exec<{ in_scope: number; reporting: number | null; delivered: number | null }>(
+          `SELECT COUNT(*) AS in_scope,
+             SUM(EXISTS (SELECT 1 FROM events WHERE events.person_id = s.person_id AND events.session_id = s.session_id AND events.level >= 2)) AS reporting,
+             SUM(EXISTS (SELECT 1 FROM events, json_each(events.rules) AS delivered
+               WHERE events.person_id = s.person_id AND events.session_id = s.session_id AND events.kind = 'rule.delivered'
+                 AND json_extract(delivered.value, '$.record_id') = ? AND json_extract(delivered.value, '$.owner_id') = ?)) AS delivered
+           FROM sessions AS s WHERE COALESCE(s.started_at, s.first_at) >= ? AND s.person_id IN (SELECT value FROM json_each(?))`,
           row.published_record_id,
-          published,
-          who,
+          row.target_owner_id,
+          since,
+          JSON.stringify(treatment),
         )
-        .one().n;
-      adherence = { in_scope: inScope, delivered };
+        .one();
+      adherence = { in_scope: counted.in_scope, reporting: counted.reporting ?? 0, delivered: counted.delivered ?? 0 };
     }
     const cost = (fromDay: string, toDay: string) => {
       const stats = this.windowStats(treatment, null, fromDay, toDay);
@@ -6704,10 +6751,13 @@ export class OrgTelemetry extends DurableObject<Env> {
    */
   private measurePlaybooks(orgId: string, nowMs: number): { measured: number; flagged: number } {
     const sql = this.ctx.storage.sql;
+    // Never measured first, then the longest since measured, so the cap
+    // rotates: every live playbook is measured within a few days.
     const rows = sql
       .exec<PlaybookRow>(
         `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks WHERE status IN ('active', 'flagged') AND published_at IS NOT NULL
-         ORDER BY published_at DESC, playbook_id LIMIT ?`,
+         ORDER BY (SELECT computed_at FROM playbook_results AS r WHERE r.playbook_id = playbooks.playbook_id) IS NOT NULL,
+           (SELECT computed_at FROM playbook_results AS r WHERE r.playbook_id = playbooks.playbook_id), published_at DESC, playbook_id LIMIT ?`,
         MAX_MEASURED,
       )
       .toArray();
@@ -6768,7 +6818,7 @@ export class OrgTelemetry extends DurableObject<Env> {
    * reached in the last 28 days, what it costs every chat against the
    * target's budget of always-on rules, and the live rules it overlaps.
    */
-  async reviewPlaybook(orgId: string, playbookId: string, nowMs: number): Promise<PlaybookReview | null | OtherOrganization> {
+  async reviewPlaybook(orgId: string, playbookId: string, nowMs: number, ownerNames: Record<string, string> = {}): Promise<PlaybookReview | null | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
     const row = playbookRow(sql, playbookId);
@@ -6778,8 +6828,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     const { treatment } = this.playbookPeople(row, fromDay, toDay);
     const reach = this.windowStats(treatment, null, fromDay, toDay);
     const live = sql
-      .exec<{ playbook_id: string; title: string; text: string; target_owner_id: string; target_kind: string }>(
-        `SELECT playbook_id, title, text, target_owner_id, target_kind FROM playbooks
+      .exec<{ playbook_id: string; title: string; text: string; target_owner_id: string; target_kind: string; rule_kind: string | null; path_globs: string; required: number }>(
+        `SELECT playbook_id, title, text, target_owner_id, target_kind, rule_kind, path_globs, required FROM playbooks
          WHERE status IN ('active', 'flagged') AND kind = 'rule' AND playbook_id <> ? AND (target_owner_id = ? OR target_kind = 'org')`,
         playbookId,
         row.target_owner_id,
@@ -6791,6 +6841,28 @@ export class OrgTelemetry extends DurableObject<Env> {
         tokens: row.kind === "rule" ? tokensOf(row.text) : 0,
         live_tokens: live.reduce((sum, item) => sum + tokensOf(item.text), 0),
         budget: CONTEXT_BUDGET_TOKENS,
+      },
+      section: {
+        bytes:
+          bytesOf(TEAM_HEADING) +
+          live.reduce(
+            (sum, item) =>
+              sum +
+              bytesOf(
+                teamLine({
+                  id: item.playbook_id,
+                  required: item.required === 1,
+                  owner_name: ownerNames[item.target_owner_id] ?? null,
+                  path_globs: JSON.parse(item.path_globs) as string[],
+                  rule_kind: item.rule_kind,
+                  text: item.text,
+                }),
+              ) +
+              1,
+            0,
+          ),
+        budget: TEAM_RULES_MAX_BYTES,
+        owner_name: ownerNames[row.target_owner_id] ?? null,
       },
       conflicts: live
         .map((item) => ({ playbook_id: item.playbook_id, title: item.title, target_owner_id: item.target_owner_id, overlap: overlap(row.text, item.text) }))

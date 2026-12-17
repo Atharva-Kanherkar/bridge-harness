@@ -1041,6 +1041,9 @@ export interface Playbook {
   required: boolean;
   reason: string | null;
   primary_metric: PlaybookMetric | null;
+  /** A model default's harness and model; null on every other kind. */
+  harness: string | null;
+  model: string | null;
   author_person_id: string;
   created_at: string;
   decided_by: string | null;
@@ -1062,7 +1065,16 @@ export interface PlaybookInput {
   required?: boolean;
   reason?: string;
   primary_metric?: PlaybookMetric | null;
+  /** Both required for a model default, and refused on any other kind. */
+  harness?: string;
+  model?: string;
 }
+
+/** A live playbook as a member is shown it: what reaches them, not who asked for it or why. */
+export type ReachingPlaybook = Pick<
+  Playbook,
+  "playbook_id" | "kind" | "status" | "target_owner_id" | "target_kind" | "title" | "text" | "rule_kind" | "path_globs" | "required" | "harness" | "model" | "created_at" | "published_at"
+>;
 
 export interface PlaybookPublishInput {
   title?: string;
@@ -1075,6 +1087,8 @@ export interface PlaybookPublishInput {
 export interface PlaybookReview {
   reach: { sessions: number; people: number; days: number };
   context: { tokens: number; live_tokens: number; budget: number };
+  /** The desktop's team section without this rule, in UTF-8 bytes, against its cap; and the owner name its line carries. */
+  section: { bytes: number; budget: number; owner_name: string | null };
   conflicts: { playbook_id: string; title: string; target_owner_id: string; overlap: number }[];
 }
 
@@ -1083,11 +1097,11 @@ type PlaybookCounts = { sessions: number; people: number };
 export interface PlaybookResult {
   computed_at: string;
   adherence: number | null;
-  adoption: "adopted" | "not_adopted" | null;
+  adoption: "adopted" | "not_adopted" | "unknown" | null;
   last_used: string | null;
   never_used: boolean;
   verdict: "measuring" | "likely_helped" | "no_detectable_change" | "likely_hurt" | "not_enough_data";
-  reason?: "too_few_sessions" | "too_few_people" | "no_comparison" | "no_metric" | "pretrend" | "not_adopted";
+  reason?: "too_few_sessions" | "too_few_people" | "too_few_observations" | "no_comparison" | "no_metric" | "pretrend" | "not_adopted" | "delivery_unknown";
   estimate?: number;
   interval?: [number, number];
   windows: { before_days: number; after_days: number };
@@ -1420,7 +1434,7 @@ export class Api {
   }
 
   /** The caller's own proposals and the live playbooks that reach them. */
-  myPlaybooks(orgId: string): Promise<{ proposals: Playbook[]; active: Playbook[]; max_open_proposals: number }> {
+  myPlaybooks(orgId: string): Promise<{ proposals: Playbook[]; active: ReachingPlaybook[]; max_open_proposals: number }> {
     return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/mine`);
   }
 

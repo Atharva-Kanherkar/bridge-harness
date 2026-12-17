@@ -367,7 +367,7 @@ text fields are printable and not blank.
 
 **Store.** Tables `events`, `rollup_daily`, `rollup_team_daily`,
 `rollup_hourly`, `rollup_hourly_presence`, `rollup_tool_daily`,
-`rollup_quota_daily`, `quota_cap_hits`, `quota_latest` and `sessions`
+`rollup_outcome_daily`, `rollup_quota_daily`, `quota_cap_hits`, `quota_latest` and `sessions`
 (`SCHEMA`, additive only, pinned by a test), and `seats`, the seat ledger (below). `rollup_hourly` (#1429) and the
 three tables the People screens read (#1430: tool calls per day, the highest
 plan reading per day and window, and each 5-hour window that ran out) came
@@ -860,23 +860,41 @@ retired once the new one is live (audit `playbook.retire` with
 published.
 
 **Measurement** (`playbook-measure.ts`). Once a day at 04:00 UTC, while
-anything is live, the store measures up to 50 live playbooks, newest first:
+anything is live, the store measures up to 50 live playbooks: never measured
+first, then the longest since measured, so every one is measured within a few
+days.
 
-- **Adherence:** the share of the target's sessions since publishing that got
-  the rule (`rule.delivered`), and when it last got one.
+- **Adherence:** of the target's sessions since publishing (and since the
+  oldest event retention left), those sent at Activity or above could report a
+  delivery; adherence is the share of those whose own session got the rule
+  (`rule.delivered`, matched by person, session, owner and record). Under 30
+  such sessions it is `unknown`: no adoption claim and no unused flag.
 - **Verdict:** a difference in differences of the primary metric (lower is
   better) between the target's people and everyone else, 28 days before
   against 28 after. The after window grows to 56 days while 28 are short of
-  data.
-  - Under 30 sessions or 5 people on either side, no comparison group, no
-    metric, adherence under 30%, or a failed placebo over the two windows
-    before publishing: `not_enough_data` with the reason and no estimate.
+  data. Failed turns and decided approvals are read from
+  `rollup_outcome_daily`, which retention leaves, so a verdict does not change
+  as the before window's events expire. A rate's interval adds one success and
+  one failure to each window (Agresti and Caffo), so a rate of 0 or 1 still has
+  a spread.
+  - Under 30 sessions or 5 people on either side, under 30 calls, turns or
+    approvals in a window, no comparison group, no metric, adherence under 30%
+    or unknown, or a failed placebo over the two windows before publishing:
+    `not_enough_data` with the reason and no estimate.
   - Otherwise the 95% interval says `likely_helped`, `likely_hurt` or
     `no_detectable_change`.
 - **Flagging:** an active playbook is flagged (audit `playbook.flag`, written
-  by the store) when it likely hurt, or when a rule reached nobody 14 days
-  after publishing while its team ran 30 sessions. Nothing is ever retired
-  automatically.
+  by the store) when it likely hurt, or when a rule reached none of at least 30
+  sessions that could report it, 14 days after publishing. Nothing is ever
+  retired automatically.
+- **Erasing:** an erase or a person's deletion drops every stored card; the
+  next read computes it afresh from what is left.
+
+**Review.** `GET .../playbooks/:id/review` also sums the desktop's team
+section without this rule (`section.bytes`): the heading and each live rule's
+line as the desktop writes it, owner name and paths included, in UTF-8 bytes
+against its 2,000-byte cap. Past the cap the desktop leaves a rule out of
+every chat, and the console says so.
 
 ### Insights and the weekly digest
 

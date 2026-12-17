@@ -7,11 +7,13 @@ import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import type { Api, Playbook, PlaybookInput, PlaybookKind, PlaybookMetric, PlaybookPeople, PlaybookResult, PlaybookReview, PlaybookRuleKind } from "../api";
+import type { Api, Playbook, PlaybookInput, PlaybookKind, PlaybookMetric, PlaybookPeople, PlaybookResult, PlaybookReview, PlaybookRuleKind, ReachingPlaybook } from "../api";
 import type { OrgView, ScreenProps } from "../Console";
 import { takeDraft, type PlaybookDraft } from "../playbookDraft";
+import { bytesOf, renderBody, teamLine, verbOf } from "../playbookLine";
+import { SEAT_HARNESSES } from "../seatPlans";
 import { Heading, Notice } from "../ui";
-import { formatCost, formatCount } from "../usage";
+import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
 
 /**
@@ -48,6 +50,8 @@ const VERDICT_LABELS: Record<PlaybookResult["verdict"], string> = {
 const NO_DATA_LABELS: Record<NonNullable<PlaybookResult["reason"]>, string> = {
   too_few_sessions: "fewer than 30 sessions on one side",
   too_few_people: "fewer than 5 people on one side",
+  too_few_observations: "fewer than 30 of what it counts (calls, turns or approvals) in one window",
+  delivery_unknown: "too few of the team's sessions were sent at Activity or above to tell whether agents got it",
   no_comparison: "it reaches everyone, so there is nobody to compare with",
   no_metric: "it names no number to move",
   pretrend: "the team was already changing before it was published",
@@ -58,6 +62,36 @@ const FLAG_LABELS = { hurt: "Flagged: the number it should move got worse", unus
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "never");
 const nameOf = (people: PlaybookPeople, id: string) => people[id]?.name || people[id]?.email || "Someone";
+/** Harnesses a model default can name. */
+const MODEL_HARNESSES = SEAT_HARNESSES.filter((harness) => harness !== "other");
+
+/**
+ * Exactly what an agent is given: the verb the desktop adds, the text on one
+ * line, and every path it is limited to. Shown wherever a rule is decided, so
+ * nothing in a proposal reaches agents unseen.
+ */
+function RuleAsSent({ playbook, text }: { playbook: Pick<Playbook, "rule_kind" | "path_globs">; text: string }) {
+  return (
+    <div className="flex flex-col gap-1 rounded-control border border-border px-3 py-2" data-rendered>
+      <p className="text-meta text-muted-foreground">Agents read</p>
+      <p className="whitespace-pre-wrap break-words font-mono text-meta">{`${verbOf(playbook.rule_kind)}: ${renderBody(text)}`}</p>
+      {playbook.path_globs.length > 0 ? (
+        <>
+          <p className="text-meta text-muted-foreground">{playbook.path_globs.length === 1 ? "Only in this path" : `Only in these ${playbook.path_globs.length} paths`}</p>
+          <ul className="flex flex-col gap-0.5" aria-label="Paths">
+            {playbook.path_globs.map((glob, index) => (
+              <li key={`${index}:${glob}`} className="break-all font-mono text-meta">
+                {glob}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="text-meta text-muted-foreground">In every path</p>
+      )}
+    </div>
+  );
+}
 
 /** Where a playbook can go: the whole organization, or a team. */
 interface Target {
@@ -125,6 +159,8 @@ function ComposerDialog({
   const [metric, setMetric] = useState<PlaybookMetric["kind"] | "none">(draft?.metric?.kind ?? "none");
   const [tool, setTool] = useState(draft?.metric?.kind === "tool_failure_rate" ? draft.metric.tool : "");
   const [reason, setReason] = useState(draft?.reason ?? "");
+  const [harness, setHarness] = useState<string>(MODEL_HARNESSES[0]);
+  const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -135,6 +171,10 @@ function ComposerDialog({
       const paths = globs.split(",").map((item) => item.trim()).filter(Boolean);
       if (paths.length > 0) body.path_globs = paths;
       if (mode === "write") body.required = required;
+    }
+    if (kind === "model_default") {
+      body.harness = harness;
+      body.model = model.trim();
     }
     if (metric !== "none") body.primary_metric = metric === "tool_failure_rate" ? { kind: metric, tool: tool.trim() } : { kind: metric };
     if (reason.trim()) body.reason = reason.trim();
@@ -201,6 +241,14 @@ function ComposerDialog({
                 ) : null}
               </>
             ) : null}
+            {kind === "model_default" ? (
+              <>
+                <SelectField label="Harness" value={harness} onChange={setHarness} options={MODEL_HARNESSES.map((value) => ({ value, label: harnessName(value) }))} />
+                <Field id="playbook-model" label="Model" hint="As the harness names it, such as claude-sonnet-5-5">
+                  <Input id="playbook-model" value={model} maxLength={120} onChange={(event) => setModel(event.target.value)} />
+                </Field>
+              </>
+            ) : null}
             <SelectField label="The number it should move (optional)"
               value={metric}
               onChange={(next) => setMetric(next as typeof metric)}
@@ -225,7 +273,7 @@ function ComposerDialog({
                 Save for review
               </Button>
             ) : null}
-            <Button type="submit" disabled={busy} className={pendingClass(busy) || undefined}>
+            <Button type="submit" disabled={busy || (kind === "model_default" && !model.trim())} className={pendingClass(busy) || undefined}>
               {mode === "propose" ? "Propose" : "Publish"}
             </Button>
           </DialogFooter>
@@ -266,7 +314,18 @@ function ReviewDialog({
 
   const tokens = Math.ceil(text.trim().length / 4);
   const total = review ? review.context.live_tokens + (playbook.kind === "rule" ? tokens : 0) : 0;
-  const over = review !== null && total > review.context.budget;
+  // The desktop's real cap: the rendered team section in UTF-8 bytes. Past
+  // it, at least one team rule is left out of every chat.
+  const line = teamLine({
+    id: playbook.playbook_id,
+    required,
+    owner_name: review?.section.owner_name ?? null,
+    path_globs: playbook.path_globs,
+    rule_kind: playbook.rule_kind,
+    text: text.trim(),
+  });
+  const sectionBytes = review ? review.section.bytes + (playbook.kind === "rule" ? bytesOf(line) + 1 : 0) : 0;
+  const dropped = review !== null && playbook.kind === "rule" && sectionBytes > review.section.budget;
 
   const publish = async () => {
     if (busy) return;
@@ -301,6 +360,8 @@ function ReviewDialog({
             <Field id="review-text" label="Exact text">
               <textarea id="review-text" className={TEXTAREA} value={text} maxLength={2000} onChange={(event) => setText(event.target.value)} />
             </Field>
+            {playbook.kind === "rule" ? <RuleAsSent playbook={playbook} text={text} /> : null}
+            {playbook.kind === "model_default" ? <p className="text-ui" data-model>{`Model: ${playbook.model ?? "none"} on ${harnessName(playbook.harness)}`}</p> : null}
             {playbook.kind === "rule" ? (
               <SelectField label="Enforcement"
                 value={required ? "required" : "guidance"}
@@ -326,23 +387,40 @@ function ReviewDialog({
                   {playbook.kind === "rule"
                     ? `+${formatCount(tokens)} tokens in every chat; always-on rules would be ${formatCount(total)} of a ${formatCount(review.context.budget)} budget`
                     : "None: a recommendation is never sent to agents"}
-                  {over ? <span className="block text-destructive-foreground">Over the budget. You can still publish; long rule sets make agents slower to follow them.</span> : null}
                 </dd>
+                {playbook.kind === "rule" ? (
+                  <>
+                    <dt className="text-muted-foreground">Team rules section</dt>
+                    <dd data-review="bytes">
+                      {`${formatCount(sectionBytes)} of the ${formatCount(review.section.budget)} bytes the desktop sends with every chat`}
+                      {dropped ? (
+                        <span className="block text-destructive">Over the cap: the desktop leaves at least one team rule out of every chat. Shorten a rule or replace one.</span>
+                      ) : null}
+                    </dd>
+                  </>
+                ) : null}
               </dl>
             )}
             {review && review.conflicts.length > 0 ? (
               <fieldset className="flex flex-col gap-2" aria-label="Conflicts">
                 <legend className="text-ui font-medium">Overlaps a live rule</legend>
-                {review.conflicts.map((conflict) => (
-                  <label key={conflict.playbook_id} className="flex items-center gap-2 text-ui">
-                    <input
-                      type="checkbox"
-                      checked={replaces === conflict.playbook_id}
-                      onChange={(event) => setReplaces(event.target.checked ? conflict.playbook_id : null)}
-                    />
-                    {`Replace this one: ${conflict.title} (${percent(conflict.overlap)} of words shared)`}
-                  </label>
-                ))}
+                {review.conflicts.map((conflict) =>
+                  // Only a rule on the same target can be replaced; the others are a warning.
+                  conflict.target_owner_id === playbook.target_owner_id ? (
+                    <label key={conflict.playbook_id} className="flex items-center gap-2 text-ui">
+                      <input
+                        type="checkbox"
+                        checked={replaces === conflict.playbook_id}
+                        onChange={(event) => setReplaces(event.target.checked ? conflict.playbook_id : null)}
+                      />
+                      {`Replace this one: ${conflict.title} (${percent(conflict.overlap)} of words shared)`}
+                    </label>
+                  ) : (
+                    <p key={conflict.playbook_id} className="text-ui" data-conflict-elsewhere>
+                      {`${conflict.title} (${percent(conflict.overlap)} of words shared) is set for a wider audience, so it cannot be replaced from here; it stays live alongside this one.`}
+                    </p>
+                  ),
+                )}
               </fieldset>
             ) : null}
             <Notice error={error} />
@@ -441,6 +519,16 @@ function change(metric: PlaybookMetric | null, value: number): string {
   return `${value < 0 ? "" : "+"}${(value * 100).toFixed(1)} points`;
 }
 
+/** A metric's value in one window, in its own unit: dollars a session, or a rate. */
+function valueOf(metric: PlaybookMetric | null, value: number | null): string {
+  if (value === null) return "no data";
+  return metric?.kind === "cost_per_session" ? formatCost(value) : percent(value);
+}
+
+/** The metric's name, with the tool it counts. */
+const metricName = (metric: PlaybookMetric | null) =>
+  metric === null ? "The metric" : metric.kind === "tool_failure_rate" ? `${METRIC_LABELS[metric.kind]} (${metric.tool})` : METRIC_LABELS[metric.kind];
+
 /** The before and after card of one live playbook. */
 export function ResultCard({ playbook, result, flag }: { playbook: Playbook; result: PlaybookResult | null; flag: "hurt" | "unused" | null }) {
   if (result === null) return <p className="text-meta text-muted-foreground">Measured once a day after it is published.</p>;
@@ -450,10 +538,11 @@ export function ResultCard({ playbook, result, flag }: { playbook: Playbook; res
   const decided = result.verdict === "likely_helped" || result.verdict === "likely_hurt" || result.verdict === "no_detectable_change";
   return (
     <div className="flex flex-col gap-1 text-meta" data-result={playbook.playbook_id}>
-      {flag ? <p className="text-destructive-foreground">{FLAG_LABELS[flag]}</p> : null}
+      {flag ? <p className="text-destructive">{FLAG_LABELS[flag]}</p> : null}
       <p>
         {result.never_used ? <Badge variant="outline">Never used</Badge> : <span>{`Last used ${day(result.last_used)}`}</span>}
         {result.verdict !== "not_enough_data" && result.adherence !== null ? <span>{` · Got it in ${percent(result.adherence)} of the team's sessions`}</span> : null}
+        {result.adoption === "unknown" ? <span data-adoption="unknown">{" · Whether agents got it is unknown: too few sessions report deliveries"}</span> : null}
       </p>
       <p className="font-medium" data-verdict={result.verdict}>
         {VERDICT_LABELS[result.verdict]}
@@ -470,7 +559,7 @@ export function ResultCard({ playbook, result, flag }: { playbook: Playbook; res
         </p>
       ) : null}
       {decided && result.novelty ? (
-        <p className="text-muted-foreground">{`Weeks 1-2 ${result.novelty.weeks_1_2 === null ? "no data" : percent(result.novelty.weeks_1_2)}, weeks 3-4 ${result.novelty.weeks_3_4 === null ? "no data" : percent(result.novelty.weeks_3_4)}`}</p>
+        <p className="text-muted-foreground" data-novelty>{`${metricName(playbook.primary_metric)}: weeks 1-2 ${valueOf(playbook.primary_metric, result.novelty.weeks_1_2)}, weeks 3-4 ${valueOf(playbook.primary_metric, result.novelty.weeks_3_4)}`}</p>
       ) : null}
       <p className="text-muted-foreground" data-guardrails>
         {`Descriptive only: cost per session ${result.guardrails.cost_per_session.before === null ? "none" : formatCost(result.guardrails.cost_per_session.before)} before, ${result.guardrails.cost_per_session.after === null ? "none" : formatCost(result.guardrails.cost_per_session.after)} after; pull requests merged ${result.guardrails.prs.before.merged} and closed ${result.guardrails.prs.before.closed} before, ${result.guardrails.prs.after.merged} and ${result.guardrails.prs.after.closed} after.`}
@@ -486,21 +575,31 @@ function LiveResult({ api, orgId, playbook }: { api: Api; orgId: string; playboo
     api.playbookResults(orgId, playbook.playbook_id).then(setState, setError);
   }, [api, orgId, playbook.playbook_id]);
   if (error) return <Notice error={error} />;
-  if (state === null) return <p className="text-meta text-muted-foreground">Reading the card…</p>;
+  if (state === null) {
+    return (
+      <SkeletonRegion label="Reading the card">
+        <SkeletonRows rows={1} />
+      </SkeletonRegion>
+    );
+  }
   return <ResultCard playbook={playbook} result={state.result} flag={state.flag_reason} />;
 }
 
-function PlaybookItem({ playbook, people, targetName, children, footer }: { playbook: Playbook; people: PlaybookPeople; targetName: string; children?: ReactNode; footer?: ReactNode }) {
+type Shown = ReachingPlaybook & Partial<Pick<Playbook, "source" | "author_person_id" | "reason">>;
+
+function PlaybookItem({ playbook, people, targetName, children, footer }: { playbook: Shown; people: PlaybookPeople; targetName: string; children?: ReactNode; footer?: ReactNode }) {
   return (
     <li className="flex flex-col gap-2 rounded-card border border-border px-4 py-3" data-playbook={playbook.playbook_id}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-ui font-medium">{playbook.title}</span>
         <Badge variant="outline">{KIND_LABELS[playbook.kind]}</Badge>
         {playbook.kind === "rule" ? <Badge variant="outline">{playbook.required ? "Required" : "Guidance"}</Badge> : null}
-        {playbook.source === "member" ? <Badge variant="outline">{`From ${nameOf(people, playbook.author_person_id)}`}</Badge> : null}
+        {playbook.source === "member" && playbook.author_person_id ? <Badge variant="outline">{`From ${nameOf(people, playbook.author_person_id)}`}</Badge> : null}
+        {playbook.source === "agent" ? <Badge variant="outline">Drafted by an agent</Badge> : null}
         <span className="text-meta text-muted-foreground">{`For ${targetName}`}</span>
       </div>
-      <p className="whitespace-pre-wrap text-ui">{playbook.text}</p>
+      {playbook.kind === "rule" ? <RuleAsSent playbook={playbook} text={playbook.text} /> : <p className="whitespace-pre-wrap text-ui">{playbook.text}</p>}
+      {playbook.kind === "model_default" ? <p className="text-meta" data-model>{`Model: ${playbook.model ?? "none"} on ${harnessName(playbook.harness)}`}</p> : null}
       {playbook.reason ? <p className="text-meta text-muted-foreground">{`Why: ${playbook.reason}`}</p> : null}
       {children}
       {footer ? <div className="flex flex-wrap gap-2">{footer}</div> : null}
@@ -658,7 +757,7 @@ function AdminView({ api, org, targets, names, openComposer }: { api: Api; org: 
 }
 
 function MemberView({ api, org, names, openComposer, refresh }: { api: Api; org: OrgView; names: Map<string, string>; openComposer: () => void; refresh: number }) {
-  const [mine, setMine] = useState<{ proposals: Playbook[]; active: Playbook[]; max_open_proposals: number } | null>(null);
+  const [mine, setMine] = useState<{ proposals: Playbook[]; active: ReachingPlaybook[]; max_open_proposals: number } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState<Playbook | null>(null);

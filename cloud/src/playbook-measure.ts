@@ -19,6 +19,8 @@ export const MEASURE_WINDOW_DAYS = 28;
 export const MEASURE_LONG_WINDOW_DAYS = 56;
 export const MIN_SESSIONS = 30;
 export const MIN_PEOPLE = 5;
+/** Calls, turns or approvals each window needs before a rate gives a verdict. */
+export const MIN_OBSERVATIONS = 30;
 export const ADOPTION_FLOOR = 0.3;
 /** Days a rule may go undelivered before it is flagged unused. */
 export const UNUSED_AFTER_DAYS = 14;
@@ -53,7 +55,15 @@ export interface GroupStats {
 }
 
 export type Verdict = "measuring" | "likely_helped" | "no_detectable_change" | "likely_hurt" | "not_enough_data";
-export type NoDataReason = "too_few_sessions" | "too_few_people" | "no_comparison" | "no_metric" | "pretrend" | "not_adopted";
+export type NoDataReason =
+  | "too_few_sessions"
+  | "too_few_people"
+  | "too_few_observations"
+  | "no_comparison"
+  | "no_metric"
+  | "pretrend"
+  | "not_adopted"
+  | "delivery_unknown";
 
 export interface Guardrails {
   cost_per_session: { before: number | null; after: number | null };
@@ -68,8 +78,13 @@ export interface MeasureInput {
   treatment: GroupStats;
   /** Null for an organization-wide playbook: there is nobody to compare with. */
   comparison: GroupStats | null;
-  /** Null for a recommendation, which is never delivered to an agent. */
-  adherence: { in_scope: number; delivered: number } | null;
+  /**
+   * Null for a recommendation, which is never delivered to an agent. Of the
+   * team's sessions since publishing (`in_scope`), those that could report a
+   * delivery (`reporting`: sent at Activity or above, events not yet expired)
+   * and those of them that got the rule (`delivered`).
+   */
+  adherence: { in_scope: number; reporting: number; delivered: number } | null;
   last_used: string | null;
   novelty: { weeks_1_2: WindowStats; weeks_3_4: WindowStats };
   guardrails: Guardrails;
@@ -80,7 +95,8 @@ type Counts = { sessions: number; people: number };
 export interface MeasureResult {
   computed_at: string;
   adherence: number | null;
-  adoption: "adopted" | "not_adopted" | null;
+  /** `unknown` when too few sessions could report a delivery to tell. */
+  adoption: "adopted" | "not_adopted" | "unknown" | null;
   last_used: string | null;
   never_used: boolean;
   verdict: Verdict;
@@ -102,14 +118,18 @@ export function rateOf(stats: Pick<WindowStats, "num" | "den">): number | null {
 }
 
 /**
- * The variance of a window's value. A rate of events per trial is binomial;
- * cost per session is a mean, estimated from its days. Infinity when it
- * cannot be estimated, which can never give a verdict.
+ * The variance of a window's value. A rate of events per trial is binomial,
+ * with one success and one failure added (Agresti and Caffo, 2000), so a rate
+ * of 0 or 1 still has a spread; cost per session is a mean, estimated from
+ * its days. Infinity when it cannot be estimated, which can never give a verdict.
  */
 export function varianceOf(metric: PrimaryMetric, stats: WindowStats): number {
   const value = rateOf(stats);
   if (value === null) return Number.POSITIVE_INFINITY;
-  if (metric.kind !== "cost_per_session") return Math.max(value * (1 - value), 0) / stats.den;
+  if (metric.kind !== "cost_per_session") {
+    const adjusted = (stats.num + 1) / (stats.den + 2);
+    return (adjusted * (1 - adjusted)) / (stats.den + 2);
+  }
   const days = stats.daily.length;
   if (days < 2) return Number.POSITIVE_INFINITY;
   const mean = stats.daily.reduce((sum, day) => sum + day, 0) / days;
@@ -134,10 +154,15 @@ export function differenceInDifferences(
 
 const counts = (stats: WindowStats): Counts => ({ sessions: stats.sessions, people: stats.people });
 
-/** Why there is too little data in these windows, or null when there is enough. */
-export function shortfall(windows: WindowStats[]): NoDataReason | null {
+/**
+ * Why there is too little data in these windows, or null when there is
+ * enough. With a metric, each window also needs enough of what the rate
+ * counts: busy sessions with one tool call between them say nothing.
+ */
+export function shortfall(windows: WindowStats[], metric: PrimaryMetric | null = null): NoDataReason | null {
   if (windows.some((stats) => stats.sessions < MIN_SESSIONS)) return "too_few_sessions";
   if (windows.some((stats) => stats.people < MIN_PEOPLE)) return "too_few_people";
+  if (metric !== null && metric.kind !== "cost_per_session" && windows.some((stats) => stats.den < MIN_OBSERVATIONS)) return "too_few_observations";
   return null;
 }
 
@@ -157,15 +182,17 @@ export function afterDaysFor(publishedAt: string, nowMs: number, shortAt28: bool
 /** The before and after card for one playbook. */
 export function measure(input: MeasureInput): MeasureResult {
   const { treatment, comparison } = input;
-  const adherence =
-    input.adherence === null ? null : input.adherence.in_scope === 0 ? 0 : Math.min(1, input.adherence.delivered / input.adherence.in_scope);
-  const adoption = adherence === null ? null : adherence < ADOPTION_FLOOR ? "not_adopted" : "adopted";
+  // Adoption is only claimed from sessions that could have reported a
+  // delivery: below Activity, or past retention, nobody can tell.
+  const known = input.adherence !== null && input.adherence.reporting >= MIN_SESSIONS;
+  const adherence = input.adherence === null || !known ? null : Math.min(1, input.adherence.delivered / input.adherence.reporting);
+  const adoption = input.adherence === null ? null : adherence === null ? "unknown" : adherence < ADOPTION_FLOOR ? "not_adopted" : "adopted";
   const base: MeasureResult = {
     computed_at: new Date(input.now_ms).toISOString(),
     adherence,
     adoption,
     last_used: input.last_used,
-    never_used: input.adherence !== null && input.last_used === null,
+    never_used: known && input.adherence?.delivered === 0,
     verdict: "measuring",
     windows: { before_days: MEASURE_WINDOW_DAYS, after_days: input.after_days },
     counts: {
@@ -178,11 +205,13 @@ export function measure(input: MeasureInput): MeasureResult {
   const noData = (reason: NoDataReason): MeasureResult => ({ ...base, verdict: "not_enough_data", reason });
   if (input.metric === null) return noData("no_metric");
   if (comparison === null) return noData("no_comparison");
-  const short = shortfall([treatment.before, treatment.after, comparison.before, comparison.after]);
+  const short = shortfall([treatment.before, treatment.after, comparison.before, comparison.after], input.metric);
   if (short !== null) return noData(short);
   // Below the adoption floor a change cannot be the playbook's: no claim.
   if (adoption === "not_adopted") return noData("not_adopted");
-  if (shortfall([treatment.prior, comparison.prior]) === null) {
+  // Nor when nobody can tell whether the team's agents got it.
+  if (adoption === "unknown") return noData("delivery_unknown");
+  if (shortfall([treatment.prior, comparison.prior], input.metric) === null) {
     const placebo = differenceInDifferences(
       input.metric,
       { earlier: treatment.prior, later: treatment.before },
@@ -205,10 +234,12 @@ export function measure(input: MeasureInput): MeasureResult {
 /** Why the daily job flags a live playbook, or null. Never a reason to retire. */
 export function flagReasonOf(result: MeasureResult, kind: string, publishedAt: string, nowMs: number): "hurt" | "unused" | null {
   if (result.verdict === "likely_hurt") return "hurt";
-  const afterSessions = result.counts.treatment.after.sessions;
-  if (kind === "rule" && result.never_used && daysSince(publishedAt, nowMs) >= UNUSED_AFTER_DAYS && afterSessions >= MIN_SESSIONS) return "unused";
+  // `never_used` already needs enough sessions that could report a delivery.
+  if (kind === "rule" && result.never_used && daysSince(publishedAt, nowMs) >= UNUSED_AFTER_DAYS) return "unused";
   return null;
 }
+
+export { bytesOf, renderBody, TEAM_HEADING, TEAM_RULES_MAX_BYTES, teamLine } from "./playbook-line";
 
 /** A rule's always-on cost in an agent's context, roughly: four characters a token. */
 export const tokensOf = (text: string) => Math.ceil(text.length / 4);

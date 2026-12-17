@@ -242,3 +242,22 @@ Desktop:
 - No verdict ever shows a percent below the thresholds.
 - Nothing in chat reaches Bridge Cloud without the person's Send.
 - Measurement never auto-retires.
+
+## Review fixes (#1591 review)
+
+Each fix has a regression test that fails on the code before it.
+
+| Finding | Test |
+|---|---|
+| A reviewer saw only the text, not the verb or the paths agents get | `PlaybooksScreen.test.tsx` "shows exactly what agents read on a candidate..." and the review test's `[data-rendered]` |
+| A model default could not be submitted (no harness or model) | `PlaybooksScreen.test.tsx` "saves a model default for review with its harness and model..." |
+| An erase or a person's deletion left the stored card readable | `playbook-results.test.ts` "drops a stored card with the telemetry...", "drops stored cards when one person's telemetry is deleted" |
+| A delivery in an older session counted toward the new sessions | `playbook-results.test.ts` "counts a delivery only in the session it went to..." |
+| A team below Activity was flagged unused | `playbook-results.test.ts` "flags nothing unused and claims no adoption when the team sends below Activity"; `playbook-measure.test.ts` "claims no adoption and flags nothing unused..." |
+| One tool call a window gave a verdict with a zero-width interval | `playbook-measure.test.ts` "never gives a verdict from one tool call a window..." |
+| The daily cap always skipped the oldest playbooks | `playbook-results.test.ts` "measures every live playbook over two days..." |
+| Retention changed the verdict as before-window events expired | `playbook-results.test.ts` "keeps the verdict when retention removes the events..."; `org-telemetry.test.ts` rollup pair and "failed turns and approvals by day" |
+| The dialog offered replacements the API refuses | the review test: one checkbox, `[data-conflict-elsewhere]` for the wider rule |
+| Cost novelty shown as a percent | `PlaybooksScreen.test.tsx` "shows a cost metric's weeks in dollars, not as a percent" |
+| Design-system CI (loading copy, `text-destructive-foreground`) | `src/designSystem.test.ts` (fails 2 checks on the old screen) |
+| No warning when the desktop's 2,000-byte team section drops a rule | `playbook-routes.test.ts` "sums the desktop's team section in UTF-8 bytes..."; `playbookLine.test.ts` parity; the review test's `[data-review="bytes"]` |

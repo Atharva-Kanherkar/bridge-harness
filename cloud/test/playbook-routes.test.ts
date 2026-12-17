@@ -5,6 +5,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { OrgTelemetry } from "../src/org-telemetry";
+import { bytesOf, TEAM_HEADING, teamLine } from "../src/playbook-measure";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { callJson, FakeWorkOS, makeKey, pull, push, type SigningKey } from "./helpers";
 import { join, orgFixture, type Org, type Person } from "./org-fixture";
@@ -472,6 +473,24 @@ describe("reviewing before publishing (#1440 P6)", () => {
     expect(records.find((item) => item.id === next.playbook_id)?.deleted).toBeFalsy();
     const actions = await auditActions(org.ownerId);
     expect(actions.filter((item) => item.action === "playbook.retire").map((item) => item.detail.replaced_by)).toEqual([next.playbook_id]);
+  });
+
+  it("sums the desktop's team section in UTF-8 bytes, with each owner's name, as the chat will carry it", async () => {
+    const { org, tess } = await world();
+    const live = (await write(org, org.admin, { ...rule(org.teamA), text: "é".repeat(800), publish: true })).body.playbook;
+    const orgWide = (await write(org, org.admin, { ...rule(org.ownerId), title: "Logs", text: "Never log secrets.", path_globs: ["api/**"], publish: true })).body.playbook;
+    const proposal = (await propose(org, tess, { ...rule(org.teamA), title: "More", text: "Another rule." })).body.playbook;
+    const answer = await callJson<{ section: { bytes: number; budget: number; owner_name: string | null } }>(
+      `/v1/organizations/${org.id}/playbooks/${proposal.playbook_id}/review`,
+      as(org.teamAdmin),
+    );
+    const names = await env.DB.prepare("SELECT id, name FROM owners WHERE id IN (?1, ?2)").bind(org.ownerId, org.teamA).all<{ id: string; name: string }>();
+    const nameOf = (id: string) => names.results.find((row) => row.id === id)?.name ?? null;
+    const lineOf = (item: typeof live) =>
+      bytesOf(teamLine({ id: item.playbook_id, required: item.required, owner_name: nameOf(item.target_owner_id), path_globs: item.path_globs, rule_kind: item.rule_kind, text: item.text })) + 1;
+    expect(answer.body.section).toEqual({ bytes: bytesOf(TEAM_HEADING) + lineOf(live) + lineOf(orgWide), budget: 2000, owner_name: nameOf(org.teamA) });
+    // 800 two-byte characters: well under 2,000 tokens, but most of the section's bytes.
+    expect(answer.body.section.bytes).toBeGreaterThan(1600);
   });
 
   it("refuses a replacement that is not live on the same team, and publishes nothing", async () => {
