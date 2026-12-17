@@ -114,7 +114,9 @@ their teams; anyone else 404):
   sizes and no percent, weeks 1-2 and 3-4, guardrails labeled descriptive,
   Retire, and on Flagged also Keep.
 - **Draft a playbook** on a finding in Needs attention opens the composer with
-  the finding's title as the reason and its team as the target.
+  the finding's title as the reason and, when the finding names a tool, that
+  tool's failure rate as the metric. Amended during P7: a finding carries no
+  team, so the target starts at the first one the person may write for.
 
 ### Desktop (P7b)
 
