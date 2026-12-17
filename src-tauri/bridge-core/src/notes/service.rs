@@ -1959,8 +1959,8 @@ impl NotesService {
     /// `{scope, schema, views}` JSON, or a row's values by property name.
     fn page_records(&self, note: &Note) -> Result<MirroredRecords, BridgeError> {
         self.with_db(|db| {
-            let live = doc::load_page(db, &note.id, None)?.0;
             if note.kind == "database" {
+                let live = doc::load_page(db, &note.id, None)?.0;
                 let value = serde_json::json!({
                     "scope": live.scope().unwrap_or_else(|| "children".to_owned()),
                     "schema": live.schema(),
@@ -1970,6 +1970,9 @@ impl NotesService {
             }
             let Some(parent) = note.parent_id.as_deref() else { return Ok(MirroredRecords::default()) };
             let Some(database) = database::read(db, parent)? else { return Ok(MirroredRecords::default()) };
+            // Only a row has values to mirror. Any other page is written from
+            // its index row alone, so its document is not replayed here.
+            let live = doc::load_page(db, &note.id, None)?.0;
             let values = live.values();
             let mut records = MirroredRecords::default();
             let mut rendered: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
@@ -2279,6 +2282,42 @@ pub(crate) mod tests {
 
     fn search(notes: &NotesService, query: &str) -> Vec<Note> {
         notes.list(&ListFilter { query: Some(query.into()), ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn a_long_page_is_created_edited_and_archived_without_stalling_a_search() {
+        let (_dir, notes) = service();
+        let body = "A line of the long plan, with a café in it.\n".repeat(2200);
+        assert!(body.len() > 96 * 1024);
+        let started = std::time::Instant::now();
+        let note = page(&notes, "Long plan", &body);
+        notes.edit(EditPage { text: Some(body.replacen("long plan", "short plan", 1)), base_seq: Some(note.seq), ..edit(&note.id) }, PERSON).unwrap();
+        assert_eq!(search(&notes, "short plan").len(), 1);
+        let archived = notes.update(UpdateNote { id: note.id.clone(), state: Some("archived".into()), ..Default::default() }, PERSON).unwrap();
+        assert_eq!(archived.state, "archived");
+        // One item per character took minutes here in a debug build.
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+        let logged: i64 = notes.with_db(|db| Ok(db.query_row("SELECT SUM(length(update_bytes)) FROM page_updates WHERE page_id=?1", params![note.id], |row| row.get(0))?)).unwrap();
+        assert!((logged as usize) < body.len() * 6 / 5, "{logged} bytes logged for {}", body.len());
+    }
+
+    #[test]
+    fn mirroring_a_plain_page_does_not_replay_its_document() {
+        let (dir, notes) = service();
+        let parent = page(&notes, "Parent", "words");
+        let child = notes.create(CreatePage { title: Some("Child".into()), content: Some("more words".into()), parent_id: Some(parent.id.clone()), ..Default::default() }, PERSON).unwrap();
+        for note in [&parent, &child] {
+            // A log that cannot be replayed, and a file that is behind.
+            notes
+                .with_db(|db| {
+                    db.execute("UPDATE page_updates SET update_bytes=x'ff' WHERE page_id=?1", params![note.id])?;
+                    Ok(db.execute("UPDATE pages SET projected_seq=NULL WHERE id=?1", params![note.id])?)
+                })
+                .unwrap();
+            assert!(notes.with_db(|db| doc::load_page(db, &note.id, None).map(|_| ())).is_err());
+            let mirrored = notes.project(&note.id).unwrap().unwrap();
+            assert!(dir.path().join("notes").join(mirrored.path.unwrap()).is_file());
+        }
     }
 
     #[test]
