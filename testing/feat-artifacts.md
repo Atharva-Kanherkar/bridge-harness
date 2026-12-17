@@ -1122,6 +1122,15 @@ Functional behaviour:
     to that page only (agent actor, `ifRev`), posts the reply with the claim
     token as `agent:<harness>`, heartbeats every 45 s, and finishes `failed`
     on any error. Nothing else from the answer runs.
+  - The turn runs on the owner's default chat model when its agent can run
+    read-only; otherwise on the first signed-in agent that can (Claude, then
+    Codex, then the rest), on its default model. Grok, Pi, Cursor and
+    registry agents cannot. With none, the request fails `no_agent`.
+  - An edit core refuses (stale `ifRev`, text not found exactly once) leaves
+    the page unchanged and still posts the reply, with a line saying the
+    change was not made.
+  - A failed request's card says why, in Bridge and on the web, from its
+    `error_code`.
   - Linked-chat run (only by the owner's decision): the framed prompt goes
     to the page's most recent linked chat as a new turn; the chat answers
     through `notes_comment_reply`. Never started without that decision.

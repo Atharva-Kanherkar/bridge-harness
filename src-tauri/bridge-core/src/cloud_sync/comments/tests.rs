@@ -590,6 +590,57 @@ fn a_turn_that_answers_anything_else_fails_the_request_and_changes_nothing() {
 }
 
 #[test]
+fn an_edit_bridge_refuses_still_posts_the_reply_and_leaves_the_page() {
+    let (_dir, notes) = service();
+    let page = page_with(&notes, "alpha and alpha");
+    let room = Room::default();
+    let (mine, _) = room.thread(AGENT, "Rename alpha", None);
+    let dispatch = room.request(&mine, AGENT, false);
+    let agent = Scripted::new(r#"{"reply": "Renamed it.", "edits": [{"oldStr": "alpha", "newStr": "omega"}]}"#);
+    check_page(&mut room.as_person(AGENT, "owner"), &notes, &agent, &CommentRuns::default(), &page, Utc::now()).unwrap();
+    assert_eq!(room.dispatch(&dispatch).status, "replied");
+    assert_eq!(room.agent_replies(), vec![format!("Renamed it.\n\n{EDIT_REFUSED}")]);
+    assert_eq!(notes.read(&page).unwrap().markdown, "alpha and alpha");
+}
+
+fn agent_named(id: &str, available: bool, auth: crate::model::AuthState, read_only: bool) -> crate::model::AdapterDescriptor {
+    use crate::model::SandboxMode;
+    crate::model::AdapterDescriptor {
+        id: id.into(),
+        label: id.into(),
+        available,
+        auth_state: auth,
+        version: None,
+        capabilities: Vec::new(),
+        sandbox_modes: if read_only { SandboxMode::ALL.to_vec() } else { vec![SandboxMode::WorkspaceWrite] },
+        unavailable_reason: None,
+        unavailable_kind: None,
+        models: Vec::new(),
+        default_model: None,
+        model_catalog: Default::default(),
+    }
+}
+
+#[test]
+fn a_default_agent_that_cannot_run_read_only_hands_the_answer_to_one_that_can() {
+    use crate::model::AuthState::{SignedIn, SignedOut, Unknown};
+    let default = |harness: &str| Some((harness.to_owned(), Some("big".to_owned())));
+    let mac = [
+        agent_named("claude", true, SignedOut, true),
+        agent_named("codex", true, SignedIn, true),
+        agent_named("gemini", true, SignedIn, true),
+        agent_named("grok", true, SignedIn, false),
+        agent_named("opencode", false, SignedIn, true),
+    ];
+    assert_eq!(answering_choice(default("gemini"), &mac), default("gemini"), "a default that can keeps its model");
+    assert_eq!(answering_choice(default("grok"), &mac), Some(("codex".into(), None)), "a signed-out Claude is passed over");
+    assert_eq!(answering_choice(default("opencode"), &mac), Some(("codex".into(), None)), "an unavailable default is passed over");
+    assert_eq!(answering_choice(None, &mac), Some(("codex".into(), None)));
+    let only_write = [agent_named("grok", true, SignedIn, false), agent_named("pi", true, SignedIn, false), agent_named("codex", true, Unknown, true)];
+    assert_eq!(answering_choice(default("grok"), &only_write), None, "nobody signed in can run read-only");
+}
+
+#[test]
 fn someone_elses_agent_is_not_asked_again() {
     let (_dir, notes) = service();
     let page = page_with(&notes, "alpha");

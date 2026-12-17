@@ -677,7 +677,9 @@ them; Notes shows the rail beside a synced page and nothing on others.
 - **Send to agent** asks the page owner's agent. Under `page_only`, or when
   the owner asks, one install claims the request and runs one hidden turn
   with no tools; the answer is a reply and, optionally, edits to that page
-  only. Under `owner_approve` a teammate's request waits as **Waiting for
+  only. The turn uses the owner's default chat model, or another signed-in
+  agent that can run read-only when that one cannot (Grok, Pi, Cursor,
+  registry agents). A failed request's card says why. Under `owner_approve` a teammate's request waits as **Waiting for
   you** until the owner chooses page only, the page's chat, or dismiss. The
   page's chat is the newest direct chat that edited the page; it answers with
   `notes_comment_reply` and keeps its own access.
