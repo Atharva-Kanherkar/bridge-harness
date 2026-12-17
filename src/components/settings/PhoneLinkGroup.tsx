@@ -38,10 +38,10 @@ function describe(device: PhoneDevice, now: number): string {
   return [seen, `Paired ${at(device.pairedAt)}`].filter(Boolean).join(" · ");
 }
 
-function listening(status: PhoneLinkStatus, binding: boolean): string {
+function listening(status: PhoneLinkStatus): string {
   if (!status.settings.enabled) return "Chats, approvals and terminals from Bridge for iPhone on the same Wi-Fi or Tailscale.";
   if (status.lastError) return status.lastError;
-  if (!status.listening) return binding ? "Starting…" : "Not listening yet.";
+  if (!status.listening) return "Not listening yet.";
   const where = status.endpoints[0];
   return where ? `Listening at ${where.replace(/^ws:\/\//, "")}.` : `Listening on port ${status.port}, but this Mac has no network address a phone can reach.`;
 }
@@ -234,7 +234,7 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     <SettingsRow
       anchor="iphone-control-switch"
       label="Let Bridge for iPhone in"
-      description={<span className={status.settings.enabled && status.lastError ? "text-destructive" : undefined}>{listening(status, binding)}</span>}
+      description={<span className={status.settings.enabled && status.lastError ? "text-destructive" : undefined}>{binding ? <SkeletonDot label="Waiting for the listener" /> : listening(status)}</span>}
       control={<Switch checked={status.settings.enabled} disabled={busy} onChange={on => void toggle(on)} label="Let Bridge for iPhone in" />}
     />
     {status.devices.map(device => <SettingsRow

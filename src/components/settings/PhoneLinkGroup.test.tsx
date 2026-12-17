@@ -100,7 +100,8 @@ it("reads again quickly after turning on, so Pair appears once the listener bind
     return { settings, listening: false, endpoints: [], devices: [] };
   });
   await click(container.querySelector('[role="switch"]')!);
-  expect(container.textContent).toContain("Starting…");
+  expect(container.querySelector('[role="status"][aria-label="Waiting for the listener"]')).not.toBeNull();
+  expect(container.textContent).not.toContain("Not listening yet.");
   expect(container.textContent).not.toContain("Pair iPhone");
   await act(async () => {
     vi.advanceTimersByTime(PHONE_BIND_POLL_MS);
