@@ -121,7 +121,7 @@ function NotesCopilotIntro({ asks, hasPage, starting, onAsk }: { asks: NotesQuic
         </li>)}
       </ul>
     </div>
-    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 flex shrink-0 items-end gap-2 rounded-app bg-foreground/4 p-2 text-ui focus-within:ring-2 focus-within:ring-ring">
+    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 flex shrink-0 items-end gap-2 rounded-app bg-foreground/4 p-2 text-ui">
       <Textarea unstyled size="bare"
         aria-label="Ask about your notes"
         value={question}

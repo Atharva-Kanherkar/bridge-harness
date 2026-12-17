@@ -157,7 +157,7 @@ function ImageView({ node, updateAttributes, selected }: ReactNodeViewProps) {
       data-empty={caption ? undefined : ""}
       // An empty caption shows while the image is selected or in use, with a
       // prompt to type one.
-      className={clsx("mt-1.5 text-center text-meta leading-relaxed text-muted-foreground outline-none empty:before:text-faint empty:before:content-['Add_a_caption'] focus-visible:bg-card focus-visible:ring-1 focus-visible:ring-ring", !selected && "data-[empty]:hidden group-focus-within:data-[empty]:block")}
+      className={clsx("mt-1.5 text-center text-meta leading-relaxed text-muted-foreground outline-none empty:before:text-faint empty:before:content-['Add_a_caption']", !selected && "data-[empty]:hidden group-focus-within:data-[empty]:block")}
     />
   </NodeViewWrapper>;
 }
