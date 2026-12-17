@@ -5,12 +5,19 @@ use crate::{api_keys, BridgeError};
 use bridge_protocol::messages as wire;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 use zeroize::Zeroizing;
+
+#[cfg(test)]
+use std::collections::HashMap;
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,11 +44,15 @@ impl Default for VoiceConfig {
 pub struct VoiceConfigStore {
     path: Option<PathBuf>,
     config: Mutex<VoiceConfig>,
-    /// In-memory key cache for tests or platforms without Keychain support.
-    #[cfg(any(test, not(target_os = "macos")))]
+    /// In-memory key store for unit tests only.
+    #[cfg(test)]
     memory_keys: Mutex<HashMap<wire::VoiceCloudProviderId, Zeroizing<String>>>,
-    /// Tracks which cloud providers have a saved key without hitting Keychain on every poll.
-    key_presence: Mutex<HashMap<wire::VoiceCloudProviderId, bool>>,
+    /// Optional test hook to simulate transient Keychain read failures.
+    #[cfg(test)]
+    fail_reads: std::sync::atomic::AtomicBool,
+    /// Caches only confirmed-present cloud keys so transient Keychain failures
+    /// or lockouts never poison status as "no API key" until restart.
+    known_present_keys: Mutex<HashSet<wire::VoiceCloudProviderId>>,
 }
 
 impl Default for VoiceConfigStore {
@@ -49,9 +60,11 @@ impl Default for VoiceConfigStore {
         Self {
             path: None,
             config: Mutex::new(VoiceConfig::default()),
-            #[cfg(any(test, not(target_os = "macos")))]
+            #[cfg(test)]
             memory_keys: Mutex::new(HashMap::new()),
-            key_presence: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            fail_reads: std::sync::atomic::AtomicBool::new(false),
+            known_present_keys: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -63,18 +76,20 @@ impl VoiceConfigStore {
         Self {
             path: Some(path),
             config: Mutex::new(config),
-            #[cfg(any(test, not(target_os = "macos")))]
+            #[cfg(test)]
             memory_keys: Mutex::new(HashMap::new()),
-            key_presence: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            fail_reads: std::sync::atomic::AtomicBool::new(false),
+            known_present_keys: Mutex::new(HashSet::new()),
         }
     }
 
     pub fn get(&self) -> VoiceConfig {
-        self.config.lock().unwrap().clone()
+        lock_unpoisoned(&self.config).clone()
     }
 
     pub fn update(&self, params: wire::VoiceConfigSetParams) -> Result<VoiceConfig, BridgeError> {
-        let mut config = self.config.lock().unwrap();
+        let mut config = lock_unpoisoned(&self.config);
         let mut next = config.clone();
 
         if let Some(provider) = params.provider {
@@ -106,7 +121,12 @@ impl VoiceConfigStore {
         }
         if let Some(language) = params.language {
             let trimmed = language.trim().to_ascii_lowercase();
-            if trimmed.is_empty() || trimmed.len() > 16 || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            if trimmed.is_empty()
+                || trimmed.len() > 16
+                || !trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
                 return Err(BridgeError::Invalid("Invalid language code".into()));
             }
             next.language = trimmed;
@@ -129,35 +149,42 @@ impl VoiceConfigStore {
             Some(raw) => {
                 let validated = api_keys::validate_value(raw)?;
                 self.write_key(provider, &validated)?;
-                self.key_presence.lock().unwrap().insert(provider, true);
+                lock_unpoisoned(&self.known_present_keys).insert(provider);
                 Ok(true)
             }
             None => {
                 self.delete_key(provider)?;
-                self.key_presence.lock().unwrap().insert(provider, false);
+                lock_unpoisoned(&self.known_present_keys).remove(&provider);
                 Ok(false)
             }
         }
     }
 
     pub fn has_cloud_api_key(&self, provider: wire::VoiceCloudProviderId) -> bool {
-        if let Some(&present) = self.key_presence.lock().unwrap().get(&provider) {
-            return present;
+        if lock_unpoisoned(&self.known_present_keys).contains(&provider) {
+            return true;
         }
-        let present = self.read_cloud_api_key(provider).ok().flatten().is_some();
-        self.key_presence.lock().unwrap().insert(provider, present);
-        present
+        // Only cache positive reads: a locked Keychain or transient timeout
+        // returns Ok(None) or Err(_) and must be retried on the next call.
+        if self.read_cloud_api_key(provider).ok().flatten().is_some() {
+            lock_unpoisoned(&self.known_present_keys).insert(provider);
+            return true;
+        }
+        false
     }
 
     pub fn read_cloud_api_key(
         &self,
         provider: wire::VoiceCloudProviderId,
     ) -> Result<Option<Zeroizing<String>>, BridgeError> {
-        #[cfg(any(test, not(target_os = "macos")))]
+        #[cfg(test)]
         {
-            Ok(self.memory_keys.lock().unwrap().get(&provider).cloned())
+            if self.fail_reads.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(BridgeError::Invalid("Keychain temporarily unavailable".into()));
+            }
+            Ok(lock_unpoisoned(&self.memory_keys).get(&provider).cloned())
         }
-        #[cfg(all(not(test), target_os = "macos"))]
+        #[cfg(not(test))]
         {
             let spec = catalog::find_cloud_provider(provider);
             api_keys::read_value(spec.key_name)
@@ -169,15 +196,12 @@ impl VoiceConfigStore {
         provider: wire::VoiceCloudProviderId,
         value: &Zeroizing<String>,
     ) -> Result<(), BridgeError> {
-        #[cfg(any(test, not(target_os = "macos")))]
+        #[cfg(test)]
         {
-            self.memory_keys
-                .lock()
-                .unwrap()
-                .insert(provider, value.clone());
+            lock_unpoisoned(&self.memory_keys).insert(provider, value.clone());
             Ok(())
         }
-        #[cfg(all(not(test), target_os = "macos"))]
+        #[cfg(not(test))]
         {
             let spec = catalog::find_cloud_provider(provider);
             api_keys::save_value(spec.key_name, value)
@@ -185,12 +209,12 @@ impl VoiceConfigStore {
     }
 
     fn delete_key(&self, provider: wire::VoiceCloudProviderId) -> Result<(), BridgeError> {
-        #[cfg(any(test, not(target_os = "macos")))]
+        #[cfg(test)]
         {
-            self.memory_keys.lock().unwrap().remove(&provider);
+            lock_unpoisoned(&self.memory_keys).remove(&provider);
             Ok(())
         }
-        #[cfg(all(not(test), target_os = "macos"))]
+        #[cfg(not(test))]
         {
             let spec = catalog::find_cloud_provider(provider);
             api_keys::delete_value(spec.key_name)
@@ -230,22 +254,21 @@ fn save_config(path: &Path, config: &VoiceConfig) -> Result<(), BridgeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     #[test]
-    fn config_persists_and_validates_models() {
-        let dir = tempfile::tempdir().unwrap();
+    fn config_persists_and_validates_models() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let store = VoiceConfigStore::for_data_dir(dir.path());
         assert_eq!(store.get().local_model_id, catalog::DEFAULT_LOCAL_MODEL_ID);
 
-        let updated = store
-            .update(wire::VoiceConfigSetParams {
-                provider: Some(wire::VoiceProviderId::Cloud),
-                local_model_id: Some("sense-voice-small".into()),
-                cloud_provider: Some(wire::VoiceCloudProviderId::Groq),
-                cloud_model_id: None,
-                language: Some("en".into()),
-            })
-            .unwrap();
+        let updated = store.update(wire::VoiceConfigSetParams {
+            provider: Some(wire::VoiceProviderId::Cloud),
+            local_model_id: Some("sense-voice-small".into()),
+            cloud_provider: Some(wire::VoiceCloudProviderId::Groq),
+            cloud_model_id: None,
+            language: Some("en".into()),
+        })?;
         assert_eq!(updated.provider, wire::VoiceProviderId::Cloud);
         assert_eq!(updated.local_model_id, "sense-voice-small");
         assert_eq!(updated.cloud_provider, wire::VoiceCloudProviderId::Groq);
@@ -264,27 +287,39 @@ mod tests {
                 language: None,
             })
             .is_err());
+        Ok(())
     }
 
     #[test]
-    fn cloud_api_keys_save_read_and_delete() {
+    fn cloud_api_keys_save_read_and_delete() -> Result<(), Box<dyn std::error::Error>> {
         let store = VoiceConfigStore::default();
         assert!(!store.has_cloud_api_key(wire::VoiceCloudProviderId::Deepgram));
-        store
-            .set_cloud_api_key(wire::VoiceCloudProviderId::Deepgram, Some("dg_test_key_123"))
-            .unwrap();
+        store.set_cloud_api_key(wire::VoiceCloudProviderId::Deepgram, Some("dg_test_key_123"))?;
         assert!(store.has_cloud_api_key(wire::VoiceCloudProviderId::Deepgram));
         assert_eq!(
             store
-                .read_cloud_api_key(wire::VoiceCloudProviderId::Deepgram)
-                .unwrap()
+                .read_cloud_api_key(wire::VoiceCloudProviderId::Deepgram)?
                 .as_deref()
                 .map(String::as_str),
             Some("dg_test_key_123")
         );
-        store
-            .set_cloud_api_key(wire::VoiceCloudProviderId::Deepgram, None)
-            .unwrap();
+        store.set_cloud_api_key(wire::VoiceCloudProviderId::Deepgram, None)?;
         assert!(!store.has_cloud_api_key(wire::VoiceCloudProviderId::Deepgram));
+        Ok(())
+    }
+
+    #[test]
+    fn transient_keychain_read_failure_is_not_cached_as_absent() {
+        let store = VoiceConfigStore::default();
+        lock_unpoisoned(&store.memory_keys).insert(
+            wire::VoiceCloudProviderId::Deepgram,
+            Zeroizing::new("dg_saved_before_launch".into()),
+        );
+        store.fail_reads.store(true, Ordering::Release);
+        assert!(!store.has_cloud_api_key(wire::VoiceCloudProviderId::Deepgram));
+
+        // Once Keychain unlocks / responds, the next poll finds the saved key.
+        store.fail_reads.store(false, Ordering::Release);
+        assert!(store.has_cloud_api_key(wire::VoiceCloudProviderId::Deepgram));
     }
 }

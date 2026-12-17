@@ -27,6 +27,8 @@ import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSu
 import { pickPath } from "./pathPicker";
 import { isTransportError } from "./webDaemon";
 import { useVoiceDictation } from "./useVoiceDictation";
+import { voiceProviderLabel } from "./voiceDictation";
+import type { VoiceConfigResult } from "./protocol/generated/protocol";
 import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "./pasteAttachments";
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
@@ -2049,10 +2051,12 @@ function AppContent() {
   );
   const activeTurnInput = useActiveTurnInput(currentChatConfiguration);
   const activeAction = activeTurnAction(adapters.find(adapter => adapter.id === session?.harness)?.capabilities, activeTurnInput);
-  const [voiceProvider, setVoiceProvider] = useState<"local" | "cloud">("local");
+  const [voiceConfig, setVoiceConfig] = useState<VoiceConfigResult>();
+  const voiceProvider: "local" | "cloud" = voiceConfig?.provider === "cloud" ? "cloud" : "local";
+  const activeVoiceProviderLabel = voiceProviderLabel(voiceConfig);
   const refreshVoiceConfig = useCallback(() => {
     void bridgeApi.voiceConfigGet()
-      .then(cfg => setVoiceProvider(cfg.provider === "cloud" ? "cloud" : "local"))
+      .then(cfg => setVoiceConfig(cfg))
       .catch(() => {});
   }, []);
   useEffect(() => { refreshVoiceConfig(); }, [refreshVoiceConfig]);
@@ -5060,7 +5064,7 @@ function AppContent() {
                     voiceError={voice.error}
                     voiceUnavailableReason={voice.unavailableReason}
                     voiceRecovery={voice.recovery}
-                    voiceProviderLabel="Local dictation · audio stays on this Mac"
+                    voiceProviderLabel={activeVoiceProviderLabel}
                     onVoiceStart={() => void beginVoiceDictation()}
                     onVoiceStop={() => void voice.stop()}
                     onVoiceCancel={voice.cancel}
@@ -5217,6 +5221,7 @@ function AppContent() {
         incognito={newChatDraft?.incognito ?? false}
         onLeaveIncognito={leaveIncognito}
         voiceProvider={voiceProvider}
+        voiceProviderLabel={activeVoiceProviderLabel}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -5454,7 +5459,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5510,6 +5515,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   /** Turns the incognito draft back into an ordinary new chat. */
   onLeaveIncognito: () => void;
   voiceProvider?: "local" | "cloud";
+  voiceProviderLabel?: string;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5705,7 +5711,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       voiceError={voice.error}
       voiceUnavailableReason={voice.unavailableReason}
       voiceRecovery={voice.recovery}
-      voiceProviderLabel="Local dictation · audio stays on this Mac"
+      voiceProviderLabel={welcomeVoiceProviderLabel}
       onVoiceStart={beginVoice}
       onVoiceStop={() => void voice.stop()}
       onVoiceCancel={voice.cancel}

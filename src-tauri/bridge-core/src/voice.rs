@@ -71,12 +71,19 @@ impl VoiceService {
             return;
         };
         let cfg = self.config.get();
-        let provider = sherpa::installed_provider(
-            data_dir,
-            &cfg.local_model_id,
-            Some(cfg.language),
-        );
-        self.local.set_provider(provider);
+        let desired_lang = sherpa::normalize_language_hint(Some(cfg.language.clone()));
+        let same_provider = self.local.active_model_id().as_deref()
+            == Some(cfg.local_model_id.as_str())
+            && self.local.active_language_hint() == desired_lang
+            && sherpa::is_model_installed(data_dir, &cfg.local_model_id);
+        if !same_provider {
+            let provider =
+                sherpa::installed_provider(data_dir, &cfg.local_model_id, Some(cfg.language));
+            self.local.set_provider(provider);
+        }
+        if cfg.provider != wire::VoiceProviderId::Local {
+            self.local.release_warm();
+        }
     }
 }
 

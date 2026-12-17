@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceTranscriptPayload } from "./api";
 import type { VoiceStartResult } from "./protocol/generated/protocol";
 import type { VoiceChunk } from "./voiceCapture";
-import { insertDictation, VoiceDictationController, VOICE_PREROLL_BYTES, VOICE_QUEUE_BYTES, VOICE_RPC_TIMEOUT_MS,
-  VOICE_START_TIMEOUT_MS, type VoiceDraft, type VoiceView } from "./voiceDictation";
+import { insertDictation, VoiceDictationController, voiceProviderLabel, VOICE_FINALIZE_TIMEOUT_MS, VOICE_PREROLL_BYTES,
+  VOICE_QUEUE_BYTES, VOICE_RPC_TIMEOUT_MS, VOICE_START_TIMEOUT_MS, type VoiceDraft, type VoiceView } from "./voiceDictation";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -395,10 +395,46 @@ describe("dictation resource bounds", () => {
   it("times out missing terminal events and cleans once", async () => {
     const s = setup();
     await s.ready(); await s.controller.stop();
-    await vi.advanceTimersByTimeAsync(VOICE_RPC_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(VOICE_FINALIZE_TIMEOUT_MS);
     expect(s.view().error).toMatch(/finish in time/);
     expect(s.capture.stop).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("commits final text when stop takes 15 seconds for batch/REST providers", async () => {
+    const s = setup();
+    const stopDeferred = deferred<void>();
+    s.transport.stop.mockReturnValueOnce(stopDeferred.promise);
+    await s.ready();
+    s.deliver();
+    const stopPromise = s.controller.stop();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(s.view().state).toBe("stopping");
+    expect(s.view().error).toBeUndefined();
+    stopDeferred.resolve();
+    await stopPromise;
+    s.event("final", { text: "long batch transcript" });
+    s.event("closed");
+    expect(s.commit).toHaveBeenCalledWith("before long batch transcript after\n", 28);
+    expect(s.view().state).toBe("idle");
+  });
+
+  it("derives provider privacy label from loaded voice config without claiming local before load or in cloud mode", () => {
+    expect(voiceProviderLabel(undefined)).toBeUndefined();
+    const cloudLabel = voiceProviderLabel({
+      provider: "cloud",
+      cloudProvider: "deepgram",
+      cloudProviders: [{
+        id: "deepgram", name: "Deepgram", description: "", hasApiKey: true, streaming: true, models: [],
+      }],
+    });
+    expect(cloudLabel).toBe("Cloud dictation · Deepgram");
+    expect(cloudLabel).not.toContain("stays on this Mac");
+    expect(voiceProviderLabel({
+      provider: "local",
+      cloudProvider: "deepgram",
+      cloudProviders: [],
+    })).toBe("Local dictation · audio stays on this Mac");
   });
 
   it("rejects an incompatible negotiated format", async () => {

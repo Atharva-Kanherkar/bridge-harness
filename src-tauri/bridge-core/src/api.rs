@@ -3832,13 +3832,20 @@ pub fn voice_local_setup(core: &Arc<BridgeCore>, params: wire::VoiceLocalSetupPa
     if !params.confirm_download {
         return Err(BridgeError::Invalid("Local dictation setup requires explicit download confirmation".into()));
     }
-    let _admission = core.voice.admission.lock().unwrap();
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cfg = core.voice.config.get();
-    let model_id = params.model_id.unwrap_or(cfg.local_model_id);
+    let active_model_id = cfg.local_model_id.clone();
+    let model_id = params.model_id.unwrap_or_else(|| active_model_id.clone());
+    let weak_core = Arc::downgrade(core);
+    let on_ready: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Some(core) = weak_core.upgrade() {
+            core.voice.refresh_local_provider();
+        }
+    });
     core.voice.local_install.start_setup(
         &model_id,
-        Some(cfg.language),
-        core.voice.local.provider_slot(),
+        &active_model_id,
+        on_ready,
     )
 }
 
@@ -3847,7 +3854,7 @@ pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemove
         return Err(BridgeError::Invalid("Local dictation removal requires explicit confirmation".into()));
     }
     // Serialize the busy check and file removal with admitting a new take.
-    let _admission = core.voice.admission.lock().unwrap();
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let cfg = core.voice.config.get();
     core.voice.local_install.remove(
         params.model_id.as_deref(),
@@ -3864,7 +3871,7 @@ pub fn voice_config_update(
     core: &Arc<BridgeCore>,
     params: wire::VoiceConfigSetParams,
 ) -> Result<wire::VoiceConfigResult, BridgeError> {
-    let _admission = core.voice.admission.lock().unwrap();
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if core.voice.local.is_busy() || core.voice.cloud.is_busy() {
         return Err(BridgeError::Invalid(
             "Finish or cancel active dictation before changing voice settings".into(),

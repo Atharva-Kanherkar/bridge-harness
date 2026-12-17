@@ -150,7 +150,7 @@ pub fn find_local_model(id: &str) -> Option<&'static LocalModelSpec> {
 }
 
 pub fn default_local_model() -> &'static LocalModelSpec {
-    find_local_model(DEFAULT_LOCAL_MODEL_ID).expect("default local model exists")
+    &LOCAL_MODELS[0]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -311,10 +311,14 @@ pub const CLOUD_MODELS: &[CloudModelSpec] = &[
 ];
 
 pub fn find_cloud_provider(id: wire::VoiceCloudProviderId) -> &'static CloudProviderSpec {
-    CLOUD_PROVIDERS
-        .iter()
-        .find(|p| p.id == id)
-        .expect("all VoiceCloudProviderId variants are cataloged")
+    match id {
+        wire::VoiceCloudProviderId::Deepgram => &CLOUD_PROVIDERS[0],
+        wire::VoiceCloudProviderId::Soniox => &CLOUD_PROVIDERS[1],
+        wire::VoiceCloudProviderId::Groq => &CLOUD_PROVIDERS[2],
+        wire::VoiceCloudProviderId::Openai => &CLOUD_PROVIDERS[3],
+        wire::VoiceCloudProviderId::Elevenlabs => &CLOUD_PROVIDERS[4],
+        wire::VoiceCloudProviderId::Mistral => &CLOUD_PROVIDERS[5],
+    }
 }
 
 pub fn find_cloud_model(

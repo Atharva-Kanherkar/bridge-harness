@@ -3,6 +3,7 @@ import { act, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerHarnessLabel, ComposerPill, type ComposerPillProps } from "./ComposerPill";
+import { voiceProviderLabel } from "../voiceDictation";
 
 // The composer is the user's only steering wheel over a working agent, so the
 // coverage here is about what its controls *do*, not how they look: attaching
@@ -230,6 +231,21 @@ describe("ComposerPill", () => {
     expect(mic.dataset.tip).toBe("Start the Codex chat before dictating");
     act(() => mic.click());
     expect(onVoiceStart).not.toHaveBeenCalled();
+  });
+
+  it("never claims audio stays on this Mac when cloud dictation is active", () => {
+    const label = voiceProviderLabel({
+      provider: "cloud",
+      cloudProvider: "deepgram",
+      cloudProviders: [{
+        id: "deepgram", name: "Deepgram", description: "", hasApiKey: true, streaming: true, models: [],
+      }],
+    });
+    render({ voiceAvailable: true, voiceProviderLabel: label, onVoiceStart: vi.fn(), onVoiceStop: vi.fn() });
+    const mic = container.querySelector<HTMLButtonElement>('button[aria-label="Hold to dictate"]')!;
+    expect(mic.getAttribute("aria-description")).toBe("Cloud dictation · Deepgram");
+    expect(mic.getAttribute("aria-description")).not.toContain("stays on this Mac");
+    expect(mic.dataset.tip).not.toContain("stays on this Mac");
   });
 
   it("offers voice setup only when the provider needs it", () => {

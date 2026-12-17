@@ -458,7 +458,8 @@ int main(int argc, char **argv) {
           if (elapsed > OFFLINE_PARTIAL_MAX_MS) {
             offline_partials_enabled = false;
           }
-          if (st == TRANSCRIBE_OK) {
+          if (st == TRANSCRIBE_OK || st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED ||
+              st == TRANSCRIBE_ERR_OUTPUT_REPETITION) {
             const char *clean = trim_leading_space(api.full_text(session));
             size_t len = bounded_length(clean, MAX_TEXT_BYTES);
             if (len <= MAX_TEXT_BYTES && strcmp(clean, last_partial_text) != 0) {
@@ -495,11 +496,15 @@ int main(int argc, char **argv) {
       } else if (offline_len > 0) {
         transcribe_status st =
             api.run(session, offline_pcm, (int)offline_len, &rp);
-        if (st != TRANSCRIBE_OK && rp.language != NULL) {
+        bool usable_partial = (st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED ||
+                               st == TRANSCRIBE_ERR_OUTPUT_REPETITION);
+        if (st != TRANSCRIBE_OK && !usable_partial && rp.language != NULL) {
           rp.language = NULL;
           st = api.run(session, offline_pcm, (int)offline_len, &rp);
+          usable_partial = (st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED ||
+                            st == TRANSCRIBE_ERR_OUTPUT_REPETITION);
         }
-        if (st != TRANSCRIBE_OK) {
+        if (st != TRANSCRIBE_OK && !usable_partial) {
           fail("offline_run_failed");
           break;
         }

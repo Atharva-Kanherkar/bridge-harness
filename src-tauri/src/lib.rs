@@ -3723,49 +3723,59 @@ async fn voice_local_remove(confirm_removal: bool, model_id: Option<String>, sta
     let core = state.inner().clone();
     blocking("Local voice removal", move || api::voice_local_remove(&core, bridge_protocol::messages::VoiceLocalRemoveParams { confirm_removal, model_id })).await
 }
-#[tauri::command]
-async fn voice_config_get(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
-    let core = state.inner().clone();
-    blocking("Voice config", move || api::voice_config_get(&core)).await
-}
-#[tauri::command]
-async fn voice_config_set(
-    provider: Option<bridge_protocol::messages::VoiceProviderId>,
-    local_model_id: Option<String>,
-    cloud_provider: Option<bridge_protocol::messages::VoiceCloudProviderId>,
-    cloud_model_id: Option<String>,
-    language: Option<String>,
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
-    let core = state.inner().clone();
-    blocking("Voice config update", move || {
-        api::voice_config_update(
-            &core,
-            bridge_protocol::messages::VoiceConfigSetParams {
-                provider,
-                local_model_id,
-                cloud_provider,
-                cloud_model_id,
-                language,
-            },
-        )
-    })
-    .await
-}
-#[tauri::command]
-async fn voice_cloud_key_set(
-    provider: bridge_protocol::messages::VoiceCloudProviderId,
-    api_key: Option<String>,
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
-    let core = state.inner().clone();
-    blocking("Voice cloud key", move || {
-        api::voice_cloud_key_set(
-            &core,
-            bridge_protocol::messages::VoiceCloudKeySetParams { provider, api_key },
-        )
-    })
-    .await
+#[allow(clippy::let_underscore_must_use)]
+mod voice_commands {
+    use super::{blocking, Arc, BridgeCore, BridgeError, State};
+    use bridge_core::api;
+
+    #[tauri::command]
+    pub async fn voice_config_get(
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice config", move || api::voice_config_get(&core)).await
+    }
+
+    #[tauri::command]
+    pub async fn voice_config_set(
+        provider: Option<bridge_protocol::messages::VoiceProviderId>,
+        local_model_id: Option<String>,
+        cloud_provider: Option<bridge_protocol::messages::VoiceCloudProviderId>,
+        cloud_model_id: Option<String>,
+        language: Option<String>,
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice config update", move || {
+            api::voice_config_update(
+                &core,
+                bridge_protocol::messages::VoiceConfigSetParams {
+                    provider,
+                    local_model_id,
+                    cloud_provider,
+                    cloud_model_id,
+                    language,
+                },
+            )
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn voice_cloud_key_set(
+        provider: bridge_protocol::messages::VoiceCloudProviderId,
+        api_key: Option<String>,
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice cloud key", move || {
+            api::voice_cloud_key_set(
+                &core,
+                bridge_protocol::messages::VoiceCloudKeySetParams { provider, api_key },
+            )
+        })
+        .await
+    }
 }
 
 /// Directly reserve a configured specialist worker. The browser supplies only
@@ -5645,9 +5655,9 @@ pub fn run() -> i32 {
             voice_local_status,
             voice_local_setup,
             voice_local_remove,
-            voice_config_get,
-            voice_config_set,
-            voice_cloud_key_set,
+            voice_commands::voice_config_get,
+            voice_commands::voice_config_set,
+            voice_commands::voice_cloud_key_set,
             dispatch_agent_shortcut,
             list_workspace_files,
             list_workspace_tree,

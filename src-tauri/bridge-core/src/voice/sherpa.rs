@@ -5,8 +5,8 @@
 //! sharing one checksum-pinned `libtranscribe.dylib` Metal runtime.
 //!
 //! Once a model is loaded in `bridge-voice-helper`, the helper process stays
-//! warm across takes so subsequent dictations start in < 1 ms instead of
-//! cold-loading the model every time.
+//! warm across takes until an idle timeout or provider switch so subsequent
+//! dictations start in < 1 ms without holding RAM forever.
 
 use super::{
     catalog,
@@ -23,13 +23,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError,
 };
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(25);
 const INFERENCE_TIMEOUT: Duration = Duration::from_secs(12);
+const FINISH_TIMEOUT: Duration = Duration::from_secs(25);
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 const COMMAND_APPEND: u8 = 1;
@@ -44,6 +46,10 @@ const RESPONSE_FINAL: u8 = 0x82;
 const RESPONSE_CLOSED: u8 = 0x83;
 const RESPONSE_STREAM_STARTED: u8 = 0x84;
 const RESPONSE_ACK: u8 = 0x85;
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -81,37 +87,164 @@ struct WarmHelper {
 
 impl WarmHelper {
     fn shutdown_and_reap(mut self) {
-        let _ = write_frame(&mut self.stdin, COMMAND_SHUTDOWN, &[]);
+        drop(write_frame(&mut self.stdin, COMMAND_SHUTDOWN, &[]));
         drop(self.stdin);
         let pid = self.child.id();
-        let deadline = std::time::Instant::now() + Duration::from_millis(300);
-        while std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
                 return;
             }
             thread::sleep(Duration::from_millis(15));
         }
         let _ = adapters::terminate_process_group(pid);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        drop(self.child.kill());
+        drop(self.child.wait());
+    }
+
+    fn kill_and_reap(mut self) {
+        drop(self.stdin);
+        let pid = self.child.id();
+        let _ = adapters::terminate_process_group(pid);
+        drop(self.child.kill());
+        drop(self.child.wait());
+    }
+}
+
+struct WarmSlot {
+    helper: WarmHelper,
+    returned_at: Instant,
+}
+
+struct WarmPoolState {
+    slot: Option<WarmSlot>,
+    closed: bool,
+    reaper_running: bool,
+}
+
+struct WarmPool {
+    inner: Mutex<WarmPoolState>,
+    cv: Condvar,
+    idle_timeout: Duration,
+}
+
+impl WarmPool {
+    fn new(idle_timeout: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(WarmPoolState {
+                slot: None,
+                closed: false,
+                reaper_running: false,
+            }),
+            cv: Condvar::new(),
+            idle_timeout,
+        })
+    }
+
+    fn take(&self) -> Option<WarmHelper> {
+        let mut state = lock_unpoisoned(&self.inner);
+        let helper = state.slot.take().map(|slot| slot.helper);
+        self.cv.notify_all();
+        helper
+    }
+
+    fn put(self: &Arc<Self>, helper: WarmHelper) {
+        let mut state = lock_unpoisoned(&self.inner);
+        if state.closed {
+            drop(state);
+            helper.shutdown_and_reap();
+            return;
+        }
+        let displaced = state.slot.replace(WarmSlot {
+            helper,
+            returned_at: Instant::now(),
+        });
+        let spawn_reaper = !state.reaper_running;
+        if spawn_reaper {
+            state.reaper_running = true;
+        }
+        self.cv.notify_all();
+        drop(state);
+
+        if let Some(old) = displaced {
+            old.helper.shutdown_and_reap();
+        }
+        if spawn_reaper {
+            let pool = Arc::clone(self);
+            if thread::Builder::new()
+                .name("bridge-voice-idle-reaper".into())
+                .spawn(move || pool.reaper_loop())
+                .is_err()
+            {
+                lock_unpoisoned(&self.inner).reaper_running = false;
+            }
+        }
+    }
+
+    fn release(&self, close: bool) {
+        let displaced = {
+            let mut state = lock_unpoisoned(&self.inner);
+            if close {
+                state.closed = true;
+            }
+            let slot = state.slot.take();
+            self.cv.notify_all();
+            slot
+        };
+        if let Some(slot) = displaced {
+            slot.helper.shutdown_and_reap();
+        }
+    }
+
+    fn reaper_loop(&self) {
+        let mut state = lock_unpoisoned(&self.inner);
+        loop {
+            if state.closed {
+                let slot = state.slot.take();
+                state.reaper_running = false;
+                drop(state);
+                if let Some(slot) = slot {
+                    slot.helper.shutdown_and_reap();
+                }
+                return;
+            }
+            let Some(returned_at) = state.slot.as_ref().map(|slot| slot.returned_at) else {
+                state.reaper_running = false;
+                return;
+            };
+            let remaining = self.idle_timeout.saturating_sub(returned_at.elapsed());
+            if remaining.is_zero() {
+                let slot = state.slot.take();
+                drop(state);
+                if let Some(slot) = slot {
+                    slot.helper.shutdown_and_reap();
+                }
+                state = lock_unpoisoned(&self.inner);
+                continue;
+            }
+            let (guard, _) = self
+                .cv
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
     }
 }
 
 pub struct MetalHelperProvider {
+    model_id: String,
     helper: PathBuf,
     runtime_lib: PathBuf,
     model_path: PathBuf,
     languages: Vec<String>,
     language_hint: Option<String>,
     supervised: bool,
-    warm: Arc<Mutex<Option<WarmHelper>>>,
+    warm: Arc<WarmPool>,
 }
 
 impl Drop for MetalHelperProvider {
     fn drop(&mut self) {
-        if let Some(helper) = self.warm.lock().unwrap().take() {
-            helper.shutdown_and_reap();
-        }
+        self.warm.release(true);
     }
 }
 
@@ -121,30 +254,43 @@ impl MetalHelperProvider {
         let helper = resolve_helper()?;
         let runtime_lib = runtime_dir(data_dir).join("lib");
         let model_path = model_gguf_path(data_dir, spec);
-        if !executable(&helper) || !runtime_installed(data_dir) || !model_installed(data_dir, spec) {
+        if !executable(&helper) || !runtime_installed(data_dir) || !model_installed(data_dir, spec)
+        {
             return None;
         }
         Some(Self {
+            model_id: spec.id.to_owned(),
             helper,
             runtime_lib,
             model_path,
             languages: spec.languages.iter().map(|s| (*s).to_owned()).collect(),
-            language_hint: language.filter(|l| !l.trim().is_empty() && l != "auto"),
+            language_hint: normalize_language_hint(language),
             supervised: true,
-            warm: Arc::new(Mutex::new(None)),
+            warm: WarmPool::new(DEFAULT_IDLE_TIMEOUT),
         })
     }
 
     #[cfg(test)]
     fn for_test(helper: PathBuf, runtime_lib: PathBuf, model_path: PathBuf) -> Self {
+        Self::for_test_with_idle(helper, runtime_lib, model_path, DEFAULT_IDLE_TIMEOUT)
+    }
+
+    #[cfg(test)]
+    fn for_test_with_idle(
+        helper: PathBuf,
+        runtime_lib: PathBuf,
+        model_path: PathBuf,
+        idle_timeout: Duration,
+    ) -> Self {
         Self {
+            model_id: catalog::DEFAULT_LOCAL_MODEL_ID.to_owned(),
             helper,
             runtime_lib,
             model_path,
             languages: vec!["en".into()],
             language_hint: None,
             supervised: false,
-            warm: Arc::new(Mutex::new(None)),
+            warm: WarmPool::new(idle_timeout),
         }
     }
 
@@ -169,23 +315,24 @@ impl MetalHelperProvider {
         });
 
         let Some(stdin) = child.stdin.take() else {
-            let _ = adapters::terminate_process_group(child.id());
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_and_reap(&mut child);
             return Err(EngineFailure::Unavailable);
         };
         let Some(stdout) = child.stdout.take() else {
-            let _ = adapters::terminate_process_group(child.id());
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_and_reap(&mut child);
             return Err(EngineFailure::Unavailable);
         };
 
         let (tx, rx) = mpsc::channel();
-        thread::Builder::new()
+        if thread::Builder::new()
             .name("bridge-voice-helper-stdout".into())
             .spawn(move || read_frames_loop(stdout, tx))
-            .map_err(|_| EngineFailure::Unavailable)?;
+            .is_err()
+        {
+            drop(stdin);
+            terminate_and_reap(&mut child);
+            return Err(EngineFailure::Unavailable);
+        }
 
         let helper = WarmHelper {
             child,
@@ -195,14 +342,14 @@ impl MetalHelperProvider {
         };
 
         // Wait for RESPONSE_READY while observing cancellation.
-        let deadline = std::time::Instant::now() + READY_TIMEOUT;
+        let deadline = Instant::now() + READY_TIMEOUT;
         loop {
             if cancelled.load(Ordering::Acquire) {
-                helper.shutdown_and_reap();
+                helper.kill_and_reap();
                 return Err(EngineFailure::Unavailable);
             }
-            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                helper.shutdown_and_reap();
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                helper.kill_and_reap();
                 return Err(EngineFailure::Unavailable);
             };
             match helper
@@ -211,7 +358,7 @@ impl MetalHelperProvider {
             {
                 Ok(Ok(HelperFrame::Ready)) => return Ok(helper),
                 Ok(Ok(_)) | Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    helper.shutdown_and_reap();
+                    helper.kill_and_reap();
                     return Err(EngineFailure::Unavailable);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -220,14 +367,38 @@ impl MetalHelperProvider {
     }
 }
 
+pub fn normalize_language_hint(language: Option<String>) -> Option<String> {
+    language
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty() && l != "auto")
+}
+
+fn terminate_and_reap(child: &mut Child) {
+    let _ = adapters::terminate_process_group(child.id());
+    drop(child.kill());
+    drop(child.wait());
+}
+
 impl VoiceProvider for MetalHelperProvider {
     fn supported_locales(&self) -> Vec<String> {
         self.languages.clone()
     }
 
+    fn model_id(&self) -> Option<&str> {
+        Some(&self.model_id)
+    }
+
+    fn language_hint(&self) -> Option<&str> {
+        self.language_hint.as_deref()
+    }
+
+    fn release_warm(&self) {
+        self.warm.release(false);
+    }
+
     fn start(&self, cancelled: Arc<AtomicBool>) -> Result<Box<dyn VoiceStream>, EngineFailure> {
         // Reuse an already-warm helper if healthy; otherwise spawn fresh.
-        let mut helper = match self.warm.lock().unwrap().take() {
+        let mut helper = match self.warm.take() {
             Some(mut existing) => {
                 if matches!(existing.child.try_wait(), Ok(None)) {
                     existing
@@ -239,31 +410,26 @@ impl VoiceProvider for MetalHelperProvider {
             None => self.spawn_warm(&cancelled)?,
         };
 
-        let lang_bytes = self
-            .language_hint
-            .as_deref()
-            .unwrap_or("")
-            .as_bytes();
+        let lang_bytes = self.language_hint.as_deref().unwrap_or("").as_bytes();
         if write_frame(&mut helper.stdin, COMMAND_START, lang_bytes).is_err()
             || !matches!(
                 recv_with_cancel(&helper.frames, &cancelled, INFERENCE_TIMEOUT),
                 Ok(HelperFrame::StreamStarted)
             )
         {
-            // Warm helper may have gone stale; kill and retry once cleanly.
-            helper.shutdown_and_reap();
+            helper.kill_and_reap();
             if cancelled.load(Ordering::Acquire) {
                 return Err(EngineFailure::Unavailable);
             }
             helper = self.spawn_warm(&cancelled)?;
-            write_frame(&mut helper.stdin, COMMAND_START, lang_bytes)
-                .map_err(|_| EngineFailure::Inference)?;
-            match recv_with_cancel(&helper.frames, &cancelled, INFERENCE_TIMEOUT) {
-                Ok(HelperFrame::StreamStarted) => {}
-                _ => {
-                    helper.shutdown_and_reap();
-                    return Err(EngineFailure::Inference);
-                }
+            if write_frame(&mut helper.stdin, COMMAND_START, lang_bytes).is_err()
+                || !matches!(
+                    recv_with_cancel(&helper.frames, &cancelled, INFERENCE_TIMEOUT),
+                    Ok(HelperFrame::StreamStarted)
+                )
+            {
+                helper.kill_and_reap();
+                return Err(EngineFailure::Inference);
             }
         }
 
@@ -278,7 +444,7 @@ impl VoiceProvider for MetalHelperProvider {
 
 struct MetalHelperStream {
     helper: Option<WarmHelper>,
-    pool: Arc<Mutex<Option<WarmHelper>>>,
+    pool: Arc<WarmPool>,
     cancelled: Arc<AtomicBool>,
     healthy: bool,
 }
@@ -299,7 +465,11 @@ impl VoiceStream for MetalHelperStream {
         match recv_with_cancel(&helper.frames, &self.cancelled, INFERENCE_TIMEOUT) {
             Ok(HelperFrame::Partial(text)) => Ok(Some(text)),
             Ok(HelperFrame::Ack) => Ok(None),
-            _ => {
+            Err(err) => {
+                self.healthy = false;
+                Err(err)
+            }
+            Ok(_) => {
                 self.healthy = false;
                 Err(EngineFailure::Inference)
             }
@@ -311,27 +481,23 @@ impl VoiceStream for MetalHelperStream {
             return Err(EngineFailure::Inference);
         };
         if write_frame(&mut helper.stdin, COMMAND_FINISH, &[]).is_err() {
-            helper.shutdown_and_reap();
+            helper.kill_and_reap();
             return Err(EngineFailure::Inference);
         }
-        let text = match recv_with_cancel(&helper.frames, &self.cancelled, INFERENCE_TIMEOUT) {
+        let text = match recv_with_cancel(&helper.frames, &self.cancelled, FINISH_TIMEOUT) {
             Ok(HelperFrame::Final(text)) => text,
             _ => {
-                helper.shutdown_and_reap();
+                helper.kill_and_reap();
                 return Err(EngineFailure::Inference);
             }
         };
         match recv_with_cancel(&helper.frames, &self.cancelled, INFERENCE_TIMEOUT) {
             Ok(HelperFrame::Closed) => {
-                // Return the live helper to the warm pool for < 1 ms next start!
-                let mut pool = self.pool.lock().unwrap();
-                if let Some(old) = pool.replace(helper) {
-                    old.shutdown_and_reap();
-                }
+                self.pool.put(helper);
                 Ok(text)
             }
             _ => {
-                helper.shutdown_and_reap();
+                helper.kill_and_reap();
                 Err(EngineFailure::Inference)
             }
         }
@@ -343,22 +509,20 @@ impl Drop for MetalHelperStream {
         let Some(mut helper) = self.helper.take() else {
             return;
         };
-        // If the stream was cancelled while healthy, try a fast in-process reset
-        // so the model stays warm; otherwise kill and reap immediately.
+        // Only try a fast reset if the stream is healthy and was not interrupted
+        // mid-inference; otherwise kill and reap immediately.
         if self.healthy
+            && !self.cancelled.load(Ordering::Acquire)
             && write_frame(&mut helper.stdin, COMMAND_CANCEL, &[]).is_ok()
             && matches!(
                 helper.frames.recv_timeout(Duration::from_millis(500)),
                 Ok(Ok(HelperFrame::Closed))
             )
         {
-            let mut pool = self.pool.lock().unwrap();
-            if let Some(old) = pool.replace(helper) {
-                old.shutdown_and_reap();
-            }
+            self.pool.put(helper);
             return;
         }
-        helper.shutdown_and_reap();
+        helper.kill_and_reap();
     }
 }
 
@@ -385,18 +549,18 @@ fn read_frames_loop(
     let mut header = [0u8; 5];
     loop {
         if stdout.read_exact(&mut header).is_err() {
-            let _ = tx.send(Err(EngineFailure::Inference));
+            drop(tx.send(Err(EngineFailure::Inference)));
             return;
         }
         let kind = header[0];
         let len = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
         if len > MAX_FRAME_BYTES {
-            let _ = tx.send(Err(EngineFailure::Inference));
+            drop(tx.send(Err(EngineFailure::Inference)));
             return;
         }
         let mut payload = vec![0u8; len];
         if len > 0 && stdout.read_exact(&mut payload).is_err() {
-            let _ = tx.send(Err(EngineFailure::Inference));
+            drop(tx.send(Err(EngineFailure::Inference)));
             return;
         }
         let frame = match kind {
@@ -424,12 +588,12 @@ fn recv_with_cancel(
     cancelled: &Arc<AtomicBool>,
     timeout: Duration,
 ) -> Result<HelperFrame, EngineFailure> {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Instant::now() + timeout;
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(EngineFailure::Unavailable);
         }
-        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Err(EngineFailure::Inference);
         };
         match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
@@ -498,6 +662,20 @@ fn model_dir(data_dir: &Path, model_id: &str) -> PathBuf {
 
 fn model_gguf_path(data_dir: &Path, spec: &catalog::LocalModelSpec) -> PathBuf {
     model_dir(data_dir, spec.id).join(spec.file_name)
+}
+
+/// Remove the pre-Metal sherpa-onnx layout (`voice/local/installs` and
+/// `voice/local/active.json`) so upgrades do not strand ~662 MiB on disk.
+pub fn cleanup_legacy_installs(data_dir: &Path) {
+    let root = voice_local_root(data_dir);
+    let legacy_installs = root.join("installs");
+    if legacy_installs.exists() {
+        drop(fs::remove_dir_all(&legacy_installs));
+    }
+    let legacy_active = root.join("active.json");
+    if legacy_active.exists() {
+        drop(fs::remove_file(&legacy_active));
+    }
 }
 
 pub fn runtime_installed(data_dir: &Path) -> bool {
@@ -594,6 +772,7 @@ impl Default for InstallManager {
 
 impl InstallManager {
     pub fn new(data_dir: PathBuf) -> Self {
+        cleanup_legacy_installs(&data_dir);
         Self {
             data_dir: Some(data_dir),
             state: Arc::new(Mutex::new(SetupState::default())),
@@ -609,45 +788,40 @@ impl InstallManager {
     pub fn status(&self, active_model_id: &str) -> wire::VoiceLocalStatusResult {
         let spec = catalog::find_local_model(active_model_id)
             .unwrap_or_else(catalog::default_local_model);
-        let state = self.state.lock().unwrap().clone();
-        let in_flight = matches!(
-            state.phase,
-            SetupPhase::DownloadingRuntime | SetupPhase::DownloadingModel | SetupPhase::Installing
-        );
-        if in_flight {
-            return wire::VoiceLocalStatusResult {
-                state: phase_to_wire(state.phase),
-                engine_version: catalog::ENGINE_VERSION.to_owned(),
-                model_id: state.model_id,
-                locale: spec.languages.first().copied().unwrap_or("en").to_owned(),
-                download_bytes: state.download_bytes,
-                installed_bytes: state.download_bytes,
-                downloaded_bytes: state.downloaded_bytes,
-                reason: state.reason,
-            };
+        let state = lock_unpoisoned(&self.state).clone();
+        if is_in_flight(state.phase) {
+            return status_from_state(&state, spec);
         }
         let Some(data_dir) = self.data_dir.as_deref() else {
-            return wire::VoiceLocalStatusResult {
-                state: wire::VoiceLocalSetupState::Unsupported,
-                engine_version: catalog::ENGINE_VERSION.to_owned(),
-                model_id: spec.id.to_owned(),
-                locale: spec.languages.first().copied().unwrap_or("en").to_owned(),
-                download_bytes: spec.download_bytes,
-                installed_bytes: spec.download_bytes,
-                downloaded_bytes: 0,
-                reason: Some("Local voice storage is not configured".into()),
-            };
+            return unsupported_status(spec, "Local voice storage is not configured");
         };
         if catalog::METAL_RUNTIME.is_none() || resolve_helper().is_none() {
+            return unsupported_status(
+                spec,
+                "Local Metal dictation requires Apple Silicon macOS with bridge-voice-helper",
+            );
+        }
+        if state.phase == SetupPhase::Failed {
+            let failed_spec = catalog::find_local_model(&state.model_id).unwrap_or(spec);
+            let runtime_bytes = if runtime_installed(data_dir) {
+                0
+            } else {
+                catalog::METAL_RUNTIME.map_or(0, |r| r.bytes)
+            };
             return wire::VoiceLocalStatusResult {
-                state: wire::VoiceLocalSetupState::Unsupported,
+                state: wire::VoiceLocalSetupState::Failed,
                 engine_version: catalog::ENGINE_VERSION.to_owned(),
-                model_id: spec.id.to_owned(),
-                locale: spec.languages.first().copied().unwrap_or("en").to_owned(),
-                download_bytes: spec.download_bytes,
-                installed_bytes: spec.download_bytes,
+                model_id: failed_spec.id.to_owned(),
+                locale: failed_spec
+                    .languages
+                    .first()
+                    .copied()
+                    .unwrap_or("en")
+                    .to_owned(),
+                download_bytes: failed_spec.download_bytes + runtime_bytes,
+                installed_bytes: failed_spec.download_bytes + runtime_bytes,
                 downloaded_bytes: 0,
-                reason: Some("Local Metal dictation requires Apple Silicon macOS with bridge-voice-helper".into()),
+                reason: state.reason,
             };
         }
         if is_model_installed(data_dir, spec.id) {
@@ -668,30 +842,22 @@ impl InstallManager {
             catalog::METAL_RUNTIME.map_or(0, |r| r.bytes)
         };
         wire::VoiceLocalStatusResult {
-            state: if state.phase == SetupPhase::Failed && state.model_id == spec.id {
-                wire::VoiceLocalSetupState::Failed
-            } else {
-                wire::VoiceLocalSetupState::NotInstalled
-            },
+            state: wire::VoiceLocalSetupState::NotInstalled,
             engine_version: catalog::ENGINE_VERSION.to_owned(),
             model_id: spec.id.to_owned(),
             locale: spec.languages.first().copied().unwrap_or("en").to_owned(),
             download_bytes: spec.download_bytes + runtime_bytes,
             installed_bytes: spec.download_bytes + runtime_bytes,
             downloaded_bytes: 0,
-            reason: if state.phase == SetupPhase::Failed && state.model_id == spec.id {
-                state.reason
-            } else {
-                None
-            },
+            reason: None,
         }
     }
 
     pub fn start_setup(
         &self,
         model_id: &str,
-        language: Option<String>,
-        provider_slot: Arc<Mutex<Option<Arc<dyn VoiceProvider>>>>,
+        active_model_id: &str,
+        on_ready: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
         let spec = catalog::find_local_model(model_id)
             .ok_or_else(|| BridgeError::Invalid(format!("Unknown local model: {model_id}")))?;
@@ -712,48 +878,46 @@ impl InstallManager {
         }
 
         if is_model_installed(&data_dir, spec.id) {
-            if let Some(provider) = installed_provider(&data_dir, spec.id, language) {
-                *provider_slot.lock().unwrap() = Some(provider);
+            {
+                let mut state = lock_unpoisoned(&self.state);
+                if state.phase == SetupPhase::Failed && state.model_id == spec.id {
+                    state.phase = SetupPhase::Ready;
+                    state.reason = None;
+                }
             }
-            return Ok(self.status(spec.id));
+            on_ready();
+            return Ok(self.status(active_model_id));
         }
 
         let need_runtime = !runtime_installed(&data_dir);
         let total_bytes = spec.download_bytes + if need_runtime { runtime_asset.bytes } else { 0 };
-        {
-            let mut state = self.state.lock().unwrap();
-            if matches!(
-                state.phase,
-                SetupPhase::DownloadingRuntime
-                    | SetupPhase::DownloadingModel
-                    | SetupPhase::Installing
-            ) {
-                return Ok(self.status(&state.model_id));
-            }
-            state.phase = if need_runtime {
-                SetupPhase::DownloadingRuntime
+        let in_flight_model = {
+            let mut state = lock_unpoisoned(&self.state);
+            if is_in_flight(state.phase) {
+                Some(state.model_id.clone())
             } else {
-                SetupPhase::DownloadingModel
-            };
-            state.model_id = spec.id.to_owned();
-            state.download_bytes = total_bytes;
-            state.downloaded_bytes = 0;
-            state.reason = None;
+                state.phase = if need_runtime {
+                    SetupPhase::DownloadingRuntime
+                } else {
+                    SetupPhase::DownloadingModel
+                };
+                state.model_id = spec.id.to_owned();
+                state.download_bytes = total_bytes;
+                state.downloaded_bytes = 0;
+                state.reason = None;
+                None
+            }
+        };
+        if let Some(existing_model) = in_flight_model {
+            return Ok(self.status(&existing_model));
         }
 
         let state_arc = self.state.clone();
-        thread::Builder::new()
+        if thread::Builder::new()
             .name("bridge-voice-install".into())
             .spawn(move || {
-                let result = run_install(
-                    &data_dir,
-                    spec,
-                    need_runtime,
-                    &state_arc,
-                    language,
-                    provider_slot,
-                );
-                let mut state = state_arc.lock().unwrap();
+                let result = run_install(&data_dir, spec, need_runtime, &state_arc, &*on_ready);
+                let mut state = lock_unpoisoned(&state_arc);
                 match result {
                     Ok(()) => {
                         state.phase = SetupPhase::Ready;
@@ -766,9 +930,17 @@ impl InstallManager {
                     }
                 }
             })
-            .map_err(|_| BridgeError::Invalid("Could not start local voice installer".into()))?;
+            .is_err()
+        {
+            let mut state = lock_unpoisoned(&self.state);
+            state.phase = SetupPhase::Failed;
+            state.reason = Some("Could not start local voice installer".into());
+            return Err(BridgeError::Invalid(
+                "Could not start local voice installer".into(),
+            ));
+        }
 
-        Ok(self.status(spec.id))
+        Ok(self.status(active_model_id))
     }
 
     pub fn remove(
@@ -783,13 +955,8 @@ impl InstallManager {
             ));
         }
         {
-            let state = self.state.lock().unwrap();
-            if matches!(
-                state.phase,
-                SetupPhase::DownloadingRuntime
-                    | SetupPhase::DownloadingModel
-                    | SetupPhase::Installing
-            ) {
+            let state = lock_unpoisoned(&self.state);
+            if is_in_flight(state.phase) {
                 return Err(BridgeError::Invalid(
                     "Wait for the active download to finish before removing files".into(),
                 ));
@@ -804,7 +971,7 @@ impl InstallManager {
                 if catalog::find_local_model(id).is_none() {
                     return Err(BridgeError::Invalid(format!("Unknown local model: {id}")));
                 }
-                if id == active_model_id {
+                if id == active_model_id || service.active_model_id().as_deref() == Some(id) {
                     service.set_provider(None);
                 }
                 let dir = model_dir(data_dir, id);
@@ -820,12 +987,53 @@ impl InstallManager {
                 }
             }
         }
-        let mut state = self.state.lock().unwrap();
-        state.phase = SetupPhase::NotInstalled;
-        state.downloaded_bytes = 0;
-        state.reason = None;
-        drop(state);
+        {
+            let mut state = lock_unpoisoned(&self.state);
+            state.phase = SetupPhase::NotInstalled;
+            state.downloaded_bytes = 0;
+            state.reason = None;
+        }
         Ok(self.status(active_model_id))
+    }
+}
+
+fn is_in_flight(phase: SetupPhase) -> bool {
+    matches!(
+        phase,
+        SetupPhase::DownloadingRuntime | SetupPhase::DownloadingModel | SetupPhase::Installing
+    )
+}
+
+fn status_from_state(
+    state: &SetupState,
+    fallback_spec: &catalog::LocalModelSpec,
+) -> wire::VoiceLocalStatusResult {
+    let spec = catalog::find_local_model(&state.model_id).unwrap_or(fallback_spec);
+    wire::VoiceLocalStatusResult {
+        state: phase_to_wire(state.phase),
+        engine_version: catalog::ENGINE_VERSION.to_owned(),
+        model_id: state.model_id.clone(),
+        locale: spec.languages.first().copied().unwrap_or("en").to_owned(),
+        download_bytes: state.download_bytes,
+        installed_bytes: state.download_bytes,
+        downloaded_bytes: state.downloaded_bytes,
+        reason: state.reason.clone(),
+    }
+}
+
+fn unsupported_status(
+    spec: &catalog::LocalModelSpec,
+    reason: &str,
+) -> wire::VoiceLocalStatusResult {
+    wire::VoiceLocalStatusResult {
+        state: wire::VoiceLocalSetupState::Unsupported,
+        engine_version: catalog::ENGINE_VERSION.to_owned(),
+        model_id: spec.id.to_owned(),
+        locale: spec.languages.first().copied().unwrap_or("en").to_owned(),
+        download_bytes: spec.download_bytes,
+        installed_bytes: spec.download_bytes,
+        downloaded_bytes: 0,
+        reason: Some(reason.into()),
     }
 }
 
@@ -845,8 +1053,7 @@ fn run_install(
     spec: &catalog::LocalModelSpec,
     need_runtime: bool,
     state: &Arc<Mutex<SetupState>>,
-    language: Option<String>,
-    provider_slot: Arc<Mutex<Option<Arc<dyn VoiceProvider>>>>,
+    on_ready: &(dyn Fn() + Send + Sync),
 ) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
@@ -865,7 +1072,7 @@ fn run_install(
             asset.bytes,
             asset.sha256,
             |n| {
-                state.lock().unwrap().downloaded_bytes = n;
+                lock_unpoisoned(state).downloaded_bytes = n;
             },
         )?;
         base_downloaded = asset.bytes;
@@ -873,7 +1080,7 @@ fn run_install(
     }
 
     {
-        let mut s = state.lock().unwrap();
+        let mut s = lock_unpoisoned(state);
         s.phase = SetupPhase::DownloadingModel;
         s.downloaded_bytes = base_downloaded;
     }
@@ -888,12 +1095,12 @@ fn run_install(
         spec.download_bytes,
         spec.sha256,
         |n| {
-            state.lock().unwrap().downloaded_bytes = base_downloaded + n;
+            lock_unpoisoned(state).downloaded_bytes = base_downloaded + n;
         },
     )?;
 
     {
-        state.lock().unwrap().phase = SetupPhase::Installing;
+        lock_unpoisoned(state).phase = SetupPhase::Installing;
     }
 
     let final_model = model_gguf_path(data_dir, spec);
@@ -908,9 +1115,8 @@ fn run_install(
     fs::write(dest_dir.join("model.json"), manifest_bytes)
         .map_err(|e| format!("Could not write model manifest: {e}"))?;
 
-    if let Some(provider) = installed_provider(data_dir, spec.id, language) {
-        *provider_slot.lock().unwrap() = Some(provider);
-    }
+    cleanup_legacy_installs(data_dir);
+    on_ready();
     Ok(())
 }
 
@@ -940,20 +1146,31 @@ fn download_verified<F: FnMut(u64)>(
         if n == 0 {
             break;
         }
+        written += n as u64;
+        if written > expected_bytes {
+            drop(file);
+            drop(fs::remove_file(dest));
+            return Err(format!(
+                "Downloaded file exceeded expected size ({expected_bytes} bytes)"
+            ));
+        }
         file.write_all(&buf[..n])
             .map_err(|e| format!("Write failed: {e}"))?;
         hasher.update(&buf[..n]);
-        written += n as u64;
-        if written > expected_bytes + 1024 * 1024 {
-            let _ = fs::remove_file(dest);
-            return Err("Downloaded file exceeded expected size".into());
-        }
         on_progress(written);
     }
     file.flush().map_err(|e| e.to_string())?;
+    if written != expected_bytes {
+        drop(file);
+        drop(fs::remove_file(dest));
+        return Err(format!(
+            "Downloaded size mismatch (expected {expected_bytes} bytes, got {written} bytes)"
+        ));
+    }
     let actual_hash = format!("{:x}", hasher.finalize());
     if actual_hash != expected_sha256 {
-        let _ = fs::remove_file(dest);
+        drop(file);
+        drop(fs::remove_file(dest));
         return Err(format!(
             "Checksum mismatch (expected {expected_sha256}, got {actual_hash})"
         ));
@@ -1008,12 +1225,74 @@ fn extract_metal_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+
+    fn write_executable_script(path: &Path, body: &str) -> Result<(), Box<dyn std::error::Error>> {
+        fs::write(path, body)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    }
+
+    fn seed_runtime_and_model(
+        data_dir: &Path,
+        model_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(asset) = catalog::METAL_RUNTIME {
+            let lib_dir = runtime_dir(data_dir).join("lib");
+            fs::create_dir_all(&lib_dir)?;
+            fs::write(lib_dir.join("libtranscribe.dylib"), b"fake-dylib")?;
+            let manifest = RuntimeManifest {
+                schema_version: 2,
+                engine_version: catalog::ENGINE_VERSION.to_owned(),
+                runtime_sha256: asset.sha256.to_owned(),
+            };
+            fs::write(
+                runtime_dir(data_dir).join("runtime.json"),
+                serde_json::to_vec(&manifest)?,
+            )?;
+        }
+        let spec = catalog::find_local_model(model_id).ok_or("unknown model")?;
+        let dir = model_dir(data_dir, spec.id);
+        fs::create_dir_all(&dir)?;
+        fs::write(model_gguf_path(data_dir, spec), b"fake-gguf")?;
+        let manifest = ModelManifest {
+            schema_version: 2,
+            model_id: spec.id.to_owned(),
+            file_name: spec.file_name.to_owned(),
+            sha256: spec.sha256.to_owned(),
+        };
+        fs::write(dir.join("model.json"), serde_json::to_vec(&manifest)?)?;
+        Ok(())
+    }
+
+    fn serve_once(body: Vec<u8>) -> Result<String, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                drop(stream.read(&mut req_buf));
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                drop(stream.write_all(header.as_bytes()));
+                drop(stream.write_all(&body));
+                drop(stream.flush());
+            }
+        });
+        Ok(format!("http://{addr}/asset"))
+    }
 
     #[test]
-    fn frame_protocol_roundtrip_with_fake_warm_helper() {
-        let dir = tempfile::tempdir().unwrap();
+    fn frame_protocol_roundtrip_with_fake_warm_helper() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let script = dir.path().join("fake-helper.py");
-        fs::write(
+        write_executable_script(
             &script,
             r#"#!/usr/bin/env python3
 import struct, sys
@@ -1041,30 +1320,450 @@ while True:
     elif cmd == 3: # CANCEL
         send(0x83) # CLOSED
 "#,
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        )?;
         let provider = MetalHelperProvider::for_test(
             script,
             dir.path().join("lib.dylib"),
             dir.path().join("model.gguf"),
         );
 
-        // Take 1: spawns warm helper
         let cancel1 = Arc::new(AtomicBool::new(false));
-        let mut s1 = provider.start(cancel1).unwrap();
-        assert_eq!(s1.append(&[0i16; 160]).unwrap().as_deref(), Some("hello"));
-        assert_eq!(s1.finish().unwrap(), "hello world");
+        let mut s1 = provider
+            .start(cancel1)
+            .map_err(|_| "start take 1 failed")?;
+        assert_eq!(
+            s1.append(&[0i16; 160])
+                .map_err(|_| "append 1 failed")?
+                .as_deref(),
+            Some("hello")
+        );
+        assert_eq!(s1.finish().map_err(|_| "finish 1 failed")?, "hello world");
 
-        // Take 2: reuses the SAME warm helper process!
-        assert!(provider.warm.lock().unwrap().is_some());
+        assert!(lock_unpoisoned(&provider.warm.inner).slot.is_some());
         let cancel2 = Arc::new(AtomicBool::new(false));
-        let mut s2 = provider.start(cancel2).unwrap();
-        assert_eq!(s2.append(&[0i16; 160]).unwrap().as_deref(), Some("hello"));
-        assert_eq!(s2.finish().unwrap(), "hello world");
+        let mut s2 = provider
+            .start(cancel2)
+            .map_err(|_| "start take 2 failed")?;
+        assert_eq!(
+            s2.append(&[0i16; 160])
+                .map_err(|_| "append 2 failed")?
+                .as_deref(),
+            Some("hello")
+        );
+        assert_eq!(s2.finish().map_err(|_| "finish 2 failed")?, "hello world");
+        Ok(())
+    }
+
+    #[test]
+    fn start_setup_while_downloading_returns_promptly_without_deadlock(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let manager = Arc::new(InstallManager::new(dir.path().to_path_buf()));
+        {
+            let mut state = lock_unpoisoned(&manager.state);
+            state.phase = SetupPhase::DownloadingModel;
+            state.model_id = "sense-voice-small".into();
+            state.download_bytes = 1000;
+            state.downloaded_bytes = 400;
+        }
+        let mgr_clone = Arc::clone(&manager);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let res = mgr_clone.start_setup(
+                "whisper-tiny",
+                catalog::DEFAULT_LOCAL_MODEL_ID,
+                Arc::new(|| {}),
+            );
+            drop(tx.send(res));
+        });
+        let outcome = rx.recv_timeout(Duration::from_secs(2))?;
+        if catalog::METAL_RUNTIME.is_some() && resolve_helper().is_some() {
+            let status = outcome?;
+            assert_eq!(status.state, wire::VoiceLocalSetupState::DownloadingModel);
+            assert_eq!(status.model_id, "sense-voice-small");
+            assert_eq!(status.downloaded_bytes, 400);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_non_active_model_install_is_reported_in_status(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        seed_runtime_and_model(dir.path(), catalog::DEFAULT_LOCAL_MODEL_ID)?;
+        let manager = InstallManager::new(dir.path().to_path_buf());
+        {
+            let mut state = lock_unpoisoned(&manager.state);
+            state.phase = SetupPhase::Failed;
+            state.model_id = "sense-voice-small".into();
+            state.reason = Some("Checksum mismatch".into());
+        }
+        let status = manager.status(catalog::DEFAULT_LOCAL_MODEL_ID);
+        if catalog::METAL_RUNTIME.is_some() && resolve_helper().is_some() {
+            assert_eq!(status.state, wire::VoiceLocalSetupState::Failed);
+            assert_eq!(status.model_id, "sense-voice-small");
+            assert_eq!(status.reason.as_deref(), Some("Checksum mismatch"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn remove_clears_provider_when_slot_holds_removed_model(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        struct StubProvider(&'static str);
+        impl VoiceProvider for StubProvider {
+            fn supported_locales(&self) -> Vec<String> {
+                vec!["en".into()]
+            }
+            fn model_id(&self) -> Option<&str> {
+                Some(self.0)
+            }
+            fn start(
+                &self,
+                _cancelled: Arc<AtomicBool>,
+            ) -> Result<Box<dyn VoiceStream>, EngineFailure> {
+                Err(EngineFailure::Unavailable)
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        seed_runtime_and_model(dir.path(), "sense-voice-small")?;
+        let manager = InstallManager::new(dir.path().to_path_buf());
+        let service = LocalVoiceService::new(Some(Arc::new(StubProvider("sense-voice-small"))));
+
+        // Active config says default model, but the live provider slot holds sense-voice-small.
+        drop(manager.remove(
+            Some("sense-voice-small"),
+            catalog::DEFAULT_LOCAL_MODEL_ID,
+            &service,
+        )?);
+        assert!(service.active_model_id().is_none());
+        assert!(!model_dir(dir.path(), "sense-voice-small").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn download_verified_rejects_wrong_size_and_wrong_digest(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()?;
+
+        let payload = b"hello verified voice asset".to_vec();
+        let good_sha = format!("{:x}", Sha256::digest(&payload));
+
+        // 1. Happy path
+        let url_ok = serve_once(payload.clone())?;
+        let dest_ok = dir.path().join("ok.bin");
+        let mut last_progress = 0u64;
+        download_verified(
+            &client,
+            &url_ok,
+            &dest_ok,
+            payload.len() as u64,
+            &good_sha,
+            |n| last_progress = n,
+        )?;
+        assert_eq!(last_progress, payload.len() as u64);
+        assert!(dest_ok.is_file());
+
+        // 2. Wrong digest (exact size)
+        let url_bad_sha = serve_once(payload.clone())?;
+        let dest_bad_sha = dir.path().join("bad-sha.bin");
+        let err_sha = download_verified(
+            &client,
+            &url_bad_sha,
+            &dest_bad_sha,
+            payload.len() as u64,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            |_| {},
+        );
+        assert!(err_sha.is_err());
+        assert!(!dest_bad_sha.exists());
+
+        // 3. Oversized payload
+        let url_big = serve_once(vec![b'x'; 64])?;
+        let dest_big = dir.path().join("big.bin");
+        let err_big = download_verified(&client, &url_big, &dest_big, 16, &good_sha, |_| {});
+        assert!(err_big.is_err());
+        assert!(!dest_big.exists());
+
+        // 4. Truncated payload
+        let url_short = serve_once(b"short".to_vec())?;
+        let dest_short = dir.path().join("short.bin");
+        let err_short = download_verified(&client, &url_short, &dest_short, 32, &good_sha, |_| {});
+        assert!(err_short.is_err());
+        assert!(!dest_short.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_kills_and_reaps_helper_blocked_in_inference(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("blocking-helper.py");
+        let pid_file = dir.path().join("helper.pid");
+        write_executable_script(
+            &script,
+            &format!(
+                r#"#!/usr/bin/env python3
+import os, struct, sys, time
+
+with open({pid_path:?}, "w") as f:
+    f.write(str(os.getpid()))
+
+def send(kind, payload=b""):
+    sys.stdout.buffer.write(struct.pack("<BI", kind, len(payload)) + payload)
+    sys.stdout.buffer.flush()
+
+send(0x80) # READY
+while True:
+    hdr = sys.stdin.buffer.read(5)
+    if len(hdr) < 5:
+        break
+    cmd, length = struct.unpack("<BI", hdr)
+    if length:
+        sys.stdin.buffer.read(length)
+    if cmd == 4:
+        send(0x84)
+    elif cmd == 1:
+        time.sleep(30)
+"#,
+                pid_path = pid_file
+            ),
+        )?;
+        let provider = MetalHelperProvider::for_test(
+            script,
+            dir.path().join("lib.dylib"),
+            dir.path().join("model.gguf"),
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut stream = provider
+            .start(Arc::clone(&cancelled))
+            .map_err(|_| "start failed")?;
+        let canceller = Arc::clone(&cancelled);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            canceller.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+        let res = stream.append(&[0i16; 160]);
+        assert!(res.is_err());
+        drop(stream);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(lock_unpoisoned(&provider.warm.inner).slot.is_none());
+
+        #[cfg(unix)]
+        {
+            let pid: i32 = fs::read_to_string(&pid_file)?.trim().parse()?;
+            // Process must be dead and reaped (ESRCH).
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()?
+                .success();
+            assert!(!alive, "blocked helper process {pid} was not killed/reaped");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_helper_frame_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("oversized-helper.py");
+        write_executable_script(
+            &script,
+            &format!(
+                r#"#!/usr/bin/env python3
+import struct, sys
+
+def send(kind, payload=b""):
+    sys.stdout.buffer.write(struct.pack("<BI", kind, len(payload)) + payload)
+    sys.stdout.buffer.flush()
+
+send(0x80) # READY
+while True:
+    hdr = sys.stdin.buffer.read(5)
+    if len(hdr) < 5:
+        break
+    cmd, length = struct.unpack("<BI", hdr)
+    if length:
+        sys.stdin.buffer.read(length)
+    if cmd == 4:
+        send(0x84)
+    elif cmd == 1:
+        sys.stdout.buffer.write(struct.pack("<BI", 0x81, {}))
+        sys.stdout.buffer.flush()
+"#,
+                MAX_FRAME_BYTES + 1
+            ),
+        )?;
+        let provider = MetalHelperProvider::for_test(
+            script,
+            dir.path().join("lib.dylib"),
+            dir.path().join("model.gguf"),
+        );
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut stream = provider.start(cancelled).map_err(|_| "start failed")?;
+        assert!(stream.append(&[0i16; 160]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn warm_helper_is_reaped_after_idle_timeout() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("idle-helper.py");
+        let pid_file = dir.path().join("idle.pid");
+        write_executable_script(
+            &script,
+            &format!(
+                r#"#!/usr/bin/env python3
+import os, struct, sys
+
+with open({pid_path:?}, "w") as f:
+    f.write(str(os.getpid()))
+
+def send(kind, payload=b""):
+    sys.stdout.buffer.write(struct.pack("<BI", kind, len(payload)) + payload)
+    sys.stdout.buffer.flush()
+
+send(0x80)
+while True:
+    hdr = sys.stdin.buffer.read(5)
+    if len(hdr) < 5:
+        break
+    cmd, length = struct.unpack("<BI", hdr)
+    if length:
+        sys.stdin.buffer.read(length)
+    if cmd == 5:
+        break
+    elif cmd == 4:
+        send(0x84)
+    elif cmd == 2:
+        send(0x82, b"ok")
+        send(0x83)
+"#,
+                pid_path = pid_file
+            ),
+        )?;
+        let provider = MetalHelperProvider::for_test_with_idle(
+            script,
+            dir.path().join("lib.dylib"),
+            dir.path().join("model.gguf"),
+            Duration::from_millis(80),
+        );
+        let mut stream = provider
+            .start(Arc::new(AtomicBool::new(false)))
+            .map_err(|_| "start failed")?;
+        assert_eq!(stream.finish().map_err(|_| "finish failed")?, "ok");
+        assert!(lock_unpoisoned(&provider.warm.inner).slot.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let state = lock_unpoisoned(&provider.warm.inner);
+            if state.slot.is_none() && !state.reaper_running {
+                break;
+            }
+            drop(state);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let state = lock_unpoisoned(&provider.warm.inner);
+        assert!(state.slot.is_none());
+        assert!(!state.reaper_running);
+        drop(state);
+        #[cfg(unix)]
+        {
+            let pid: i32 = fs::read_to_string(&pid_file)?.trim().parse()?;
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()?
+                .success();
+            assert!(!alive, "idle helper {pid} should have been reaped");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_installs_and_active_json_are_cleaned_up() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = voice_local_root(dir.path());
+        let legacy_dir = root.join("installs/old-uuid");
+        fs::create_dir_all(&legacy_dir)?;
+        fs::write(legacy_dir.join("encoder.onnx"), b"legacy-onnx")?;
+        fs::write(root.join("active.json"), b"{}")?;
+        let keep_dir = model_dir(dir.path(), catalog::DEFAULT_LOCAL_MODEL_ID);
+        fs::create_dir_all(&keep_dir)?;
+        fs::write(keep_dir.join("model.json"), b"{}")?;
+
+        let _mgr = InstallManager::new(dir.path().to_path_buf());
+        assert!(!root.join("installs").exists());
+        assert!(!root.join("active.json").exists());
+        assert!(keep_dir.join("model.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn installing_non_active_model_preserves_active_provider_and_cloud_switch_releases_warm(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let released = Arc::new(AtomicBool::new(false));
+        struct TrackingProvider {
+            id: &'static str,
+            released: Arc<AtomicBool>,
+        }
+        impl VoiceProvider for TrackingProvider {
+            fn supported_locales(&self) -> Vec<String> {
+                vec!["en".into()]
+            }
+            fn model_id(&self) -> Option<&str> {
+                Some(self.id)
+            }
+            fn release_warm(&self) {
+                self.released.store(true, Ordering::Release);
+            }
+            fn start(
+                &self,
+                _cancelled: Arc<AtomicBool>,
+            ) -> Result<Box<dyn VoiceStream>, EngineFailure> {
+                Err(EngineFailure::Unavailable)
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        seed_runtime_and_model(dir.path(), catalog::DEFAULT_LOCAL_MODEL_ID)?;
+        seed_runtime_and_model(dir.path(), "sense-voice-small")?;
+        let voice = super::super::VoiceService::for_data_dir(dir.path());
+        voice.local.set_provider(Some(Arc::new(TrackingProvider {
+            id: catalog::DEFAULT_LOCAL_MODEL_ID,
+            released: Arc::clone(&released),
+        })));
+
+        // Calling start_setup on an already-installed non-active model must keep active model A.
+        let voice_ref = &voice;
+        let result = voice.local_install.start_setup(
+            "sense-voice-small",
+            catalog::DEFAULT_LOCAL_MODEL_ID,
+            Arc::new(|| {}),
+        );
+        if catalog::METAL_RUNTIME.is_some() && resolve_helper().is_some() {
+            assert!(result.is_ok());
+            voice_ref.refresh_local_provider();
+            assert_eq!(
+                voice.local.active_model_id().as_deref(),
+                Some(catalog::DEFAULT_LOCAL_MODEL_ID)
+            );
+            assert!(!released.load(Ordering::Acquire));
+
+            // Switching to cloud releases any resident warm helper.
+            voice.config.update(wire::VoiceConfigSetParams {
+                provider: Some(wire::VoiceProviderId::Cloud),
+                local_model_id: None,
+                cloud_provider: None,
+                cloud_model_id: None,
+                language: None,
+            })?;
+            voice.refresh_local_provider();
+            assert!(released.load(Ordering::Acquire));
+        }
+        Ok(())
     }
 }

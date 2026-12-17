@@ -203,6 +203,9 @@ export function VoiceSettingsPage({ onError, onChanged }: {
   const activeLocalModel = config?.localModels.find(m => m.id === config.localModelId);
   const selectedCloudProvider = config?.cloudProviders.find(p => p.id === config.cloudProvider);
   const cloudReady = activeProvider === "cloud" && !!selectedCloudProvider?.hasApiKey;
+  const secondaryModelFailed = status?.state === "failed" && !!activeLocalModel && status.modelId !== activeLocalModel.id;
+  const activeLocalState: VoiceLocalSetupState | undefined = secondaryModelFailed && activeLocalModel.installed ? "ready" : status?.state;
+  const showTopReason = !!status?.reason && (!secondaryModelFailed || !config?.localModels.length);
 
   return <SettingsPage title="Voice" description="Dictate, review, then send. Fast on-device Apple Silicon Metal models or streaming cloud providers.">
     {config && <SettingsGroup anchor="voice-mode" label="Dictation engine">
@@ -238,7 +241,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
     </SettingsGroup>}
 
     <SettingsGroup anchor="local-dictation" label="Local dictation" note="Apple Silicon Metal · no account or API key required">
-      {status?.reason && <SettingsRow lead={<CircleAlert size={15} strokeWidth={1.6} aria-hidden="true" className={status.state === "failed" ? "text-destructive" : undefined} />}
+      {showTopReason && status?.reason && <SettingsRow lead={<CircleAlert size={15} strokeWidth={1.6} aria-hidden="true" className={status.state === "failed" ? "text-destructive" : undefined} />}
         label={status.state === "failed" ? "Setup failed" : "Dictation is not available here"}
         description={<span role={status.state === "failed" ? "alert" : undefined} className={status.state === "failed" ? "text-destructive" : undefined}>{status.state === "failed" ? friendlyError(status.reason, "Couldn't set up local dictation. Try again.") : status.reason}</span>} />}
       <SettingsRow
@@ -247,7 +250,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
           ? `${activeLocalModel.streaming ? "Real-time streaming" : "Fast on-device"} · audio stays on this Mac`
           : "English (en-US) · audio stays on this Mac"}
         lead={<Mic size={14} strokeWidth={1.7} aria-hidden="true" />}
-        control={status ? <StatusPill tone={tone(status.state)}>{STATE_LABEL[status.state]}</StatusPill> : loadError ? <StatusPill>Unavailable</StatusPill> : <SkeletonRegion label="Checking voice"><Skeleton className="h-5 w-16 rounded-full" /></SkeletonRegion>}
+        control={activeLocalState ? <StatusPill tone={tone(activeLocalState)}>{STATE_LABEL[activeLocalState]}</StatusPill> : loadError ? <StatusPill>Unavailable</StatusPill> : <SkeletonRegion label="Checking voice"><Skeleton className="h-5 w-16 rounded-full" /></SkeletonRegion>}
       />
       {loadError && <SettingsBlockRow>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -255,12 +258,12 @@ export function VoiceSettingsPage({ onError, onChanged }: {
           <GhostButton disabled={busy} onClick={() => void refresh()}><RotateCcw size={12} aria-hidden="true" />Retry status</GhostButton>
         </div>
       </SettingsBlockRow>}
-      {status && status.state !== "ready" && status.state !== "unsupported" && <SettingsBlockRow>
+      {status && activeLocalState && activeLocalState !== "ready" && activeLocalState !== "unsupported" && <SettingsBlockRow>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-meta text-muted-foreground">{bytes(status.downloadBytes)} download · about {bytes(status.installedBytes)} installed</p>
           <GhostButton busy={busy} disabled={busy || active} onClick={() => void mutateLocal("setup", activeLocalModel?.id)}>
-            {status.state === "failed" ? <RotateCcw size={12} aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
-            {active ? STATE_LABEL[status.state] : status.state === "failed" ? "Retry download" : "Download and install"}
+            {activeLocalState === "failed" ? <RotateCcw size={12} aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
+            {active ? STATE_LABEL[status.state] : activeLocalState === "failed" ? "Retry download" : "Download and install"}
           </GhostButton>
         </div>
         <p className="mt-2 text-meta leading-relaxed text-muted-foreground">
@@ -280,7 +283,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
         <progress className="h-1.5 w-full overflow-hidden rounded-full bg-muted [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-foreground [&::-moz-progress-bar]:bg-foreground"
           aria-label="Local dictation setup" value={progress} max={100} />
       </SettingsBlockRow>}
-      {(status?.state === "ready" || cloudReady) && <VoiceMicrophoneTest provider={activeProvider} onActiveChange={setTesting} />}
+      {(activeLocalState === "ready" || cloudReady) && <VoiceMicrophoneTest provider={activeProvider} onActiveChange={setTesting} />}
       {status && <SettingsRow label="Model details" description="Engine, storage and license" onOpen={() => setDetails(value => !value)} expanded={details} />}
       {details && status && <SettingsBlockRow>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-meta">
@@ -290,7 +293,7 @@ export function VoiceSettingsPage({ onError, onChanged }: {
           <dt className="text-muted-foreground">License</dt><dd className="text-foreground">{activeLocalModel?.license ?? "NVIDIA Open Model License"}</dd>
         </dl>
       </SettingsBlockRow>}
-      {status?.state === "ready" && <SettingsBlockRow>
+      {activeLocalState === "ready" && <SettingsBlockRow>
         <TextButton busy={busy} tone="destructive" disabled={busy || testing} onClick={() => void mutateLocal("remove")}><Trash2 size={12} aria-hidden="true" />Remove local model</TextButton>
       </SettingsBlockRow>}
     </SettingsGroup>
@@ -298,10 +301,13 @@ export function VoiceSettingsPage({ onError, onChanged }: {
     {config && config.localModels.length > 0 && <SettingsGroup anchor="local-models" label="Local model catalog" note="Models stay warm in memory for instant start">
       {config.localModels.map(model => {
         const isDownloading = active && status?.modelId === model.id;
+        const rowFailed = status?.state === "failed" && status.modelId === model.id && !!status.reason;
         return <SettingsRow
           key={model.id}
           label={model.name}
-          description={`${model.description} · ${bytes(model.downloadBytes)}`}
+          description={rowFailed
+            ? <span role="alert" className="text-destructive">{friendlyError(status.reason, "Install failed. Try again.")}</span>
+            : `${model.description} · ${bytes(model.downloadBytes)}`}
           adornment={model.streaming ? <StatusPill tone="info">Streaming</StatusPill> : undefined}
           control={
             <div className="flex items-center gap-1.5">
@@ -324,8 +330,8 @@ export function VoiceSettingsPage({ onError, onChanged }: {
                   disabled={busy || active || testing}
                   onClick={() => void mutateLocal("setup", model.id)}
                 >
-                  <Download size={12} aria-hidden="true" />
-                  {isDownloading ? "Downloading" : "Install"}
+                  {rowFailed ? <RotateCcw size={12} aria-hidden="true" /> : <Download size={12} aria-hidden="true" />}
+                  {isDownloading ? "Downloading" : rowFailed ? "Retry" : "Install"}
                 </GhostButton>
               )}
             </div>

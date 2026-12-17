@@ -15,21 +15,29 @@ use bridge_protocol::messages as wire;
 use reqwest::blocking::multipart::{Form, Part};
 use std::{
     io::ErrorKind,
-    net::TcpStream,
+    net::{TcpStream, ToSocketAddrs},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
 };
 use tungstenite::{
     client::IntoClientRequest,
-    http::HeaderValue,
+    http::{HeaderValue, Request},
     stream::MaybeTlsStream,
     Message, WebSocket,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+const WS_FINALIZE_TIMEOUT: Duration = Duration::from_secs(4);
+const REST_HTTP_TIMEOUT: Duration = Duration::from_secs(25);
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 enum CloudCommand {
     Append {
@@ -76,13 +84,11 @@ impl CloudVoiceService {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.active.lock().unwrap().is_some()
+        lock_unpoisoned(&self.active).is_some()
     }
 
     pub fn contains(&self, id: &str) -> bool {
-        self.active
-            .lock()
-            .unwrap()
+        lock_unpoisoned(&self.active)
             .as_ref()
             .is_some_and(|take| take.id == id)
     }
@@ -102,20 +108,31 @@ impl CloudVoiceService {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(cfg.language);
         let provider_spec = catalog::find_cloud_provider(provider);
-        let api_key = config
-            .read_cloud_api_key(provider)?
-            .ok_or_else(|| {
-                BridgeError::Invalid(format!(
-                    "Add a {} API key in Voice settings first",
-                    provider_spec.name
-                ))
-            })?;
+        let api_key = config.read_cloud_api_key(provider)?.ok_or_else(|| {
+            BridgeError::Invalid(format!(
+                "Add a {} API key in Voice settings first",
+                provider_spec.name
+            ))
+        })?;
+        self.start_with_endpoint(params, provider, model_id, language, api_key, events, None)
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn start_with_endpoint(
+        &self,
+        params: wire::VoiceStartParams,
+        provider: wire::VoiceCloudProviderId,
+        model_id: String,
+        language: String,
+        api_key: Zeroizing<String>,
+        events: EventBus,
+        endpoint_override: Option<String>,
+    ) -> Result<wire::VoiceStartResult, BridgeError> {
         let id = Uuid::new_v4().to_string();
         let (commands, incoming) = mpsc::sync_channel(4);
         let cancelled = Arc::new(AtomicBool::new(false));
         {
-            let mut active = self.active.lock().unwrap();
+            let mut active = lock_unpoisoned(&self.active);
             if active.is_some() {
                 return Err(BridgeError::Invalid(
                     "A cloud dictation session is already active".into(),
@@ -135,7 +152,8 @@ impl CloudVoiceService {
             model_id,
             language,
             api_key,
-            cancelled: cancelled.clone(),
+            endpoint_override,
+            cancelled,
             events,
             active: self.active.clone(),
             deadline: Instant::now() + Duration::from_secs(180),
@@ -174,15 +192,19 @@ impl CloudVoiceService {
             id,
             CloudCommand::Finish { reply },
             received,
-            Duration::from_secs(30),
+            Duration::from_secs(10),
         )
     }
 
     pub fn cancel(&self, id: &str) {
-        let active = self.active.lock().unwrap();
-        if let Some(take) = active.as_ref().filter(|take| take.id == id) {
-            take.cancelled.store(true, Ordering::Release);
-            let _ = take.commands.try_send(CloudCommand::Cancel);
+        // Release the active slot immediately so a stalled TCP connect or slow
+        // REST upload cannot block new local or cloud dictation takes.
+        let mut active = lock_unpoisoned(&self.active);
+        if active.as_ref().is_some_and(|take| take.id == id) {
+            if let Some(take) = active.take() {
+                take.cancelled.store(true, Ordering::Release);
+                drop(take.commands.try_send(CloudCommand::Cancel));
+            }
         }
     }
 
@@ -194,7 +216,7 @@ impl CloudVoiceService {
         timeout: Duration,
     ) -> Result<(), BridgeError> {
         let commands = {
-            let active = self.active.lock().unwrap();
+            let active = lock_unpoisoned(&self.active);
             let take = active
                 .as_ref()
                 .filter(|take| take.id == id && !take.cancelled.load(Ordering::Acquire))
@@ -227,6 +249,7 @@ struct CloudWorker {
     model_id: String,
     language: String,
     api_key: Zeroizing<String>,
+    endpoint_override: Option<String>,
     cancelled: Arc<AtomicBool>,
     events: EventBus,
     active: Arc<Mutex<Option<ActiveCloud>>>,
@@ -236,7 +259,7 @@ struct CloudWorker {
 impl Drop for CloudWorker {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
-        let mut active = self.active.lock().unwrap();
+        let mut active = lock_unpoisoned(&self.active);
         if active.as_ref().is_some_and(|take| take.id == self.id) {
             *active = None;
         }
@@ -245,7 +268,7 @@ impl Drop for CloudWorker {
 
 impl CloudWorker {
     fn emit(&self, kind: wire::VoiceTranscriptKind, text: Option<String>, error: Option<String>) {
-        let active = self.active.lock().unwrap();
+        let active = lock_unpoisoned(&self.active);
         if self.cancelled.load(Ordering::Acquire)
             || !active.as_ref().is_some_and(|take| take.id == self.id)
         {
@@ -263,6 +286,10 @@ impl CloudWorker {
             }));
     }
 
+    fn emit_error(&self, msg: String) {
+        self.emit(wire::VoiceTranscriptKind::Error, None, Some(msg));
+    }
+
     fn run(self, commands: mpsc::Receiver<CloudCommand>) {
         match self.cloud_provider {
             wire::VoiceCloudProviderId::Deepgram => self.run_deepgram_ws(commands),
@@ -275,33 +302,8 @@ impl CloudWorker {
     }
 
     fn run_deepgram_ws(&self, commands: mpsc::Receiver<CloudCommand>) {
-        let url = deepgram_ws_url(&self.model_id, &self.language);
-        let mut req = match url.into_client_request() {
-            Ok(req) => req,
-            Err(err) => {
-                self.emit(
-                    wire::VoiceTranscriptKind::Error,
-                    None,
-                    Some(format!("Invalid Deepgram URL: {err}")),
-                );
-                return;
-            }
-        };
-        let auth = format!("Token {}", self.api_key.as_str());
-        if let Ok(val) = HeaderValue::from_str(&auth) {
-            req.headers_mut().insert("Authorization", val);
-        }
-
-        let (mut ws, _) = match tungstenite::connect(req) {
-            Ok(pair) => pair,
-            Err(err) => {
-                self.emit(
-                    wire::VoiceTranscriptKind::Error,
-                    None,
-                    Some(format!("Deepgram connection failed: {err}")),
-                );
-                return;
-            }
+        let Some(mut ws) = self.connect_deepgram() else {
+            return;
         };
         set_ws_read_timeout(&ws, Some(Duration::from_millis(15)));
         self.emit(wire::VoiceTranscriptKind::Started, None, None);
@@ -313,17 +315,16 @@ impl CloudWorker {
 
         loop {
             if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
-                let _ = ws.close(None);
+                drop(ws.close(None));
                 return;
             }
-            // Drain any available Deepgram messages non-blockingly.
             drain_deepgram_messages(&mut ws, &mut committed, &mut latest_interim, |text| {
                 self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
             });
 
             match commands.recv_timeout(Duration::from_millis(20)) {
                 Ok(CloudCommand::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = ws.close(None);
+                    drop(ws.close(None));
                     return;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -332,97 +333,210 @@ impl CloudWorker {
                     pcm_bytes,
                     reply,
                 }) => {
-                    if received != sequence {
-                        let _ = reply.send(Err("Voice chunk sequence is out of order".into()));
-                        continue;
-                    }
-                    if total_bytes + pcm_bytes.len() > MAX_SESSION_BYTES as usize {
-                        self.emit(
-                            wire::VoiceTranscriptKind::Error,
-                            None,
-                            Some("Voice session exceeds the negotiated limit".into()),
-                        );
-                        let _ = reply.send(Err("Voice session exceeds the negotiated limit".into()));
-                        let _ = ws.close(None);
+                    if !self.handle_deepgram_append(
+                        &mut ws,
+                        &mut sequence,
+                        &mut total_bytes,
+                        received,
+                        pcm_bytes,
+                        &mut committed,
+                        &mut latest_interim,
+                        reply,
+                    ) {
                         return;
                     }
-                    total_bytes += pcm_bytes.len();
-                    sequence += 1;
-                    if let Err(err) = ws.send(Message::Binary(pcm_bytes.into())) {
-                        let msg = format!("Deepgram send failed: {err}");
-                        self.emit(wire::VoiceTranscriptKind::Error, None, Some(msg.clone()));
-                        let _ = reply.send(Err(msg));
-                        return;
-                    }
-                    drain_deepgram_messages(&mut ws, &mut committed, &mut latest_interim, |text| {
-                        self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
-                    });
-                    let _ = reply.send(Ok(()));
                 }
                 Ok(CloudCommand::Finish { reply }) => {
-                    let _ = ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into()));
-                    set_ws_read_timeout(&ws, Some(Duration::from_millis(120)));
-                    let finalize_deadline = Instant::now() + Duration::from_secs(4);
-                    while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
-                        match ws.read() {
-                            Ok(Message::Text(text)) => {
-                                if let Some(combined) =
-                                    apply_deepgram_json(&text, &mut committed, &mut latest_interim)
-                                {
-                                    self.emit(wire::VoiceTranscriptKind::Partial, Some(combined), None);
-                                }
-                            }
-                            Ok(Message::Close(_)) => break,
-                            Err(tungstenite::Error::Io(ref io))
-                                if matches!(
-                                    io.kind(),
-                                    ErrorKind::WouldBlock | ErrorKind::TimedOut
-                                ) =>
-                            {
-                                // Wait briefly for final utterance flush.
-                                if !committed.is_empty() && latest_interim.is_empty() {
-                                    break;
-                                }
-                            }
-                            Err(_) => break,
-                            _ => {}
-                        }
-                    }
-                    let final_text = join_transcript(&committed, &latest_interim);
-                    self.emit(wire::VoiceTranscriptKind::Final, Some(final_text), None);
-                    self.emit(wire::VoiceTranscriptKind::Closed, None, None);
-                    let _ = ws.close(None);
-                    let _ = reply.send(Ok(()));
+                    self.finish_deepgram_ws(&mut ws, &mut committed, &mut latest_interim, reply);
                     return;
                 }
             }
         }
     }
 
-    fn run_soniox_ws(&self, commands: mpsc::Receiver<CloudCommand>) {
-        let req = match "wss://stt-rt.soniox.com/transcribe-websocket".into_client_request() {
+    fn connect_deepgram(&self) -> Option<WebSocket<MaybeTlsStream<TcpStream>>> {
+        let url = self
+            .endpoint_override
+            .clone()
+            .unwrap_or_else(|| deepgram_ws_url(&self.model_id, &self.language));
+        let mut req = match url.into_client_request() {
             Ok(req) => req,
             Err(err) => {
-                self.emit(
-                    wire::VoiceTranscriptKind::Error,
-                    None,
-                    Some(format!("Invalid Soniox URL: {err}")),
-                );
-                return;
+                self.emit_error(format!("Invalid Deepgram URL: {err}"));
+                return None;
             }
         };
-        let (mut ws, _) = match tungstenite::connect(req) {
-            Ok(pair) => pair,
+        let auth = format!("Token {}", self.api_key.as_str());
+        if let Ok(val) = HeaderValue::from_str(&auth) {
+            req.headers_mut().insert("Authorization", val);
+        }
+        match connect_ws_with_timeout(req, WS_CONNECT_TIMEOUT) {
+            Ok(ws) => Some(ws),
             Err(err) => {
-                self.emit(
-                    wire::VoiceTranscriptKind::Error,
-                    None,
-                    Some(format!("Soniox connection failed: {err}")),
-                );
+                self.emit_error(format!("Deepgram connection failed: {err}"));
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_deepgram_append(
+        &self,
+        ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+        sequence: &mut u32,
+        total_bytes: &mut usize,
+        received: u32,
+        pcm_bytes: Vec<u8>,
+        committed: &mut String,
+        latest_interim: &mut String,
+        reply: mpsc::Sender<Result<(), String>>,
+    ) -> bool {
+        if received != *sequence {
+            drop(reply.send(Err("Voice chunk sequence is out of order".into())));
+            return true;
+        }
+        if *total_bytes + pcm_bytes.len() > MAX_SESSION_BYTES as usize {
+            let msg = "Voice session exceeds the negotiated limit".to_owned();
+            self.emit_error(msg.clone());
+            drop(reply.send(Err(msg)));
+            drop(ws.close(None));
+            return false;
+        }
+        *total_bytes += pcm_bytes.len();
+        *sequence += 1;
+        if let Err(err) = ws.send(Message::Binary(pcm_bytes.into())) {
+            let msg = format!("Deepgram send failed: {err}");
+            self.emit_error(msg.clone());
+            drop(reply.send(Err(msg)));
+            return false;
+        }
+        drain_deepgram_messages(ws, committed, latest_interim, |text| {
+            self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
+        });
+        drop(reply.send(Ok(())));
+        true
+    }
+
+    fn finish_deepgram_ws(
+        &self,
+        ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+        committed: &mut String,
+        latest_interim: &mut String,
+        reply: mpsc::Sender<Result<(), String>>,
+    ) {
+        // Acknowledge stop promptly so slow flushes never trip the RPC timeout.
+        drop(reply.send(Ok(())));
+        drop(ws.send(Message::Text(r#"{"type":"CloseStream"}"#.into())));
+        set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
+        let finalize_deadline = Instant::now() + WS_FINALIZE_TIMEOUT;
+        while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
+            match ws.read() {
+                Ok(Message::Text(text)) => {
+                    if is_deepgram_metadata(&text) {
+                        break;
+                    }
+                    if let Some(combined) =
+                        apply_deepgram_json(&text, committed, latest_interim)
+                    {
+                        self.emit(wire::VoiceTranscriptKind::Partial, Some(combined), None);
+                    }
+                }
+                Ok(Message::Ping(payload)) => {
+                    drop(ws.send(Message::Pong(payload)));
+                }
+                Ok(Message::Close(_)) => break,
+                Err(tungstenite::Error::Io(ref io))
+                    if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    // Keep waiting until Deepgram sends Metadata, closes the socket,
+                    // or the finalize deadline passes so trailing words are not dropped.
+                }
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        let final_text = join_transcript(committed, latest_interim);
+        self.emit(wire::VoiceTranscriptKind::Final, Some(final_text), None);
+        self.emit(wire::VoiceTranscriptKind::Closed, None, None);
+        drop(ws.close(None));
+    }
+
+    fn run_soniox_ws(&self, commands: mpsc::Receiver<CloudCommand>) {
+        let Some(mut ws) = self.connect_soniox() else {
+            return;
+        };
+        set_ws_read_timeout(&ws, Some(Duration::from_millis(15)));
+        self.emit(wire::VoiceTranscriptKind::Started, None, None);
+
+        let mut committed = String::new();
+        let mut provisional = String::new();
+        let mut sequence = 0u32;
+        let mut total_bytes = 0usize;
+
+        loop {
+            if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
+                drop(ws.close(None));
                 return;
             }
-        };
+            if let Err(err) = drain_soniox_messages(&mut ws, &mut committed, &mut provisional, |t| {
+                self.emit(wire::VoiceTranscriptKind::Partial, Some(t), None);
+            }) {
+                self.emit_error(err);
+                drop(ws.close(None));
+                return;
+            }
 
+            match commands.recv_timeout(Duration::from_millis(20)) {
+                Ok(CloudCommand::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    drop(ws.close(None));
+                    return;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Ok(CloudCommand::Append {
+                    sequence: received,
+                    pcm_bytes,
+                    reply,
+                }) => {
+                    if !self.handle_soniox_append(
+                        &mut ws,
+                        &mut sequence,
+                        &mut total_bytes,
+                        received,
+                        pcm_bytes,
+                        &mut committed,
+                        &mut provisional,
+                        reply,
+                    ) {
+                        return;
+                    }
+                }
+                Ok(CloudCommand::Finish { reply }) => {
+                    self.finish_soniox_ws(&mut ws, &mut committed, &mut provisional, reply);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn connect_soniox(&self) -> Option<WebSocket<MaybeTlsStream<TcpStream>>> {
+        let url = self
+            .endpoint_override
+            .as_deref()
+            .unwrap_or("wss://stt-rt.soniox.com/transcribe-websocket");
+        let req = match url.into_client_request() {
+            Ok(req) => req,
+            Err(err) => {
+                self.emit_error(format!("Invalid Soniox URL: {err}"));
+                return None;
+            }
+        };
+        let mut ws = match connect_ws_with_timeout(req, WS_CONNECT_TIMEOUT) {
+            Ok(ws) => ws,
+            Err(err) => {
+                self.emit_error(format!("Soniox connection failed: {err}"));
+                return None;
+            }
+        };
         let mut init = serde_json::json!({
             "api_key": self.api_key.as_str(),
             "model": self.model_id,
@@ -434,108 +548,103 @@ impl CloudWorker {
             init["language_hints"] = serde_json::json!([self.language]);
         }
         if let Err(err) = ws.send(Message::Text(init.to_string().into())) {
-            self.emit(
-                wire::VoiceTranscriptKind::Error,
-                None,
-                Some(format!("Soniox handshake failed: {err}")),
-            );
-            return;
+            self.emit_error(format!("Soniox handshake failed: {err}"));
+            return None;
         }
+        Some(ws)
+    }
 
-        set_ws_read_timeout(&ws, Some(Duration::from_millis(15)));
-        self.emit(wire::VoiceTranscriptKind::Started, None, None);
+    #[allow(clippy::too_many_arguments)]
+    fn handle_soniox_append(
+        &self,
+        ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+        sequence: &mut u32,
+        total_bytes: &mut usize,
+        received: u32,
+        pcm_bytes: Vec<u8>,
+        committed: &mut String,
+        provisional: &mut String,
+        reply: mpsc::Sender<Result<(), String>>,
+    ) -> bool {
+        if received != *sequence {
+            drop(reply.send(Err("Voice chunk sequence is out of order".into())));
+            return true;
+        }
+        if *total_bytes + pcm_bytes.len() > MAX_SESSION_BYTES as usize {
+            let msg = "Voice session exceeds the negotiated limit".to_owned();
+            self.emit_error(msg.clone());
+            drop(reply.send(Err(msg)));
+            drop(ws.close(None));
+            return false;
+        }
+        *total_bytes += pcm_bytes.len();
+        *sequence += 1;
+        if let Err(err) = ws.send(Message::Binary(pcm_bytes.into())) {
+            let msg = format!("Soniox send failed: {err}");
+            self.emit_error(msg.clone());
+            drop(reply.send(Err(msg)));
+            return false;
+        }
+        if let Err(err) = drain_soniox_messages(ws, committed, provisional, |text| {
+            self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
+        }) {
+            self.emit_error(err.clone());
+            drop(reply.send(Err(err)));
+            drop(ws.close(None));
+            return false;
+        }
+        drop(reply.send(Ok(())));
+        true
+    }
 
-        let mut committed = String::new();
-        let mut provisional = String::new();
-        let mut sequence = 0u32;
-        let mut total_bytes = 0usize;
-
-        loop {
-            if self.cancelled.load(Ordering::Acquire) || Instant::now() >= self.deadline {
-                let _ = ws.close(None);
-                return;
-            }
-            drain_soniox_messages(&mut ws, &mut committed, &mut provisional, |text| {
-                self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
-            });
-
-            match commands.recv_timeout(Duration::from_millis(20)) {
-                Ok(CloudCommand::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = ws.close(None);
-                    return;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Ok(CloudCommand::Append {
-                    sequence: received,
-                    pcm_bytes,
-                    reply,
-                }) => {
-                    if received != sequence {
-                        let _ = reply.send(Err("Voice chunk sequence is out of order".into()));
-                        continue;
+    fn finish_soniox_ws(
+        &self,
+        ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+        committed: &mut String,
+        provisional: &mut String,
+        reply: mpsc::Sender<Result<(), String>>,
+    ) {
+        drop(reply.send(Ok(())));
+        // Soniox signals end-of-audio with an empty text or binary frame.
+        drop(ws.send(Message::Text(String::new().into())));
+        set_ws_read_timeout(ws, Some(Duration::from_millis(120)));
+        let finalize_deadline = Instant::now() + WS_FINALIZE_TIMEOUT;
+        while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
+            match ws.read() {
+                Ok(Message::Text(text)) => match apply_soniox_json(&text, committed, provisional) {
+                    SonioxUpdate::Partial(partial) => {
+                        self.emit(wire::VoiceTranscriptKind::Partial, Some(partial), None);
                     }
-                    if total_bytes + pcm_bytes.len() > MAX_SESSION_BYTES as usize {
-                        self.emit(
-                            wire::VoiceTranscriptKind::Error,
-                            None,
-                            Some("Voice session exceeds the negotiated limit".into()),
-                        );
-                        let _ = reply.send(Err("Voice session exceeds the negotiated limit".into()));
-                        let _ = ws.close(None);
-                        return;
-                    }
-                    total_bytes += pcm_bytes.len();
-                    sequence += 1;
-                    if let Err(err) = ws.send(Message::Binary(pcm_bytes.into())) {
-                        let msg = format!("Soniox send failed: {err}");
-                        self.emit(wire::VoiceTranscriptKind::Error, None, Some(msg.clone()));
-                        let _ = reply.send(Err(msg));
-                        return;
-                    }
-                    drain_soniox_messages(&mut ws, &mut committed, &mut provisional, |text| {
-                        self.emit(wire::VoiceTranscriptKind::Partial, Some(text), None);
-                    });
-                    let _ = reply.send(Ok(()));
-                }
-                Ok(CloudCommand::Finish { reply }) => {
-                    // Soniox signals end-of-audio with an empty text or binary frame.
-                    let _ = ws.send(Message::Text(String::new().into()));
-                    set_ws_read_timeout(&ws, Some(Duration::from_millis(120)));
-                    let finalize_deadline = Instant::now() + Duration::from_secs(4);
-                    while Instant::now() < finalize_deadline && !self.cancelled.load(Ordering::Acquire) {
-                        match ws.read() {
-                            Ok(Message::Text(text)) => {
-                                let (combined, finished) =
-                                    apply_soniox_json(&text, &mut committed, &mut provisional);
-                                if let Some(partial) = combined {
-                                    self.emit(wire::VoiceTranscriptKind::Partial, Some(partial), None);
-                                }
-                                if finished {
-                                    break;
-                                }
-                            }
-                            Ok(Message::Close(_)) => break,
-                            Err(tungstenite::Error::Io(ref io))
-                                if matches!(
-                                    io.kind(),
-                                    ErrorKind::WouldBlock | ErrorKind::TimedOut
-                                ) =>
-                            {
-                                continue;
-                            }
-                            Err(_) => break,
-                            _ => {}
+                    SonioxUpdate::Finished(partial) => {
+                        if let Some(p) = partial {
+                            self.emit(wire::VoiceTranscriptKind::Partial, Some(p), None);
                         }
+                        break;
                     }
-                    let final_text = format!("{committed}{provisional}").trim().to_owned();
-                    self.emit(wire::VoiceTranscriptKind::Final, Some(final_text), None);
-                    self.emit(wire::VoiceTranscriptKind::Closed, None, None);
-                    let _ = ws.close(None);
-                    let _ = reply.send(Ok(()));
-                    return;
+                    SonioxUpdate::Error(err) => {
+                        self.emit_error(err);
+                        drop(ws.close(None));
+                        return;
+                    }
+                    SonioxUpdate::None => {}
+                },
+                Ok(Message::Ping(payload)) => {
+                    drop(ws.send(Message::Pong(payload)));
                 }
+                Ok(Message::Close(_)) => break,
+                Err(tungstenite::Error::Io(ref io))
+                    if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    continue;
+                }
+                Err(_) => break,
+                _ => {}
             }
         }
+        let final_text = format!("{committed}{provisional}").trim().to_owned();
+        self.emit(wire::VoiceTranscriptKind::Final, Some(final_text), None);
+        self.emit(wire::VoiceTranscriptKind::Closed, None, None);
+        drop(ws.close(None));
     }
 
     fn run_rest(&self, commands: mpsc::Receiver<CloudCommand>) {
@@ -548,11 +657,7 @@ impl CloudWorker {
                 return;
             }
             let Some(remaining) = self.deadline.checked_duration_since(Instant::now()) else {
-                self.emit(
-                    wire::VoiceTranscriptKind::Error,
-                    None,
-                    Some("Cloud dictation reached its time limit".into()),
-                );
+                self.emit_error("Cloud dictation reached its time limit".into());
                 return;
             };
             match commands.recv_timeout(remaining) {
@@ -563,27 +668,26 @@ impl CloudWorker {
                     reply,
                 }) => {
                     if received != sequence {
-                        let _ = reply.send(Err("Voice chunk sequence is out of order".into()));
+                        drop(reply.send(Err("Voice chunk sequence is out of order".into())));
                         continue;
                     }
                     if pcm_bytes.len() + chunk.len() > MAX_SESSION_BYTES as usize {
-                        self.emit(
-                            wire::VoiceTranscriptKind::Error,
-                            None,
-                            Some("Voice session exceeds the negotiated limit".into()),
-                        );
-                        let _ = reply.send(Err("Voice session exceeds the negotiated limit".into()));
+                        let msg = "Voice session exceeds the negotiated limit".to_owned();
+                        self.emit_error(msg.clone());
+                        drop(reply.send(Err(msg)));
                         return;
                     }
                     pcm_bytes.extend_from_slice(&chunk);
                     sequence += 1;
-                    let _ = reply.send(Ok(()));
+                    drop(reply.send(Ok(())));
                 }
                 Ok(CloudCommand::Finish { reply }) => {
+                    // Acknowledge stop immediately so upload + transcription runs
+                    // asynchronously and delivers Final/Error over the event bus.
+                    drop(reply.send(Ok(())));
                     if pcm_bytes.is_empty() {
                         self.emit(wire::VoiceTranscriptKind::Final, Some(String::new()), None);
                         self.emit(wire::VoiceTranscriptKind::Closed, None, None);
-                        let _ = reply.send(Ok(()));
                         return;
                     }
                     match transcribe_rest(
@@ -592,17 +696,18 @@ impl CloudWorker {
                         &self.language,
                         self.api_key.as_str(),
                         &pcm_bytes,
+                        self.endpoint_override.as_deref(),
                     ) {
                         Ok(text) => {
                             if !self.cancelled.load(Ordering::Acquire) {
                                 self.emit(wire::VoiceTranscriptKind::Final, Some(text), None);
                                 self.emit(wire::VoiceTranscriptKind::Closed, None, None);
                             }
-                            let _ = reply.send(Ok(()));
                         }
                         Err(err) => {
-                            self.emit(wire::VoiceTranscriptKind::Error, None, Some(err.clone()));
-                            let _ = reply.send(Err(err));
+                            if !self.cancelled.load(Ordering::Acquire) {
+                                self.emit_error(err);
+                            }
                         }
                     }
                     return;
@@ -610,6 +715,47 @@ impl CloudWorker {
             }
         }
     }
+}
+
+fn connect_ws_with_timeout(
+    req: Request<()>,
+    timeout: Duration,
+) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, String> {
+    let uri = req.uri();
+    let host = uri
+        .host()
+        .ok_or_else(|| "WebSocket URL is missing a host".to_owned())?;
+    let is_tls = uri.scheme_str() == Some("wss");
+    let port = uri.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS resolution failed: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("No IP addresses resolved for host".into());
+    }
+    let mut last_err = None;
+    let mut stream = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(tcp) => {
+                stream = Some(tcp);
+                break;
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let tcp = stream.ok_or_else(|| {
+        last_err.map_or_else(
+            || "Could not connect to server".to_owned(),
+            |e| e.to_string(),
+        )
+    })?;
+    drop(tcp.set_read_timeout(Some(timeout)));
+    drop(tcp.set_write_timeout(Some(timeout)));
+    let (ws, _) =
+        tungstenite::client_tls(req, tcp).map_err(|e| format!("WebSocket handshake failed: {e}"))?;
+    Ok(ws)
 }
 
 pub fn encode_wav_pcm16(pcm_bytes: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
@@ -650,10 +796,10 @@ pub fn deepgram_ws_url(model_id: &str, language: &str) -> String {
 fn set_ws_read_timeout(ws: &WebSocket<MaybeTlsStream<TcpStream>>, timeout: Option<Duration>) {
     match ws.get_ref() {
         MaybeTlsStream::Plain(tcp) => {
-            let _ = tcp.set_read_timeout(timeout);
+            drop(tcp.set_read_timeout(timeout));
         }
         MaybeTlsStream::Rustls(tls) => {
-            let _ = tls.get_ref().set_read_timeout(timeout);
+            drop(tls.get_ref().set_read_timeout(timeout));
         }
         _ => {}
     }
@@ -668,6 +814,13 @@ fn join_transcript(committed: &str, interim: &str) -> String {
         (true, false) => i.to_owned(),
         (false, false) => format!("{c} {i}"),
     }
+}
+
+fn is_deepgram_metadata(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("type").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .is_some_and(|kind| kind == "Metadata")
 }
 
 pub fn apply_deepgram_json(
@@ -714,7 +867,7 @@ fn drain_deepgram_messages<F: FnMut(String)>(
                 }
             }
             Ok(Message::Ping(payload)) => {
-                let _ = ws.send(Message::Pong(payload));
+                drop(ws.send(Message::Pong(payload)));
             }
             Err(tungstenite::Error::Io(ref io))
                 if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
@@ -726,14 +879,42 @@ fn drain_deepgram_messages<F: FnMut(String)>(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SonioxUpdate {
+    None,
+    Partial(String),
+    Finished(Option<String>),
+    Error(String),
+}
+
 pub fn apply_soniox_json(
     raw: &str,
     committed: &mut String,
     provisional: &mut String,
-) -> (Option<String>, bool) {
+) -> SonioxUpdate {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return (None, false);
+        return SonioxUpdate::None;
     };
+    let error_code = value.get("error_code").and_then(|v| {
+        v.as_i64()
+            .map(|n| n.to_string())
+            .or_else(|| v.as_str().map(ToOwned::to_owned))
+    });
+    let error_message = value
+        .get("error_message")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if error_code.is_some() || error_message.is_some() {
+        let msg = match (error_code, error_message) {
+            (Some(code), Some(msg)) => format!("Soniox error ({code}): {msg}"),
+            (None, Some(msg)) => format!("Soniox error: {msg}"),
+            (Some(code), None) => format!("Soniox error ({code})"),
+            (None, None) => "Soniox error".into(),
+        };
+        return SonioxUpdate::Error(msg);
+    }
+
     let finished = value
         .get("finished")
         .and_then(serde_json::Value::as_bool)
@@ -757,7 +938,13 @@ pub fn apply_soniox_json(
     }
     let combined = format!("{committed}{provisional}").trim().to_owned();
     let partial = (!combined.is_empty()).then_some(combined);
-    (partial, finished)
+    if finished {
+        SonioxUpdate::Finished(partial)
+    } else if let Some(text) = partial {
+        SonioxUpdate::Partial(text)
+    } else {
+        SonioxUpdate::None
+    }
 }
 
 fn drain_soniox_messages<F: FnMut(String)>(
@@ -765,24 +952,25 @@ fn drain_soniox_messages<F: FnMut(String)>(
     committed: &mut String,
     provisional: &mut String,
     mut on_partial: F,
-) {
+) -> Result<(), String> {
     loop {
         match ws.read() {
-            Ok(Message::Text(text)) => {
-                let (partial, _) = apply_soniox_json(&text, committed, provisional);
-                if let Some(text) = partial {
+            Ok(Message::Text(text)) => match apply_soniox_json(&text, committed, provisional) {
+                SonioxUpdate::Partial(text) | SonioxUpdate::Finished(Some(text)) => {
                     on_partial(text);
                 }
-            }
+                SonioxUpdate::Error(err) => return Err(err),
+                SonioxUpdate::None | SonioxUpdate::Finished(None) => {}
+            },
             Ok(Message::Ping(payload)) => {
-                let _ = ws.send(Message::Pong(payload));
+                drop(ws.send(Message::Pong(payload)));
             }
             Err(tungstenite::Error::Io(ref io))
                 if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
-                break;
+                return Ok(());
             }
-            _ => break,
+            _ => return Ok(()),
         }
     }
 }
@@ -793,14 +981,16 @@ fn transcribe_rest(
     language: &str,
     api_key: &str,
     pcm_bytes: &[u8],
+    endpoint_override: Option<&str>,
 ) -> Result<String, String> {
     let wav = encode_wav_pcm16(pcm_bytes, SAMPLE_RATE, CHANNELS);
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(25))
+        .connect_timeout(WS_CONNECT_TIMEOUT)
+        .timeout(REST_HTTP_TIMEOUT)
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let (endpoint, auth_header, file_field, model_field) = match provider {
+    let (default_endpoint, auth_header, file_field, model_field) = match provider {
         wire::VoiceCloudProviderId::Groq => (
             "https://api.groq.com/openai/v1/audio/transcriptions",
             ("Authorization", format!("Bearer {api_key}")),
@@ -827,6 +1017,7 @@ fn transcribe_rest(
         ),
         _ => return Err("Provider uses WebSocket streaming".into()),
     };
+    let endpoint = endpoint_override.unwrap_or(default_endpoint);
 
     let part = Part::bytes(wav)
         .file_name("audio.wav")
@@ -872,16 +1063,35 @@ fn transcribe_rest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn next_voice_event(
+        rx: &mut crate::events::EventReceiver,
+        timeout: Duration,
+    ) -> Option<wire::VoiceTranscriptEvent> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if let Ok(CoreEvent::VoiceTranscript(ev)) = rx.try_recv() {
+                return Some(ev);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
 
     #[test]
-    fn wav_header_matches_pcm16_mono_16khz() {
+    fn wav_header_matches_pcm16_mono_16khz() -> Result<(), Box<dyn std::error::Error>> {
         let pcm = vec![0u8; 320];
         let wav = encode_wav_pcm16(&pcm, 16_000, 1);
         assert_eq!(wav.len(), 44 + 320);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(&wav[36..40], b"data");
-        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 320);
+        let len_bytes: [u8; 4] = wav[40..44].try_into()?;
+        assert_eq!(u32::from_le_bytes(len_bytes), 320);
+        Ok(())
     }
 
     #[test]
@@ -912,23 +1122,203 @@ mod tests {
     }
 
     #[test]
-    fn soniox_token_accumulation_and_finish() {
+    fn soniox_token_accumulation_finish_and_errors() {
         let mut committed = String::new();
         let mut provisional = String::new();
-        let (p1, f1) = apply_soniox_json(
-            r#"{"tokens":[{"text":"hello ","is_final":true},{"text":"wor","is_final":false}],"finished":false}"#,
-            &mut committed,
-            &mut provisional,
+        assert_eq!(
+            apply_soniox_json(
+                r#"{"tokens":[{"text":"hello ","is_final":true},{"text":"wor","is_final":false}],"finished":false}"#,
+                &mut committed,
+                &mut provisional,
+            ),
+            SonioxUpdate::Partial("hello wor".into())
         );
-        assert_eq!(p1.as_deref(), Some("hello wor"));
-        assert!(!f1);
 
-        let (p2, f2) = apply_soniox_json(
-            r#"{"tokens":[{"text":"world","is_final":true}],"finished":true}"#,
-            &mut committed,
-            &mut provisional,
+        assert_eq!(
+            apply_soniox_json(
+                r#"{"tokens":[{"text":"world","is_final":true}],"finished":true}"#,
+                &mut committed,
+                &mut provisional,
+            ),
+            SonioxUpdate::Finished(Some("hello world".into()))
         );
-        assert_eq!(p2.as_deref(), Some("hello world"));
-        assert!(f2);
+
+        let mut c2 = String::new();
+        let mut p2 = String::new();
+        assert_eq!(
+            apply_soniox_json(
+                r#"{"error_code":401,"error_message":"Invalid API key"}"#,
+                &mut c2,
+                &mut p2,
+            ),
+            SonioxUpdate::Error("Soniox error (401): Invalid API key".into())
+        );
+    }
+
+    #[test]
+    fn deepgram_finish_waits_for_delayed_trailing_flush() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                if let Ok(mut ws) = tungstenite::accept(stream) {
+                    // Wait for one audio frame, send an initial final result.
+                    while let Ok(msg) = ws.read() {
+                        match msg {
+                            Message::Binary(_) => {
+                                drop(ws.send(Message::Text(
+                                    r#"{"is_final":true,"channel":{"alternatives":[{"transcript":"first sentence"}]}}"#.into(),
+                                )));
+                            }
+                            Message::Text(txt) if txt.contains("CloseStream") => {
+                                // Exceed the 120 ms read timeout before flushing trailing words.
+                                std::thread::sleep(Duration::from_millis(300));
+                                drop(ws.send(Message::Text(
+                                    r#"{"is_final":true,"channel":{"alternatives":[{"transcript":"trailing words"}]}}"#.into(),
+                                )));
+                                drop(ws.send(Message::Text(
+                                    r#"{"type":"Metadata","duration":1.5}"#.into(),
+                                )));
+                                drop(ws.close(None));
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        });
+
+        let bus = EventBus::default();
+        let mut rx = bus.subscribe();
+        let service = CloudVoiceService::default();
+        let start = service.start_with_endpoint(
+            wire::VoiceStartParams {
+                owner_key: "draft-dg".into(),
+                session_id: None,
+                provider: wire::VoiceProviderId::Cloud,
+                language: Some("en".into()),
+            },
+            wire::VoiceCloudProviderId::Deepgram,
+            "nova-3".into(),
+            "en".into(),
+            Zeroizing::new("dg_test".into()),
+            bus,
+            Some(format!("ws://{addr}/listen")),
+        )?;
+
+        let started = next_voice_event(&mut rx, Duration::from_secs(2))
+            .ok_or("missing started event")?;
+        assert_eq!(started.kind, wire::VoiceTranscriptKind::Started);
+
+        let pcm = vec![0u8; 320];
+        service.append(wire::VoiceAppendParams {
+            voice_session_id: start.voice_session_id.clone(),
+            sequence: 0,
+            data: STANDARD.encode(&pcm),
+            samples_per_channel: 160,
+        })?;
+        service.stop(&start.voice_session_id)?;
+
+        let mut final_text = None;
+        for _ in 0..10 {
+            let Some(ev) = next_voice_event(&mut rx, Duration::from_secs(2)) else {
+                break;
+            };
+            if ev.kind == wire::VoiceTranscriptKind::Final {
+                final_text = ev.text;
+                break;
+            }
+        }
+        assert_eq!(final_text.as_deref(), Some("first sentence trailing words"));
+        Ok(())
+    }
+
+    #[test]
+    fn rest_stop_acknowledges_immediately_and_cancel_releases_slot(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                drop(stream.set_read_timeout(Some(Duration::from_millis(200))));
+                drop(stream.read(&mut buf));
+                std::thread::sleep(Duration::from_millis(350));
+                let body = r#"{"text":"delayed rest transcript"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                drop(stream.write_all(resp.as_bytes()));
+                drop(stream.flush());
+            }
+        });
+
+        let bus = EventBus::default();
+        let mut rx = bus.subscribe();
+        let service = CloudVoiceService::default();
+        let start = service.start_with_endpoint(
+            wire::VoiceStartParams {
+                owner_key: "draft-rest".into(),
+                session_id: None,
+                provider: wire::VoiceProviderId::Cloud,
+                language: Some("en".into()),
+            },
+            wire::VoiceCloudProviderId::Groq,
+            "whisper-large-v3-turbo".into(),
+            "en".into(),
+            Zeroizing::new("gsk_test".into()),
+            bus,
+            Some(format!("http://{addr}/transcribe")),
+        )?;
+        let _ = next_voice_event(&mut rx, Duration::from_secs(2))
+            .ok_or("missing started event")?;
+        service.append(wire::VoiceAppendParams {
+            voice_session_id: start.voice_session_id.clone(),
+            sequence: 0,
+            data: STANDARD.encode(vec![0u8; 320]),
+            samples_per_channel: 160,
+        })?;
+
+        // stop() must acknowledge immediately without blocking for the 350 ms server delay.
+        let stop_started = Instant::now();
+        service.stop(&start.voice_session_id)?;
+        assert!(stop_started.elapsed() < Duration::from_millis(150));
+
+        let final_ev = next_voice_event(&mut rx, Duration::from_secs(2))
+            .ok_or("missing final event")?;
+        assert_eq!(final_ev.kind, wire::VoiceTranscriptKind::Final);
+        assert_eq!(final_ev.text.as_deref(), Some("delayed rest transcript"));
+
+        // Verify cancel releases the active slot immediately even while a slow HTTP request is running.
+        let listener2 = TcpListener::bind("127.0.0.1:0")?;
+        let addr2 = listener2.local_addr()?;
+        let _server2 = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener2.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        let bus2 = EventBus::default();
+        let start2 = service.start_with_endpoint(
+            wire::VoiceStartParams {
+                owner_key: "draft-cancel".into(),
+                session_id: None,
+                provider: wire::VoiceProviderId::Cloud,
+                language: Some("en".into()),
+            },
+            wire::VoiceCloudProviderId::Deepgram,
+            "nova-3".into(),
+            "en".into(),
+            Zeroizing::new("dg_test".into()),
+            bus2,
+            Some(format!("ws://{addr2}/slow")),
+        )?;
+        assert!(service.is_busy());
+        service.cancel(&start2.voice_session_id);
+        assert!(!service.is_busy());
+        Ok(())
     }
 }
