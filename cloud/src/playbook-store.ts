@@ -43,6 +43,14 @@ export const PLAYBOOK_SCHEMA = [
   // One open playbook per kind, target and text: a second is a duplicate.
   `CREATE UNIQUE INDEX IF NOT EXISTS playbooks_open_hash ON playbooks (content_hash)
     WHERE status IN ('candidate', 'active', 'flagged')`,
+  // The before and after card of each live playbook, as the daily job last
+  // computed it, and why the job flagged it (#1440 P6).
+  `CREATE TABLE IF NOT EXISTS playbook_results (
+    playbook_id TEXT PRIMARY KEY,
+    computed_at TEXT NOT NULL,
+    result TEXT NOT NULL,
+    flag_reason TEXT
+  )`,
 ];
 
 export const PLAYBOOK_KINDS = ["rule", "mcp_setup", "model_default"] as const;

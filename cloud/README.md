@@ -282,6 +282,7 @@ fails when code writes one that is not here):
 | `finding.acknowledge`, `finding.reopen` | An admin acknowledged a "Needs attention" finding, or opened it again: its id, rule, person and harness |
 | `finding.settings` | An org admin changed the "Needs attention" rules: the fields changed and every setting after |
 | `playbook.create`, `playbook.propose` | An admin wrote a playbook by hand, or a member proposed one: its id, kind, source, target, whether Required, and `via` (`web` or `chat`), never its text |
+| `playbook.keep`, `playbook.flag` | An admin kept a flagged playbook live; the store's daily measurement flagged one (no actor), with the reason (`hurt` or `unused`) and its verdict |
 | `playbook.publish`, `playbook.dismiss`, `playbook.withdraw`, `playbook.retire` | An admin of the target published (with which fields they edited), dismissed or retired a playbook, or its author withdrew their proposal: the same fields. Publishing a rule also leaves the owner store's `records.push` and, when Required, `record.lock` |
 | `telemetry.content_viewed` | Someone opened the text of one agent event (a prompt, reply or tool output); the target is the person whose work it is, the detail the session, event and kind |
 | `telemetry.content_searched` | Someone searched prompt text; the words, how many prompts matched, and the days searched |
@@ -848,7 +849,34 @@ organization's telemetry store, table `playbooks`.
 | `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:publish` | An admin of the target, with optional edits `{title, text, rule_kind, path_globs, required, primary_metric, comment, via}`. `409 playbook_closed` once decided, `409 playbook_duplicate` when the same kind, target and text is already open. Audit `playbook.publish` |
 | `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:dismiss` | An admin of the target, `{comment?}` the author sees. Audit `playbook.dismiss` |
 | `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:withdraw` | Its author, while a candidate. Audit `playbook.withdraw` |
-| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:retire` | An admin of the target, an active one. Audit `playbook.retire` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:retire` | An admin of the target, an active or flagged one. Audit `playbook.retire` |
+| `POST /v1/organizations/{org_id}/playbooks/{playbook_id}:keep` | An admin of the target keeps a flagged one live. Audit `playbook.keep` |
+| `GET /v1/organizations/{org_id}/playbooks/{playbook_id}/results` | An admin of the target: the before and after card the daily run stored (or one computed now), and `flag_reason` |
+| `GET /v1/organizations/{org_id}/playbooks/{playbook_id}/review` | An admin of the target: `reach` (sessions and people of the target in the last 28 days), `context` (this rule's tokens, the target's live rule tokens, the 2,000-token budget) and `conflicts` (live rules on the target or organization-wide with half or more of their words in common) |
+
+`:publish` also takes `replaces`, a live playbook on the same target: it is
+retired once the new one is live (audit `playbook.retire` with
+`replaced_by`). Anything else is `409 replaces_invalid`, and nothing is
+published.
+
+**Measurement** (`playbook-measure.ts`). Once a day at 04:00 UTC, while
+anything is live, the store measures up to 50 live playbooks, newest first:
+
+- **Adherence:** the share of the target's sessions since publishing that got
+  the rule (`rule.delivered`), and when it last got one.
+- **Verdict:** a difference in differences of the primary metric (lower is
+  better) between the target's people and everyone else, 28 days before
+  against 28 after. The after window grows to 56 days while 28 are short of
+  data.
+  - Under 30 sessions or 5 people on either side, no comparison group, no
+    metric, adherence under 30%, or a failed placebo over the two windows
+    before publishing: `not_enough_data` with the reason and no estimate.
+  - Otherwise the 95% interval says `likely_helped`, `likely_hurt` or
+    `no_detectable_change`.
+- **Flagging:** an active playbook is flagged (audit `playbook.flag`, written
+  by the store) when it likely hurt, or when a rule reached nobody 14 days
+  after publishing while its team ran 30 sessions. Nothing is ever retired
+  automatically.
 
 ### Insights and the weekly digest
 

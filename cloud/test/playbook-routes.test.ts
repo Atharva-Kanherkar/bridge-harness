@@ -430,3 +430,60 @@ describe("races, refused requests and what a member is shown", () => {
     expect(JSON.stringify(reaching)).not.toContain("s_admins_own");
   });
 });
+
+describe("reviewing before publishing (#1440 P6)", () => {
+  interface Review {
+    reach: { sessions: number; people: number; days: number };
+    context: { tokens: number; live_tokens: number; budget: number };
+    conflicts: { playbook_id: string; title: string; overlap: number }[];
+  }
+  const review = (org: Org, who: Person, id: string) => callJson<Review>(`/v1/organizations/${org.id}/playbooks/${id}/review`, as(who));
+
+  it("shows the context cost against the budget and the live rules it overlaps", async () => {
+    const { org, tess } = await world();
+    const live = await write(org, org.admin, { ...rule(org.teamA), text: "Run tests with bun test in payments, never npm test.", publish: true });
+    const orgWide = await write(org, org.admin, { ...rule(org.ownerId), title: "Logs", text: "Never log secrets or tokens.", publish: true });
+    const other = await write(org, org.admin, { ...rule(org.teamB), title: "B", text: "Run tests with bun test in payments, never npm.", publish: true });
+    expect(other.status).toBe(201);
+    const proposal = (await propose(org, tess, { ...rule(org.teamA), title: "Bun", text: "In payments run tests with bun test and never npm test." })).body.playbook;
+    const answer = await review(org, org.teamAdmin, proposal.playbook_id);
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    expect(answer.body.context).toEqual({
+      tokens: Math.ceil(proposal.text.length / 4),
+      live_tokens: Math.ceil(live.body.playbook.text.length / 4) + Math.ceil(orgWide.body.playbook.text.length / 4),
+      budget: 2000,
+    });
+    expect(answer.body.conflicts.map((item) => item.playbook_id)).toEqual([live.body.playbook.playbook_id]);
+    expect(answer.body.conflicts[0]?.overlap).toBeGreaterThanOrEqual(0.5);
+    expect(answer.body.reach).toEqual({ sessions: 0, people: 0, days: 28 });
+    expect((await review(org, tess, proposal.playbook_id)).status).toBe(404);
+  });
+
+  it("replaces a live rule on publish: the old one retires and leaves the team's records", async () => {
+    const { org, tess } = await world();
+    const old = (await write(org, org.admin, { ...rule(org.teamA), required: true, publish: true })).body.playbook;
+    const next = (await propose(org, tess, { ...rule(org.teamA), title: "Bun everywhere", text: "Use bun test for every package." })).body.playbook;
+    const published = await act(org, org.teamAdmin, next.playbook_id, "publish", { replaces: old.playbook_id });
+    expect(published.status, JSON.stringify(published.body)).toBe(200);
+    const replaced = (await callJson<Answer>(`/v1/organizations/${org.id}/playbooks/${old.playbook_id}`, as(org.admin))).body.playbook;
+    expect(replaced.status).toBe("retired");
+    const records = (await pull(tess, "", org.teamA)).body.records;
+    expect(records.find((item) => item.id === old.playbook_id)?.deleted).toBe(true);
+    expect(records.find((item) => item.id === next.playbook_id)?.deleted).toBeFalsy();
+    const actions = await auditActions(org.ownerId);
+    expect(actions.filter((item) => item.action === "playbook.retire").map((item) => item.detail.replaced_by)).toEqual([next.playbook_id]);
+  });
+
+  it("refuses a replacement that is not live on the same team, and publishes nothing", async () => {
+    const { org, tess } = await world();
+    const elsewhere = (await write(org, org.admin, { ...rule(org.teamB), publish: true })).body.playbook;
+    const candidate = (await propose(org, tess, { ...rule(org.teamA), title: "Other", text: "Lint before push." })).body.playbook;
+    for (const replaces of [elsewhere.playbook_id, candidate.playbook_id, `pbk_${"0".repeat(32)}`]) {
+      const answer = await act(org, org.admin, candidate.playbook_id, "publish", { replaces });
+      expect([answer.status, answer.body.error], replaces).toEqual([409, "replaces_invalid"]);
+    }
+    expect((await act(org, org.admin, candidate.playbook_id, "publish", { replaces: "nope" })).status).toBe(400);
+    const still = (await callJson<Answer>(`/v1/organizations/${org.id}/playbooks/${candidate.playbook_id}`, as(org.admin))).body.playbook;
+    expect(still.status).toBe("candidate");
+  });
+});
