@@ -1,5 +1,6 @@
-import { Route } from "lucide-react";
+
 import type { TrailMemberAdded } from "@/trails";
+import { APP_GLYPHS } from "@/apps/registry";
 import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "../ToastCard";
 import { Button } from "@/components/ui/button";
 
@@ -29,7 +30,7 @@ export function TrailToasts({ toasts, onOpen, onUndo, onDismiss }: {
       toastKey={toast.key}
       durationMs={TRAIL_TOAST_TTL_MS}
       onDismiss={onDismiss}
-      icon={<Route size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground" />}
+      icon={<APP_GLYPHS.trails size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground" />}
       onOpen={() => onOpen(toast)}
       openLabel={`Added to a trail — open “${toast.added.trailTitle}”`}
       body={<>

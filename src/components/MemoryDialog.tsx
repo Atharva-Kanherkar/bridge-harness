@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useLayoutEffect, type ReactNode } from "react";
-import { Archive, Brain, Check, ChevronRight, CircleAlert, ListFilter, PencilLine, Plus, Trash2 } from "lucide-react";
+import { Archive, Check, ChevronRight, CircleAlert, ListFilter, PencilLine, Plus, Trash2 } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { cn } from "@/lib/utils";
 import { AppScreen } from "./AppScreen";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -528,7 +529,7 @@ export function MemoryDialog({
           ? searching
             ? <PaneState icon={ListFilter} title={query.trim() ? "No memories match your search" : `No ${KIND_PLURAL[filter as Kind].toLowerCase()} yet`}
               action={<Button variant="outline" onClick={() => { setQuery(""); setFilter(null); }}>Show all memories</Button>}>{memoryCount} saved {memoryCount === 1 ? "memory" : "memories"} in all.</PaneState>
-            : <PaneState icon={Brain} title="Nothing remembered yet" action={!composing && <Button variant="outline" onClick={() => setAdding(true)}><Plus aria-hidden="true" />Add a memory</Button>}>Add a preference, fact or decision here, or use /pin in any chat.</PaneState>
+            : <PaneState icon={APP_GLYPHS.memory} title="Nothing remembered yet" action={!composing && <Button variant="outline" onClick={() => setAdding(true)}><Plus aria-hidden="true" />Add a memory</Button>}>Add a preference, fact or decision here, or use /pin in any chat.</PaneState>
           : <DataGrid label="Saved memories" columns="grid-cols-[minmax(6rem,1.3fr)_minmax(0,5fr)_minmax(5rem,1.2fr)_24px]">
             <DataGridHead><DataGridLabel>Type</DataGridLabel><DataGridLabel>Memory</DataGridLabel><DataGridLabel>Recalled</DataGridLabel><DataGridLabel srOnly>Details</DataGridLabel></DataGridHead>
             {visible.map(record => {

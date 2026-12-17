@@ -8,7 +8,7 @@
 // switches and selects write the stored record with exactly one field replaced.
 
 import { useMemo } from "react";
-import { Code2, ListChecks, ListTree, Network, NotebookPen, Plus, Search, type LucideIcon } from "lucide-react";
+import { Code2, FilePenLine, ListChecks, ListTree, Network, Plus, Search, type LucideIcon } from "lucide-react";
 import type { AdapterDescriptor, AgentDefinition, AgentRole, ReasoningEffort } from "../../types";
 import { harnessLabel } from "../../utils";
 import { HarnessMark } from "../harnessMarks";
@@ -25,7 +25,7 @@ import type { ModelOption } from "./HarnessesPage";
 const ROLES: { id: AgentRole; label: string; icon: LucideIcon }[] = [
   { id: "orchestrator", label: "Main chat", icon: Network }, { id: "research", label: "Research", icon: Search },
   { id: "implementation", label: "Write code", icon: Code2 }, { id: "verification", label: "Check results", icon: ListChecks },
-  { id: "planning", label: "Planning", icon: ListTree }, { id: "documentation", label: "Write documentation", icon: NotebookPen },
+  { id: "planning", label: "Planning", icon: ListTree }, { id: "documentation", label: "Write documentation", icon: FilePenLine },
 ];
 const EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
 

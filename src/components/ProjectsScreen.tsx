@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Archive, Bot, FolderGit2, FolderOpen, GitBranch, Layers, Plus } from "lucide-react";
+import { Archive, Bot, FolderOpen, GitBranch, Layers, Plus } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import type { ProjectLayout } from "../protocol/generated/protocol";
 import type { Project, Session, SessionStatus, Workspace } from "../types";
 import { EMPTY_PROJECT_LAYOUT } from "../projectLayoutRules";
@@ -85,7 +86,7 @@ export function ProjectsScreen({
   const loose = tree.filter(node => node.kind !== "group");
   const single = groups.length === 0 && loose.length === 1;
   return <AppScreen app="projects" actions={<Button onClick={onNewWorkspace}><Plus aria-hidden="true" />New project</Button>}>
-    {workspaces.length === 0 && <PaneState icon={FolderGit2} title="No projects yet" action={<Button variant="outline" onClick={onNewWorkspace}><Plus aria-hidden="true" />Add a project</Button>}>
+    {workspaces.length === 0 && <PaneState icon={APP_GLYPHS.projects} title="No projects yet" action={<Button variant="outline" onClick={onNewWorkspace}><Plus aria-hidden="true" />Add a project</Button>}>
       A project connects a repository so agents can read it, branch from it, and open pull requests against it.
     </PaneState>}
     {workspaces.length > 0 && !single && <ScreenHeading title="Your projects" />}

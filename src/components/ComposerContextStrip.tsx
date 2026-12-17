@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Bot, ChevronDown, FolderGit2, GitBranch, GitFork, Plus } from "lucide-react";
+import { ChevronDown, FolderGit2, GitBranch, GitFork, Plus } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -199,7 +200,7 @@ export function ComposerContextStrip({
           onClick={agentMenu.toggle}
           className="ml-auto min-w-0 max-w-[12rem] shrink"
         >
-          <Bot size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
+          <APP_GLYPHS.agents size={13} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
           {/* "No agent" is the default; spelling it out only crowded the row. */}
           {agent && <span className="hidden min-w-0 truncate @xl/composer-context:inline">{agent.name}</span>}
           <ChevronDown size={10} className="shrink-0 opacity-60" aria-hidden="true" />
@@ -209,7 +210,7 @@ export function ComposerContextStrip({
             label="No agent"
             role="menuitemradio"
             checked={!agent}
-            leading={<Bot size={13} aria-hidden="true" />}
+            leading={<APP_GLYPHS.agents size={13} aria-hidden="true" />}
             onClick={() => { onSelectAgent(null); agentMenu.close(); }}
           />
           {agents.map(item => <MenuItem
@@ -218,7 +219,7 @@ export function ComposerContextStrip({
             role="menuitemradio"
             checked={item.id === agent?.id}
             disabled={locked}
-            leading={<Bot size={13} aria-hidden="true" />}
+            leading={<APP_GLYPHS.agents size={13} aria-hidden="true" />}
             onClick={() => { onSelectAgent(item); agentMenu.close(); }}
           />)}
           {onCreateAgent && <>

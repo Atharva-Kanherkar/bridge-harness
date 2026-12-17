@@ -7,7 +7,8 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { createPortal } from "react-dom";
-import { BarChart3, RefreshCw, X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { cn } from "@/lib/utils";
 import { bridgeApi } from "../api";
 import { agentUnavailableKind } from "../agentAvailability";
@@ -359,7 +360,7 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
           <h2 className="font-display text-sm font-semibold text-foreground">Usage</h2>
           <span className="truncate text-caption tabular-nums text-muted-foreground">{worst == null ? "no live limits" : `${percentLabel(worst.used)} · ${worstName} ${worst.window.label}`}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1">
-            {onOpenUsage && <Button variant="quiet" size="xs" onClick={() => { setOpen(false); onOpenUsage(); }}><BarChart3 size={11} aria-hidden="true" />Open Usage</Button>}
+            {onOpenUsage && <Button variant="quiet" size="xs" onClick={() => { setOpen(false); onOpenUsage(); }}><APP_GLYPHS.usage size={11} aria-hidden="true" />Open Usage</Button>}
             {onRefresh && <Button variant="quiet" size="icon-xs" onClick={onRefresh} disabled={refreshing} loading={refreshing} aria-label="Refresh usage"><RefreshCw size={13} aria-hidden="true" /></Button>}
             <Button variant="quiet" size="icon-xs" onClick={() => setOpen(false)} aria-label="Close usage"><X size={13} aria-hidden="true" /></Button>
           </span>

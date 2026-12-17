@@ -3,7 +3,8 @@
 // stored config. Coding agents and models stay in Settings, one link away.
 
 import { useEffect, useState } from "react";
-import { Bot, ChevronRight, Plus, SearchX, Settings2 } from "lucide-react";
+import { ChevronRight, Plus, SearchX, Settings2 } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { AdapterDescriptor, ConfigState } from "../types";
@@ -69,14 +70,14 @@ export function AgentsScreen({ adapters, onOpenSettings, onError }: {
       { value: "builtIn", label: "Built in" },
     ]} end={<SearchReveal label="Search agents" value={query} onChange={setQuery} />} />
     {failure && !config
-      ? <PaneState icon={Bot} role="alert" title="Agents didn't load" action={<Button variant="outline" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</Button>}>{failure}</PaneState>
+      ? <PaneState icon={APP_GLYPHS.agents} role="alert" title="Agents didn't load" action={<Button variant="outline" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</Button>}>{failure}</PaneState>
       : !config
       ? <SkeletonRows label="Loading agents" rows={6} lead="icon" trailing />
       : shown.length > 0
       ? shown.map(agent => <PresetRow key={agent.id} agent={agent} onOpen={() => editor.open(agent.id ?? "")} />)
       : needle
       ? <PaneState icon={SearchX} title="No agents match your search" action={<Button variant="outline" onClick={() => { setQuery(""); setShow("all"); }}>Show all agents</Button>} />
-      : <PaneState icon={Bot} title="No agents of your own yet" action={<Button variant="outline" onClick={editor.create}><Plus aria-hidden="true" />New agent</Button>}>Create one when you want to reuse a model and instructions. Bridge's own are under Built in.</PaneState>}
+      : <PaneState icon={APP_GLYPHS.agents} title="No agents of your own yet" action={<Button variant="outline" onClick={editor.create}><Plus aria-hidden="true" />New agent</Button>}>Create one when you want to reuse a model and instructions. Bridge's own are under Built in.</PaneState>}
     <Button variant="ghost" className="mt-6 -ml-3" onClick={onOpenSettings}><Settings2 aria-hidden="true" />Manage coding agents and models in Settings<ChevronRight aria-hidden="true" /></Button>
   </AppScreen>;
 }

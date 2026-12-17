@@ -12,7 +12,7 @@
 import { useState, type ReactNode } from "react";
 import { AppWindow, ArrowUpRight, FileWarning, Hammer, Pencil, Power, PowerOff, RotateCcw, SearchX, Trash2 } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
-import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, glyphFor, personalKey, personalMatches, type AppId, type AppKey } from "../apps/registry";
+import { BUILTIN_APPS, CARD_APPS, SLOT_LABELS, personalKey, personalMatches, type AppId, type AppKey } from "../apps/registry";
 import { BUILD_APP_EXAMPLE, BUILD_APP_REQUEST, editAppRequest, useAppNavigation } from "../apps/navigation";
 import { MAX_PINS, setPinned, usePins } from "../apps/pins";
 import { loadApps, retryApps, sendSetter, useApps, useAppsStatus, usePersonalApps, useUnreadablePersonalApps, type AppsStatus } from "../apps/store";
@@ -48,7 +48,7 @@ function rows(apps: readonly AppSummary[] | null): Row[] {
     name: byId.get(app.id)?.manifest.name ?? app.name,
     description: byId.get(app.id)?.manifest.description ?? app.description,
     // The Store is an app screen: it draws the line glyphs, not chat's icons.
-    icon: glyphFor({ key: app.id, icon: app.icon }),
+    icon: app.icon,
     opens: app.id,
     slots: app.slots.map(slot => SLOT_LABELS[slot]),
     summary: byId.get(app.id),

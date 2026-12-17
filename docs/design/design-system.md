@@ -88,7 +88,7 @@ a new violation is tolerated.
   <MoreMenu label="More for workflows" actions={more} />
 </>}>
   <AppTabs label="Workflows" tabs={tabs} value={tab} onChange={setTab} />
-  {jobs.map(job => <ListRow key={job.id} icon={Workflow} title={job.name} description={job.when} onOpen={() => open(job)} />)}
+  {jobs.map(job => <ListRow key={job.id} icon={APP_GLYPHS.workflows} title={job.name} description={job.when} onOpen={() => open(job)} />)}
 </AppScreen>
 ```
 
