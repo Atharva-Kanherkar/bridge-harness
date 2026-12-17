@@ -589,6 +589,9 @@ describe("a person's own deletion, search rows and what the store forgets", () =
       for (const [k, job] of state.storage.kv.list<Record<string, unknown>>({ prefix: "person_delete:" })) {
         state.storage.kv.put(k, { ...job, next_at: 0 });
       }
+      // The hourly findings check is due a minute from now, as it is in the
+      // last minutes before the hour: the alarm may wake for it, not for ada.
+      state.storage.kv.put("findings_next_at", now + 60_000);
       const orig = (instance as unknown as { continuePersonDeletion(o: string, k: string, n: number): Promise<unknown> }).continuePersonDeletion.bind(instance);
       Reflect.set(instance, "continuePersonDeletion", (o: string, k: string, n: number) =>
         k.endsWith("user_ada") ? Promise.reject(new Error("boom")) : orig(o, k, n),
@@ -605,6 +608,6 @@ describe("a person's own deletion, search rows and what the store forgets", () =
     expect(await count(orgId, "events", "person_id = ?", "user_bo")).toBe(0);
     expect(stateAfter.adaJob).not.toBeNull();
     expect(stateAfter.adaJob?.next_at).toBeGreaterThan(now + 9 * 60_000);
-    expect(stateAfter.alarm).toBeGreaterThan(now + 5 * 60_000);
+    expect(stateAfter.alarm).toBe(now + 60_000);
   });
 });
