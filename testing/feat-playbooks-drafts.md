@@ -101,6 +101,14 @@ tool output text at all), automatic weekly drafting (drafts run on click).
   the context, then at most two tool-less turns; the second carries the
   refusal reason; the whole run ends within 180 s and posts nothing after
   that. A digest holding an email is never sent to a model.
+- A harness that cannot run answers with its own message (for example
+  "Not logged in · Please run /login" or a usage limit) in place of the
+  model's. An answer with no JSON object that reads as such a message ends
+  the run as `failed` with "<harness> is not signed in on this Mac. Sign in to
+  it, then draft again. It said: ..." (or "cannot take a turn right now", or
+  "cannot use the chosen model"), with no second turn and nothing posted.
+  (Found on the staging run: before, it was retried and reported as "The
+  model's rule was refused twice.")
 - Desktop: an admin (org owner, admin, or team admin) sees **Draft with an
   agent** in Taste rules > Team playbooks, picks a target they may write
   for, and gets the result: the candidate's title with "Review it in the

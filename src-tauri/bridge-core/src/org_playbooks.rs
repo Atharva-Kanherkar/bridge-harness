@@ -442,6 +442,9 @@ pub(crate) fn run_until(backend: &mut dyn Backend, params: &wire::DraftOrgPlaybo
             Ok(answer) => answer,
             Err(detail) => return ended(Failed, detail),
         };
+        if let Some(detail) = harness_refusal(&harness, &answer) {
+            return ended(Failed, detail);
+        }
         match accept(&answer, &context.judge) {
             Ok(Checked::None(why)) => return ended(Nothing, why),
             Ok(Checked::Proposal(proposal)) => {
@@ -547,6 +550,25 @@ impl Backend for CoreBackend<'_> {
     fn post(&mut self, org_id: &str, body: &Value) -> Result<wire::Playbook, String> {
         post_draft(self.core, org_id, body)
     }
+}
+
+/// A harness that cannot run (signed out, out of quota, the model gone)
+/// answers with its own message in place of the model's. That ends the run
+/// with what the harness said rather than a second turn and a refusal. An
+/// answer holding a JSON object is always the model's.
+pub(crate) fn harness_refusal(harness: &str, answer: &str) -> Option<String> {
+    use wire::ProviderFailureCategory as Category;
+    if answer.contains('{') {
+        return None;
+    }
+    let what = match crate::provider_failure::classify_text(answer).category {
+        Category::Auth => "is not signed in on this Mac. Sign in to it, then draft again",
+        Category::UsageLimit | Category::RateLimit | Category::Capacity => "cannot take a turn right now. Try again later",
+        Category::ModelUnavailable => "cannot use the chosen model. Pick another, then draft again",
+        _ => return None,
+    };
+    let said: String = answer.trim().lines().next().unwrap_or_default().chars().take(160).collect();
+    Some(format!("{harness} {what}. It said: {said}"))
 }
 
 /// `usage/draft_org_playbook`. Blocking: one or two harness turns. A run that

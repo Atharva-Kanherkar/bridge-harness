@@ -172,6 +172,30 @@ fn two_refusals_end_the_run_with_nothing_posted() {
 }
 
 #[test]
+fn a_harness_that_cannot_run_ends_the_run_with_what_it_said() {
+    // Found on staging: a Claude that was not signed in answered with its own
+    // message, which was then retried and reported as a refused rule.
+    for (said, expected) in [
+        ("Not logged in · Please run /login", "claude is not signed in on this Mac. Sign in to it, then draft again. It said: Not logged in · Please run /login"),
+        ("Claude AI usage limit reached|1766000000", "claude cannot take a turn right now. Try again later. It said: Claude AI usage limit reached|1766000000"),
+    ] {
+        let mut script = Script::new(vec![Ok(said.into()), Ok(fenced(&good()))]);
+        let result = run_with(&mut script, &params());
+        assert_eq!(result.status, wire::OrgPlaybookDraftStatus::Failed, "{said}");
+        assert_eq!(result.detail.as_deref(), Some(expected));
+        assert_eq!(script.turns.len(), 1, "no second turn for {said}");
+        assert!(script.posts.is_empty());
+    }
+    // A rule that mentions signing in is still the model's answer.
+    let mut about = good();
+    about["text"] = json!("When a tool says please sign in, stop and ask before retrying.");
+    let mut script = Script::new(vec![Ok(fenced(&about))]);
+    assert_eq!(run_with(&mut script, &params()).status, wire::OrgPlaybookDraftStatus::Ready);
+    // Plain prose that is not a harness message is refused as before.
+    assert_eq!(super::harness_refusal("claude", "I think the team should retry less."), None);
+}
+
+#[test]
 fn none_posts_nothing_and_says_why() {
     let mut script = Script::new(vec![Ok(fenced(&json!({ "none": "Nothing in the digest calls for a rule." })))]);
     let result = run_with(&mut script, &params());
