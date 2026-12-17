@@ -468,7 +468,7 @@ export function SidebarProjectTree({
           icon={iconFor(node)}
           count={counts.get(node.key) ?? 0}
           folded={folded}
-          active={node.key === activeKeys.own || (!!folded && activeKeys.path.has(node.key))}
+          active={!!folded && activeKeys.path.has(node.key)}
           drop={drop?.key === node.key ? drop.where : null}
           onToggle={() => toggle(node.key, node.item, node.collapsed)}
           drag={dragFor(node)}
@@ -489,8 +489,10 @@ export function SidebarProjectTree({
             </>
           )}
         />
+        {/* One step is the chevron plus its gap, so a child row's chevron and
+            a chat's title both start under the parent's icon. */}
         {!folded && foldable && (
-          <div role="group" className="flex flex-col gap-0.5 pl-3">
+          <div role="group" className="flex flex-col gap-0.5 pl-4.75">
             {kids.map(child => renderNode(child, node.key))}
             {workspaceId && chats.length > 0 && renderChats(workspaceId, chats, node.depth + 1, node.key)}
           </div>
@@ -505,9 +507,9 @@ export function SidebarProjectTree({
     const folded = isFolded(key);
     return (
       <div key={key} role="none" className="mb-2 flex flex-col gap-0.5">
-        <TreeRow rowKey={key} level={1} label={label} icon={icon} count={chats.length} folded={folded} active={active} onToggle={() => toggle(key)} />
+        <TreeRow rowKey={key} level={1} label={label} icon={icon} count={chats.length} folded={folded} active={folded && active} onToggle={() => toggle(key)} />
         {!folded && (
-          <div role="group" className="flex flex-col gap-0.5 pl-3">
+          <div role="group" className="flex flex-col gap-0.5 pl-4.75">
             {renderChats(key, chats, 2, key)}
           </div>
         )}
