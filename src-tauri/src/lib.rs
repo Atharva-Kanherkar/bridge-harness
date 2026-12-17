@@ -2642,6 +2642,21 @@ async fn run_org_insight(
 }
 
 #[tauri::command]
+async fn draft_org_playbook(
+    org_id: String,
+    target_owner_id: String,
+    finding_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UsageDraftOrgPlaybookResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::DraftOrgPlaybookParams { org_id, target_owner_id, finding_id };
+    // One or two harness turns and Bridge Cloud calls: off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || api::usage_draft_org_playbook(&core, &params))
+        .await
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?
+}
+
+#[tauri::command]
 async fn list_org_insights(
     org_id: String,
     scope: Option<bridge_protocol::messages::OrgInsightScope>,
@@ -5725,6 +5740,7 @@ pub fn run() -> i32 {
             scan_history,
             insights,
             run_org_insight,
+            draft_org_playbook,
             list_org_insights,
             record_presence,
             screen_time,

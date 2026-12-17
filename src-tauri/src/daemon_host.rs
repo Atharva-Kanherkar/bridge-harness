@@ -455,7 +455,7 @@ impl DaemonProxy {
                 == Some("claude")
         {
             client.call_with_timeout(method, params, CLAUDE_MARKETPLACE_CALL_TIMEOUT)
-        } else if method == MethodName::UsageRunOrgInsight {
+        } else if matches!(method, MethodName::UsageRunOrgInsight | MethodName::UsageDraftOrgPlaybook) {
             client.call_with_timeout(method, params, ORG_INSIGHT_CALL_TIMEOUT)
         } else {
             client.call(method, params)

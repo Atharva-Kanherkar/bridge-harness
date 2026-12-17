@@ -290,6 +290,7 @@ function ReviewDialog({
   playbook,
   people,
   targetName,
+  suggested,
   onClose,
   onDone,
 }: {
@@ -298,13 +299,15 @@ function ReviewDialog({
   playbook: Playbook;
   people: PlaybookPeople;
   targetName: string;
+  /** The live playbook an agent's draft suggests replacing, preselected. */
+  suggested: Playbook | null;
   onClose: () => void;
   onDone: (message: string) => void;
 }) {
   const [review, setReview] = useState<PlaybookReview | null>(null);
   const [text, setText] = useState(playbook.text);
   const [required, setRequired] = useState(playbook.required);
-  const [replaces, setReplaces] = useState<string | null>(null);
+  const [replaces, setReplaces] = useState<string | null>(suggested?.playbook_id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -353,6 +356,7 @@ function ReviewDialog({
             <DialogDescription>
               {`${KIND_LABELS[playbook.kind]} for ${targetName}.`}
               {playbook.source === "member" ? ` From ${nameOf(people, playbook.author_person_id)}.` : ""}
+              {playbook.source === "agent" ? ` ${agentLabel(playbook)}.` : ""}
               {playbook.reason ? ` Why: ${playbook.reason}` : ""}
             </DialogDescription>
           </DialogHeader>
@@ -401,6 +405,12 @@ function ReviewDialog({
                 ) : null}
               </dl>
             )}
+            {suggested && !review?.conflicts.some((conflict) => conflict.playbook_id === suggested.playbook_id) ? (
+              <label className="flex items-center gap-2 text-ui">
+                <input type="checkbox" checked={replaces === suggested.playbook_id} onChange={(event) => setReplaces(event.target.checked ? suggested.playbook_id : null)} />
+                {`Replace this one: ${suggested.title} (suggested by the agent)`}
+              </label>
+            ) : null}
             {review && review.conflicts.length > 0 ? (
               <fieldset className="flex flex-col gap-2" aria-label="Conflicts">
                 <legend className="text-ui font-medium">Overlaps a live rule</legend>
@@ -414,6 +424,7 @@ function ReviewDialog({
                         onChange={(event) => setReplaces(event.target.checked ? conflict.playbook_id : null)}
                       />
                       {`Replace this one: ${conflict.title} (${percent(conflict.overlap)} of words shared)`}
+                      {conflict.playbook_id === suggested?.playbook_id ? " (suggested by the agent)" : ""}
                     </label>
                   ) : (
                     <p key={conflict.playbook_id} className="text-ui" data-conflict-elsewhere>
@@ -585,7 +596,9 @@ function LiveResult({ api, orgId, playbook }: { api: Api; orgId: string; playboo
   return <ResultCard playbook={playbook} result={state.result} flag={state.flag_reason} />;
 }
 
-type Shown = ReachingPlaybook & Partial<Pick<Playbook, "source" | "author_person_id" | "reason">>;
+type Shown = ReachingPlaybook & Partial<Pick<Playbook, "source" | "author_person_id" | "reason" | "evidence">>;
+
+const agentLabel = (playbook: Shown) => `Drafted by an agent (${[playbook.harness, playbook.model].filter(Boolean).join(", ") || "unknown"})`;
 
 function PlaybookItem({ playbook, people, targetName, children, footer }: { playbook: Shown; people: PlaybookPeople; targetName: string; children?: ReactNode; footer?: ReactNode }) {
   return (
@@ -595,12 +608,19 @@ function PlaybookItem({ playbook, people, targetName, children, footer }: { play
         <Badge variant="outline">{KIND_LABELS[playbook.kind]}</Badge>
         {playbook.kind === "rule" ? <Badge variant="outline">{playbook.required ? "Required" : "Guidance"}</Badge> : null}
         {playbook.source === "member" && playbook.author_person_id ? <Badge variant="outline">{`From ${nameOf(people, playbook.author_person_id)}`}</Badge> : null}
-        {playbook.source === "agent" ? <Badge variant="outline">Drafted by an agent</Badge> : null}
+        {playbook.source === "agent" ? <Badge variant="outline" data-agent>{agentLabel(playbook)}</Badge> : null}
         <span className="text-meta text-muted-foreground">{`For ${targetName}`}</span>
       </div>
       {playbook.kind === "rule" ? <RuleAsSent playbook={playbook} text={playbook.text} /> : <p className="whitespace-pre-wrap text-ui">{playbook.text}</p>}
       {playbook.kind === "model_default" ? <p className="text-meta" data-model>{`Model: ${playbook.model ?? "none"} on ${harnessName(playbook.harness)}`}</p> : null}
       {playbook.reason ? <p className="text-meta text-muted-foreground">{`Why: ${playbook.reason}`}</p> : null}
+      {playbook.source === "agent" && (playbook.evidence ?? []).some((item) => item.text) ? (
+        <ul className="flex flex-col gap-0.5 text-meta text-muted-foreground" aria-label="Evidence">
+          {(playbook.evidence ?? []).map((item) => (
+            <li key={`${item.kind}:${item.id}`}>{`${item.label ?? (item.kind === "finding" ? "Finding" : "Session")}: ${item.text ?? item.id}`}</li>
+          ))}
+        </ul>
+      ) : null}
       {children}
       {footer ? <div className="flex flex-wrap gap-2">{footer}</div> : null}
     </li>
@@ -667,6 +687,9 @@ function AdminView({ api, org, targets, names, openComposer }: { api: Api; org: 
           ) : null
         }
       />
+      <p className="text-meta text-muted-foreground" data-agent-hint>
+        To have an agent draft one from a team's last 28 days, ask Bridge on your Mac: Taste rules, Team playbooks, Draft with an agent. It shows here as a candidate.
+      </p>
       <Notice error={done} tone="success" />
       <Notice error={error} />
       {lists === null ? (
@@ -685,7 +708,7 @@ function AdminView({ api, org, targets, names, openComposer }: { api: Api; org: 
           </TabsList>
           <TabsPanel value="candidates">
             {lists.candidates.playbooks.length === 0 ? (
-              <Empty>Nothing waiting. Members' proposals and saved drafts show here.</Empty>
+              <Empty>Nothing waiting. Members' proposals, saved drafts and agents' drafts show here.</Empty>
             ) : (
               <ul className="flex flex-col gap-3" aria-label="Candidates">
                 {lists.candidates.playbooks.map((playbook) => (
@@ -750,7 +773,25 @@ function AdminView({ api, org, targets, names, openComposer }: { api: Api; org: 
           </TabsPanel>
         </Tabs>
       )}
-      {reviewing ? <ReviewDialog api={api} orgId={org.id} playbook={reviewing} people={people} targetName={targetName(reviewing.target_owner_id)} onClose={() => setReviewing(null)} onDone={finish} /> : null}
+      {reviewing ? (
+        <ReviewDialog
+          api={api}
+          orgId={org.id}
+          playbook={reviewing}
+          people={people}
+          targetName={targetName(reviewing.target_owner_id)}
+          suggested={
+            reviewing.replaces_suggested
+              ? // Only a live rule on the same target can be replaced (#1591 review).
+                ([...(lists?.active.playbooks ?? []), ...(lists?.flagged.playbooks ?? [])].find(
+                  (item) => item.playbook_id === reviewing.replaces_suggested && item.target_owner_id === reviewing.target_owner_id,
+                ) ?? null)
+              : null
+          }
+          onClose={() => setReviewing(null)}
+          onDone={finish}
+        />
+      ) : null}
       {deciding ? <DecideDialog api={api} orgId={org.id} playbook={deciding.playbook} verb={deciding.verb} onClose={() => setDeciding(null)} onDone={finish} /> : null}
     </>
   );

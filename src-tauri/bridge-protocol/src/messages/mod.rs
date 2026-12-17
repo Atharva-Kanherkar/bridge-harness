@@ -638,6 +638,7 @@ typed_methods![
     (UsageInsights, InsightsParams, UsageInsightsResult),
     (UsageRunOrgInsight, RunOrgInsightParams, UsageRunOrgInsightResult),
     (UsageListOrgInsights, ListOrgInsightsParams, UsageListOrgInsightsResult),
+    (UsageDraftOrgPlaybook, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult),
     (UsageRecordPresence, RecordPresenceParams, UsageRecordPresenceResult),
     (UsageScreenTime, ScreenTimeParams, UsageScreenTimeResult),
     (GetMeterSnapshot, _, MeterRegistry),

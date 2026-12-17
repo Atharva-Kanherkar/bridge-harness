@@ -2389,6 +2389,13 @@
       "resultSchema": "usage-list-org-insights-result.json"
     },
     {
+      "command": "draft_org_playbook",
+      "domain": "usage",
+      "method": "usage/draft_org_playbook",
+      "paramsSchema": "draft-org-playbook-params.json",
+      "resultSchema": "usage-draft-org-playbook-result.json"
+    },
+    {
       "command": "record_presence",
       "domain": "usage",
       "method": "usage/record_presence",
@@ -3728,7 +3735,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 116
+    "minor": 117
   },
   "reserved": {
     "cancel": "$/cancel",

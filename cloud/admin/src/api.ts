@@ -1041,7 +1041,7 @@ export interface Playbook {
   required: boolean;
   reason: string | null;
   primary_metric: PlaybookMetric | null;
-  /** A model default's harness and model; null on every other kind. */
+  /** A model default's harness and model, or the harness and model that drafted an agent's draft (#1440); else null. */
   harness: string | null;
   model: string | null;
   author_person_id: string;
@@ -1051,6 +1051,17 @@ export interface Playbook {
   comment: string | null;
   published_at: string | null;
   published_record_id: string | null;
+  /** Sessions a playbook points to; an agent's draft keeps what each cited label stood for. */
+  evidence?: PlaybookEvidence[];
+  /** The live playbook an agent's draft suggests it replaces. */
+  replaces_suggested?: string | null;
+}
+
+export interface PlaybookEvidence {
+  kind: "session" | "finding";
+  id: string;
+  label?: string;
+  text?: string;
 }
 
 export type PlaybookPeople = Record<string, { name: string | null; email: string | null }>;

@@ -202,6 +202,39 @@ describe("PlaybooksScreen for those who run the organization", () => {
     expect(document.body.textContent).toContain(`Published: Title pb_1.`);
   });
 
+  it("shows an agent's draft with its harness, model and evidence, and preselects the suggested replacement", async () => {
+    const live = playbook("pb_live", { status: "active", title: "Read errors" });
+    const drafted = playbook("pb_agent", {
+      source: "agent",
+      harness: "claude",
+      model: "claude-opus-5-5",
+      reason: "Tool failures end in closed pull requests.",
+      evidence: [
+        { label: "E1", kind: "finding", id: "fnd_1", text: "The payments-mcp MCP server fails for 2 people" },
+        { label: "E2", kind: "session", id: "s_1", text: 'a session in "acme/payments" on "claude": 14 turns, 3 tool failures' },
+      ],
+      replaces_suggested: "pb_live",
+    });
+    const cloud = adminCloud({ candidates: [drafted], active: [live] })
+      .on(`GET ${BASE}/pb_agent/review`, { reach: { sessions: 10, people: 2, days: 28 }, context: { tokens: 20, live_tokens: 30, budget: 2000 }, conflicts: [] })
+      .on(`POST ${BASE}/pb_agent:publish`, { playbook: { ...drafted, status: "active" } });
+    const host = await render$(cloud);
+    expect(host.querySelector("[data-agent-hint]")?.textContent).toContain("ask Bridge on your Mac");
+    const item = host.querySelector('[data-playbook="pb_agent"]');
+    expect(item?.querySelector("[data-agent]")?.textContent).toBe("Drafted by an agent (claude, claude-opus-5-5)");
+    expect([...(item?.querySelectorAll('[aria-label="Evidence"] li') ?? [])].map((li) => li.textContent)).toEqual([
+      "E1: The payments-mcp MCP server fails for 2 people",
+      'E2: a session in "acme/payments" on "claude": 14 turns, 3 tool failures',
+    ]);
+    await click(byText("Review"));
+    expect(document.body.textContent).toContain("Drafted by an agent (claude, claude-opus-5-5).");
+    const suggested = [...document.querySelectorAll<HTMLInputElement>('[role="group"] input[type="checkbox"]')].find((box) => box.parentElement?.textContent?.includes("suggested by the agent"));
+    expect(suggested?.parentElement?.textContent).toBe("Replace this one: Read errors (suggested by the agent)");
+    expect(suggested?.checked).toBe(true);
+    await click(inDialog("Publish"));
+    expect(cloud.writes()[0]?.body).toEqual({ replaces: "pb_live", via: "web" });
+  });
+
   it("sends only what the reviewer changed", async () => {
     const cloud = adminCloud({ candidates: [playbook("pb_1")] })
       .on(`GET ${BASE}/pb_1/review`, {

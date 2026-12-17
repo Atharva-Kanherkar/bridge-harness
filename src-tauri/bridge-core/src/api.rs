@@ -7324,6 +7324,17 @@ pub fn usage_run_org_insight(
     crate::org_insights::run(core, params)
 }
 
+/// A team playbook drafted by an agent (#1440): the target's context from
+/// Bridge Cloud, a rule from one or two tool-less hidden turns, checked and
+/// posted as a candidate for an admin to review. Blocking like
+/// [`usage_run_org_insight`].
+pub fn usage_draft_org_playbook(
+    core: &Arc<BridgeCore>,
+    params: &wire::DraftOrgPlaybookParams,
+) -> Result<wire::UsageDraftOrgPlaybookResult, BridgeError> {
+    crate::org_playbooks::run(core, params)
+}
+
 /// The org insights the signed-in person may read, newest period first.
 pub fn usage_list_org_insights(
     core: &Arc<BridgeCore>,
