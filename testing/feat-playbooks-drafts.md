@@ -94,7 +94,7 @@ tool output text at all), automatic weekly drafting (drafts run on click).
 
 ### Generation (P3)
 
-- Protocol 1.112 (additive): `usage/draft_org_playbook { orgId,
+- Protocol 1.117 (additive): `usage/draft_org_playbook { orgId,
   targetOwnerId, findingId? }` answers `{ status: ready | nothing | failed |
   unavailable, playbook?, detail? }`.
 - The run mirrors org insights: harness first (the briefing selection), then
@@ -154,7 +154,7 @@ Desktop:
   scripted backend (ready, retry then ready, two refusals, `none`, harness
   missing, out of time, email in the digest); the real backend against the
   fake cloud (context then post with the person's token).
-- `bridge-protocol`: the 1.112 bump and params round trip.
+- `bridge-protocol`: the 1.117 bump and params round trip.
 - `src/components/TasteRules.test.tsx`: Draft with an agent shows for admins
   only and reports the result.
 - Console: `PlaybooksScreen.test.tsx` shows an agent candidate's badge and
