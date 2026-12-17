@@ -250,6 +250,23 @@ fn claude_model(rpc: &mut Rpc) -> String {
     claude["defaultModel"].as_str().map(str::to_owned).unwrap_or_else(|| claude["models"][0]["id"].as_str().unwrap().to_owned())
 }
 
+/// The model the fake Codex offers. Until Codex's discovery lands, the options
+/// hold Bridge's built-in list instead, and a model taken from that is refused
+/// by a save that comes after it.
+fn discovered_codex_model(rpc: &mut Rpc) -> String {
+    const FAKE_MODEL: &str = "gpt-5.4";
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let options = rpc.call("workflows/workflow_options", Value::Null);
+        let codex = options["harnesses"].as_array().unwrap().iter().find(|harness| harness["id"] == json!("codex")).expect("codex registered");
+        if codex["models"].as_array().unwrap().iter().any(|model| model["id"] == json!(FAKE_MODEL)) {
+            return FAKE_MODEL.to_owned();
+        }
+        assert!(Instant::now() < deadline, "Codex's discovery never landed: {codex}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn budget() -> Value {
     json!({ "maxWallSeconds": 600, "maxTurns": 24, "maxToolCalls": 64, "maxOutputTokens": null, "costCeilingMicrousd": null })
 }
@@ -965,7 +982,7 @@ fn triage_definition(rpc: &mut Rpc, project_id: &str) -> Value {
     let codex = harness("codex").expect("codex registered");
     assert_eq!(codex["worktreeAllowed"], json!(true), "{codex}");
     assert_eq!(codex["connectorsAllowed"], json!(false), "{codex}");
-    let codex_model = codex["defaultModel"].as_str().or_else(|| codex["models"][0]["id"].as_str()).unwrap_or("gpt-5.4").to_owned();
+    let codex_model = discovered_codex_model(rpc);
 
     let templates = rpc.call("workflows/list_workflow_templates", Value::Null);
     let template = templates["templates"]

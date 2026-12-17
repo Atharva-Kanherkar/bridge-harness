@@ -1,16 +1,9 @@
-import type { ReactNode } from "react";
-import type { CloudOwner, WorkflowOwner } from "../../protocol/generated/protocol";
-import type { Tone } from "./format";
+import { createElement, type ReactNode } from "react";
+import { cn } from "@/lib/utils";
+import type { CloudOwner, WorkflowOwner, WorkflowRunStatus } from "../../protocol/generated/protocol";
+import { runStatusLabel, type Tone } from "./format";
+import { RUN_STATUS_GLYPH } from "./glyphs";
 import { errorMessage, friendlyError } from "../../errors";
-
-export const CHIP = "rounded-full border border-border bg-muted px-2 py-0.5 text-caption text-muted-foreground";
-
-const TONE_CHIP: Record<Tone, string> = {
-  ok: "border-success/30 bg-success/10 text-success",
-  warn: "border-warning/30 bg-warning/10 text-warning",
-  bad: "border-destructive/30 bg-destructive/10 text-destructive",
-  idle: "border-border bg-muted text-muted-foreground",
-};
 
 const TONE_DOT: Record<Tone, string> = {
   ok: "bg-success",
@@ -19,28 +12,26 @@ const TONE_DOT: Record<Tone, string> = {
   idle: "bg-muted-foreground/40",
 };
 
-export function StatusChip({ label, tone }: { label: string; tone: Tone }) {
-  return <span className={`inline-flex shrink-0 rounded-full border px-1.5 py-0.5 text-caption font-medium ${TONE_CHIP[tone]}`}>{label}</span>;
-}
-
 export function Dot({ tone }: { tone: Tone }) {
   return <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[tone]}`}/>;
 }
 
-export function Section({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="border-t border-border py-4 first:border-t-0 first:pt-0 last:pb-0">
-    <h3 className="mb-2 text-caption font-medium text-muted-foreground">{title}</h3>
-    {children}
-  </section>;
+/** How a run stands: its icon, tinted, then the word in page ink. */
+export function RunStatus({ status, className }: { status: WorkflowRunStatus; className?: string }) {
+  const glyph = RUN_STATUS_GLYPH[status];
+  return <span className={cn("flex shrink-0 items-center gap-2 text-ui text-foreground", className)}>
+    {createElement(glyph.icon, { size: 15, strokeWidth: 1.6, "aria-hidden": true, className: cn("shrink-0", glyph.tint) })}{runStatusLabel(status)}
+  </span>;
 }
 
-export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-panel border border-border bg-card p-4 ${className}`}>{children}</div>;
+/** One line set apart from the page: a reason, a wait, what started a run. */
+export function Note({ children, role, className }: { children: ReactNode; role?: "status"; className?: string }) {
+  return <div role={role} className={cn("rounded-control bg-foreground/6 px-4 py-3 text-ui leading-relaxed text-foreground", className)}>{children}</div>;
 }
 
 export function ErrorNote({ message }: { message: string | null | undefined }) {
   if (!message) return null;
-  return <p role="alert" className="mt-3 rounded-panel border border-destructive/30 bg-destructive/10 px-3 py-2 text-caption text-destructive">{message}</p>;
+  return <p role="alert" className="mt-4 rounded-control bg-destructive/10 px-4 py-3 text-ui text-destructive">{message}</p>;
 }
 
 /** What a person reads when a workflow action fails: one plain sentence, never the raw error. */
@@ -58,7 +49,7 @@ export function ownerLabel(owner: WorkflowOwner | null | undefined): string | nu
 export function OwnerBadge({ owner }: { owner: WorkflowOwner | null | undefined }) {
   const label = ownerLabel(owner);
   if (!label) return null;
-  return <span className="shrink-0 rounded-sm border border-border bg-background px-1.5 text-caption font-medium text-foreground">{label}</span>;
+  return <span className="max-w-full shrink-0 rounded-sm border border-foreground/14 px-1.5 text-caption wrap-anywhere font-medium text-foreground/75">{label}</span>;
 }
 
 /** What a run stopped by the membership check says, instead of its failure code. */

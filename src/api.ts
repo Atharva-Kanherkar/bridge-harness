@@ -4,7 +4,13 @@ import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSet
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
+import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
+import type { ListOrgInsightsParams, RunOrgInsightParams, UsageListOrgInsightsResult, UsageRunOrgInsightResult } from "./protocol/generated/protocol";
+import { mockListOrgInsights, mockRunOrgInsight } from "./orgInsightsMock";
+import type { ArrangeProjectsParams, CreateProjectGroupParams, CreateProjectGroupResult, ProjectLayout, SetProjectCollapsedParams, UpdateProjectGroupParams } from "./protocol/generated/protocol";
+import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mockProjectLayout, mockSetProjectCollapsed, mockUpdateProjectGroup, onMockProjectLayoutChanged, resetMockProjectLayout } from "./projectLayoutMock";
+import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
@@ -43,8 +49,8 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
-import type { Artifact, ArtifactList, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, DecideArtifactAccessRequestParams, PublishArtifactResult, ShareArtifactParams } from "./types";
-import { mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
+import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -756,7 +762,11 @@ function mockFirstRunScenario(): "repository" | "plain" | null {
 export const MOCK_DEMO_FOLDER = "/Users/you/Developer/project";
 /** A second demo folder, for "Choose another folder". */
 export const MOCK_OTHER_DEMO_FOLDER = "/Users/you/Developer/another-project";
-if (mockFirstRunScenario()) mockState = { projects: [], workspaces: [], sessions: [], events: [], agentEvents: [] };
+if (mockFirstRunScenario()) {
+  mockState = { projects: [], workspaces: [], sessions: [], events: [], agentEvents: [] };
+  // A new install has no groups either.
+  resetMockProjectLayout({ groups: [], places: [] });
+}
 
 
 function agentEvent(id: number, sessionId: string, kind: string, fields: Partial<AgentEvent> = {}): AgentEvent {
@@ -765,30 +775,40 @@ function agentEvent(id: number, sessionId: string, kind: string, fields: Partial
 function forestEntry(id: string, sessionId: string, sequence: number, kind: string, payload: Record<string, unknown>, parentEntryId: string | null): SessionEntry {
   return { id, sessionId, parentEntryId, sequence, semanticSchemaVersion: 2, kind, payload, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: now };
 }
-const MOCK_VISUAL_DAYS = ["2026-09-25", "2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01"];
-const MOCK_VISUAL_SPEND: Record<string, number[]> = {
-  Claude: [0.12, 0.15, 0.08, 0.1, 0.18, 0.48, 0.14],
-  Codex: [0.07, 0.09, 0.06, 0.1, 0.08, 0.21, 0.09],
-  OpenCode: [0.02, 0.01, 0.03, 0.02, 0.01, 0.05, 0.02],
-};
-const MOCK_VISUAL = {
-  version: 1,
-  title: "Daily spend by harness",
-  subtitle: "Sep 25 to Oct 1, at API rates",
-  sources: [{ id: "ledger", kind: "tool", ref: "usage_summary, 7 days", title: "Bridge usage ledger" }],
-  blocks: [{
-    family: "chart",
-    form: "stacked-bar",
-    sourceIds: ["ledger"],
-    colors: { Claude: "claude", Codex: "codex", OpenCode: "opencode" },
-    vegaLite: {
-      mark: "bar",
-      data: { values: MOCK_VISUAL_DAYS.flatMap((day, at) => Object.entries(MOCK_VISUAL_SPEND).map(([harness, usd]) => ({ day, harness, usd: usd[at] }))) },
-      encoding: { x: { field: "day", type: "temporal" }, y: { field: "usd", type: "quantitative", axis: { format: "$.2f" } }, color: { field: "harness" } },
-    },
-  }],
-  followUps: ["Split Sep 30 by model", "Show tokens instead"],
-};
+const MOCK_SPEND_DAYS = ["Sep 25", "Sep 26", "Sep 27", "Sep 28", "Sep 29", "Sep 30", "Oct 1"];
+const MOCK_SPEND: [string, string, number[]][] = [
+  ["Claude", "--chart-4", [0.12, 0.15, 0.08, 0.1, 0.18, 0.48, 0.14]],
+  ["Codex", "--chart-2", [0.07, 0.09, 0.06, 0.1, 0.08, 0.21, 0.09]],
+  ["OpenCode", "--chart-3", [0.02, 0.01, 0.03, 0.02, 0.01, 0.05, 0.02]],
+];
+/** A page the way an agent writes one for `html_render`: inline SVG, theme
+ *  variables only, no background of its own. */
+function mockSpendPage(): string {
+  const width = 640, height = 220, left = 40, bottom = 24, top = 8, max = 0.8;
+  const step = (width - left) / MOCK_SPEND_DAYS.length, bar = step * 0.56;
+  const y = (usd: number) => top + (height - top - bottom) * (1 - usd / max);
+  const bars = MOCK_SPEND_DAYS.map((day, at) => {
+    let base = 0;
+    const x = left + at * step + (step - bar) / 2;
+    const rects = MOCK_SPEND.map(([name, color, usd]) => {
+      const rect = `<rect x="${x.toFixed(1)}" y="${y(base + usd[at]).toFixed(1)}" width="${bar.toFixed(1)}" height="${(y(base) - y(base + usd[at])).toFixed(1)}" fill="var(${color})"><title>${name}, ${day}: $${usd[at].toFixed(2)}</title></rect>`;
+      base += usd[at];
+      return rect;
+    }).join("");
+    return `${rects}<text x="${(x + bar / 2).toFixed(1)}" y="${height - 6}" text-anchor="middle">${day}</text>`;
+  }).join("");
+  const grid = [0, 0.2, 0.4, 0.6, 0.8].map(usd => `<line x1="${left}" x2="${width}" y1="${y(usd).toFixed(1)}" y2="${y(usd).toFixed(1)}" class="grid"/><text x="${left - 6}" y="${(y(usd) + 4).toFixed(1)}" text-anchor="end">$${usd.toFixed(1)}</text>`).join("");
+  const legend = MOCK_SPEND.map(([name, color]) => `<span><i style="background:var(${color})"></i>${name}</span>`).join("");
+  return `<!doctype html><html><head><style>
+p{margin:10px 0 0;color:var(--muted-foreground);font-size:12px}
+svg{display:block;width:100%;height:auto}svg text{fill:var(--muted-foreground);font-size:11px;font-family:var(--font-sans)}
+.grid{stroke:var(--border);stroke-width:1}.legend{display:flex;gap:16px;margin-top:8px;font-size:12px;color:var(--muted-foreground)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+</style></head><body>
+<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Stacked bars of daily spend by harness">${grid}${bars}</svg>
+<div class="legend">${legend}</div><p>Sep 25 to Oct 1, at API rates, from the usage ledger.</p></body></html>`;
+}
+const MOCK_HTML_RENDER = { html: mockSpendPage(), title: "Daily spend by harness", height: 290 };
 /** One timed turn of the session-1 demo, between the drafted reply and the app turns. */
 const retryTurnAt = (entry: SessionEntry, seconds: number): SessionEntry => ({ ...entry, createdAt: new Date(Date.parse(now) + seconds * 1000).toISOString() });
 const RETRY_PATCHES = {
@@ -909,10 +929,10 @@ const demoEntries: SessionEntry[] = [
   // different facts on purpose: this one is the provider's context actually
   // shrinking, that one is Bridge saving a summary for a later cold start.
   forestEntry("entry-14b", "session-1", 18, "context.compacted", { status: "completed", title: "Context compacted", data: { harness: "codex", trigger: "auto", preTokens: 184000, postTokens: 22500 } }, "entry-13d"),
-  // A visual drawn by Bridge's own `visualize` tool, so `bun run dev` shows the
-  // MCP Apps card the way a Claude chat delivers it.
+  // A page shown by Bridge's own `html_render` tool, so `bun run dev` shows a
+  // visual reply the way a Claude chat delivers it.
   forestEntry("entry-15b", "session-1", 19, "user.message", { text: "Chart what this week cost, by harness. Where did the spike come from?", itemId: "user-visual" }, "entry-14b"),
-  forestEntry("entry-16b", "session-1", 20, "tool.completed", { status: "completed", title: "mcp__bridge__visualize", data: { type: "tool_use", name: "mcp__bridge__visualize", input: MOCK_VISUAL, aggregatedOutput: "Shown to the user inline: \"Daily spend by harness\" (stacked-bar, 21 rows). Do not restate its values in prose; say what matters and why." } }, "entry-15b"),
+  forestEntry("entry-16b", "session-1", 20, "tool.completed", { status: "completed", title: "mcp__bridge__html_render", data: { type: "tool_use", name: "mcp__bridge__html_render", input: MOCK_HTML_RENDER, aggregatedOutput: "Shown to the reader above your reply as \"Daily spend by harness\" (290px tall). Do not mention or describe the page; reply with only what it does not already say." } }, "entry-15b"),
   forestEntry("entry-17b", "session-1", 21, "assistant.message", { text: "The spike is Sep 30, at roughly three times the daily average, and most of it is Claude: one long refactor that compacted twice." }, "entry-16b"),
   // A message drafted by Bridge's own `outgoing_draft` tool, so `bun run dev`
   // shows the Outgoing card the way a Claude chat delivers it.
@@ -1746,6 +1766,60 @@ function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent
   agentListeners.forEach(listener => listener(structuredClone(event)));
 }
 
+/** Mock `!` runs: one at a time per chat, settled after a short beat. */
+const mockShellRuns = new Map<string, { itemId: string; command: string; timer: ReturnType<typeof setTimeout> }>();
+
+function mockRunShellCommand(sessionId: string, typed: string): RunShellCommandResult {
+  const command = typed.trim();
+  if (!command) throw new Error("Type a command after !");
+  if (!mockState.sessions.some(item => item.id === sessionId)) throw new Error("Session not found");
+  if (mockShellRuns.has(sessionId)) throw new Error("A ! command is still running in this chat. Stop it first, or wait for it to finish.");
+  const itemId = `shell-${crypto.randomUUID()}`;
+  const base = { type: "commandExecution", command, cwd: "~/projects/demo", origin: "person" };
+  appendAgent(sessionId, "command.started", { itemId, status: "inProgress", title: command, data: { ...base, phase: "running" } });
+  const output = `(demo) ${command}\nOn branch main\nnothing to commit, working tree clean\n`;
+  const timer = setTimeout(() => {
+    mockShellRuns.delete(sessionId);
+    appendAgent(sessionId, "command.completed", {
+      itemId, status: "completed", title: command,
+      data: { ...base, phase: "completed", exitCode: 0, durationMs: 420, aggregatedOutput: output, truncated: false },
+    });
+  }, /\bsleep\b/.test(command) ? 30_000 : 400);
+  mockShellRuns.set(sessionId, { itemId, command, timer });
+  return { itemId };
+}
+
+function mockStopShellCommand(sessionId: string, itemId: string): boolean {
+  const run = mockShellRuns.get(sessionId);
+  if (!run || run.itemId !== itemId) return false;
+  clearTimeout(run.timer);
+  mockShellRuns.delete(sessionId);
+  appendAgent(sessionId, "command.completed", {
+    itemId, status: "failed", title: run.command,
+    data: { type: "commandExecution", command: run.command, cwd: "~/projects/demo", origin: "person", phase: "completed", exitCode: null, durationMs: 1200, aggregatedOutput: "", truncated: false, stopped: true },
+  });
+  return true;
+}
+
+/** Mock process Stop: the open task's latest snapshot ends as `stopped` a
+ *  beat later, the way a provider reports the exit after accepting the call. */
+const mockStoppingTasks = new Set<string>();
+
+function mockStopBackgroundTask(sessionId: string, itemId: string): boolean {
+  const latest = mockState.agentEvents.filter(event => event.sessionId === sessionId && event.itemId === itemId && event.data?.backgroundTask === true).at(-1);
+  const key = `${sessionId}\u0000${itemId}`;
+  if (!latest || latest.status !== "inProgress" || mockStoppingTasks.has(key)) return false;
+  mockStoppingTasks.add(key);
+  setTimeout(() => {
+    mockStoppingTasks.delete(key);
+    appendAgent(sessionId, String(latest.kind).replace(/\.started$/, ".completed"), {
+      itemId, status: "stopped", title: latest.title,
+      data: { ...latest.data, background: false, stopped: true, exitCode: 143 },
+    });
+  }, 900);
+  return true;
+}
+
 const mockHealth: Health = {
   ok: true, version: "0.1.0-demo", harnesses: { claude: true, codex: true, cursor: true, opencode: true, shell: true }, database: "demo", snapshot_directory: "demo-snapshots", snapshot_count: 3, snapshot_total_bytes: 12_288, telemetry_database: "demo-telemetry", warnings: [],
   adapters: [
@@ -2412,12 +2486,22 @@ function mockTemplates(): WorkflowTemplate[] {
         files: needsProject ? "worktree" : "none", notify: { onSuccess: true }, steps: [{ harness: "claude", model: "haiku", instructions }] },
     };
   };
+  // Offered to org owners and admins only; the mock person is one.
+  const orgDigest: WorkflowTemplate = {
+    id: "weekly-org-digest", name: "Weekly org digest", description: "Every Monday at 9:00, a written insight on Acme's agent usage, sent to its digest channels.",
+    needs: [], missing: [], needsProject: false, ready: true,
+    definition: { ...structuredClone(mockWorkflowDefinition), name: "Weekly org digest", trigger: { kind: "schedule", cron: "0 9 * * 1", timezone: "Asia/Kolkata" }, grants: [], files: "none",
+      notify: { onSuccess: true }, budget: { maxWallSeconds: 600, maxTurns: 2, maxToolCalls: 1, maxOutputTokens: null, costCeilingMicrousd: null },
+      expectedResult: "This week's insight on the organization's agent usage, saved in Bridge Cloud and sent to its digest channels.",
+      steps: [{ harness: "claude", model: "claude-haiku-5-5", instructions: "", action: { kind: "orgInsight", orgId: "org_acme", scope: { kind: "org" } } }] },
+  };
   return [
     make("slack-morning-digest", "Morning Slack catch-up", "Every weekday at 9:00, what needs you in Slack, most urgent first.", "slack", { kind: "schedule", cron: "0 9 * * 1-5", timezone: "Asia/Kolkata" }, "Find the Slack messages from the last 24 hours that need me."),
     make("slack-mention-triage", "Triage each Slack mention", "When someone mentions you in Slack, what they need and how urgent it is.", "slack", { kind: "event", event: "slack_mention" }, "Tell me what the mention needs."),
     make("linear-standup", "My Linear standup", "Every weekday at 9:00, your Linear issues that moved, and three lines for standup.", "linear", { kind: "schedule", cron: "0 9 * * 1-5", timezone: "Asia/Kolkata" }, "List my Linear issues that changed."),
     make("gmail-needs-reply", "Email that needs a reply", "Every weekday at 8:30, the unread email that needs an answer from you.", "gmail", { kind: "schedule", cron: "30 8 * * 1-5", timezone: "Asia/Kolkata" }, "List the emails that need a reply."),
     make("nightly-tests", "Nightly test run", "Every night at 2:00, run the project's tests in a fresh copy and report what failed.", null, { kind: "schedule", cron: "0 2 * * *", timezone: "Asia/Kolkata" }, "Run the tests.", true),
+    orgDigest,
   ].sort((a, b) => Number(b.ready) - Number(a.ready));
 }
 
@@ -2529,7 +2613,7 @@ function mockImportSources(): ImportSourcesDetection {
       { tool: "opencode", label: "OpenCode", installed: true, supported: true, roots: ["/mock/.local/share/opencode"], counts: { chats: 9, projects: 3, workspaces: 0, memories: 0, setup: 0, background: 6 }, note: "Chats with their commands, edits and subagents. OpenCode keeps its own memory and setup." },
       { tool: "conductor", label: "Conductor", installed: true, supported: true, roots: ["/mock/conductor"], counts: { chats: 0, projects: 2, workspaces: 5, memories: 0, setup: 0, background: 0 }, note: "Workspaces come over as Bridge workspaces, left where they are, so Conductor keeps working with them. Their chats come over with the Claude Code and Codex imports." },
       { tool: "t3code", label: "T3 Code", installed: true, supported: true, roots: ["/mock/.t3"], counts: { chats: 6, projects: 2, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Threads come over as chats, with their full Claude Code, Codex or OpenCode history, or T3 Code's own copy when that is gone. Worktrees come over as Bridge workspaces, left where they are, so T3 Code keeps working with them." },
-      { tool: "orca", label: "Orca", installed: true, supported: true, roots: ["/mock/Library/Application Support/orca"], counts: { chats: 4, projects: 1, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Chats come over with their full Claude Code, Codex or OpenCode history, or Orca's own copy when that is gone. Multi-agent runs keep their workers under the chat that led them. Worktrees come over as Bridge workspaces, left where they are, so Orca keeps working with them." },
+      { tool: "orca", label: "Orca", installed: true, supported: true, roots: ["/mock/Library/Application Support/orca"], counts: { chats: 4, projects: 1, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Chats come over with their full Claude Code, Codex or OpenCode history, or Orca's own copy when that is gone. Multi-agent runs keep their workers under the chat that led them. Orca's groups, repositories, folders and worktrees come over in Orca's order as Bridge projects and workspaces, left where they are, so Orca keeps working with them. Claude Code and Codex sessions run in a terminal there come too." },
       { tool: "superset", label: "Superset", installed: true, supported: true, roots: ["/mock/.paradev"], counts: { chats: 5, projects: 1, workspaces: 2, memories: 0, setup: 0, background: 0 }, note: "Chats and terminal agent sessions come over with their full Claude Code, Codex or OpenCode history, or Superset's own copy when that is gone. Workspaces come over as Bridge workspaces, left where they are, so Superset keeps working with them. Agent configurations you made arrive switched off, without their secret values." },
     ],
   };
@@ -3399,6 +3483,11 @@ export const bridgeApi = {
   // comes back at once when `refresh` is false.
   usageInsights: (params: InsightsParams): Promise<UsageInsightsResult> =>
     hasBackend() ? call("usage/insights", params) : new Promise(resolve => setTimeout(() => resolve(mockUsageInsights(params)), params.refresh ? 900 : 0)),
+  /** Org insights (#1437): one report on a scope's usage, written on this Mac and kept by Bridge Cloud. */
+  runOrgInsight: (params: RunOrgInsightParams): Promise<UsageRunOrgInsightResult> =>
+    hasBackend() ? call("usage/run_org_insight", params) : mockRunOrgInsight(params),
+  listOrgInsights: async (params: ListOrgInsightsParams): Promise<UsageListOrgInsightsResult> =>
+    hasBackend() ? call("usage/list_org_insights", params) : mockListOrgInsights(params),
   /** Screen Time: the minutes you were active in this window, and which chat was open in them. Recording one twice stores it once. */
   recordPresence: (params: RecordPresenceParams): Promise<UsageRecordPresenceResult> => {
     if (hasBackend()) return call("usage/record_presence", params);
@@ -4054,6 +4143,29 @@ export const bridgeApi = {
     if (hasBackend()) return subscribe("sessions/chat_layout_changed", () => handler());
     return onMockChatLayoutChanged(handler);
   },
+  /** The project groups and where each project, folder and checkout sits. */
+  getProjectLayout: async (): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/get_project_layout") : mockProjectLayout(),
+  /** A new group, at `index` among its container's children (or last). */
+  createProjectGroup: async (params: CreateProjectGroupParams): Promise<CreateProjectGroupResult> =>
+    hasBackend() ? call("workspaces/create_project_group", params) : mockCreateProjectGroup(params, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Rename a group, or change its colour (empty clears it). */
+  updateProjectGroup: async (params: UpdateProjectGroupParams): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/update_project_group", params) : mockUpdateProjectGroup(params),
+  /** Delete a group; what was in it takes its place. Nothing else is deleted. */
+  deleteProjectGroup: async (id: string): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/delete_project_group", { id }) : mockDeleteProjectGroup(id, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Put groups, projects, folders or checkouts first in a container. */
+  arrangeProjects: async (params: ArrangeProjectsParams): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/arrange_projects", params) : mockArrangeProjects(params, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Fold or unfold a group, project or workspace. */
+  setProjectCollapsed: async (params: SetProjectCollapsedParams): Promise<ProjectLayout> =>
+    hasBackend() ? call("workspaces/set_project_collapsed", params) : mockSetProjectCollapsed(params, projectWorld(mockState.projects, mockState.workspaces)),
+  /** Refetch hint: the project layout changed, in any window. */
+  onProjectLayoutChanged: async (handler: () => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("workspaces/project_layout_changed", () => handler());
+    return onMockProjectLayoutChanged(handler);
+  },
   unarchiveChat: async (sessionId: string): Promise<void> => {
     if (hasBackend()) { await call("sessions/unarchive_chat", { sessionId }); return; }
     throw new Error("Unarchiving a chat needs the desktop app");
@@ -4245,6 +4357,63 @@ export const bridgeApi = {
   decideArtifactAccessRequest: async (params: DecideArtifactAccessRequestParams): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/decide_artifact_access_request", params);
     return mockDecideArtifactAccessRequest(params);
+  },
+  // An agent's sharing change that widens access (A6) waits for the person
+  // in a card; only these, called from that card, decide it.
+  getAgentArtifactChange: async (id: string): Promise<AgentArtifactChange> => {
+    if (hasBackend()) return call("artifacts/get_agent_artifact_change", { id });
+    return mockGetAgentArtifactChange(id);
+  },
+  decideAgentArtifactChange: async (id: string, decision: "approve" | "deny"): Promise<AgentArtifactChange> => {
+    if (hasBackend()) return call("artifacts/decide_agent_artifact_change", { id, decision });
+    return mockDecideAgentArtifactChange(id, decision);
+  },
+  // Shared with me (A5): lists and readings come from Bridge Cloud and are
+  // never stored; a duplicate is a new page in my own space.
+  listArtifacts: async (filter: "mine" | "shared_with_me", cursor?: string | null): Promise<ArtifactList> => {
+    if (hasBackend()) return call("artifacts/list_artifacts", { filter, cursor: cursor ?? null, limit: 50 });
+    return mockListArtifacts(filter);
+  },
+  openArtifactLink: async (url: string): Promise<OpenArtifactLinkResult> => {
+    if (hasBackend()) return call("artifacts/open_artifact_link", { url });
+    return mockOpenArtifactLink(url);
+  },
+  readArtifact: async (artifactId: string): Promise<ArtifactReading> => {
+    if (hasBackend()) return call("artifacts/read_artifact", { artifactId });
+    return mockReadArtifact(artifactId);
+  },
+  readArtifactImage: async (artifactId: string, sha256: string): Promise<ArtifactImage> => {
+    if (hasBackend()) return call("artifacts/read_artifact_image", { artifactId, sha256 });
+    return mockReadArtifactImage(artifactId, sha256);
+  },
+  duplicateArtifact: async (artifactId: string): Promise<DuplicateArtifactResult> => {
+    if (hasBackend()) return call("artifacts/duplicate_artifact", { artifactId });
+    const reading = mockReadArtifact(artifactId);
+    const content = `> Duplicated from ${reading.title.replace(/[\r\n]+/g, " ").trim()}\n\n${reading.markdown}`;
+    return { pageId: mockCreatePage({ title: reading.title.trim() || null, content }).id };
+  },
+  // A page shared with me that I can edit (A5b) gets a copy on this Mac,
+  // synced one room at a time while it is open.
+  syncSharedPage: async (artifactId: string): Promise<SharedPage> => {
+    if (hasBackend()) return call("artifacts/sync_shared_page", { artifactId });
+    return mockSyncSharedPage(artifactId);
+  },
+  pinSharedPage: async (pageId: string, pinned: boolean): Promise<SharedPage> => {
+    if (hasBackend()) return call("artifacts/pin_shared_page", { pageId, pinned });
+    return mockPinSharedPage(pageId, pinned);
+  },
+  removeSharedPage: async (pageId: string): Promise<RemoveSharedPageResult> => {
+    if (hasBackend()) return call("artifacts/remove_shared_page", { pageId });
+    return mockRemoveSharedPage(pageId);
+  },
+  copySharedPage: async (pageId: string): Promise<CopySharedPageResult> => {
+    if (hasBackend()) return call("artifacts/copy_shared_page", { pageId });
+    return mockCopySharedPage(pageId);
+  },
+  /** A `bridge://a/` link clicked inside a browser tab, sent by the shell. */
+  onBrowserArtifactLink: async (handler: (url: string) => void): Promise<UnlistenFn> => {
+    if (isTauri()) return listen<string>("bridge-open-artifact", event => handler(event.payload));
+    return () => {};
   },
   onArtifactsChanged: async (handler: (payload: ArtifactsChangedPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<ArtifactsChangedPayload>("artifacts/changed", handler);
@@ -5258,6 +5427,22 @@ export const bridgeApi = {
       interceptions: [],
     };
   },
+  /** Run what the person typed after `!` in the chat's folder. Never a turn:
+   *  the run arrives as `command.*` events with `origin: "person"`. */
+  runShellCommand: async (sessionId: string, command: string): Promise<RunShellCommandResult> => {
+    if (hasBackend()) return call("sessions/run_shell_command", { sessionId, command });
+    return mockRunShellCommand(sessionId, command);
+  },
+  stopShellCommand: async (sessionId: string, itemId: string): Promise<StopShellCommandResult> => {
+    if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
+    return { stopped: mockStopShellCommand(sessionId, itemId) };
+  },
+  /** Stop one process an agent left running. `stopped` says the provider
+   *  took the request; the row ends when the exit arrives as an event. */
+  stopBackgroundTask: async (sessionId: string, itemId: string): Promise<StopBackgroundTaskResult> => {
+    if (hasBackend()) return call("sessions/stop_background_task", { sessionId, itemId });
+    return { stopped: mockStopBackgroundTask(sessionId, itemId) };
+  },
   interruptTurn: async (sessionId: string): Promise<void> => {
     if (hasBackend()) return unit(call("sessions/interrupt_turn", { sessionId }));
     const session = mockState.sessions.find(item => item.id === sessionId);
@@ -5454,6 +5639,8 @@ export const bridgeApi = {
   writeWorkspaceFile: async (workspaceId: string, path: string, content: string, baseSha256: string | null): Promise<WriteWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/write_workspace_file", { workspaceId, path, content, baseSha256 }) : mockWriteFile(path, content, baseSha256),
   onTerminal: async (handler: (chunk: TerminalChunk) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalChunk>("session-output", handler) : () => undefined,
+  /** A terminal became an agent session, or its conversation got a title. */
+  onTerminalChanged: async (handler: (terminal: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-changed", handler) : () => undefined,
   onTerminalExited: async (handler: (exit: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-exited", handler) : () => undefined,
   /**
    * The live conversation stream, one call per frame.

@@ -109,7 +109,7 @@ func renderMenuCardFixtures(_ fixture: Presentation) throws {
         ("high-contrast-dark", .accessibilityHighContrastDarkAqua),
     ]
     for (name, appearanceName) in appearances {
-      for surface in ["overview", "overview-default", "codex", "codex-day", "claude", "cursor", "cursor-disconnected", "antigravity"] {
+      for surface in ["overview", "overview-default", "codex", "codex-month", "codex-day", "claude", "cursor", "cursor-disconnected", "antigravity"] {
         for (sizeName, maximumHeight) in [("full", CGFloat(1_000)), ("compact", CGFloat(280))] {
             let appearance = NSAppearance(named: appearanceName)!
             let state = MenuState()
@@ -126,6 +126,17 @@ func renderMenuCardFixtures(_ fixture: Presentation) throws {
             } else if surface == "antigravity" {
                 state.presentation.settings.pinnedProviders = ["codex", "claude", "antigravity"]
                 state.presentation.settings.selectedProvider = "antigravity"
+            } else if surface == "codex-month" {
+                state.presentation.settings.selectedProvider = "codex"
+                state.presentation.attention = nil
+                state.presentation.usage!.providers[0].month.tokens.value = 8_300_000
+                state.presentation.usage!.providers[0].month.costMicrousd = Metric(value: 78_630_000, source: "estimated", status: "current")
+                state.setHistoryMetric("cost", for: "codex")
+                state.presentation.usage!.providers[0].daily = (0..<30).map { index in
+                    var period = snapshot.usage!.providers[0].today
+                    period.costMicrousd = Metric(value: Double((index * 7) % 11 + 1) * 410_000, source: "estimated", status: "current")
+                    return UsageDay(day: String(format: "2026-11-%02d", index + 1), usage: period)
+                }
             } else if surface == "codex-day" {
                 state.presentation.settings.selectedProvider = "codex"
                 state.setHistoryDay("2026-09-14", for: "codex")

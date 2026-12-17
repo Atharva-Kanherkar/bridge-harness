@@ -9,7 +9,7 @@ use crate::model::{BridgeState, Workspace};
 use crate::runtime::BridgeCore;
 use crate::{git, store, BridgeError};
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -19,6 +19,75 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 pub struct RefreshedWorkspace {
     pub workspace: Option<Workspace>,
+}
+
+/// A folder's repository root and branch when the folder is the root of a
+/// Git repository. Runs Git: call it without Bridge's database held.
+pub(crate) fn probe_folder(folder: &Path) -> Option<(String, Option<String>)> {
+    git::validate_repo(folder).ok().map(|root| (root, git::current_branch(folder)))
+}
+
+/// Insert a repo-less workspace named `title`, as "New project" does, and
+/// return its id.
+pub(crate) fn insert_workspace(db: &Connection, title: &str) -> Result<String, BridgeError> {
+    let name = title.trim();
+    if name.is_empty() {
+        return Err(BridgeError::Invalid("Workspace name is required".into()));
+    }
+    let id = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO workspaces(id,title,status,created_at) VALUES(?1,?2,'idle',?3)",
+        params![id, name, Utc::now().to_rfc3339()],
+    )?;
+    store::event(db, "supervisor", "workspace.created", &id, &format!("Created workspace {name}"))?;
+    Ok(id)
+}
+
+/// The project for the repository at `root`, made when Bridge has none.
+fn project_at(db: &Connection, root: &str) -> Result<String, BridgeError> {
+    let name = Path::new(root).file_name().and_then(|value| value.to_str()).unwrap_or("Repository");
+    db.execute(
+        "INSERT OR IGNORE INTO projects(id,name,path,created_at) VALUES(?1,?2,?3,?4)",
+        params![Uuid::new_v4().to_string(), name, root, Utc::now().to_rfc3339()],
+    )?;
+    Ok(db.query_row("SELECT id FROM projects WHERE path=?1", params![root], |row| row.get(0))?)
+}
+
+/// The folder of a workspace that has one but no project. `None` for anything
+/// else: a linked checkout, a workspace with no folder, an archived one.
+fn plain_folder(db: &Connection, workspace_id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT path FROM workspaces WHERE id=?1 AND path IS NOT NULL AND project_id IS NULL AND archived_at IS NULL",
+            params![workspace_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Connect a workspace to `folder`, as opening a folder does: a repository
+/// root (from [`probe_folder`]) makes or joins its project, any other folder
+/// is connected as it is.
+pub(crate) fn connect_folder(
+    db: &Connection,
+    workspace_id: &str,
+    folder: &Path,
+    repo_info: Option<(String, Option<String>)>,
+) -> Result<(), BridgeError> {
+    let (resolved_path, project_id, branch) = match repo_info {
+        Some((root, branch)) => {
+            let project_id = project_at(db, &root)?;
+            (root, Some(project_id), branch)
+        }
+        None => (folder.to_string_lossy().to_string(), None, None),
+    };
+    crate::project_archive::refuse_folder_of_archived(db, workspace_id, &resolved_path)?;
+    db.execute(
+        "UPDATE workspaces SET path=?2,project_id=?3,branch=?4 WHERE id=?1",
+        params![workspace_id, resolved_path, project_id, branch],
+    )?;
+    store::event(db, "supervisor", "workspace.connected", workspace_id, &format!("Connected {resolved_path}"))?;
+    Ok(())
 }
 
 impl BridgeCore {
@@ -60,23 +129,8 @@ impl BridgeCore {
 
     /// Create a repo-less workspace. A folder/git repo can be connected later.
     pub fn create_workspace(&self, title: &str) -> Result<BridgeState, BridgeError> {
-        let name = title.trim();
-        if name.is_empty() {
-            return Err(BridgeError::Invalid("Workspace name is required".into()));
-        }
-        let id = Uuid::new_v4().to_string();
         let db = self.db.lock().unwrap();
-        db.execute(
-            "INSERT INTO workspaces(id,title,status,created_at) VALUES(?1,?2,'idle',?3)",
-            params![id, name, Utc::now().to_rfc3339()],
-        )?;
-        store::event(
-            &db,
-            "supervisor",
-            "workspace.created",
-            &id,
-            &format!("Created workspace {name}"),
-        )?;
+        insert_workspace(&db, title)?;
         store::state(&db)
     }
 
@@ -91,50 +145,52 @@ impl BridgeCore {
         }
         // Probe Git before taking the database lock so subprocess I/O never
         // blocks the send path.
-        let repo_info = git::validate_repo(folder)
-            .ok()
-            .map(|root| (root, git::current_branch(folder)));
+        let repo_info = probe_folder(folder);
         let db = self.db.lock().unwrap();
-        let (resolved_path, project_id, branch) = match repo_info {
-            Some((root, branch)) => {
-                let name = Path::new(&root)
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or("Repository")
-                    .to_string();
-                db.execute(
-                    "INSERT OR IGNORE INTO projects(id,name,path,created_at) VALUES(?1,?2,?3,?4)",
-                    params![
-                        Uuid::new_v4().to_string(),
-                        name,
-                        root,
-                        Utc::now().to_rfc3339()
-                    ],
-                )?;
-                let project_id: Option<String> = db
-                    .query_row(
-                        "SELECT id FROM projects WHERE path=?1",
-                        params![root],
-                        |r| r.get(0),
-                    )
-                    .ok();
-                (root, project_id, branch)
-            }
-            None => (folder.to_string_lossy().to_string(), None, None),
-        };
-        crate::project_archive::refuse_folder_of_archived(&db, workspace_id, &resolved_path)?;
-        db.execute(
-            "UPDATE workspaces SET path=?2,project_id=?3,branch=?4 WHERE id=?1",
-            params![workspace_id, resolved_path, project_id, branch],
-        )?;
-        store::event(
-            &db,
-            "supervisor",
-            "workspace.connected",
-            workspace_id,
-            &format!("Connected {resolved_path}"),
-        )?;
+        connect_folder(&db, workspace_id, folder, repo_info)?;
         store::state(&db)
+    }
+
+    /// Link a plain folder that has become a Git repository since it was
+    /// opened: someone ran `git init` in it, or connected it to GitHub. Its
+    /// chats, path and place in the sidebar stay as they are. Returns whether
+    /// it was linked, and publishes the hints when it was.
+    ///
+    /// Waits for the first commit. Until then there is no branch to pick and
+    /// no worktree to cut, so the link would only turn on controls that fail.
+    ///
+    /// A folder that already has a project costs one read and starts no Git.
+    pub fn link_new_repository(&self, workspace_id: &str) -> Result<bool, BridgeError> {
+        let Some(path) = plain_folder(&*self.try_db()?, workspace_id)? else {
+            return Ok(false);
+        };
+        let folder = Path::new(&path);
+        let Some((root, branch)) = probe_folder(folder).filter(|_| git::has_commits(folder)) else {
+            return Ok(false);
+        };
+        let place_moved = {
+            let db = self.try_db()?;
+            let transaction = db.unchecked_transaction()?;
+            // Git ran with the database released: the folder may have been
+            // archived, reconnected or linked since.
+            if plain_folder(&transaction, workspace_id)?.as_deref() != Some(path.as_str()) {
+                return Ok(false);
+            }
+            let project_id = project_at(&transaction, &root)?;
+            transaction.execute(
+                "UPDATE workspaces SET project_id=?2,branch=?3 WHERE id=?1",
+                params![workspace_id, project_id, branch],
+            )?;
+            let place_moved = crate::project_layout::hand_place_to_project(&transaction, workspace_id, &project_id)?;
+            store::event(&transaction, "supervisor", "workspace.repository_linked", workspace_id, &format!("{path} is now a Git repository"))?;
+            transaction.commit()?;
+            place_moved
+        };
+        if place_moved {
+            self.events.publish(crate::events::CoreEvent::ProjectLayoutChanged);
+        }
+        self.events.publish(crate::events::CoreEvent::StateChanged);
+        Ok(true)
     }
 
     /// Resolve a session's workspace root (`s.cwd` falling back to the
@@ -550,6 +606,132 @@ mod tests {
         assert!(branch.is_some());
         assert_eq!(count(&core, "projects"), 1);
         assert!(event_exists(&core, "workspace.connected", &workspace_id));
+    }
+
+    /// A workspace on a folder that is not a repository, as the picker makes one.
+    fn plain_workspace(core: &BridgeCore, folder: &Path) -> String {
+        std::fs::create_dir_all(folder).unwrap();
+        let state = core.create_workspace("Notes").unwrap();
+        let id = state.workspaces.last().unwrap().id.clone();
+        core.connect_workspace_folder(&id, folder.to_str().unwrap()).unwrap();
+        id
+    }
+
+    fn init(folder: &Path) {
+        git(folder, &["init", "-q", "-b", "main"]);
+        git(folder, &["config", "user.email", "bridge-test@example.invalid"]);
+        git(folder, &["config", "user.name", "Bridge Test"]);
+        git(folder, &["config", "commit.gpgsign", "false"]);
+    }
+
+    fn commit(folder: &Path) {
+        std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+        git(folder, &["add", "."]);
+        git(folder, &["commit", "-q", "-m", "first"]);
+    }
+
+    fn link_of(core: &BridgeCore, id: &str) -> (Option<String>, Option<String>, Option<String>) {
+        core.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT path,project_id,branch FROM workspaces WHERE id=?1", params![id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_plain_folder_links_itself_once_its_new_repository_has_a_commit() {
+        let (scratch, core) = fixture();
+        let folder = std::fs::canonicalize(scratch.path()).unwrap().join("notes");
+        let id = plain_workspace(&core, &folder);
+        let path = folder.to_string_lossy().into_owned();
+        let mut events = core.events.subscribe();
+
+        assert!(!core.link_new_repository(&id).unwrap(), "not a repository yet");
+        init(&folder);
+        assert!(!core.link_new_repository(&id).unwrap(), "a repository with no commits has no branch and cuts no worktree");
+        assert_eq!(link_of(&core, &id), (Some(path.clone()), None, None));
+        assert!(events.try_recv().is_err(), "nothing changed, so nothing is announced");
+
+        commit(&folder);
+        assert!(core.link_new_repository(&id).unwrap());
+        let (kept, project, branch) = link_of(&core, &id);
+        assert_eq!((kept, branch.as_deref()), (Some(path.clone()), Some("main")));
+        let state = core.state_snapshot().unwrap();
+        let linked = state.projects.iter().find(|candidate| Some(&candidate.id) == project.as_ref()).unwrap();
+        assert_eq!((linked.name.as_str(), linked.path.as_str()), ("notes", path.as_str()));
+        assert!(matches!(events.try_recv(), Ok(crate::events::CoreEvent::StateChanged)));
+        assert!(event_exists(&core, "workspace.repository_linked", &id));
+
+        // The chat on screen polls this: a linked folder must cost no Git.
+        let before = git::git_processes_started_on_this_thread();
+        assert!(!core.link_new_repository(&id).unwrap());
+        assert_eq!(git::git_processes_started_on_this_thread(), before);
+        assert!(events.try_recv().is_err());
+        assert_eq!(count(&core, "projects"), 1);
+    }
+
+    #[test]
+    fn a_folder_inside_someone_elses_repository_stays_a_plain_folder() {
+        let (scratch, core) = fixture();
+        let repo = repository(scratch.path());
+        let id = plain_workspace(&core, &repo.join("docs/drafts"));
+        assert!(!core.link_new_repository(&id).unwrap());
+        assert_eq!(link_of(&core, &id).1, None);
+        assert_eq!(count(&core, "projects"), 0);
+    }
+
+    #[test]
+    fn only_a_live_plain_folder_is_linked() {
+        let (scratch, core) = fixture();
+        assert!(!core.link_new_repository("gone").unwrap());
+        let empty = core.create_workspace("No folder").unwrap().workspaces[0].id.clone();
+        assert!(!core.link_new_repository(&empty).unwrap());
+
+        let folder = scratch.path().join("archived");
+        let id = plain_workspace(&core, &folder);
+        init(&folder);
+        commit(&folder);
+        core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at='now' WHERE id=?1", params![id]).unwrap();
+        assert!(!core.link_new_repository(&id).unwrap(), "an archived project is left alone");
+        core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at=NULL WHERE id=?1", params![id]).unwrap();
+        assert!(core.link_new_repository(&id).unwrap(), "and links once it is back");
+    }
+
+    #[test]
+    fn a_folder_rejoins_the_project_bridge_already_has_for_it() {
+        let (scratch, core) = fixture();
+        let folder = scratch.path().join("known");
+        let id = plain_workspace(&core, &folder);
+        init(&folder);
+        commit(&folder);
+        core.add_project(folder.to_str().unwrap()).unwrap();
+        assert!(core.link_new_repository(&id).unwrap());
+        assert_eq!(count(&core, "projects"), 1);
+    }
+
+    #[test]
+    fn a_failed_link_writes_nothing_and_announces_nothing() {
+        let (scratch, core) = fixture();
+        let folder = scratch.path().join("notes");
+        let id = plain_workspace(&core, &folder);
+        init(&folder);
+        commit(&folder);
+        core.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_link_audit BEFORE INSERT ON events
+                 WHEN NEW.kind='workspace.repository_linked'
+                 BEGIN SELECT RAISE(FAIL, 'injected audit failure'); END;",
+            )
+            .unwrap();
+        let mut events = core.events.subscribe();
+        assert!(core.link_new_repository(&id).is_err());
+        assert_eq!(link_of(&core, &id).1, None);
+        assert_eq!(count(&core, "projects"), 0);
+        assert!(events.try_recv().is_err());
     }
 
     #[test]

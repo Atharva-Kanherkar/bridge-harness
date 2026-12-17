@@ -1,15 +1,16 @@
 // Cross-chat search from the sidebar: "find that chat" from a vague memory.
 //
-// The index answers as you type. Enter either opens the index's clear winner
-// or, when the index is unsure, asks for the deep stage, which may run a
-// small model turn. The deep result replaces the typed one; a response that
+// The index answers as you type. Arrows choose a card and Enter opens it.
+// When the index is unsure, a separate Search deeper action asks for the deep
+// stage, which may run a small model turn. The deep result replaces the typed one; a response that
 // arrives after the query moved on is dropped, so a slow deep search can
-// never overwrite the cards for a newer query.
+// never overwrite the cards for a newer query. A changed query clears the old
+// cards at once, so nothing on screen belongs to words no longer typed.
 
 import { useCallback, useEffect, useRef, useState, useLayoutEffect } from "react";
 import { bridgeApi } from "./api";
 import { friendlyError } from "./errors";
-import type { SearchChatsResult } from "./protocol/generated/protocol";
+import type { ChatSearchHit, SearchChatsResult } from "./protocol/generated/protocol";
 import { useResetOnChange } from "./useResetOnChange";
 
 export const CHAT_SEARCH_MIN_CHARS = 2;
@@ -24,15 +25,38 @@ export function parseFindCommand(text: string): string | null {
   return match ? match[1].trim() : null;
 }
 
-/** What Enter in the search field should do with the current result. */
-export function enterAction(result: SearchChatsResult | undefined, deepRunning: boolean): "open" | "deep" | "none" {
-  if (!result || deepRunning) return "none";
-  // Once the deep stage has answered, or cannot run, the top card is the answer.
-  if (result.stage !== "index" || result.confident || !result.deepAvailable) {
-    return result.hits.length ? "open" : "none";
-  }
-  return "deep";
+/** Whether the explicit Search deeper action applies to this answer: the
+ *  index answered, was unsure, and the deep stage may run. Enter never asks
+ *  for it; Enter opens the selected card. */
+export function canSearchDeeper(result: SearchChatsResult | undefined): boolean {
+  return !!result && result.stage === "index" && result.deepAvailable && !result.confident;
 }
+
+/** Everything Back needs to put the sidebar search where it was: the same
+ *  words, the same answer (no new request), the same row and scroll. Held in
+ *  memory only, never written anywhere. */
+export interface ChatSearchSnapshot {
+  query: string;
+  result: SearchChatsResult;
+  selectedId: string;
+  scrollTop: number;
+}
+
+/** A request for the sidebar search field. `/find` asks for the deep stage;
+ *  the launcher's Search all chats starts with the index like typing does; a
+ *  restore puts an earlier answer back without asking again. A new `nonce`
+ *  repeats a request for the same words. */
+export interface ChatSearchRequest {
+  query: string;
+  nonce: number;
+  /** Run the deep stage once the field holds the query (`/find`). */
+  deep?: boolean;
+  restore?: ChatSearchSnapshot;
+}
+
+/** Opens a chosen hit. Returns false when the chat cannot be opened any more,
+ *  so the search stays on screen and says so. */
+export type OpenSearchHit = (hit: ChatSearchHit, back: ChatSearchSnapshot) => boolean;
 
 export interface ChatSearchState {
   result?: SearchChatsResult;
@@ -43,23 +67,31 @@ export interface ChatSearchState {
   error?: string;
 }
 
-/** Index results for `query` as it is typed, plus an explicit deep run. */
-export function useChatSearch(query: string): ChatSearchState & { runDeep: () => void } {
-  const [state, setState] = useState<ChatSearchState>(() => ({ loading: query.trim().length >= CHAT_SEARCH_MIN_CHARS, deepRunning: false }));
+/** Index results for `query` as it is typed, plus an explicit deep run.
+ *  `seed` is an answer already in hand for exactly this query (Back from a
+ *  result): it is shown as it is and nothing is requested. */
+export function useChatSearch(query: string, seed?: SearchChatsResult): ChatSearchState & { runDeep: () => void; retry: () => void } {
+  const trimmed = query.trim();
+  const seeded = seed && seed.query === trimmed ? seed : undefined;
+  const [state, setState] = useState<ChatSearchState>(() => seeded
+    ? { result: seeded, loading: false, deepRunning: false }
+    : { loading: trimmed.length >= CHAT_SEARCH_MIN_CHARS, deepRunning: false });
   // Every request carries the generation it was made in; only the latest
   // generation may write state.
   const generation = useRef(0);
-  const trimmed = query.trim();
+  // Retry asks the index again for the same words.
+  const [attempt, setAttempt] = useState(0);
 
-  // A new query clears or marks the results before it paints. The generation
-  // moves in that commit, so an answer for the old query never lands.
-  useResetOnChange([trimmed], () => {
-    if (trimmed.length < CHAT_SEARCH_MIN_CHARS) setState({ loading: false, deepRunning: false });
-    else setState(previous => ({ ...previous, loading: true, deepRunning: false, error: undefined }));
+  // A new query retires the old answer before it paints: its rows, its error
+  // and anything that could act on them. The generation moves in that commit,
+  // so an answer for the old query never lands either.
+  useResetOnChange([trimmed, seeded], () => {
+    if (seeded) setState({ result: seeded, loading: false, deepRunning: false });
+    else setState({ loading: trimmed.length >= CHAT_SEARCH_MIN_CHARS, deepRunning: false });
   });
-  useLayoutEffect(() => { generation.current += 1; }, [trimmed]);
+  useLayoutEffect(() => { generation.current += 1; }, [trimmed, seeded, attempt]);
   useEffect(() => {
-    if (trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
+    if (seeded || trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
     const current = generation.current;
     const timer = window.setTimeout(() => {
       bridgeApi.searchChats(trimmed)
@@ -69,6 +101,12 @@ export function useChatSearch(query: string): ChatSearchState & { runDeep: () =>
         });
     }, CHAT_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
+  }, [trimmed, seeded, attempt]);
+
+  const retry = useCallback(() => {
+    if (trimmed.length < CHAT_SEARCH_MIN_CHARS) return;
+    setState({ loading: true, deepRunning: false });
+    setAttempt(value => value + 1);
   }, [trimmed]);
 
   const runDeep = useCallback(() => {
@@ -84,5 +122,5 @@ export function useChatSearch(query: string): ChatSearchState & { runDeep: () =>
       });
   }, [trimmed]);
 
-  return { ...state, runDeep };
+  return { ...state, runDeep, retry };
 }

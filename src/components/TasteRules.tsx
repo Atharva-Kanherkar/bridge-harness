@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Radio } from "@base-ui/react/radio";
-import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Pin, PinOff, Play, Plus, Share2, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Share2, Trash2, X } from "lucide-react";
+import { Pin, PinOff } from "./pinIcons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -46,15 +47,15 @@ function Evidence({ recordId, onError }: { recordId: string; onError: (message: 
     return () => { active = false; };
   }, [recordId, onError]);
   if (!evidence) return <SkeletonRows label="Loading the decisions" rows={2} framed={false} density="menu" />;
-  if (!evidence.signals.length && !evidence.swept) return <p className="text-caption text-muted-foreground">You wrote this rule; no decisions are linked to it.</p>;
+  if (!evidence.signals.length && !evidence.swept) return <p className="text-meta text-muted-foreground">You wrote this rule; no decisions are linked to it.</p>;
   return <ul aria-label="Decisions behind this rule" className="grid gap-1">
-    {evidence.signals.map(signal => <li key={signal.id} className="flex flex-wrap items-baseline gap-x-2 text-caption">
+    {evidence.signals.map(signal => <li key={signal.id} className="flex flex-wrap items-baseline gap-x-2 text-meta">
       <span className="font-medium text-foreground">{VERDICT[signal.verdict] ?? signal.verdict}</span>
       <span className="min-w-0 flex-1 text-foreground/90">{signal.title}</span>
       {signal.path && <span className="font-mono text-muted-foreground">{signal.path}</span>}
       {signal.prNumber != null && <span className="text-muted-foreground">#{signal.prNumber}</span>}
     </li>)}
-    {evidence.swept > 0 && <li className="text-caption text-faint">{evidence.swept} older {evidence.swept === 1 ? "decision" : "decisions"} no longer kept</li>}
+    {evidence.swept > 0 && <li className="text-meta text-faint">{evidence.swept} older {evidence.swept === 1 ? "decision" : "decisions"} no longer kept</li>}
   </ul>;
 }
 
@@ -90,32 +91,32 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
       : undefined;
   return <li data-taste-rule={rule.id} className="px-4 py-3">
     <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
-      <span className="mt-0.5 shrink-0 rounded-sm bg-muted px-1.5 text-caption font-medium text-muted-foreground">{kindLabel(rule.kind)}</span>
-      {ownerBadge && <span className="mt-0.5 shrink-0 rounded-sm border border-border bg-background px-1.5 text-caption font-medium text-foreground">{ownerBadge}</span>}
-      {rule.locked && <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-sm bg-muted px-1.5 text-caption font-medium text-muted-foreground"><Lock className="size-3" aria-hidden="true" /> Locked</span>}
+      <span className="mt-0.5 shrink-0 rounded-sm bg-muted px-1.5 text-meta font-medium text-muted-foreground">{kindLabel(rule.kind)}</span>
+      {ownerBadge && <span className="mt-0.5 shrink-0 rounded-sm border border-border bg-background px-1.5 text-meta font-medium text-foreground">{ownerBadge}</span>}
+      {rule.locked && <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-sm bg-muted px-1.5 text-meta font-medium text-muted-foreground"><Lock className="size-3" aria-hidden="true" /> Locked</span>}
       {editing === undefined
         ? <span className="min-w-0 flex-1 basis-64 text-ui text-foreground">{rule.body}</span>
         : <span className="grid min-w-0 flex-1 basis-64 gap-1.5">
             <Textarea aria-label={`Edit rule: ${rule.body}`} rows={2} value={editing} onChange={event => setEditing(event.target.value)} />
             <span className="flex justify-end gap-1.5">
-              <Button variant="quiet" size="2xs" onClick={() => setEditing(undefined)}>Cancel</Button>
-              <Button size="2xs" disabled={busy || !editing.trim() || editing.trim() === rule.body} onClick={() => { onEdit?.(editing.trim()); setEditing(undefined); }}>Save</Button>
+              <Button variant="ghost" size="compact" onClick={() => setEditing(undefined)}>Cancel</Button>
+              <Button size="compact" disabled={busy || !editing.trim() || editing.trim() === rule.body} onClick={() => { onEdit?.(editing.trim()); setEditing(undefined); }}>Save</Button>
             </span>
           </span>}
       <span className="flex shrink-0 gap-1">
-        {!isReadOnly && !isShared && onShare && editing === undefined && <Button variant="ghost" size="2xs" disabled={busy} aria-label={`Share with team: ${rule.body}`} onClick={onShare}><Share2 className="size-3" aria-hidden="true" /> Share with team</Button>}
-        {!isReadOnly && onEdit && editing === undefined && <Button variant="ghost" size="2xs" disabled={busy} aria-label={`Edit rule: ${rule.body}`} onClick={() => setEditing(rule.body)}><Pencil className="size-3" aria-hidden="true" /></Button>}
-        {!isReadOnly && onPin && learned && <Button variant="ghost" size="2xs" disabled={busy} aria-pressed={Boolean(rule.pinned)} aria-label={rule.pinned ? `Unpin rule: ${rule.body}` : `Pin rule: ${rule.body}`} onClick={() => onPin(!rule.pinned)}>
+        {!isReadOnly && !isShared && onShare && editing === undefined && <Button variant="ghost" size="compact" disabled={busy} aria-label={`Share with team: ${rule.body}`} onClick={onShare}><Share2 className="size-3" aria-hidden="true" /> Share with team</Button>}
+        {!isReadOnly && onEdit && editing === undefined && <Button variant="ghost" size="compact" disabled={busy} aria-label={`Edit rule: ${rule.body}`} onClick={() => setEditing(rule.body)}><Pencil className="size-3" aria-hidden="true" /></Button>}
+        {!isReadOnly && onPin && learned && <Button variant="ghost" size="compact" disabled={busy} aria-pressed={Boolean(rule.pinned)} aria-label={rule.pinned ? `Unpin rule: ${rule.body}` : `Pin rule: ${rule.body}`} onClick={() => onPin(!rule.pinned)}>
           {rule.pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
         </Button>}
-        {!isReadOnly && onPause && <Button variant="ghost" size="2xs" disabled={busy} aria-label={`Pause rule: ${rule.body}`} onClick={onPause}><Pause className="size-3" aria-hidden="true" /></Button>}
-        {!isReadOnly && onResume && <Button size="2xs" disabled={busy} onClick={onResume}><Play className="size-3" aria-hidden="true" /> Resume</Button>}
-        {!isReadOnly && onApprove && <Button size="2xs" disabled={busy} onClick={onApprove}><Check className="size-3" aria-hidden="true" /> Approve</Button>}
-        {!isReadOnly && onReject && <Button variant="ghost" size="2xs" disabled={busy} onClick={onReject}><X className="size-3" aria-hidden="true" /> Reject</Button>}
-        {!isReadOnly && onDelete && <Button variant="ghost" size="2xs" disabled={busy} aria-label={`Delete rule: ${rule.body}`} onClick={onDelete}><Trash2 className="size-3" aria-hidden="true" /></Button>}
+        {!isReadOnly && onPause && <Button variant="ghost" size="compact" disabled={busy} aria-label={`Pause rule: ${rule.body}`} onClick={onPause}><Pause className="size-3" aria-hidden="true" /></Button>}
+        {!isReadOnly && onResume && <Button size="compact" disabled={busy} onClick={onResume}><Play className="size-3" aria-hidden="true" /> Resume</Button>}
+        {!isReadOnly && onApprove && <Button size="compact" disabled={busy} onClick={onApprove}><Check className="size-3" aria-hidden="true" /> Approve</Button>}
+        {!isReadOnly && onReject && <Button variant="ghost" size="compact" disabled={busy} onClick={onReject}><X className="size-3" aria-hidden="true" /> Reject</Button>}
+        {!isReadOnly && onDelete && <Button variant="ghost" size="compact" disabled={busy} aria-label={`Delete rule: ${rule.body}`} onClick={onDelete}><Trash2 className="size-3" aria-hidden="true" /></Button>}
       </span>
     </div>
-    <div className="mt-1 flex flex-wrap items-center gap-x-3 text-caption text-muted-foreground">
+    <div className="mt-1 flex flex-wrap items-center gap-x-3 text-meta text-muted-foreground">
       {showRepository && <span className="font-mono">{repositoryLabel(rule.scopeKey)}</span>}
       {rule.pathGlobs?.length ? <span className="font-mono">{rule.pathGlobs.join(", ")}</span> : null}
       {rule.visibility === "org"
@@ -129,7 +130,7 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
       {neverUsed && !isShared && <span className="text-warning">Never used</span>}
       {rule.pausedReason && <span>{rule.pausedReason}</span>}
       {rule.rationale && <span>{rule.rationale}</span>}
-      {decisions > 0 && !isShared && <Button variant="text" size="inline" aria-expanded={open} onClick={() => setOpen(current => !current)}>
+      {decisions > 0 && !isShared && <Button variant="link" size="inline" aria-expanded={open} onClick={() => setOpen(current => !current)}>
         {open ? <ChevronDown className="size-3" aria-hidden="true" /> : <ChevronRight className="size-3" aria-hidden="true" />}
         From {decisions} {decisions === 1 ? "decision" : "decisions"}
       </Button>}
@@ -170,27 +171,27 @@ function TasteFiles({ scopeKey, onChanged, onError }: { scopeKey: string; onChan
   const checkout = preview.checkouts.find(item => item.workspaceId === preview.workspaceId);
   const changed = preview.files.filter(file => file.changed);
   return <div aria-label={`Files for ${repositoryLabel(scopeKey)}`} role="group" className="grid gap-3 rounded-panel border border-border-card bg-card px-4 py-3">
-    <p className="text-caption text-muted-foreground">
+    <p className="text-meta text-muted-foreground">
       In <span className="font-mono text-foreground">{checkout?.path}</span>. Bridge writes only between its markers and never commits.
     </p>
     {preview.files.map(file => <div key={file.path}>
-      <p className="mb-1 flex items-center gap-2 text-caption">
+      <p className="mb-1 flex items-center gap-2 text-meta">
         <span className="font-mono text-foreground">{file.path}</span>
         <span className="text-muted-foreground">{file.changed ? (file.before ? "will be updated" : "will be created") : "up to date"}</span>
       </p>
-      {file.changed && <pre className="max-h-48 overflow-auto rounded-md border border-border bg-background px-3 py-2 text-caption whitespace-pre-wrap">{section(file.after)}</pre>}
+      {file.changed && <pre className="max-h-48 overflow-auto rounded-md border border-border bg-background px-3 py-2 text-meta whitespace-pre-wrap">{section(file.after)}</pre>}
     </div>)}
     <div className="flex flex-wrap items-center justify-end gap-1.5">
-      {done && <span role="status" className="mr-auto text-caption text-muted-foreground">{done}</span>}
-      <Button variant="outline" size="xs" disabled={busy} onClick={() => void run(async () => {
+      {done && <span role="status" className="mr-auto text-meta text-muted-foreground">{done}</span>}
+      <Button variant="outline" disabled={busy} onClick={() => void run(async () => {
         setPlan(await bridgeApi.importTasteRules({ scopeKey, workspaceId: preview.workspaceId, apply: false }));
       }, "Couldn't read the files back.")}>Read back from files</Button>
-      <Button size="xs" disabled={busy || changed.length === 0} onClick={() => void run(async () => {
+      <Button disabled={busy || changed.length === 0} onClick={() => void run(async () => {
         setPreview(await bridgeApi.exportTasteRules({ scopeKey, workspaceId: preview.workspaceId, write: true }));
         setDone(`Wrote ${changed.map(file => file.path).join(", ")}.`);
       }, "Couldn't write the files.")}>Write files</Button>
     </div>
-    {plan && <div aria-label="What the files would change" className="grid gap-1 rounded-md border border-border bg-background px-3 py-2 text-caption">
+    {plan && <div aria-label="What the files would change" className="grid gap-1 rounded-md border border-border bg-background px-3 py-2 text-meta">
       {plan.added.length + plan.updated.length + plan.missing.length === 0
         ? <p className="text-muted-foreground">The files say what your rules say.</p>
         : <>
@@ -198,7 +199,7 @@ function TasteFiles({ scopeKey, onChanged, onError }: { scopeKey: string; onChan
             {plan.updated.map(update => <p key={`edit-${update.recordId}`}><span className="font-medium text-foreground">Changed</span> {update.body}</p>)}
             {plan.missing.length > 0 && <p className="text-muted-foreground">{plan.missing.length} {plan.missing.length === 1 ? "rule is" : "rules are"} not in the files. Nothing is deleted; pause them here if you meant to.</p>}
             {(plan.added.length > 0 || plan.updated.length > 0) && <div className="flex justify-end">
-              <Button size="2xs" disabled={busy} onClick={() => void run(async () => {
+              <Button size="compact" disabled={busy} onClick={() => void run(async () => {
                 await bridgeApi.importTasteRules({ scopeKey, workspaceId: preview.workspaceId, apply: true });
                 setPlan(undefined);
                 setDone("Your rules now match the files.");
@@ -221,22 +222,22 @@ function Suggestions({ items, busy, onDismiss, onRule }: {
   if (items.length === 0) return null;
   return <section>
     <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">From your approvals</h2>
-    <ul aria-label="Suggestions from your approvals" className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
+    <ul aria-label="Suggestions from your approvals" className="divide-y divide-foreground/8 border-y border-foreground/8">
       {items.map(item => {
         const what = item.pattern ? `${item.tool} \`${item.pattern}\`` : item.tool;
         const where = repositoryLabel(item.scopeKey);
         return <li key={item.key} data-suggestion={item.key} className="flex flex-wrap items-start gap-x-3 gap-y-1 px-4 py-3">
           <span className="min-w-0 flex-1 basis-64 text-ui text-foreground">
             You {item.verdict === "allowed" ? "allowed" : "declined"} {what} {item.count} times in {item.sessions} chats ({where}).
-            <span className="mt-0.5 block text-caption text-muted-foreground">
+            <span className="mt-0.5 block text-meta text-muted-foreground">
               {item.verdict === "allowed"
                 ? "To stop being asked, give chats there more access in Settings, Chats. Bridge grants nothing on its own."
                 : "Write it down as a code rule, so agents stop asking to run it."}
             </span>
           </span>
           <span className="flex shrink-0 gap-1">
-            {item.verdict === "declined" && <Button size="2xs" disabled={busy} onClick={() => onRule(item)}>Make it a rule</Button>}
-            <Button variant="ghost" size="2xs" disabled={busy} onClick={() => onDismiss(item.key)}>Dismiss</Button>
+            {item.verdict === "declined" && <Button size="compact" disabled={busy} onClick={() => onRule(item)}>Make it a rule</Button>}
+            <Button variant="ghost" size="compact" disabled={busy} onClick={() => onDismiss(item.key)}>Dismiss</Button>
           </span>
         </li>;
       })}
@@ -360,13 +361,13 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
 
   if (!waiting || !active) return <SkeletonRows label="Loading your taste" rows={3} />;
   return <div className="space-y-8">
-    <p className="px-0.5 text-caption leading-relaxed text-muted-foreground">
+    <p className="px-0.5 text-meta leading-relaxed text-muted-foreground">
       Rules learned from what you keep, edit and drop in reviews. The reviewer follows the review rules; coding agents follow the code rules. Nothing learned is active until you approve it.
     </p>
-    {shareNotice && <p role="status" className="rounded-panel border border-border bg-card px-4 py-2.5 text-caption text-foreground">{shareNotice}</p>}
+    {shareNotice && <p role="status" className="rounded-panel border border-border bg-card px-4 py-2.5 text-meta text-foreground">{shareNotice}</p>}
     {waiting.length > 0 && <section>
       <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">Waiting for you <span className="tabular-nums text-faint">{waiting.length}</span></h2>
-      <ul aria-label="Taste rules waiting for you" className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
+      <ul aria-label="Taste rules waiting for you" className="divide-y divide-foreground/8 border-y border-foreground/8">
         {waiting.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} showRepository
           onApprove={() => void review(rule, true)} onReject={() => void review(rule, false)} />)}
       </ul>
@@ -374,7 +375,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
     <section>
       <div className="mb-2 flex items-center gap-2 px-0.5">
         <h2 className="flex-1 text-ui font-medium text-foreground">Active rules</h2>
-        {!writing && <Button variant="outline" size="xs" onClick={() => setWriting(true)}><Plus className="size-3" aria-hidden="true" /> New rule</Button>}
+        {!writing && <Button variant="outline" onClick={() => setWriting(true)}><Plus className="size-3" aria-hidden="true" /> New rule</Button>}
       </div>
       {writing && <div aria-label="New taste rule" role="group" className="mb-3 grid gap-2 rounded-panel border border-border-card bg-card px-4 py-3">
         <SegmentedGroup label="Kind of rule" className="max-w-full">
@@ -389,25 +390,25 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
             onChange={event => setDraft(current => ({ ...current, paths: event.target.value }))} />
         </div>
         <div className="flex justify-end gap-1.5">
-          <Button variant="quiet" size="xs" onClick={() => setWriting(false)}>Cancel</Button>
-          <Button size="xs" disabled={busy || !draft.body.trim()} onClick={() => void save()}>Save rule</Button>
+          <Button variant="ghost" onClick={() => setWriting(false)}>Cancel</Button>
+          <Button disabled={busy || !draft.body.trim()} onClick={() => void save()}>Save rule</Button>
         </div>
       </div>}
       {active.length === 0
-        ? <p className="rounded-panel border border-dashed border-border px-4 py-6 text-center text-caption text-muted-foreground">
+        ? <p className="py-6 text-ui text-muted-foreground">
             No rules yet. As you keep and drop review findings, Bridge proposes rules here; you can also write one.
           </p>
         : <div className="space-y-4">
             {group(active).map(([scope, rules]) => <div key={scope}>
               <div className="mb-1 flex items-center gap-2 px-0.5">
                 <p className="flex-1 font-mono text-caption text-muted-foreground">{repositoryLabel(scope)}</p>
-                {scope.startsWith("project:") && <Button variant="quiet" size="2xs" aria-expanded={files === scope}
+                {scope.startsWith("project:") && <Button variant="ghost" size="compact" aria-expanded={files === scope}
                   onClick={() => setFiles(current => current === scope ? undefined : scope)}>
                   <FileText className="size-3" aria-hidden="true" /> Files
                 </Button>}
               </div>
               {files === scope && <div className="mb-2"><TasteFiles scopeKey={scope} onError={onError} onChanged={() => void load()} /></div>}
-              <ul aria-label={`Taste rules for ${repositoryLabel(scope)}`} className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
+              <ul aria-label={`Taste rules for ${repositoryLabel(scope)}`} className="divide-y divide-foreground/8 border-y border-foreground/8">
                 {rules.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} neverUsed={neverUsed.has(rule.id)}
                   onShare={teams.length > 0 ? () => openShare(rule) : undefined}
                   onDelete={() => void act(() => bridgeApi.deleteMemoryRecord(rule.id), "Couldn't delete that rule.")}
@@ -430,13 +431,13 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       }, "Couldn't write that rule.")} />
     {paused.length > 0 && <section>
       <h2 className="mb-2 px-0.5 text-ui font-medium text-foreground">Paused <span className="tabular-nums text-faint">{paused.length}</span></h2>
-      <ul aria-label="Paused taste rules" className="divide-y divide-border overflow-hidden rounded-panel border border-border-card bg-card">
+      <ul aria-label="Paused taste rules" className="divide-y divide-foreground/8 border-y border-foreground/8">
         {paused.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} showRepository
           onShare={teams.length > 0 ? () => openShare(rule) : undefined}
           onResume={() => void act(() => bridgeApi.setTasteRuleState(rule.id, { state: "active" }), "Couldn't resume that rule.")}
           onDelete={() => void act(() => bridgeApi.deleteMemoryRecord(rule.id), "Couldn't delete that rule.")} />)}
       </ul>
-      <p className="mt-2 px-0.5 text-caption text-faint">A learned rule pauses itself when what it shapes keeps getting dropped. Paused rules reach no review and no chat.</p>
+      <p className="mt-2 px-0.5 text-meta text-faint">A learned rule pauses itself when what it shapes keeps getting dropped. Paused rules reach no review and no chat.</p>
     </section>}
     <Dialog open={Boolean(sharingRule)} onOpenChange={open => { if (!open && !sharing) closeShare(); }}>
       <DialogContent aria-label="Share rule with team" className="max-w-md" showCloseButton={false}>
@@ -445,7 +446,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
           <DialogDescription>Copies this rule to the team in Bridge Cloud. Your personal rule stays unchanged.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3 px-6 pb-2">
-          {sharingRule && <p className="rounded-md border border-border bg-background px-3 py-2 text-caption text-foreground">{sharingRule.body}</p>}
+          {sharingRule && <p className="rounded-md border border-border bg-background px-3 py-2 text-meta text-foreground">{sharingRule.body}</p>}
           <RadioGroup
             aria-label="Choose a team"
             value={selectedTeamId}
@@ -460,18 +461,18 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
                   key={team.id}
                   value={team.id}
                   nativeButton
-                  render={<Button variant={selected ? "secondary" : "outline"} size="lg" className="w-full justify-between text-left" />}
+                  render={<Button variant={selected ? "secondary" : "outline"} className="w-full justify-between text-left" />}
                 >
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span className="truncate font-medium">{team.name}</span>
-                    {parent && <span className="truncate text-caption text-muted-foreground">{parent.name}</span>}
+                    {parent && <span className="truncate text-meta text-muted-foreground">{parent.name}</span>}
                   </span>
                   {selected && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
                 </Radio.Root>;
               })}
             </div>
           </RadioGroup>
-          {shareFailure && <p role="alert" className="text-caption text-destructive">{shareFailure}</p>}
+          {shareFailure && <p role="alert" className="text-meta text-destructive">{shareFailure}</p>}
         </div>
         <DialogFooter variant="bare" className="items-center">
           <Button variant="ghost" disabled={sharing} onClick={closeShare}>Cancel</Button>

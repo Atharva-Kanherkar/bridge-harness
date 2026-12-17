@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Ban, ChevronRight, CircleAlert, FileSearch, SquareTerminal } from "lucide-react";
+import { Ban, ChevronRight, CircleAlert, FileSearch } from "lucide-react";
+import { APP_GLYPHS } from "../../apps/registry";
 import { SkeletonDot, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { bridgeApi } from "../../api";
@@ -39,10 +40,10 @@ function PromptBubble({ entry }: { entry: ReviewActivityEntry }) {
 }
 
 function Step({ entry }: { entry: ReviewActivityEntry }) {
-  const Icon = entry.kind === "command" ? SquareTerminal : entry.kind === "denied" ? Ban : entry.kind === "error" ? CircleAlert : FileSearch;
+  const Icon = entry.kind === "command" ? APP_GLYPHS.terminals : entry.kind === "denied" ? Ban : entry.kind === "error" ? CircleAlert : FileSearch;
   // An error step carries the provider's raw failure; a command its own text.
   const text = entry.kind === "error" && entry.text ? friendlyError(entry.text, "The reviewer hit an error.") : entry.text;
-  return <li className={cn("flex min-w-0 items-baseline gap-2 border-l border-border/70 py-0.5 pl-3 text-caption",
+  return <li className={cn("flex min-w-0 items-baseline gap-2 border-l border-border/70 py-0.5 pl-3 text-meta",
     entry.kind === "error" ? "border-destructive/40 text-destructive" : entry.kind === "denied" ? "border-warning/40 text-warning" : "text-muted-foreground")}>
     <Icon size={12} aria-hidden="true" className="shrink-0 translate-y-0.5" />
     <span className={cn("shrink-0 font-medium text-foreground/85", entry.kind === "command" && "font-mono", entry.kind === "error" && "text-destructive", entry.kind === "denied" && "text-warning")}>{entry.kind === "error" ? "Error" : entry.title}</span>
@@ -52,7 +53,7 @@ function Step({ entry }: { entry: ReviewActivityEntry }) {
 
 function Message({ entry, repositoryUrl }: { entry: ReviewActivityEntry; repositoryUrl?: string }) {
   return <li className="max-w-[94%] rounded-panel rounded-tl-sm border border-border bg-card px-3.5 py-2.5 text-meta leading-relaxed text-foreground">
-    {entry.title && <p className="mb-1 text-caption font-medium text-muted-foreground">{entry.title}</p>}
+    {entry.title && <p className="mb-1 text-meta font-medium text-muted-foreground">{entry.title}</p>}
     <GithubMarkdown text={entry.text ?? ""} repositoryUrl={repositoryUrl} />
   </li>;
 }
@@ -114,7 +115,7 @@ export function ReviewActivity({ jobId, passes, running, repositoryUrl }: {
     {threads.length === 0 && !running && <p className="text-meta text-muted-foreground">No activity was recorded for this review.</p>}
     {threads.length === 0 && running && <p className="text-meta text-muted-foreground">Nothing yet: the reviewer's messages and tool calls appear here as it works.</p>}
     {threads.map(({ pass, items }) => <section key={items[0].passId} aria-label={`${pass ? harnessLabel(pass.harness) : "Reviewer"} activity`} className="grid gap-2.5">
-      <h4 className="flex flex-wrap items-center gap-2 text-caption font-medium text-muted-foreground">
+      <h4 className="flex flex-wrap items-center gap-2 text-meta font-medium text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 rounded-chip border border-border bg-card px-2 py-0.5 text-foreground">
           {pass && <HarnessMark harness={pass.harness} size={11} />}
           {pass ? harnessLabel(pass.harness) : "Reviewer"}

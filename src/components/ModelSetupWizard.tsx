@@ -64,23 +64,23 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
     </div>
     <div className="mt-4 space-y-2 border-t border-border pt-3">
       {busy ? <SkeletonRegion label={busy}><SkeletonText lines={2} /></SkeletonRegion>
-      : missing ? supportedInstall ? <><p className="text-xs text-muted-foreground">Bridge installs it and keeps it up to date.</p>{reasonLine}<Button variant="default" size="sm" onClick={onInstall}>Install with Bridge</Button></>
+      : missing ? supportedInstall ? <><p className="text-xs text-muted-foreground">Bridge installs it and keeps it up to date.</p>{reasonLine}<Button onClick={onInstall}>Install with Bridge</Button></>
         : <><p className="text-xs text-warning">Bridge cannot install this agent on this computer. Install it using the vendor's instructions, then check again, or go back and choose another agent.</p>{reasonLine}</>
-      : broken ? supportedInstall ? <>{reasonLine}<Button variant="outline" size="sm" onClick={onRepair}>Repair installation</Button></>
+      : broken ? supportedInstall ? <>{reasonLine}<Button variant="outline" onClick={onRepair}>Repair installation</Button></>
         : <><p className="text-xs text-warning">This installation needs attention. Repair it using the vendor's instructions, then check again.</p>{reasonLine}</>
       : cannotStart ? <>
         <p className="text-xs text-warning">{agent.label} is installed but cannot start yet. Fix the problem below, then check again.</p>
         {reasonLine}
-        {codexUpdate && <Button variant="default" size="sm" onClick={onUpdateCodex}>Update Codex</Button>}
+        {codexUpdate && <Button onClick={onUpdateCodex}>Update Codex</Button>}
       </>
       : ready ? <p className="text-xs font-medium text-success">Sign-in found</p>
       : <>
         <p className="text-xs text-warning">{adapter?.authState === "signed_out" ? "Sign in to use this agent." : "Bridge cannot confirm sign-in yet. Sign in, then check again."}</p>
         {reasonLine}
-        {supportsLogin ? <Button variant="default" size="sm" onClick={onLogin} disabled={loginOpen}>Sign in to {agent.label}</Button>
+        {supportsLogin ? <Button onClick={onLogin} disabled={loginOpen}>Sign in to {agent.label}</Button>
           : <p className="text-xs text-muted-foreground">Bridge cannot open this agent's sign-in flow. Use its own app or CLI, then check again.</p>}
       </>}
-      {!busy && !missing && <Button variant="quiet" size="xs" onClick={onRefresh}>Check again</Button>}
+      {!busy && !missing && <Button variant="ghost" onClick={onRefresh}>Check again</Button>}
       {agent.vendorMessage && <p className="text-xs text-warning">{agent.vendorMessage}</p>}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
@@ -174,7 +174,7 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
         <h1 className="font-display text-2xl font-semibold tracking-tight">{stage === "choose" ? "Which coding agents do you want to use?" : "Connect your coding agents"}</h1>
         <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{stage === "choose" ? "Choose one or more. We'll help you install what's missing and sign in." : "Each selected agent needs an installation and sign-in before you enter Bridge."}</p>
         {stage === "choose" && <div className="mt-5 rounded-panel border border-border bg-muted/30 p-4 text-xs leading-relaxed text-muted-foreground"><p><strong className="text-foreground">Already on your computer:</strong> Bridge uses your copy while it is current. When a newer release comes out, Bridge installs its own and keeps it up to date.</p><p className="mt-2"><strong className="text-foreground">Not installed yet:</strong> Bridge installs it and keeps it up to date. You still sign in with your agent account.</p></div>}
-        {managed.listError && <div className="mt-4 space-y-2"><p role="alert" className="text-sm text-destructive">{managed.listError}</p><p className="text-xs text-muted-foreground">You can retry, or use agents found by the sign-in and availability check. Bridge cannot manage those installations until detection recovers.</p>{!useDetectedAgents && <Button variant="outline" size="sm" onClick={() => setUseDetectedAgents(true)}>Use detected agents</Button>}</div>}
+        {managed.listError && <div className="mt-4 space-y-2"><p role="alert" className="text-sm text-destructive">{managed.listError}</p><p className="text-xs text-muted-foreground">You can retry, or use agents found by the sign-in and availability check. Bridge cannot manage those installations until detection recovers.</p>{!useDetectedAgents && <Button variant="outline" onClick={() => setUseDetectedAgents(true)}>Use detected agents</Button>}</div>}
         {!managed.agents && !managed.listError ? <SkeletonRows label="Checking this computer" rows={3} lead="icon" className="mt-5" density="card" />
           : stage === "choose" ? <fieldset className="mt-5 space-y-2"><legend className="sr-only">Coding agents to use</legend>{choices.map(agent => <label key={agent.agentId} className="u-glass-soft flex cursor-pointer items-center gap-3 rounded-panel border border-border-card p-4">
             <Checkbox checked={selected.includes(agent.agentId)} onCheckedChange={checked => { setError(undefined); setSelected(ids => checked ? [...ids, agent.agentId] : ids.filter(id => id !== agent.agentId)); }} />
@@ -183,10 +183,10 @@ export function ModelSetupWizard({ adapters, onComplete, onHealthChange = NOOP, 
           : <div className="mt-5 space-y-3">{selectedAgents.map(agent => <AgentConnection key={agent.agentId} agent={agent} adapter={currentAdapters.find(adapter => adapter.id === agent.agentId)} busy={managed.busy[agent.agentId] ?? (refreshing && SESSION_SETUP_AGENTS.has(agent.agentId) ? "Checking sign-in and models" : undefined)} error={managed.errors[agent.agentId]} loginOpen={login === agent.agentId} onInstall={() => managed.install(agent)} onRepair={() => managed.repair(agent)} onLogin={() => setLogin(agent.agentId)} onCloseLogin={closeLogin} onRefresh={checkAgain} onUpdateCodex={canInstallManagedAgent(agent) ? () => managed.install(agent) : onUpdateCodex} />)}</div>}
         {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
         <footer className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-          <div className="flex gap-2">{stage === "connect" && <Button variant="quiet" size="sm" disabled={saving || operating} onClick={() => { if (login) void bridgeApi.cancelProviderLogin(login); setLogin(null); setStage("choose"); }}><ArrowLeft size={13} />Change agents</Button>}
-            <Button variant="quiet" size="sm" disabled={refreshing || saving || operating} loading={refreshing} onClick={checkAgain}><RefreshCw size={13} />Check again</Button></div>
-          {stage === "choose" ? <Button variant="default" size="default" disabled={((!managed.agents || !!managed.listError) && !useDetectedAgents) || selected.length === 0 || refreshing} onClick={() => { setStage("connect"); refresh(selected); }}>Continue<ArrowRight size={14} /></Button>
-            : <Button variant="default" size="default" disabled={!ready || saving || refreshing || operating || !!login || (!!managed.listError && !useDetectedAgents)} loading={saving} onClick={() => void finish()}>Start using Bridge</Button>}
+          <div className="flex gap-2">{stage === "connect" && <Button variant="ghost" disabled={saving || operating} onClick={() => { if (login) void bridgeApi.cancelProviderLogin(login); setLogin(null); setStage("choose"); }}><ArrowLeft size={13} />Change agents</Button>}
+            <Button variant="ghost" disabled={refreshing || saving || operating} loading={refreshing} onClick={checkAgain}><RefreshCw size={13} />Check again</Button></div>
+          {stage === "choose" ? <Button disabled={((!managed.agents || !!managed.listError) && !useDetectedAgents) || selected.length === 0 || refreshing} onClick={() => { setStage("connect"); refresh(selected); }}>Continue<ArrowRight size={14} /></Button>
+            : <Button disabled={!ready || saving || refreshing || operating || !!login || (!!managed.listError && !useDetectedAgents)} loading={saving} onClick={() => void finish()}>Start using Bridge</Button>}
         </footer>
         {stage === "connect" && <p className="mt-3 text-xs leading-relaxed text-muted-foreground">Bridge checks local sign-in information, not your subscription or remaining credits. Model defaults are chosen automatically; you can change them later in Settings.</p>}
         {selected.some(id => SESSION_SETUP_AGENTS.has(id)) && <p className="mt-3 text-xs leading-relaxed text-muted-foreground">For Cursor and Grok, checking opens a temporary agent session to confirm sign-in and models, then closes it without sending a chat message. It may start tools already configured in that agent.</p>}

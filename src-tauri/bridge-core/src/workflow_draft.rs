@@ -263,6 +263,7 @@ pub(crate) fn definition(
             instructions: instructions.trim().to_owned(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger,
         grants,

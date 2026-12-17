@@ -81,6 +81,9 @@ notifications![
     // One shell ended — by exit, by kill, or by close. Transient like the
     // bytes: a client that missed it re-lists the workspace's terminals.
     (TerminalExited, "terminal-exited", Transient),
+    // A terminal became an agent session, or its conversation got a title. A
+    // refetch hint: clients re-read `terminal/list_terminal_history`.
+    (TerminalChanged, "terminal-changed", Transient),
     (AccountUsage, "account-usage", Transient),
     // A background import's progress, after every batch and when it ends. A
     // client that missed one asks `imports/import_status`.
@@ -152,6 +155,10 @@ notifications![
     // Empty payload; clients reread `sessions/get_chat_layout`, whose answer
     // is the truth.
     (ChatLayoutChanged, "sessions/chat_layout_changed", Transient),
+    // Refetch hint: a project group was made, renamed or deleted, or a
+    // project, folder or worktree moved or folded. Empty payload; clients
+    // reread `workspaces/get_project_layout`, whose answer is the truth.
+    (ProjectLayoutChanged, "workspaces/project_layout_changed", Transient),
     // Refetch hint: the app preferences record moved (theme, skin, transcript
     // display), whether a person or a chat changed it. Transient: a client that
     // missed it rereads `config/get_app_preferences`, whose revision is the truth.
@@ -178,6 +185,9 @@ notifications![
     // refused. Payload `{"jobId": "...", "entry": ReviewActivityEntry}`.
     // Transient: a client that missed it rereads `reviews/review_activity`.
     (ReviewActivity, "reviews/activity", Transient),
+    // A benchmark run or one of its tasks moved. Payload `BenchProgress`.
+    // Transient: a client that missed it rereads `bench/bench_run`.
+    (BenchProgress, "bench/progress", Transient),
     // Host-synthesized: the live channel dropped events for this connection.
     // Durable history is intact — replay every watched session from its last
     // cursor via `sessions/replay_session_events`; refetch hints are resent
@@ -240,10 +250,12 @@ mod tests {
             NotificationName::AttentionChanged,
             NotificationName::AppsChanged,
             NotificationName::ChatLayoutChanged,
+            NotificationName::ProjectLayoutChanged,
             NotificationName::AccountChanged,
             NotificationName::SyncChanged,
             NotificationName::ReviewJobUpdated,
             NotificationName::ReviewActivity,
+            NotificationName::BenchProgress,
         ] {
             assert_eq!(
                 transient.delivery(),

@@ -148,8 +148,8 @@ function Display({ column, value, text, host, mode }: { column: PropertyCellProp
 /** Opens a cell's link the way Bridge opens any outside link. */
 function OpenLink({ url }: { url: string }) {
   return <Button
-    variant="quiet"
-    size="icon-2xs"
+    variant="ghost"
+    size="icon-compact"
     aria-label={`Open link ${url}`}
     tooltip="Open link"
     onClick={event => { event.stopPropagation(); void openExternalUrl(url.trim()); }}
@@ -331,8 +331,8 @@ function DateEditor({ name, value, onCommit, onCancel }: { name: string; value: 
     <label className="flex items-center gap-2 px-1 text-meta text-foreground"><Checkbox checked={hasEnd} onCheckedChange={() => setHasEnd(current => !current)} />End date</label>
     <label className="flex items-center gap-2 px-1 text-meta text-foreground"><Checkbox checked={withTime} onCheckedChange={toggleTime} />Include time</label>
     <div className="mt-1 flex justify-between gap-1">
-      <Button variant="quiet" size="sm" onClick={() => onCommit(null)}>Clear</Button>
-      <Button size="sm" onClick={save} disabled={!ready}>Done</Button>
+      <Button variant="ghost" onClick={() => onCommit(null)}>Clear</Button>
+      <Button onClick={save} disabled={!ready}>Done</Button>
     </div>
   </div>;
 }

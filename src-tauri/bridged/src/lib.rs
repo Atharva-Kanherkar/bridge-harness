@@ -448,6 +448,7 @@ impl Daemon {
         bridge_core::memory_consolidation_live::start_consolidation_maintenance(core.clone());
         bridge_core::title_jobs_live::start_title_maintenance(core.clone());
         bridge_core::reviews::start_review_maintenance(core.clone());
+        bridge_core::bench::runner::recover(&core);
         bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
         bridge_core::bridge_account::start_account_refresh(core.clone());
         bridge_core::cloud_sync::start_cloud_sync(core.clone());

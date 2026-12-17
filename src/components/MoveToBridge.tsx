@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Download } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { DetectedImportSource, ImportJob } from "../protocol/generated/protocol";
@@ -6,7 +7,7 @@ import { finishedLabel, folderLabel, importPercent, newerJob, sourceSummary, tim
 import { cn } from "@/lib/utils";
 import { HarnessMark } from "./harnessMarks";
 import { ImportTransfer } from "./ImportTransfer";
-import { PrimaryButton, StatusPill } from "./settings/kit";
+import { GhostButton, StatusPill } from "./settings/kit";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { usePrefersReducedMotion } from "../motion";
 
@@ -59,9 +60,9 @@ export function MoveToBridge({ onError }: { onError: (message: string) => void }
 
   const runningTool = Object.values(jobs).find(job => job.status === "running")?.tool ?? starting;
   return <div>
-    <h2 className="mb-2 px-0.5 text-meta font-medium text-muted-foreground">Found on this Mac</h2>
+    <h3 className="mb-1 text-meta font-medium text-foreground/65">Found on this Mac</h3>
     {sources === null && <SkeletonRows label="Looking for other tools" rows={3} lead="icon" trailing />}
-    <div className="space-y-3">
+    <div>
       {sources?.map(source => <ToolSection
         key={source.tool}
         source={source}
@@ -71,15 +72,15 @@ export function MoveToBridge({ onError }: { onError: (message: string) => void }
         onImport={() => void start(source.tool)}
       />)}
     </div>
-    {sources && sources.length > 0 && <p className="mt-3 px-0.5 text-caption text-muted-foreground">Import brings over chats and setup. Setup arrives switched off.</p>}
+    {sources && sources.length > 0 && <p className="mt-4 text-meta text-foreground/65">Import brings over chats and setup. Setup arrives switched off.</p>}
   </div>;
 }
 
 function ToolMark({ tool, label }: { tool: string; label: string }) {
   const harness = TOOL_MARKS[tool];
-  return <div className="grid size-9 shrink-0 place-items-center rounded-lg border border-border-card bg-background" aria-hidden="true" data-tool-mark={tool}>
-    {harness ? <HarnessMark harness={harness} size={18} /> : <span className="text-meta font-semibold text-muted-foreground">{label.slice(0, 1)}</span>}
-  </div>;
+  return <span className="grid size-5 shrink-0 place-items-center" aria-hidden="true" data-tool-mark={tool}>
+    {harness ? <HarnessMark harness={harness} size={17} /> : <span className="text-ui font-semibold text-foreground/65">{label.slice(0, 1)}</span>}
+  </span>;
 }
 
 /** One tool: its mark, what it holds, its Import button, and its own import. */
@@ -92,22 +93,22 @@ function ToolSection({ source, job, starting, otherRunning, onImport }: {
 }) {
   const importable = source.supported && source.installed;
   const running = job?.status === "running";
-  return <section aria-label={source.label} data-import-tool={source.tool} className={cn("rounded-panel border border-border-card bg-card", !source.installed && "opacity-60")}>
-    <div className="flex items-start gap-3 p-4">
+  return <section aria-label={source.label} data-import-tool={source.tool} className={cn("border-b border-foreground/8 last:border-0", !source.installed && "opacity-60")}>
+    <div className="flex min-h-[62px] flex-wrap items-center gap-x-4 gap-y-2 py-3">
       <ToolMark tool={source.tool} label={source.label} />
-      <div className="min-w-0 flex-1">
-        <h3 className="text-ui font-medium text-foreground">{source.label}</h3>
-        <p className="mt-0.5 text-meta text-muted-foreground">{sourceSummary(source)}</p>
-        {source.installed && source.note && <p className="mt-0.5 text-caption text-muted-foreground/80">{source.note}</p>}
-        {importable && otherRunning && !running && <p className="mt-1 text-caption text-muted-foreground">Waits for the import that is running.</p>}
+      <div className="min-w-0 flex-1 basis-56">
+        <h4 className="text-ui font-medium text-foreground">{source.label}</h4>
+        <p className="mt-1 text-meta text-foreground/75">{sourceSummary(source)}</p>
+        {source.installed && source.note && <p className="mt-0.5 text-meta leading-relaxed text-foreground/65">{source.note}</p>}
+        {importable && otherRunning && !running && <p className="mt-1 text-meta text-foreground/65">Waits for the import that is running.</p>}
       </div>
       {importable
-        ? <PrimaryButton busy={running || starting} disabled={otherRunning} onClick={onImport}>
-            {job && !running ? "Import again" : "Import"}
-          </PrimaryButton>
+        ? <GhostButton busy={running || starting} disabled={otherRunning} onClick={onImport}>
+            <Download aria-hidden="true" />{job && !running ? "Import again" : "Import"}
+          </GhostButton>
         : <StatusPill tone={source.installed ? "warning" : "neutral"}>{source.installed ? "Coming" : "Not found"}</StatusPill>}
     </div>
-    {job && <div className="border-t border-border-card/70 p-4">
+    {job && <div className="pb-5 pl-9">
       {running ? <ImportProgress job={job} /> : <ImportSummary job={job} />}
     </div>}
   </section>;
@@ -178,8 +179,8 @@ function ImportProgress({ job }: { job: ImportJob }) {
       {job.alreadyInBridge > 0 && <> · {job.alreadyInBridge.toLocaleString()} already in Bridge</>}
       <span className="float-right" data-import-time-left>{timeLeft(job, now)}</span>
     </p>}
-    {job.currentProject && <p className="mt-1 truncate text-caption text-muted-foreground/80">Now reading {folderLabel(job.currentProject)}</p>}
-    <p className="mt-3 text-caption text-muted-foreground">You can leave this page or close the window. Bridge lets you know when it is done.</p>
+    {job.currentProject && <p className="mt-1 truncate text-meta text-muted-foreground/80">Now reading {folderLabel(job.currentProject)}</p>}
+    <p className="mt-3 text-meta text-muted-foreground">You can leave this page or close the window. Bridge lets you know when it is done.</p>
   </section>;
 }
 
@@ -189,7 +190,7 @@ function Count({ value, tone = "muted", result }: { value: number; tone?: "muted
 }
 
 function Stat({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="min-w-0"><dt className="truncate text-caption text-muted-foreground">{label}</dt><dd>{children}</dd></div>;
+  return <div className="min-w-0"><dt className="truncate text-meta text-muted-foreground">{label}</dt><dd>{children}</dd></div>;
 }
 
 function ImportSummary({ job }: { job: ImportJob }) {
@@ -202,7 +203,7 @@ function ImportSummary({ job }: { job: ImportJob }) {
   return <div aria-label="Import result">
     <div className="flex items-baseline gap-2">
       <span className="text-ui font-medium text-foreground">{failed ? "Import stopped" : "Import finished"}</span>
-      <span className="ml-auto text-caption text-muted-foreground">{finishedLabel(job)}</span>
+      <span className="ml-auto text-meta text-muted-foreground">{finishedLabel(job)}</span>
     </div>
     {!failed && <div className="mx-auto my-3 max-w-md px-2" data-import-done><ImportTransfer tool={job.tool} done /></div>}
     <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-4">
@@ -213,23 +214,23 @@ function ImportSummary({ job }: { job: ImportJob }) {
       {job.leftOut > 0 && <Stat label={job.tool === "conductor" ? "Archived in Conductor, left out" : "Background runs left out"}><Count value={job.leftOut} /></Stat>}
       {job.failed > 0 && <Stat label="Could not be imported"><Count value={job.failed} tone="warning" /></Stat>}
     </dl>
-    {(job.imported > 0 || (job.workspaces ?? 0) > 0) && <p className="mt-3 text-caption text-muted-foreground">{job.tool === "conductor"
+    {(job.imported > 0 || (job.workspaces ?? 0) > 0) && <p className="mt-3 text-meta text-muted-foreground">{job.tool === "conductor"
       ? "The workspaces are in the sidebar under their project, in the same folders, so Conductor keeps working with them. Import Claude Code and Codex to bring their chats."
       : job.tool === "t3code"
         ? "The chats are in the sidebar under their workspace or project. T3 Code's worktrees are Bridge workspaces now, in the same folders, so T3 Code keeps working with them."
         : job.tool === "orca"
-          ? "The chats are in the sidebar under their workspace or project, with each multi-agent run's workers under the chat that led it. Orca's worktrees are Bridge workspaces now, in the same folders, so Orca keeps working with them."
+          ? "Your projects are arranged as Orca's sidebar was, in its groups and order. The chats are under their workspace or project, with each multi-agent run's workers under the chat that led it. Orca's worktrees and folders are Bridge workspaces now, in the same folders, so Orca keeps working with them."
           : job.tool === "superset"
             ? "The chats are in the sidebar under their workspace or project. Superset's workspaces are Bridge workspaces now, in the same folders, so Superset keeps working with them. Your agent configurations came over switched off, without their secret values."
             : "Imported chats are in the sidebar, under their project when Bridge knows the folder."}</p>}
-    {warnings.length > 0 && <ul className="mt-3 space-y-1 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-caption text-foreground" data-import-warnings="">
+    {warnings.length > 0 && <ul className="mt-3 space-y-1 rounded-control bg-warning/10 px-4 py-3 text-meta text-foreground" data-import-warnings="">
       {warnings.map(warning => <li key={warning}>{warning}</li>)}
     </ul>}
     {notCarried.length > 0 && <div className="mt-3">
       <p className="text-meta font-medium text-foreground">What did not come over</p>
-      <ul className="mt-1 space-y-0.5 text-caption text-muted-foreground">{notCarried.map(item => <li key={item.text}>{item.count.toLocaleString()} × {item.text}</li>)}</ul>
+      <ul className="mt-1 space-y-0.5 text-meta text-muted-foreground">{notCarried.map(item => <li key={item.text}>{item.count.toLocaleString()} × {item.text}</li>)}</ul>
     </div>}
-    {errors.length > 0 && <ul className="mt-3 space-y-0.5 text-caption text-warning">
+    {errors.length > 0 && <ul className="mt-3 space-y-0.5 text-meta text-warning">
       {errors.slice(0, ERRORS_SHOWN).map(error => <li key={error}>{error}</li>)}
       {extraErrors > 0 && <li className="text-muted-foreground">and {extraErrors} more</li>}
     </ul>}

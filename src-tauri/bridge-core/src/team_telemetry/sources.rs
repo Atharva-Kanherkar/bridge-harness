@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+use bridge_protocol::messages::ProviderFailureCategory;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -19,7 +20,8 @@ use crate::shared_capabilities::{self, SharedAgent};
 use crate::BridgeError;
 
 use super::event::{
-    parse_time, wire_harness, wire_id, Account, Approval, BillingMode, Cost, Event, Kind, Origin, PullRequest, Quota, Tokens, Tool,
+    parse_time, wire_harness, wire_id, Account, Approval, BillingMode, Cost, Event, Failure, Kind, Origin, PullRequest, Quota, Tokens,
+    Tool,
 };
 use super::filter::{admits, clean_text, Paths};
 use super::outbox::Built;
@@ -522,6 +524,12 @@ fn cost_of(ledger_cost: Option<i64>, calculated: Option<i64>, source: Option<Str
 
 /// `turn.usage` from transcripts of agents run outside Bridge. A turn whose
 /// session Bridge ran is left to the ledger, so no turn counts twice.
+///
+/// The importer stores tokens but no price, so each turn is priced here as
+/// the usage screen prices it (#1540): a cost the transcript reported, else
+/// the model's list price from the bundled or refreshed table. A person's own
+/// rate overrides are not applied to what their organization sees. A model
+/// with no rate stays unpriced.
 pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>) -> Result<Batch, BridgeError> {
     let Some(after) = integer_position(cursor) else {
         let end: i64 = reader.query_row("SELECT COALESCE(MAX(rowid), 0) FROM agent_usage_observations", [], |row| row.get(0))?;
@@ -529,7 +537,7 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
     };
     let mut statement = reader.prepare_cached(
         "SELECT o.rowid, o.id, o.occurred_at, o.model, o.uncached_input_tokens, o.cache_read_tokens, o.cache_write_tokens,
-                o.output_tokens, o.reasoning_tokens, o.reported_cost_microusd, o.calculated_cost_microusd, o.cost_source,
+                o.output_tokens, o.reasoning_tokens, o.reported_cost_microusd,
                 s.native_session_id, COALESCE(s.agent, src.agent),
                 COALESCE(s.native_session_id IN (SELECT provider_session_id FROM sessions WHERE provider_session_id IS NOT NULL), 0)
          FROM agent_usage_observations o
@@ -537,7 +545,7 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
          LEFT JOIN agent_usage_sessions s ON s.id = o.session_id
          WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2",
     )?;
-    type Row = (i64, String, String, Option<String>, [Option<i64>; 5], Option<i64>, Option<i64>, Option<String>, Option<String>, String, bool);
+    type Row = (i64, String, String, Option<String>, [Option<i64>; 5], Option<i64>, Option<String>, String, bool);
     let rows: Vec<Row> = statement
         .query_map(params![after, BATCH_ROWS], |row| {
             Ok((
@@ -550,14 +558,13 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
                 row.get(10)?,
                 row.get(11)?,
                 row.get(12)?,
-                row.get(13)?,
-                row.get(14)?,
             ))
         })?
         .collect::<Result<_, _>>()?;
     let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
     let mut batch = Batch { position: after.to_string(), events: Vec::new(), more };
-    for (rowid, id, occurred_at, model, tokens, reported, calculated, cost_source, native_session, agent, ran_in_bridge) in rows {
+    let pricing = if rows.is_empty() { None } else { Some(crate::usage_pricing::Pricing::load_list_prices(reader)?) };
+    for (rowid, id, occurred_at, model, tokens, reported, native_session, agent, ran_in_bridge) in rows {
         batch.position = rowid.to_string();
         let Some(at) = after_since(pass, parse_time(&occurred_at)) else { continue };
         if ran_in_bridge {
@@ -571,19 +578,35 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
         event.harness = Some(harness);
         event.model = model;
         event.billing_mode = Some(BillingMode::Unknown);
+        event.cost = pricing.as_ref().and_then(|pricing| import_cost(pricing, event.model.as_deref(), tokens, reported));
         event.tokens = Some(tokens_of(tokens)).filter(|tokens| !tokens.is_empty());
-        let mut cost = Cost {
-            reported_microusd: reported.filter(|cost| *cost >= 0),
-            estimated_microusd: calculated.filter(|cost| *cost >= 0),
-            price_source: cost_source.filter(|source| !source.is_empty()),
-        };
-        if cost.reported_microusd.is_none() && cost.estimated_microusd.is_none() {
-            cost.price_source = None;
-        }
-        event.cost = Some(cost).filter(|cost| cost.price_source.is_some() || cost.reported_microusd.is_some() || cost.estimated_microusd.is_some());
         batch.events.push(built);
     }
     Ok(batch)
+}
+
+/// An imported turn's cost: what the transcript reported, else its list
+/// price; none for a model with no rate.
+fn import_cost(pricing: &crate::usage_pricing::Pricing, model: Option<&str>, tokens: [Option<i64>; 5], reported: Option<i64>) -> Option<Cost> {
+    use crate::usage_pricing::CostSource;
+    let [uncached, cache_read, cache_write, output, reasoning] = tokens;
+    let usage = crate::analytics::TokenUsage {
+        uncached_input_tokens: uncached,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+        output_tokens: output,
+        reasoning_tokens: reasoning,
+        ..Default::default()
+    };
+    let priced = pricing.price(model, &usage, reported.filter(|cost| *cost >= 0));
+    let amount = priced.cost_microusd.filter(|cost| *cost >= 0)?;
+    let mut cost = Cost { price_source: Some(priced.cost_source.as_str().to_owned()), ..Cost::default() };
+    match priced.cost_source {
+        CostSource::ProviderReported => cost.reported_microusd = Some(amount),
+        CostSource::ModelPriced => cost.estimated_microusd = Some(amount),
+        CostSource::Unpriced => return None,
+    }
+    Some(cost)
 }
 
 /// Which session time a source follows.
@@ -858,6 +881,7 @@ fn entry_kinds(level: u8) -> Vec<&'static str> {
     if level >= Kind::ToolCompleted.level() {
         kinds.extend(TOOL_DONE);
         kinds.push("permission.resolved");
+        kinds.push("error");
     }
     if level >= Kind::Prompt.level() {
         kinds.push("user.message");
@@ -868,7 +892,7 @@ fn entry_kinds(level: u8) -> Vec<&'static str> {
     kinds
 }
 
-/// Tool use, approvals, prompts, replies and tool output, from the entries
+/// Tool use, approvals, failed turns, prompts, replies and tool output, from the entries
 /// every harness writes, in the order `team_telemetry_entry_log` saw them
 /// written. Below Activity nothing is read; the cursor still moves, so
 /// raising the level never sends the past.
@@ -964,6 +988,19 @@ fn entry_events(
             if let Some(decision) = decision_of(&entry.payload) {
                 let mut event = base(Kind::ApprovalDecided);
                 event.approval = Some(Approval { decision });
+                out.push(Built { event, sanitized: false });
+            }
+        }
+        "error" if allowed(Kind::TurnFailed) => {
+            if let Some((reason, turn)) = failure_of(&facts.stored_harness, &entry.payload) {
+                let mut event = base(Kind::TurnFailed);
+                // Codex and Claude can write one failure twice, as an error and
+                // as the failed turn: named by the turn, it is sent once.
+                if let Some(turn) = turn {
+                    event.key = format!("turn:{}:{turn}", entry.session_id);
+                    event.turn_id = Some(wire_id(turn));
+                }
+                event.failure = Some(Failure { reason });
                 out.push(Built { event, sanitized: false });
             }
         }
@@ -1087,6 +1124,30 @@ pub(super) fn tool_kind(name: &str, payload: &Value) -> (&'static str, Option<St
         "Skill" => ("skill", None),
         _ => ("builtin", None),
     }
+}
+
+/// Why a turn failed and the provider's id of it, from an `error` entry.
+/// `None` for anything that did not end the person's own turn: an error the
+/// provider retries, a warning, a subagent's failure, a message that was never
+/// sent, and a turn someone stopped.
+pub(super) fn failure_of<'a>(stored_harness: &str, payload: &'a Value) -> Option<(ProviderFailureCategory, Option<&'a str>)> {
+    if payload.get("status").and_then(Value::as_str).is_some_and(|status| status != "failed") {
+        return None;
+    }
+    let data = payload.get("data").unwrap_or(&Value::Null);
+    let retried = data.get("willRetry").and_then(Value::as_bool).unwrap_or(false);
+    if retried || data.get("subagent").is_some_and(|subagent| !subagent.is_null()) {
+        return None;
+    }
+    let stamped = data.pointer("/failure/category").and_then(|category| serde_json::from_value(category.clone()).ok());
+    let reason = stamped.unwrap_or_else(|| {
+        crate::provider_failure::classify(stored_harness, payload.get("text").and_then(Value::as_str), data).category
+    });
+    if reason == ProviderFailureCategory::Aborted {
+        return None;
+    }
+    let turn = ["/turnId", "/turn/id"].iter().find_map(|pointer| data.pointer(pointer).and_then(Value::as_str)).filter(|turn| !turn.is_empty());
+    Some((reason, turn))
 }
 
 /// How a permission request was decided: `accept*` allows, `decline` and

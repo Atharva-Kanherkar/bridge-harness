@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { Plus, Route } from "lucide-react";
+import { Plus } from "lucide-react";
+import { APP_GLYPHS } from "@/apps/registry";
 import type { TrailMemberRef, TrailSummary } from "@/protocol/generated/protocol";
 import { bridgeApi } from "@/api";
 import { friendlyError } from "@/errors";
@@ -47,7 +48,7 @@ export function AddToTrailDialog({ member, title: subjectTitle, workspaceId, tra
       <DialogPopup aria-label="Add to trail" className="max-w-md">
         <div className="flex flex-col gap-4 p-5">
           <div className="flex items-center gap-2 pr-8">
-            <Route className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <APP_GLYPHS.trails className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <h2 className="truncate text-ui font-medium text-foreground">Add “{subjectTitle}” to a trail</h2>
           </div>
           {open.length > 0 && (

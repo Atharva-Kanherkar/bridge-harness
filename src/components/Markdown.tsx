@@ -1,12 +1,15 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tip } from "@/components/ui/tooltip";
 import { Check, Copy, Info, KeyRound, Lightbulb, Maximize2, MessageSquareWarning, Minimize2, OctagonAlert, TriangleAlert } from "lucide-react";
 import type Katex from "katex";
 import { COLORIZE_DEBOUNCE_MS, colorizeCode, escapeHtml, normalizeLang } from "./highlight";
 import { isExternalUrl } from "../externalLinks";
 import { parseNoteLink } from "../noteLinks";
+import { isAppArtifactLink } from "../artifactLinks";
+import { ClampedText } from "./ClampedText";
 import { DiagramFigure, isValidDiagramSpec, type DiagramSpec } from "./DiagramFigure";
 import { ExpandButton, VisualFullscreen } from "./VisualFullscreen";
 import { StoragePlanCard } from "./StoragePlanCard";
@@ -99,10 +102,52 @@ function parseList(lines: string[], start: number): { block: Block; next: number
   return { block: { kind: "list", ordered, start: ordered ? Number.parseInt(first[2], 10) : 1, items }, next: index };
 }
 
-/** Split a `| a | b |` row into trimmed cells, dropping the leading/trailing pipe. */
+/** Split a `| a | b |` row into trimmed cells, honoring escaped pipes (`\|`)
+ *  and escaped backslashes (`\\`) outside code spans. */
 function splitTableRow(line: string): string[] {
-  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return trimmed.split("|").map(cell => cell.trim());
+  const trimmed = line.trim();
+  const cells: string[] = [];
+  let current = "";
+  let index = trimmed.startsWith("|") ? 1 : 0;
+  let endedWithPipe = false;
+  let inCode = false;
+  while (index < trimmed.length) {
+    const ch = trimmed[index];
+    if (ch === "`") {
+      inCode = !inCode;
+      current += ch;
+      index += 1;
+      endedWithPipe = false;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = trimmed[index + 1];
+      if (next === "|") {
+        current += "|";
+        index += 2;
+        endedWithPipe = false;
+        continue;
+      }
+      if (next === "\\") {
+        current += inCode ? "\\\\" : "\\";
+        index += 2;
+        endedWithPipe = false;
+        continue;
+      }
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      index += 1;
+      endedWithPipe = true;
+      continue;
+    }
+    current += ch;
+    index += 1;
+    endedWithPipe = false;
+  }
+  if (!endedWithPipe) cells.push(current.trim());
+  return cells;
 }
 
 // A GFM header-separator row: cells of only dashes, with optional `:` alignment markers.
@@ -252,16 +297,19 @@ function InlineCode({ text }: { text: string }) {
 const MENTION = /(@[\w~@./-]+)/g;
 
 /** Plain text with live @mentions — the user-bubble renderer, where full
- *  markdown would be wrong but a file name should still be a link. */
-export function MentionText({ text }: { text: string }) {
+ *  markdown would be wrong but a file name should still be a link. `clamp`
+ *  folds the person's own words when they are long; a page folded onto the end
+ *  is already one chip, so it stays outside. */
+export function MentionText({ text, clamp = false }: { text: string; clamp?: boolean }) {
+  const words = (own: string) => clamp ? <ClampedText><TextRun text={own} /></ClampedText> : <TextRun text={own} />;
   // A Storage chat folds what the page measured onto the end of a message.
   // The person wrote the question, not the numbers, so the numbers fold away.
   // The Notes chat does the same with the open page.
   const { text: prose, snapshot } = splitSnapshot(text);
-  if (snapshot !== null) return <><TextRun text={prose} /><FoldedContext label="Storage page snapshot" fence={SNAPSHOT_FENCE} series="bg-ctx-1" body={snapshot} /></>;
+  if (snapshot !== null) return <>{words(prose)}<FoldedContext label="Storage page snapshot" fence={SNAPSHOT_FENCE} series="bg-ctx-1" body={snapshot} /></>;
   const { text: asked, context } = splitNotesContext(text);
-  if (context !== null) return <><TextRun text={asked} /><FoldedContext label="Notes page" fence={NOTES_CONTEXT_FENCE} series="bg-ctx-2" body={context} /></>;
-  return <TextRun text={text} />;
+  if (context !== null) return <>{words(asked)}<FoldedContext label="Notes page" fence={NOTES_CONTEXT_FENCE} series="bg-ctx-2" body={context} /></>;
+  return words(text);
 }
 
 /** What a page attached to a message, folded into a chip the person can open. */
@@ -359,9 +407,19 @@ function useMathReady(): boolean {
   return ready;
 }
 
+/** Inline math's place while KaTeX loads: a bar about as wide as the formula, its source kept for screen readers. */
+function MathPending({ tex }: { tex: string }) {
+  const width = tex.length <= 6 ? "w-8" : tex.length <= 16 ? "w-16" : tex.length <= 32 ? "w-28" : "w-40";
+  return <span data-math-pending="">
+    <Skeleton className={`inline-block h-[0.9em] ${width} align-middle`} />
+    <span className="sr-only">{tex}</span>
+  </span>;
+}
+
 function InlineMath({ tex }: { tex: string }) {
   const ready = useMathReady();
   const html = useMemo(() => ready ? renderMathToHtml(tex, false) : null, [ready, tex]);
+  if (!ready) return <MathPending tex={tex} />;
   if (html == null) return <code>{tex}</code>;
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 }
@@ -405,9 +463,9 @@ export function CopyButton({ text, floating = false, className }: { text: string
 function MathBlock({ tex }: { tex: string }) {
   const ready = useMathReady();
   const html = useMemo(() => ready ? renderMathToHtml(tex, true) : null, [ready, tex]);
-  // Not loaded yet is not a parse error: show the source plainly meanwhile.
+  // Not loaded yet is not a parse error: hold the formula's place until KaTeX arrives.
   // oxlint-disable-next-line shadcn/no-arbitrary-values -- prose spacing in em, like the rendered block it stands in for
-  if (!ready) return <pre className="my-[0.6em] overflow-x-auto px-[0.85em] py-[0.6em] text-muted-foreground"><code>{tex}</code></pre>;
+  if (!ready) return <SkeletonRegion label="Rendering math" className="my-[0.9em] flex justify-center"><Skeleton className="h-10 w-2/3" /></SkeletonRegion>;
   if (html == null) {
     return <pre className="my-[0.6em] overflow-x-auto rounded-panel border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive"><code>{tex}</code></pre>;
   }
@@ -438,8 +496,9 @@ function renderInline(text: string, allowLinks = true): React.ReactNode[] {
       // Link labels may themselves be a URL (GitHub's normalizer emits this
       // shape). Keep their inline formatting without creating a nested anchor.
       if (isExternalUrl(link[2])) return <a key={index} href={link[2]} target="_blank" rel="noreferrer">{renderInline(link[1], false)}</a>;
-      // A notes page: the interceptor opens it inside Bridge, never a browser.
-      if (parseNoteLink(link[2])) return <a key={index} href={link[2].trim()} data-note-link="">{renderInline(link[1], false)}</a>;
+      // A notes page or a shared page's app link: the interceptor opens it
+      // inside Bridge, never a browser.
+      if (parseNoteLink(link[2]) || isAppArtifactLink(link[2])) return <a key={index} href={link[2].trim()} data-note-link="">{renderInline(link[1], false)}</a>;
       return <span key={index}>{renderInline(link[1], false)}</span>;
     }
     // A URL an agent typed as prose is still a link the reader means to follow.
@@ -727,7 +786,18 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
       );
     }
     if (block.kind === "list") {
-      const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item.text)}{renderBlocks(item.children)}</li>);
+      const items = block.items.map((item, itemIndex) => {
+        const task = TASK_ITEM.exec(item.text);
+        if (!task) return <li key={itemIndex}>{renderInline(item.text)}{renderBlocks(item.children)}</li>;
+        // A GitHub task item, which is also how a note's to-do list exports.
+        // Read-only: ticking it here would change nothing anywhere.
+        return (
+          <li key={itemIndex} className="list-none">
+            <Checkbox checked={task[1] !== " "} readOnly aria-label={task[1] === " " ? "Not done" : "Done"} className="-ml-[1.4em] mr-[0.4em] align-[-0.15em]" />
+            {renderInline(task[2])}{renderBlocks(item.children)}
+          </li>
+        );
+      });
       return block.ordered
         ? <ol key={index} start={block.start === 1 ? undefined : block.start}>{items}</ol>
         : <ul key={index}>{items}</ul>;
@@ -735,6 +805,8 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
     return <p key={index}>{renderInline(block.text)}</p>;
   });
 }
+
+const TASK_ITEM = /^\[([ xX])\]\s+([\s\S]*)$/;
 
 export const Markdown = memo(function Markdown({ text, richFences = true }: { text: string; richFences?: boolean }) {
   return <div className="md select-text">{renderBlocks(splitBlocks(text, { richFences }))}</div>;

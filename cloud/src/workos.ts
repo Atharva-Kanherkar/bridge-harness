@@ -30,11 +30,14 @@ export interface WorkosOrgMembership {
   status: string;
 }
 
-export function workosConfigured(env: Env): boolean {
+/** The bindings WorkOS calls need; `bridge-pages` passes its own. */
+export type WorkosEnv = Pick<Env, "WORKOS_API_KEY" | "WORKOS_API_BASE">;
+
+export function workosConfigured(env: WorkosEnv): boolean {
   return typeof env.WORKOS_API_KEY === "string" && env.WORKOS_API_KEY.trim().length > 0;
 }
 
-function apiKey(env: Env): string {
+function apiKey(env: WorkosEnv): string {
   const key = env.WORKOS_API_KEY?.trim();
   if (!key) throw new HttpError(503, "workos_unavailable");
   return key;
@@ -123,16 +126,31 @@ export async function renameWorkosOrganization(env: Env, organizationId: string,
   await workosRequest(env, "PUT", `/organizations/${encodeURIComponent(organizationId)}`, { name });
 }
 
+/** An invitation as WorkOS holds it: `pending`, `accepted`, `expired` or `revoked`, and who accepted it. */
+export interface WorkosInvitationRead {
+  state: string;
+  accepted_user_id: string | null;
+}
+
+/** The invitation, or null when WorkOS answers for another id or another organization. */
+export async function readWorkosInvitation(
+  env: Env,
+  invitationId: string,
+  organizationId: string,
+): Promise<WorkosInvitationRead | null> {
+  const response = await workosRequest(env, "GET", `/user_management/invitations/${encodeURIComponent(invitationId)}`);
+  const data = (await response.json()) as Record<string, unknown>;
+  if (data.id !== invitationId || data.organization_id !== organizationId || typeof data.state !== "string") return null;
+  return { state: data.state, accepted_user_id: typeof data.accepted_user_id === "string" ? data.accepted_user_id : null };
+}
+
 /** Where an invitation stands in WorkOS: `pending`, `accepted`, `expired` or `revoked`. */
 export async function workosInvitationState(
   env: Env,
   invitationId: string,
   organizationId: string,
 ): Promise<string | null> {
-  const response = await workosRequest(env, "GET", `/user_management/invitations/${encodeURIComponent(invitationId)}`);
-  const data = (await response.json()) as Record<string, unknown>;
-  if (data.id !== invitationId || data.organization_id !== organizationId) return null;
-  return typeof data.state === "string" ? data.state : null;
+  return (await readWorkosInvitation(env, invitationId, organizationId))?.state ?? null;
 }
 
 export async function revokeWorkosInvitation(env: Env, invitationId: string): Promise<void> {
@@ -142,22 +160,6 @@ export async function revokeWorkosInvitation(env: Env, invitationId: string): Pr
 /** Send a pending invitation's email again. WorkOS refuses one that is not pending. */
 export async function resendWorkosInvitation(env: Env, invitationId: string): Promise<void> {
   await workosRequest(env, "POST", `/user_management/invitations/${encodeURIComponent(invitationId)}/resend`);
-}
-
-export async function workosInvitationAcceptedBy(
-  env: Env,
-  invitationId: string,
-  organizationId: string,
-  userId: string,
-): Promise<boolean> {
-  const response = await workosRequest(
-    env,
-    "GET",
-    `/user_management/invitations/${encodeURIComponent(invitationId)}`,
-  );
-  const data = (await response.json()) as Record<string, unknown>;
-  return data.id === invitationId && data.organization_id === organizationId &&
-    data.state === "accepted" && data.accepted_user_id === userId;
 }
 
 export async function listWorkosOrgMemberships(
@@ -215,7 +217,7 @@ export async function deleteWorkosOrgMembership(env: Env, membershipId: string):
  * not ask".
  */
 export async function getWorkosUser(
-  env: Env,
+  env: WorkosEnv,
   userId: string,
 ): Promise<{ email: string; email_verified: boolean } | null> {
   let response: Response;

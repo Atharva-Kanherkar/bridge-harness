@@ -2,6 +2,7 @@ import { telemetrySource } from "./directory";
 import { badRequest, HttpError, json } from "./http";
 import {
   EVENT_KINDS,
+  FAILURE_REASONS,
   INLINE_TEXT_BYTES,
   TOKEN_FIELDS,
   type Account,
@@ -12,10 +13,12 @@ import {
   type TelemetryEvent,
   type Tokens,
   type ToolUse,
+  type TurnFailure,
 } from "./org-telemetry";
-import { effectiveTelemetry, repositoryMatches, type TelemetryLevel } from "./policy";
+import { effectiveTelemetry, publicPolicy, repositoryMatches, type TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
 import { wrappingKeyBytes } from "./telemetry-content";
+import { retentionCutoff } from "./telemetry-lifecycle";
 import { readJson, strictQuery } from "./validate";
 
 /**
@@ -60,6 +63,7 @@ const EVENT_KEYS = new Set([
   "tool",
   "approval",
   "pr",
+  "failure",
   "text",
 ]);
 
@@ -241,6 +245,11 @@ function parsePullRequest(value: unknown, where: string): PullRequest {
   return pr;
 }
 
+function parseFailure(value: unknown, where: string): TurnFailure {
+  const raw = fields(value, where, ["reason"]);
+  return { reason: oneOf(raw.reason, `${where}.reason`, FAILURE_REASONS) };
+}
+
 function parseAccount(value: unknown, where: string): Account | undefined {
   const raw = fields(value, where, ["id", "label", "email"]);
   const account: Account = {};
@@ -288,6 +297,7 @@ export function parseEvent(raw: unknown, where: string, deviceId: string, now: n
   if (raw.tool !== undefined) event.tool = parseTool(raw.tool, `${where}.tool`);
   if (raw.approval !== undefined) event.approval = parseApproval(raw.approval, `${where}.approval`);
   if (raw.pr !== undefined) event.pr = parsePullRequest(raw.pr, `${where}.pr`);
+  if (raw.failure !== undefined) event.failure = parseFailure(raw.failure, `${where}.failure`);
   if (raw.text !== undefined) {
     if (typeof raw.text !== "string" || utf8Bytes(raw.text) > INGEST_LIMITS.maxTextBytes) {
       throw badRequest(`${where}.text: a string of at most 16384 bytes`);
@@ -328,7 +338,7 @@ export function parseBatch(body: unknown, deviceId: string, now: number): Parsed
 
 /**
  * The event as the organization may keep it (#1424 rule 2). Tool, approval
- * and pull request details need Activity; a prompt's text needs Prompts; a
+ * and pull request details, and why a turn failed, need Activity; a prompt's text needs Prompts; a
  * reply's or tool output's text needs Transcripts. At Activity and above, an
  * event outside the repository scope keeps only what Usage allows. The event
  * itself always stays, so totals stay complete.
@@ -338,7 +348,7 @@ export function filterEvent(
   level: TelemetryLevel,
   repositories: string[] | null,
 ): { event: TelemetryEvent; dropped: number } {
-  const { tool, approval, pr, text: body, ...kept } = event;
+  const { tool, approval, pr, failure, text: body, ...kept } = event;
   const inScope = repositoryMatches(repositories, event.repo);
   const activity = level >= 2 && inScope;
   const content =
@@ -346,7 +356,7 @@ export function filterEvent(
     ((event.kind === "prompt" && level >= 3) || ((event.kind === "reply" || event.kind === "tool.io") && level >= 4));
   const out: TelemetryEvent = kept;
   let dropped = 0;
-  for (const [key, value] of [["tool", tool], ["approval", approval], ["pr", pr]] as const) {
+  for (const [key, value] of [["tool", tool], ["approval", approval], ["pr", pr], ["failure", failure]] as const) {
     if (value === undefined) continue;
     if (activity) Object.assign(out, { [key]: value });
     else dropped += 1;
@@ -366,8 +376,12 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
   const effective = effectiveTelemetry(source.policy, source.teamIds, true);
   if (effective.level === 0) throw new HttpError(409, "telemetry_off");
 
+  // An event already past the retention window would outlive it: it is not kept (#1436).
+  const cutoff = retentionCutoff(ctx.now, publicPolicy(source.policy).telemetry_retention_days);
+  const current = batch.events.filter((event) => event.at >= cutoff);
+  const expired = batch.events.length - current.length;
   let dropped = batch.dropped;
-  const events = batch.events.map((event) => {
+  const events = current.map((event) => {
     const filtered = filterEvent(event, effective.level, effective.repositories);
     dropped += filtered.dropped;
     return filtered.event;
@@ -380,6 +394,7 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
     throw new HttpError(503, "telemetry_content_unavailable");
   }
 
+  if (events.length === 0) return json(202, { accepted: 0, duplicates: 0, dropped_fields: dropped, expired });
   const store = ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(source.orgId));
   const result = await store.ingest(
     {
@@ -392,5 +407,7 @@ export async function ingestTelemetryHandler(ctx: Context): Promise<Response> {
     events,
   );
   if ("refused" in result) throw new Error("an organization's telemetry store refused its own organization");
-  return json(202, { accepted: result.accepted, duplicates: result.duplicates, dropped_fields: dropped });
+  // Nothing was stored: the device sends the same batch again after the wait (#1541).
+  if ("busy" in result) throw new HttpError(503, "telemetry_busy", undefined, { "retry-after": String(result.retry_after_s) });
+  return json(202, { accepted: result.accepted, duplicates: result.duplicates, dropped_fields: dropped, expired });
 }

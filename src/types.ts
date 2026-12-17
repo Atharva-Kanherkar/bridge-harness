@@ -283,8 +283,8 @@ export type {
 } from "./protocol/generated/protocol";
 
 // Artifacts: notes pages shared with people, teams, an organization or the web
-// (docs/artifacts.md). Publishing, versions and sharing work; opening links
-// and duplicating answer code 3100 `artifact_not_available` until their slice lands.
+// (docs/artifacts.md). Publishing, versions, sharing, the Shared list, links,
+// reading and duplicating work.
 export type {
   Artifact,
   ArtifactAccessDecision,
@@ -295,6 +295,7 @@ export type {
   ArtifactGrant,
   ArtifactGrantChange,
   ArtifactGrantRole,
+  ArtifactImage,
   ArtifactLink,
   ArtifactList,
   ArtifactListFilter,
@@ -303,6 +304,8 @@ export type {
   ArtifactPublicLinkSetting,
   ArtifactPublishOutcome,
   ArtifactQuotaResource,
+  ArtifactReading,
+  ArtifactReadingImage,
   ArtifactRole,
   ArtifactTakedown,
   ArtifactVersion,
@@ -311,7 +314,13 @@ export type {
   ArtifactsChanged as ArtifactsChangedPayload,
   PublishArtifactResult,
   OpenArtifactLinkResult,
+  DuplicateArtifactResult,
+  SharedPage,
+  SharedPageState,
+  RemoveSharedPageResult,
+  CopySharedPageResult,
   ShareArtifactParams,
+  AgentArtifactChange,
   DecideArtifactAccessRequestParams,
 } from "./protocol/generated/protocol";
 

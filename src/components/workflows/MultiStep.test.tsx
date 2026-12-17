@@ -283,15 +283,17 @@ describe("a workflow's steps", () => {
     expect(runStepRows(workflow, { ...run, status: "failed" })[2].status).toBe("did not start");
 
     const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={() => {}}/>));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onContinue={() => {}}/>));
     await settle();
-    const list = document.querySelector('[aria-label="Steps"]')!;
+    const list = document.querySelector('ol[aria-labelledby="run-steps"]')!;
     expect(list.textContent).toContain("Two bugs: login and export.");
     expect(list.textContent).toContain("Codex");
     expect(replay).toHaveBeenLastCalledWith("s-1", 0, 1000);
     const rows = [...list.querySelectorAll("button")];
     expect(rows[1].getAttribute("aria-pressed")).toBe("true");
-    expect(rows[2].disabled).toBe(true);
+    // A step that has not started has nothing to open, so it is a plain line.
+    expect(rows).toHaveLength(2);
+    expect(list.querySelectorAll("li")[2].textContent).toContain("not started yet");
     await click(rows[0]);
     await settle();
     expect(replay).toHaveBeenLastCalledWith("s-0", 0, 1000);
@@ -311,9 +313,9 @@ describe("a workflow's steps", () => {
       .mockResolvedValueOnce([message("s-1", "Current transcript")])
       .mockImplementationOnce(() => new Promise(resolve => { late = resolve; }))
       .mockImplementationOnce(() => new Promise(resolve => { current = resolve; }));
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={() => {}}/>));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onContinue={() => {}}/>));
     expect(container.textContent).toContain("Current transcript");
-    const rows = container.querySelectorAll<HTMLButtonElement>('[aria-label="Steps"] button');
+    const rows = container.querySelectorAll<HTMLButtonElement>('ol[aria-labelledby="run-steps"] button');
     await click(rows[0]);
     expect(container.textContent).not.toContain("Current transcript");
     await click(rows[1]);
@@ -327,8 +329,8 @@ describe("a workflow's steps", () => {
     const workflow = { id: "wf-1", enabled: true, disabledReason: null, revisionId: "r1", revision: 1, approved: true, approvedAt: null, definition: { ...threeSteps(), steps: [threeSteps().steps[0]] }, createdAt: "now", updatedAt: "now" } as Workflow;
     const run = { id: "run-1", workflowId: "wf-1", revisionId: "r1", triggerKind: "manual", missedSlots: 0, dryRun: false, status: "succeeded", failureCode: null, summary: "Done.", sessionId: "s-0", quotaUnknown: false, costMicrousd: null, tokens: null, unread: false, scheduledFor: null, startedAt: null, finishedAt: null, createdAt: new Date().toISOString(), event: null, eventCount: 0, steps: [] } as WorkflowRun;
     vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
-    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onBack={() => {}} onContinue={() => {}}/>));
+    await act(async () => root.render(<WorkflowRunView workflow={workflow} run={run} onContinue={() => {}}/>));
     await settle();
-    expect(document.querySelector('[aria-label="Steps"]')).toBeNull();
+    expect(document.querySelector('ol[aria-labelledby="run-steps"]')).toBeNull();
   });
 });

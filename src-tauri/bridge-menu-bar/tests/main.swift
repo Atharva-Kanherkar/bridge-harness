@@ -8,16 +8,14 @@ func check(_ condition: @autoclosure () -> Bool, _ message: String) {
 }
 
 let zero = Metric(value: 0, source: "reported", status: "current")
-for scale: CGFloat in [1, 2] {
-    let markers = ProviderProgressBar.markerFrames(size: CGSize(width: 318, height: 6), scale: scale)
-    check(markers.count == 2, "Quota bars have only the requested two guide markers")
-    for (marker, fraction) in zip(markers, [CGFloat(0.5), CGFloat(0.75)]) {
-        check(abs(marker.stripe.midX - 318 * fraction) <= 0.5 / scale,
-              "50/75 markers align to the nearest display pixel")
-        check(marker.punch.width == 5 && marker.stripe.width == 1 && marker.punch.contains(marker.stripe),
-              "Guide markers keep the CodexBar slot and neutral stripe widths")
-    }
-}
+check(shortDay("2026-12-09") == "Dec 9" && shortDay("2026-01-31") == "Jan 31", "Recorded days read as short dates")
+check(shortDay("2026-13-01") == "2026-13-01" && shortDay("today") == "today", "A day that is not a date is shown as it came")
+check(UsageHeadline.title(cost: Metric(value: 1, source: "estimated", status: "current")) == "Estimated API cost · 30 days", "The headline label says the cost is an estimate")
+check(UsageHeadline.title(cost: zero) == "API cost · 30 days" && UsageHeadline.title(cost: nil) == "Tokens · 30 days", "A measured or hidden cost is not called an estimate")
+check(UsageHeadline.amount(Metric(value: 1_200_000, source: "estimated", status: "current")) == "$1.20", "The label carries the estimate, not a second sign")
+check(UsageHeadline.amount(Metric(value: 1_200_000, source: "estimated", status: "stale")) == "$1.20 · stale", "A stale headline still says so")
+check(UsageHeadline.amount(.unavailable) == "Unavailable" && UsageHeadline.count(.unavailable) == "Tokens unavailable", "Unknown usage never reads as zero")
+check(countdown(172_900, now: Date(timeIntervalSince1970: 100)) == "2d" && countdown(176_500, now: Date(timeIntervalSince1970: 100)) == "2d 1h", "Whole days drop the empty hours")
 check(quotaPercentLabel(0.36) == "0.36%" && quotaPercentLabel(99.64) == "99.64%", "Fractional Cursor usage must not look empty or exhausted")
 check(quotaPercentLabel(0.001) == "<0.01%", "A small positive percentage must not become reported zero")
 check(countLabel(zero) == "0", "Reported zero must remain zero")
@@ -319,7 +317,7 @@ reconstructedHistoryCard.layoutSubtreeIfNeeded()
 check(hostedState.historySelection(for: "codex").metric == "cost",
       "Rebuilding the hosted card must preserve its provider-local metric")
 let missingHistoryDay = DailyUsageView(usage: fixture.usage!.providers[0], showCost: true, showTokens: true,
-    selectedDay: .constant("1900-01-01"), chartMetric: .constant("tokens"))
+    selectedDay: .constant("1900-01-01"), chartMetric: "tokens")
 check(missingHistoryDay.selected == nil, "An expired day selection must never substitute the whole month's totals")
 
 let coalescedDocument = MeasuredMenuDocument(frame: .zero)
@@ -798,6 +796,24 @@ check(balancedFrames.overview.minX == 16 && abs(350 - lastTabRight - 16) < 0.01,
       "Overview and the last visible favorite align with equal card gutters")
 check(Set(balancedSwitcher.buttons.map { $0.frame.width }).count == 1 && balancedSwitcher.testMaximumOffset == 0,
       "Three favorites fill the available row evenly without invisible arrow space")
+
+check(balancedSwitcher.buttons.dropFirst().allSatisfy { $0.image != nil && $0.imagePosition == .imageLeading } && balancedSwitcher.buttons[0].image == nil,
+      "Every favorite carries its mark when the strip has room")
+check(longNameSwitcher.buttons.allSatisfy { $0.imagePosition == .noImage }, "Marks give way before names when the strip overflows")
+
+// The card opens Bridge for unread chats; the menu keeps its native rows, one
+// symbol each, with the same keys as before.
+do {
+    _ = NSApplication.shared
+    let owner = MenuController { _ in }
+    owner.update(fixture, visible: false)
+    let rows = owner.menu.items.filter { !$0.isSeparatorItem && $0 !== owner.card }
+    check(owner.menu.items.first === owner.card && owner.menu.items[1].isSeparatorItem, "The card leads and a separator follows it")
+    check(rows.map(\.title) == ["Model & token breakdown", "Refresh usage", "Refresh interval", "Menu bar settings…", "Open Bridge", "Quit Bridge"], "Native rows keep their order")
+    check(rows.map(\.keyEquivalent) == ["", "r", "", ",", "", "q"], "Native key equivalents are unchanged")
+    check(rows.allSatisfy { $0.image != nil }, "Every native row has a symbol")
+    owner.destroy()
+}
 
 // Extra accounts ride beside the user's own login. The own login stays the
 // provider's row even when the host lists an account first, and every

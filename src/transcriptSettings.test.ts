@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, readAutoExpandEditActivity, readShowThinking, SHOW_THINKING_STORAGE_KEY, writeAutoExpandEditActivity, writeShowThinking } from "./transcriptSettings";
+import { AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, readAutoExpandEditActivity, readShowThinking, readToolCallsInChat, SHOW_THINKING_STORAGE_KEY, TOOL_CALLS_IN_CHAT, TOOL_CALLS_IN_CHAT_STORAGE_KEY, writeAutoExpandEditActivity, writeShowThinking, writeToolCallsInChat } from "./transcriptSettings";
 
 beforeEach(() => {
   const store = new Map<string, string>();
@@ -49,5 +49,23 @@ describe("automatic edit-activity expansion", () => {
   it("stays off when storage is unavailable", () => {
     expect(readAutoExpandEditActivity({ getItem: () => { throw new Error("denied"); } })).toBe(false);
     expect(() => writeAutoExpandEditActivity(true, { setItem: () => { throw new Error("denied"); } })).not.toThrow();
+  });
+});
+
+describe("tool calls in chat", () => {
+  it("shows everything until a mode is stored, and reads back each one", () => {
+    expect(readToolCallsInChat()).toBe("showAll");
+    for (const mode of TOOL_CALLS_IN_CHAT) {
+      writeToolCallsInChat(mode);
+      expect(localStorage.getItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY)).toBe(mode);
+      expect(readToolCallsInChat()).toBe(mode);
+    }
+  });
+
+  it("hides nothing for a value it does not know or a storage that fails", () => {
+    localStorage.setItem(TOOL_CALLS_IN_CHAT_STORAGE_KEY, "hideSome");
+    expect(readToolCallsInChat()).toBe("showAll");
+    expect(readToolCallsInChat({ getItem: () => { throw new Error("denied"); } })).toBe("showAll");
+    expect(() => writeToolCallsInChat("zen", { setItem: () => { throw new Error("denied"); } })).not.toThrow();
   });
 });

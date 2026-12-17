@@ -89,7 +89,8 @@ it("offers a new invite link, never the old one, once the dialog reopens", async
 });
 
 it("turns the public link on, resets it to a new one, and turns it off", async () => {
-  await open(published());
+  const artifact = published();
+  await open(artifact);
   expect(switchOn("Anyone with the link can view")).toBe(false);
   await click("Anyone with the link can view");
   expect(switchOn("Anyone with the link can view")).toBe(true);
@@ -101,6 +102,40 @@ it("turns the public link on, resets it to a new one, and turns it off", async (
   await click("Anyone with the link can view");
   expect(switchOn("Anyone with the link can view")).toBe(false);
   expect(text()).not.toContain("pages.bridge.test/p/");
+  expect(text()).toContain(artifact.links.webUrl);
+  expect(control("Reset")).toBeUndefined();
+});
+
+it("offers one link, and it follows the public switch", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const artifact = published();
+  await open(artifact);
+  const links = () => [...text().matchAll(/https:\/\/pages\.bridge\.test\/[ap]\//g)].length;
+  // Off: the signed-in link, saying who it works for.
+  expect(links()).toBe(1);
+  expect(text()).toContain("Only people with access can open this link. They sign in first.");
+  await click("Copy link");
+  expect(writeText).toHaveBeenLastCalledWith(artifact.links.webUrl);
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Link copied.");
+  // On: the same row and button now give the public link, and only it.
+  await click("Anyone with the link can view");
+  expect(links()).toBe(1);
+  expect(text()).not.toContain(artifact.links.webUrl);
+  expect(text()).not.toContain("They sign in first.");
+  await click("Copy link");
+  expect(writeText).toHaveBeenLastCalledWith(expect.stringMatching(/^https:\/\/pages\.bridge\.test\/p\//));
+});
+
+it("while the organization pauses the public link, offers the signed-in link", async () => {
+  const artifact = published();
+  mockShareArtifact({ artifactId: artifact.id, publicLink: "viewer" });
+  const stored = await bridgeApi.pageArtifact(artifact.pageId);
+  expect(stored?.links.publicUrl).toBeTruthy();
+  await open({ ...artifact, ...stored, publicLinkSuspended: true });
+  expect(text()).toContain(artifact.links.webUrl);
+  expect(text()).not.toContain("pages.bridge.test/p/");
+  expect(control("Reset")).toBeUndefined();
 });
 
 it("shares with the organization and a team inside it, and removes a grant", async () => {

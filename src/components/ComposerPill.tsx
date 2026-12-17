@@ -2,6 +2,7 @@ import type { ClipboardEvent, KeyboardEvent, MutableRefObject, ReactNode } from 
 import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
@@ -10,9 +11,19 @@ import type { BrowserSelectionContext } from "../browserSelection";
 import { chipDetail, chipSummary, type ReferenceChipModel } from "../referenceChip";
 import { VoiceControls, VoiceStatus, voiceIsBusy } from "./VoiceControls";
 import { ComposerReplyBanner } from "./ReplyContext";
+import { harnessLabel } from "../utils";
 import type { ReplyTarget } from "@/replyTo";
 import type { VoiceView, VoiceState } from "@/voiceDictation";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
+import { shellCommand } from "@/transcript/shellRun";
+
+/// The model slot of a chat drawn without the model picker (an imported chat):
+/// the harness's name as plain text. It truncates like the picker's chip, so a
+/// narrow composer shortens the name instead of drawing it over the next control.
+export function ComposerHarnessLabel({ harness }: { harness: string }) {
+  const label = harnessLabel(harness);
+  return <span data-composer-harness-label="" className="inline-flex h-8 min-w-0 items-center rounded-full px-2.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
+}
 
 export type ComposerPillProps = {
   value: string;
@@ -108,6 +119,9 @@ export type ComposerPillProps = {
   references?: ReferenceChipModel[];
   /** Remove a chip: strip its token from the draft. */
   onRemoveReference?: (chip: ReferenceChipModel) => void;
+  /** Present when a leading `!` runs the line as a shell command, the way
+   *  Claude Code's CLI does. `folder` names where it runs. */
+  shell?: { folder?: string };
 };
 
 const ACTIVE_ACTION_LABEL = { steer: "Steer", queue: "Queue" } as const;
@@ -167,6 +181,7 @@ export function ComposerPill(props: ComposerPillProps) {
   suggestion,
   references = [],
   onRemoveReference,
+  shell,
   } = props;
   // Typing stays local. A keystroke renders this component alone, and the
   // owner hears of it in a transition: in a busy app the owner's render (all
@@ -236,8 +251,12 @@ export function ComposerPill(props: ComposerPillProps) {
   const attachmentInput = useRef<HTMLInputElement>(null);
   const isHero = layout === "hero";
   const isInline = layout === "inline";
+  // Shell mode: the draft is a command line, not a message.
+  const shellDraft = shell ? shellCommand(draft) : null;
+  const shellActive = shellDraft !== null;
   const fieldMetrics = cn(
     "w-full whitespace-pre-wrap wrap-break-word leading-relaxed tracking-tight",
+    shellActive && "font-mono",
     isInline ? "text-sm" : "text-message",
     isHero ? "min-h-16 max-h-44 px-1 py-1" : "min-h-7 max-h-35 px-1 py-0.5",
   );
@@ -248,9 +267,14 @@ export function ComposerPill(props: ComposerPillProps) {
   const locked = !!disabled || (!!working && !activeAction);
   const hasAttachments = !!attachments && attachments.length > 0;
   // An image is a message on its own: a send with no text must stay possible.
-  const canSend = !locked && !voiceBusy && (draft.trim().length > 0 || hasAttachments);
+  // A bare `!` has nothing to run.
+  const sendable = (text: string) => {
+    const command = shell ? shellCommand(text) : null;
+    return command !== null ? command.length > 0 : text.trim().length > 0 || hasAttachments;
+  };
+  const canSend = !locked && !voiceBusy && sendable(draft);
   // The same, read from the box itself: a key typed in the frame Enter lands in has not rendered yet.
-  const canSendNow = () => !locked && !voiceBusy && (draftRef.current.trim().length > 0 || hasAttachments);
+  const canSendNow = () => !locked && !voiceBusy && sendable(draftRef.current);
   // Enter stops or sends only if the composer has focus. Dictation starts from
   // a pointer press that may leave focus nowhere, so take it back at both ends.
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -266,7 +290,7 @@ export function ComposerPill(props: ComposerPillProps) {
     if (active && active !== document.body) return;
     textareaRef.current?.focus({ preventScroll: true });
   }, [voiceBusy]);
-  const submitLabel = steerable ? ACTIVE_ACTION_LABEL[activeAction] : "Send";
+  const submitLabel = shellActive ? "Run" : steerable ? ACTIVE_ACTION_LABEL[activeAction] : "Send";
 
   return (
     <div className={cn("w-full", isHero ? "mx-auto max-w-3xl" : isInline ? "px-2 pb-2 pt-1.5" : "mx-auto max-w-conversation-frame px-4 pb-3 pt-2 sm:px-8 sm:pb-4", className)}>
@@ -280,7 +304,6 @@ export function ComposerPill(props: ComposerPillProps) {
             // with the input tone as its hairline.
             "border border-composer-border bg-composer shadow-control",
             "transition-colors duration-200",
-            "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20",
           )}
           onSubmit={event => {
             event.preventDefault();
@@ -302,6 +325,11 @@ export function ComposerPill(props: ComposerPillProps) {
           {replyTo && <ComposerReplyBanner target={replyTo} onCancel={onCancelReply} onReveal={onRevealReply} />}
           {/* Keep workspace metadata outside the writing surface. */}
           <div className={cn("flex flex-col gap-1", isHero ? "px-4 py-3.5 sm:px-5 sm:py-4" : isInline ? "py-1 pl-2.5 pr-1" : "px-3 py-2")}>
+          {shellActive && <div data-shell-mode className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5 text-meta text-muted-foreground">
+            <APP_GLYPHS.terminals aria-hidden="true" className="size-3.5 shrink-0" />
+            <span className="shrink-0 font-medium text-foreground">Shell</span>
+            <span className="min-w-0 truncate">Runs in {shell?.folder ?? "this chat's folder"}. The agent sees the output with your next message.</span>
+          </div>}
           {references.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5">
               {references.map(chip => {
@@ -452,7 +480,11 @@ export function ComposerPill(props: ComposerPillProps) {
                 inset so the chip's icon starts on the text column. It is the
                 side that gives way in a narrow composer: the model name
                 truncates so attach, mic and Send never wrap to a row of their
-                own. */}
+                own. Truncating alone cannot make room once the name is gone,
+                so the row's labels also collapse by the composer's width
+                (42rem, 32rem, 28rem, 24rem; testing/fix-composer-zoom-overlap-1565.md)
+                and the controls never paint over each other (#1565).
+                scripts/check-composer-row.mjs measures it in a browser. */}
             {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1 flex-1")}>
               {modelControl && <div className="flex min-w-0">{modelControl}</div>}
               {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
@@ -493,13 +525,13 @@ export function ComposerPill(props: ComposerPillProps) {
                 <Button
                   type="submit"
                   variant={canSend ? "default" : "secondary"}
-                  size={steerable ? "sm" : "icon-sm"}
+                  size={steerable || shellActive ? "sm" : "icon-sm"}
                   shape="round"
                   disabled={!canSend}
                   aria-label={submitLabel}
-                  tooltip={working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}
+                  tooltip={shellActive ? undefined : working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}
                 >
-                  {steerable && <span>{submitLabel}</span>}
+                  {(steerable || shellActive) && <span>{submitLabel}</span>}
                   <ArrowUp strokeWidth={2.5} aria-hidden="true" />
                 </Button>
               )}

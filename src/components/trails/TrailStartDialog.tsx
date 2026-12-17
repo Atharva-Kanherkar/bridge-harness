@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowUp, Route } from "lucide-react";
+import { ArrowUp } from "lucide-react";
+import { APP_GLYPHS } from "@/apps/registry";
 import type { PreviewTrailBriefResult, TrailSummary } from "@/protocol/generated/protocol";
 import { bridgeApi } from "@/api";
 import { friendlyError } from "@/errors";
@@ -82,7 +83,7 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
       <DialogPopup aria-label={`New chat on ${trail.title}`} className="max-w-xl">
         <form onSubmit={submit} className="flex min-h-0 flex-col gap-4 p-5">
           <div className="flex items-center gap-2 pr-8">
-            <Route className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <APP_GLYPHS.trails className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <h2 className="truncate text-ui font-medium text-foreground">New chat on “{trail.title}”</h2>
           </div>
           <div className="rounded-panel bg-card p-3 text-message">
@@ -106,7 +107,7 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
                 onChange={setHarness}
               />
               <span className="flex-1" />
-              <Button variant="default" size="icon-xs" type="submit"
+              <Button size="icon" type="submit"
                 disabled={!canSend}
                 aria-label="Start chat"
               >
@@ -117,7 +118,7 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
 
           <div className="min-h-0">
             <div className="mb-1 flex items-baseline justify-between gap-2">
-              <h3 className="text-caption font-medium text-faint">This chat starts with</h3>
+              <h3 className="text-meta font-medium text-faint">This chat starts with</h3>
               {preview && (
                 <span className={cn("font-mono text-caption", over ? "text-destructive" : "text-faint")} data-testid="brief-total">
                   {formatTokens(total)} of {formatTokens(preview.budgetTokens)} tokens
@@ -144,11 +145,11 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
                 })}
               </ul>
             )}
-            {over && <p className="mt-2 text-caption text-destructive">That is more than a new chat can start with. Untick some items.</p>}
+            {over && <p className="mt-2 text-meta text-destructive">That is more than a new chat can start with. Untick some items.</p>}
             {preview && !over && preview.items.length > 0 && (
-              <p className="mt-2 text-caption text-muted-foreground">The agent reads these before your first message, whichever agent you pick. Nothing else about the chat changes.</p>
+              <p className="mt-2 text-meta text-muted-foreground">The agent reads these before your first message, whichever agent you pick. Nothing else about the chat changes.</p>
             )}
-            {error && <p role="alert" className="mt-2 text-caption text-destructive">{error}</p>}
+            {error && <p role="alert" className="mt-2 text-meta text-destructive">{error}</p>}
           </div>
         </form>
       </DialogPopup>

@@ -1,30 +1,24 @@
 //! The `bridge` MCP server: newline-delimited JSON-RPC 2.0 over stdio.
 //!
 //! Runs as `bridged --bridge-mcp-visualize`, spawned by the harness that
-//! attached it. Stateless apart from the repeat guard, which lives exactly as
-//! long as the harness session's connection. A malformed line gets a parse
-//! error and the server keeps serving; stdin EOF ends it.
+//! attached it. Stateless: the HTML tools run here, every other tool is
+//! forwarded to the core. A malformed line gets a parse error and the server
+//! keeps serving; stdin EOF ends it.
 
 use std::io::{BufRead, Write};
 
 use serde_json::{json, Value};
 
-use super::guard::RepeatGuard;
 use super::notes_tools::NotesLink;
-use super::{lint, spec, tool};
-use crate::tool_limit;
+use super::tool;
+use crate::{html_render, tool_limit};
 
 /// Protocol revisions this server speaks. It answers with the client's
 /// requested revision when it knows it, and its newest otherwise.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// The view the MCP Apps host renders. Built by `bun run build:visual` from
-/// `src/mcp-apps/visual/` and checked in, so the daemon binary carries it.
-pub const VIEW_HTML: &str = include_str!("../../../../src/mcp-apps/visual/generated/visual.html");
-
 #[derive(Default)]
-pub struct VisualServer {
-    guard: RepeatGuard,
+pub struct BridgeServer {
     /// The chat's notes, when the server was launched for one.
     notes: Option<NotesLink>,
 }
@@ -37,60 +31,11 @@ fn failure(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn block_summary(block: &Value) -> String {
-    let form = block["form"].as_str().unwrap_or("?");
-    let count = match block["family"].as_str() {
-        Some("chart") => {
-            let rows = spec::chart_rows(block).len();
-            format!("{rows} row{}", if rows == 1 { "" } else { "s" })
-        }
-        Some("diagram") => {
-            let nodes = block
-                .pointer("/graph/nodes")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            format!("{nodes} nodes")
-        }
-        _ => {
-            let items = ["items", "rows", "options", "pros"]
-                .iter()
-                .find_map(|key| {
-                    block
-                        .pointer(&format!("/content/{key}"))
-                        .and_then(Value::as_array)
-                })
-                .map_or(1, Vec::len);
-            format!("{items} item{}", if items == 1 { "" } else { "s" })
-        }
-    };
-    format!("{form}, {count}")
-}
-
-fn refusal(errors: &[spec::SpecError]) -> Value {
-    let mut text = String::from(
-        "The visual was not drawn. Fix every item below and call visualize once more:\n",
-    );
-    for error in errors.iter().take(spec::MAX_REPORTED) {
-        let path = if error.path.is_empty() {
-            "spec"
-        } else {
-            error.path.as_str()
-        };
-        text.push_str(&format!("- {path}: {}\n", error.message));
-    }
-    if errors.len() > spec::MAX_REPORTED {
-        text.push_str(&format!(
-            "- and {} more like these\n",
-            errors.len() - spec::MAX_REPORTED
-        ));
-    }
-    json!({"content": [{"type": "text", "text": text.trim_end()}], "isError": true})
-}
-
 /// Whether `name` is a chat tool this server forwards to the core, which
 /// checks the chat's token and access on every call.
 pub fn forwards_to_core(name: &str) -> bool {
     name.starts_with("notes_")
+        || name.starts_with("artifacts_")
         || name.starts_with("memory_")
         || name.starts_with("outgoing_")
         || name.starts_with("settings_")
@@ -100,44 +45,18 @@ pub fn forwards_to_core(name: &str) -> bool {
         || name == "apps_open"
 }
 
-impl VisualServer {
+impl BridgeServer {
     pub fn with_notes(notes: Option<NotesLink>) -> Self {
-        Self { guard: RepeatGuard::default(), notes }
+        Self { notes }
     }
 
-    /// Run one `visualize` call: validate, lint, guard, then summarise.
-    pub fn visualize(&mut self, arguments: &Value) -> Value {
-        let errors = spec::validate(arguments);
-        if !errors.is_empty() {
-            return refusal(&errors);
-        }
-        let errors = lint::lint(arguments);
-        if !errors.is_empty() {
-            return refusal(&errors);
-        }
-        if let Err(error) = self.guard.check(arguments) {
-            return refusal(&[error]);
-        }
-        self.guard.remember(arguments);
-        let title = arguments["title"].as_str().unwrap_or("");
-        let blocks: Vec<String> = arguments["blocks"]
-            .as_array()
-            .map(|blocks| blocks.iter().map(block_summary).collect())
-            .unwrap_or_default();
-        let text = format!(
-            "Shown to the user inline: \"{title}\" ({}). Do not restate its values in prose; say what matters and why.",
-            blocks.join("; ")
-        );
-        json!({"content": [{"type": "text", "text": text}], "isError": false})
-    }
-
-    /// What the model reads about this server: visualize, then a paragraph
-    /// for each group of chat tools the core lists for this chat.
+    /// What the model reads about this server: visual replies, then a
+    /// paragraph for each group of chat tools the core lists for this chat.
     fn instructions(&self) -> String {
-        let visualize = "Use visualize to draw a chart, diagram or sourced findings inline when a visual carries the answer better than prose. Most turns need none.";
+        let visuals = "Use html_render to show a chart, diagram, table or other visual as a self-contained HTML page inline in the chat when it carries the answer better than prose; check the page with html_preview first. Most turns need no visual.";
         match self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()) {
-            Some(chat_tools) => format!("{visualize} {chat_tools}"),
-            None => visualize.to_owned(),
+            Some(chat_tools) => format!("{visuals} {chat_tools}"),
+            None => visuals.to_owned(),
         }
     }
 
@@ -170,8 +89,7 @@ impl VisualServer {
                         "protocolVersion": version,
                         "capabilities": {
                             "tools": {"listChanged": false},
-                            "resources": {"listChanged": false},
-                            "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": [tool::VIEW_MIME]}}
+                            "resources": {"listChanged": false}
                         },
                         "serverInfo": {"name": tool::SERVER_NAME, "title": "Bridge", "version": env!("CARGO_PKG_VERSION")},
                         "instructions": self.instructions()
@@ -180,7 +98,7 @@ impl VisualServer {
             }
             "ping" => reply(id, json!({})),
             "tools/list" => {
-                let mut tools = vec![tool::definition()];
+                let mut tools = vec![html_render::preview_definition(), html_render::render_definition()];
                 if let Some(notes) = &self.notes {
                     tools.extend(notes.definitions());
                 }
@@ -194,39 +112,19 @@ impl VisualServer {
                 if let (Some(notes), true) = (&self.notes, forwards_to_core(name)) {
                     let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                     reply(id, tool_limit::bound_reply(name, &arguments, notes.call(name, &arguments)))
-                } else if name != tool::TOOL_NAME {
-                    failure(id, -32602, &format!("unknown tool \"{name}\""))
                 } else {
-                    let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
-                    let result = self.visualize(&arguments);
+                    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    let result = match name {
+                        html_render::RENDER_TOOL => html_render::render(&arguments),
+                        html_render::PREVIEW_TOOL => html_render::preview_call(&arguments),
+                        _ => return Some(failure(id, -32602, &format!("unknown tool \"{name}\""))),
+                    };
                     reply(id, tool_limit::bound_reply(name, &arguments, result))
                 }
             }
-            "resources/list" => reply(
-                id,
-                json!({"resources": [{
-                    "uri": tool::VIEW_URI,
-                    "name": "visual",
-                    "title": "Bridge visual",
-                    "mimeType": tool::VIEW_MIME
-                }]}),
-            ),
+            "resources/list" => reply(id, json!({"resources": []})),
             "resources/templates/list" => reply(id, json!({"resourceTemplates": []})),
-            "resources/read" => {
-                if params["uri"].as_str() == Some(tool::VIEW_URI) {
-                    reply(
-                        id,
-                        json!({"contents": [{
-                            "uri": tool::VIEW_URI,
-                            "mimeType": tool::VIEW_MIME,
-                            "text": VIEW_HTML,
-                            "_meta": {"ui": {"prefersBorder": false, "csp": {}}}
-                        }]}),
-                    )
-                } else {
-                    failure(id, -32002, "resource not found")
-                }
-            }
+            "resources/read" => failure(id, -32002, "resource not found"),
             "prompts/list" => reply(id, json!({"prompts": []})),
             _ => failure(id, -32601, &format!("method not found: {method}")),
         })
@@ -262,20 +160,11 @@ mod tests {
         json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
     }
 
-    fn bar(values: Value) -> Value {
-        json!({
-            "version": 1, "title": "Spend",
-            "sources": [{"id": "s", "kind": "user", "ref": "the user's message"}],
-            "blocks": [{"family": "chart", "form": "bar", "sourceIds": ["s"], "vegaLite": {
-                "mark": "bar", "data": {"values": values},
-                "encoding": {"x": {"field": "k", "type": "nominal"}, "y": {"field": "v", "type": "quantitative"}}
-            }}]
-        })
+    fn chart_page() -> Value {
+        json!({"html": "<!doctype html><svg width=\"200\" height=\"80\"><rect width=\"40\" height=\"60\" fill=\"var(--chart-1)\"/></svg>", "title": "Spend", "height": 96})
     }
 
-    fn three() -> Value {
-        json!([{"k": "a", "v": 1}, {"k": "b", "v": 2}, {"k": "c", "v": 3}])
-    }
+    const HTML_TOOLS: [&str; 2] = ["html_preview", "html_render"];
 
     struct FakeCore {
         access: Option<&'static str>,
@@ -300,13 +189,13 @@ mod tests {
         }
     }
 
-    fn with_core(access: Option<&'static str>) -> (VisualServer, std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
+    fn with_core(access: Option<&'static str>) -> (BridgeServer, std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>) {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let link = NotesLink::new(Box::new(FakeCore { access, calls: calls.clone() }));
-        (VisualServer::with_notes(Some(link)), calls)
+        (BridgeServer::with_notes(Some(link)), calls)
     }
 
-    fn tool_names(server: &mut VisualServer) -> Vec<String> {
+    fn tool_names(server: &mut BridgeServer) -> Vec<String> {
         let response = server.handle(&request(1, "tools/list", json!({}))).unwrap();
         response["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
     }
@@ -342,8 +231,8 @@ mod tests {
     #[test]
     fn outgoing_draft_is_listed_from_the_core_and_forwarded_to_it() {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut server = VisualServer::with_notes(Some(NotesLink::new(Box::new(DraftCore { calls: calls.clone() }))));
-        assert_eq!(tool_names(&mut server), vec!["visualize", "notes_search", "notes_read", "outgoing_draft"]);
+        let mut server = BridgeServer::with_notes(Some(NotesLink::new(Box::new(DraftCore { calls: calls.clone() }))));
+        assert_eq!(tool_names(&mut server), vec!["html_preview", "html_render", "notes_search", "notes_read", "outgoing_draft"]);
         let arguments = json!({"to": {"clipboard": "plain"}, "body": "hi", "reason": "r"});
         let drafted = server.handle(&request(2, "tools/call", json!({"name": "outgoing_draft", "arguments": arguments}))).unwrap();
         assert_eq!(drafted["result"]["structuredContent"]["id"], "o1");
@@ -354,8 +243,8 @@ mod tests {
     fn memory_tools_are_listed_from_the_core_and_forwarded_to_it() {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let link = NotesLink::new(Box::new(MemoryCore { calls: calls.clone() }));
-        let mut server = VisualServer::with_notes(Some(link));
-        assert_eq!(tool_names(&mut server), vec!["visualize", "notes_search", "notes_read", "memory_search", "memory_propose"]);
+        let mut server = BridgeServer::with_notes(Some(link));
+        assert_eq!(tool_names(&mut server), vec!["html_preview", "html_render", "notes_search", "notes_read", "memory_search", "memory_propose"]);
         let proposed = server
             .handle(&request(2, "tools/call", json!({"name": "memory_propose", "arguments": {"body": "Never push to main", "kind": "constraint", "rationale": "said so"}})))
             .unwrap();
@@ -368,7 +257,7 @@ mod tests {
         assert!(instructions.contains("bridge://p/<id>") && instructions.contains("[Title](link)"), "{instructions}");
         assert!(!instructions.contains("outgoing_draft"), "this chat lists no outgoing_draft, so it is not told about it: {instructions}");
         // Without a chat link there is nothing to forward to.
-        let unknown = VisualServer::default().handle(&request(4, "tools/call", json!({"name": "memory_search", "arguments": {"query": "x"}}))).unwrap();
+        let unknown = BridgeServer::default().handle(&request(4, "tools/call", json!({"name": "memory_search", "arguments": {"query": "x"}}))).unwrap();
         assert_eq!(unknown["error"]["code"], -32602);
     }
 
@@ -394,7 +283,7 @@ mod tests {
     #[test]
     fn history_tools_are_listed_from_the_core_and_forwarded_to_it() {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut chat = VisualServer::with_notes(Some(NotesLink::new(Box::new(HistoryCore { calls: calls.clone(), top_level: true }))));
+        let mut chat = BridgeServer::with_notes(Some(NotesLink::new(Box::new(HistoryCore { calls: calls.clone(), top_level: true }))));
         let names = tool_names(&mut chat);
         for tool in crate::history_tools::TOOLS {
             assert!(names.contains(&tool.to_owned()), "{tool} missing from {names:?}");
@@ -408,7 +297,7 @@ mod tests {
         assert!(instructions.contains("chats_search"), "{instructions}");
 
         // A worker's core lists neither, and refuses a call that names one anyway.
-        let mut worker = VisualServer::with_notes(Some(NotesLink::new(Box::new(HistoryCore { calls: calls.clone(), top_level: false }))));
+        let mut worker = BridgeServer::with_notes(Some(NotesLink::new(Box::new(HistoryCore { calls: calls.clone(), top_level: false }))));
         let names = tool_names(&mut worker);
         assert!(!names.iter().any(|name| name.starts_with("chats_")), "{names:?}");
         let refused = worker.handle(&request(4, "tools/call", json!({"name": "chats_read", "arguments": {"id": "old"}}))).unwrap();
@@ -416,7 +305,7 @@ mod tests {
         let refused = worker.handle(&request(6, "tools/call", json!({"name": "chats_history", "arguments": {}}))).unwrap();
         assert_eq!(refused["result"]["isError"], true, "a worker never reads its own history either");
         // Without a chat link there is nothing to forward to.
-        let unknown = VisualServer::default().handle(&request(5, "tools/call", json!({"name": "chats_search", "arguments": {"query": "x"}}))).unwrap();
+        let unknown = BridgeServer::default().handle(&request(5, "tools/call", json!({"name": "chats_search", "arguments": {"query": "x"}}))).unwrap();
         assert_eq!(unknown["error"]["code"], -32602);
     }
 
@@ -424,7 +313,7 @@ mod tests {
     fn notify_user_is_forwarded_to_the_core_like_the_memory_tools() {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let link = NotesLink::new(Box::new(MemoryCore { calls: calls.clone() }));
-        let mut server = VisualServer::with_notes(Some(link));
+        let mut server = BridgeServer::with_notes(Some(link));
         let asked = server
             .handle(&request(2, "tools/call", json!({"name": "notify_user", "arguments": {"title": "Postgres or SQLite?"}})))
             .unwrap();
@@ -451,9 +340,9 @@ mod tests {
 
     #[test]
     fn notes_tools_listed_only_with_url_and_token() {
-        assert_eq!(tool_names(&mut VisualServer::default()), vec!["visualize"]);
+        assert_eq!(tool_names(&mut BridgeServer::default()), HTML_TOOLS);
         let (mut server, calls) = with_core(Some("write"));
-        assert_eq!(tool_names(&mut server), vec!["visualize", "notes_search", "notes_read", "notes_create", "notes_edit", "notes_append", "notes_draw", "notes_set"]);
+        assert_eq!(tool_names(&mut server), vec!["html_preview", "html_render", "notes_search", "notes_read", "notes_create", "notes_edit", "notes_append", "notes_draw", "notes_set"]);
         let created = server.handle(&request(2, "tools/call", json!({"name": "notes_create", "arguments": {"title": "Sync libraries", "content": "- yrs"}}))).unwrap();
         assert_eq!(created["result"]["isError"], false);
         assert_eq!(created["result"]["structuredContent"]["created"]["id"], "p1");
@@ -462,7 +351,7 @@ mod tests {
         assert!(init["result"]["instructions"].as_str().unwrap().contains("notes_*"));
         // A core that cannot be asked lists no notes tools rather than tools that only fail.
         let (mut unreachable, _) = with_core(None);
-        assert_eq!(tool_names(&mut unreachable), vec!["visualize"]);
+        assert_eq!(tool_names(&mut unreachable), HTML_TOOLS);
         // Env-driven construction needs both variables.
         std::env::remove_var(crate::notes::tool::ENV_URL);
         assert!(NotesLink::from_env().is_none());
@@ -471,7 +360,7 @@ mod tests {
     #[test]
     fn read_only_access_lists_only_read_tools() {
         let (mut server, _) = with_core(Some("read"));
-        assert_eq!(tool_names(&mut server), vec!["visualize", "notes_search", "notes_read"]);
+        assert_eq!(tool_names(&mut server), vec!["html_preview", "html_render", "notes_search", "notes_read"]);
         let refused = server.handle(&request(2, "tools/call", json!({"name": "notes_create", "arguments": {"title": "x"}}))).unwrap();
         assert_eq!(refused["result"]["isError"], true);
         assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("not change"));
@@ -479,7 +368,7 @@ mod tests {
 
     #[test]
     fn initialize_echoes_a_supported_protocol_version_and_declares_tools_and_resources() {
-        let mut server = VisualServer::default();
+        let mut server = BridgeServer::default();
         let response = server
             .handle(&request(
                 1,
@@ -501,85 +390,46 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_visualize_with_ui_meta_and_read_only_annotations() {
-        let mut server = VisualServer::default();
+    fn tools_list_has_the_html_tools_with_read_only_annotations_and_no_visualize() {
+        let mut server = BridgeServer::default();
         let response = server.handle(&request(1, "tools/list", json!({}))).unwrap();
         let tools = response["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["name"], "visualize");
-        assert_eq!(tools[0]["_meta"]["ui"]["resourceUri"], "ui://bridge/visual");
-        assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>(), HTML_TOOLS);
+        for tool in tools {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert!(tool.get("_meta").is_none(), "no MCP Apps view any more");
+        }
+        let init = server.handle(&request(2, "initialize", json!({}))).unwrap();
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        for needle in ["html_render", "html_preview", "Most turns need no visual"] {
+            assert!(instructions.contains(needle), "{needle}");
+        }
+        assert!(!instructions.contains("visualize"));
+        assert!(!instructions.contains('\u{2014}'));
+        assert!(init["result"]["capabilities"].get("extensions").is_none());
     }
 
     #[test]
-    fn tools_call_valid_returns_a_summary() {
-        let mut server = VisualServer::default();
-        let response = server
-            .handle(&request(
-                1,
-                "tools/call",
-                json!({"name": "visualize", "arguments": bar(three())}),
-            ))
-            .unwrap();
+    fn html_render_accepts_a_page_and_refuses_one_that_would_draw_wrongly() {
+        let mut server = BridgeServer::default();
+        let response = server.handle(&request(1, "tools/call", json!({"name": "html_render", "arguments": chart_page()}))).unwrap();
         let result = &response["result"];
         assert_eq!(result["isError"], false);
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("\"Spend\" (bar, 3 rows)"), "{text}");
-        assert!(text.contains("Do not restate"), "{text}");
-        assert!(
-            result.get("structuredContent").is_none(),
-            "the spec is already in the input; do not echo it back"
-        );
-    }
-
-    #[test]
-    fn tools_call_invalid_returns_is_error_listing_every_path() {
-        let mut server = VisualServer::default();
-        let mut spec = bar(three());
-        spec["version"] = json!(3);
-        spec["blocks"][0]["colors"] = json!({"a": "#fff"});
-        let response = server
-            .handle(&request(
-                1,
-                "tools/call",
-                json!({"name": "visualize", "arguments": spec}),
-            ))
-            .unwrap();
-        assert_eq!(response["result"]["isError"], true);
-        let text = response["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("- version:"), "{text}");
-        assert!(text.contains("- blocks[0].colors.a:"), "{text}");
-    }
-
-    #[test]
-    fn a_lint_failure_and_a_repeat_are_refusals_too() {
-        let mut server = VisualServer::default();
-        let call = |server: &mut VisualServer, spec: Value| {
-            server
-                .handle(&request(
-                    1,
-                    "tools/call",
-                    json!({"name": "visualize", "arguments": spec}),
-                ))
-                .unwrap()["result"]
-                .clone()
-        };
-        assert_eq!(
-            call(&mut server, bar(json!([{"k": "a", "v": 1}])))["isError"],
-            true
-        );
-        assert_eq!(call(&mut server, bar(three()))["isError"], false);
-        let again = call(&mut server, bar(three()));
-        assert_eq!(again["isError"], true);
-        assert!(again["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("already seen"));
+        assert!(text.contains("\"Spend\" (96px tall)"), "{text}");
+        assert!(result.get("structuredContent").is_none(), "the page is already in the input; do not echo it back");
+        let mut tall = chart_page();
+        tall["html"] = json!("<div style=\"height:100vh\"></div>");
+        let refused = server.handle(&request(2, "tools/call", json!({"name": "html_render", "arguments": tall}))).unwrap();
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().starts_with(html_render::REFUSAL_PREFIX));
+        let visualize = server.handle(&request(3, "tools/call", json!({"name": "visualize", "arguments": {}}))).unwrap();
+        assert_eq!(visualize["error"]["code"], -32602);
     }
 
     #[test]
     fn tools_call_unknown_tool_is_a_jsonrpc_error() {
-        let mut server = VisualServer::default();
+        let mut server = BridgeServer::default();
         let response = server
             .handle(&request(1, "tools/call", json!({"name": "paint"})))
             .unwrap();
@@ -587,46 +437,17 @@ mod tests {
     }
 
     #[test]
-    fn resources_list_has_ui_bridge_visual() {
-        let mut server = VisualServer::default();
-        let response = server
-            .handle(&request(1, "resources/list", json!({})))
-            .unwrap();
-        assert_eq!(
-            response["result"]["resources"][0]["uri"],
-            "ui://bridge/visual"
-        );
-        assert_eq!(
-            response["result"]["resources"][0]["mimeType"],
-            "text/html;profile=mcp-app"
-        );
-    }
-
-    #[test]
-    fn resources_read_returns_the_bundled_view_as_mcp_app_html() {
-        let mut server = VisualServer::default();
-        let response = server
-            .handle(&request(
-                1,
-                "resources/read",
-                json!({"uri": "ui://bridge/visual"}),
-            ))
-            .unwrap();
-        let content = &response["result"]["contents"][0];
-        assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
-        assert!(content["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("<!doctype html>"));
-        let missing = server
-            .handle(&request(2, "resources/read", json!({"uri": "ui://other"})))
-            .unwrap();
-        assert!(missing["error"].is_object());
+    fn there_are_no_resources_and_the_old_visual_view_is_gone() {
+        let mut server = BridgeServer::default();
+        let response = server.handle(&request(1, "resources/list", json!({}))).unwrap();
+        assert_eq!(response["result"]["resources"], json!([]));
+        let missing = server.handle(&request(2, "resources/read", json!({"uri": "ui://bridge/visual"}))).unwrap();
+        assert_eq!(missing["error"]["code"], -32002);
     }
 
     #[test]
     fn notifications_get_no_response_and_unknown_methods_get_32601() {
-        let mut server = VisualServer::default();
+        let mut server = BridgeServer::default();
         assert!(server
             .handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .is_none());
@@ -638,7 +459,7 @@ mod tests {
 
     #[test]
     fn malformed_json_lines_get_a_parse_error_and_the_server_keeps_serving() {
-        let mut server = VisualServer::default();
+        let mut server = BridgeServer::default();
         let input = "{not json\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n";
         let mut output = Vec::new();
         server.serve(input.as_bytes(), &mut output).unwrap();
@@ -680,7 +501,7 @@ mod tests {
     fn a_large_forwarded_reply_is_cut_at_the_reply_boundary() {
         let full = serde_json::to_string_pretty(&long_note("notes_read")).unwrap();
         assert!(full.len() > tool_limit::DOCUMENT_CEILING);
-        let mut server = VisualServer::with_notes(Some(answering(long_note)));
+        let mut server = BridgeServer::with_notes(Some(answering(long_note)));
         let response = server.handle(&request(2, "tools/call", json!({"name": "notes_read", "arguments": {"id": "p1", "offset": 10}}))).unwrap();
         let result = &response["result"];
         assert_eq!(result["isError"], false);
@@ -695,21 +516,18 @@ mod tests {
     }
 
     #[test]
-    fn a_large_visualize_refusal_is_cut_and_stays_an_error() {
-        let mut spec = bar(three());
-        for index in 0..20 {
-            spec[format!("{}{index}", "unknown".repeat(80)).as_str()] = json!(1);
-        }
-        let full = VisualServer::default().visualize(&spec);
+    fn a_large_html_render_refusal_is_cut_and_stays_an_error() {
+        let images: String = (0..400).map(|index| format!("<img src=\"/Users/someone/a-long-folder-name/screenshots/capture-{index:04}.png\">")).collect();
+        let arguments = json!({"html": images, "title": "Shots", "height": 400});
+        let full = html_render::render(&arguments);
         let full_text = full["content"][0]["text"].as_str().unwrap();
         assert!(full_text.len() > tool_limit::ERROR_CEILING, "{}", full_text.len());
-        let response = VisualServer::default().handle(&request(1, "tools/call", json!({"name": "visualize", "arguments": spec}))).unwrap();
+        let response = BridgeServer::default().handle(&request(1, "tools/call", json!({"name": "html_render", "arguments": arguments}))).unwrap();
         let result = &response["result"];
         assert_eq!(result["isError"], true);
-        assert!(result.get("structuredContent").is_none());
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(text.len() <= tool_limit::ERROR_CEILING, "{}", text.len());
-        assert!(text.starts_with("The visual was not drawn."), "{text}");
+        assert!(text.starts_with(html_render::REFUSAL_PREFIX), "{text}");
         assert!(text.ends_with(&format!("The full text has {} bytes.", full_text.len())), "{text}");
     }
 
@@ -722,11 +540,11 @@ mod tests {
         for definition in notes_tools::all_definitions() {
             let name = definition["name"].as_str().unwrap();
             let expected = answering(small).call(name, &arguments);
-            let response = VisualServer::with_notes(Some(answering(small))).handle(&request(1, "tools/call", json!({"name": name, "arguments": arguments}))).unwrap();
+            let response = BridgeServer::with_notes(Some(answering(small))).handle(&request(1, "tools/call", json!({"name": name, "arguments": arguments}))).unwrap();
             assert_eq!(serde_json::to_string(&response["result"]).unwrap(), serde_json::to_string(&expected).unwrap(), "{name}");
         }
-        let expected = VisualServer::default().visualize(&bar(three()));
-        let response = VisualServer::default().handle(&request(1, "tools/call", json!({"name": "visualize", "arguments": bar(three())}))).unwrap();
+        let expected = html_render::render(&chart_page());
+        let response = BridgeServer::default().handle(&request(1, "tools/call", json!({"name": "html_render", "arguments": chart_page()}))).unwrap();
         assert_eq!(serde_json::to_string(&response["result"]).unwrap(), serde_json::to_string(&expected).unwrap());
         // A small error keeps its bytes too.
         let (_, calls) = with_core(Some("read"));
@@ -773,7 +591,7 @@ mod tests {
         });
 
         let link = NotesLink::over_http(format!("http://127.0.0.1:{port}{URL_PREFIX}chat"), token_for("chat")).unwrap();
-        let mut helper = VisualServer::with_notes(Some(link));
+        let mut helper = BridgeServer::with_notes(Some(link));
         assert!(tool_names(&mut helper).contains(&"notes_read".to_owned()));
         let mut arguments = json!({"id": id});
         let mut joined = String::new();

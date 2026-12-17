@@ -108,7 +108,7 @@ it("shows only active sessions even with hundreds of idle chats", async () => {
 it("explains the empty state without offering idle chats", async () => {
   await render({ sessions: [session("b", "completed")] });
   expect(tiles()).toEqual([]);
-  expect(host.textContent).toContain("Nothing running");
+  expect(host.textContent).toContain("No chats are running");
   expect(host.textContent).not.toContain("Show all");
   expect(bridgeApi.sessionForest).not.toHaveBeenCalled();
 });
@@ -605,6 +605,104 @@ it("moves a tile earlier or later from its header", async () => {
   expect(tiles()).toEqual(["c", "a", "b"]);
 });
 
+describe("Add chat", () => {
+  const addButton = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Add chat")!;
+  const search = () => document.body.querySelector<HTMLInputElement>("input[aria-label='Search chats to add']");
+  const offered = () => [...document.body.querySelectorAll<HTMLElement>("[data-add-chat]")].map(row => row.dataset.addChat);
+  const chosen = () => document.body.querySelector<HTMLElement>("[data-add-chat][aria-selected='true']")?.dataset.addChat;
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  const openList = async () => { await act(async () => addButton().click()); await settle(); };
+  const type = async (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), value);
+    search()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const press = (key: string) => act(async () => { search()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+  const idle = (id: string, day: number, extra: Partial<Session> = {}) => session(id, "completed", { startedAt: `2026-01-0${day}T00:00:00Z`, ...extra });
+
+  it("puts an idle chat on an empty board and pins it, without sending anything", async () => {
+    await render({ sessions: [idle("a", 1), idle("b", 2)] });
+    expect(host.textContent).toContain("Use Add chat to put any other chat on the board.");
+    await openList();
+    expect(offered()).toEqual(["b", "a"]);
+    await act(async () => document.body.querySelector<HTMLElement>("[data-add-chat='a']")!.click());
+    await settle();
+    expect(tiles()).toEqual(["a"]);
+    expect(savedLayout().pinnedSessionIds).toEqual(["a"]);
+    expect(offered(), "the list closes").toEqual([]);
+    expect(bridgeApi.submitInput).not.toHaveBeenCalled();
+    await openList();
+    expect(offered(), "a chat on the board is not offered again").toEqual(["b"]);
+  });
+
+  it("adds beside running chats, and brings back one closed on the board", async () => {
+    await render({ sessions: [session("live", "working"), session("other", "working"), idle("a", 1)] });
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-session-id='live'] button[aria-label='Close chat']")!.click());
+    expect(tiles()).toEqual(["other"]);
+    await openList();
+    expect(offered().sort()).toEqual(["a", "live"]);
+    await act(async () => document.body.querySelector<HTMLElement>("[data-add-chat='live']")!.click());
+    expect(tiles()).toEqual(["other", "live"]);
+    expect(savedLayout().dismissedSessionIds).toEqual([]);
+  });
+
+  it("finds a chat by name, project, agent and model", async () => {
+    await render({ sessions: [
+      idle("named", 1, { title: "Fix the login page" }),
+      idle("project", 2, { workspaceId: "ws" }),
+      idle("folder", 3, { cwd: "/Users/me/kairo" }),
+      idle("agent", 4, { harness: "codex", model: "gpt-6-sol" }),
+    ] });
+    await openList();
+    for (const [query, id] of [["LOGIN", "named"], ["bridge", "project"], ["kairo", "folder"], ["codex", "agent"], ["gpt-6", "agent"]]) {
+      await type(query);
+      expect(offered(), query).toEqual([id]);
+    }
+    await type("nothing like this");
+    expect(offered()).toEqual([]);
+    expect(document.body.textContent).toContain("No chats match “nothing like this”.");
+    await press("Enter");
+    expect(tiles()).toEqual([]);
+  });
+
+  it("works from the keyboard", async () => {
+    await render({ sessions: [idle("a", 1), idle("b", 2), idle("c", 3)] });
+    await openList();
+    expect(document.activeElement).toBe(search());
+    expect(chosen()).toBe("c");
+    await press("ArrowDown");
+    expect(chosen()).toBe("b");
+    expect(search()!.getAttribute("aria-activedescendant")).toBe(document.body.querySelector("[data-add-chat='b']")!.id);
+    await press("ArrowUp"); await press("ArrowUp");
+    expect(chosen(), "it wraps").toBe("a");
+    await press("Enter");
+    await settle();
+    expect(tiles()).toEqual(["a"]);
+    await openList();
+    await press("Escape");
+    await settle();
+    expect(search()).toBeNull();
+    expect(document.activeElement).toBe(addButton());
+    expect(tiles()).toEqual(["a"]);
+  });
+
+  it("says when there is nothing to add", async () => {
+    await render({ sessions: [session("a", "working")] });
+    await openList();
+    expect(document.body.textContent).toContain("There are no other chats to add.");
+  });
+
+  it("draws a bounded list and searches past it", async () => {
+    await render({ sessions: Array.from({ length: 301 }, (_, index) => session(`idle-${index}`, "completed", { title: `Task number ${index}`, startedAt: new Date(Date.UTC(2026, 0, 1) - index * 60_000).toISOString() })) });
+    await openList();
+    expect(offered()).toHaveLength(50);
+    expect(offered()[0]).toBe("idle-0");
+    expect(document.body.textContent).toContain("Showing the newest 50 of 301.");
+    await type("number 300");
+    expect(offered()).toEqual(["idle-300"]);
+    expect(document.body.textContent).not.toContain("Showing the newest");
+  });
+});
+
 describe("measured board", () => {
   let observers: ResizeObserverCallback[] = [];
   beforeEach(() => {
@@ -727,8 +825,10 @@ it("shows running workflows as chips inside the board toolbar, not a separate ca
   await act(async () => chips.querySelector("button")!.click());
   expect(open).toHaveBeenCalledWith(runs[0]);
   await render({ sessions: [], workflowRuns: runs, workflowNames: new Map(), onOpenWorkflowRun: open });
-  expect(host.querySelector("[role='toolbar'] [aria-label='Workflows running']")).not.toBeNull();
+  // With no chats on the board there is no board toolbar: the runs list on the page instead.
   expect(host.querySelector("[aria-label='Tiles on the stage']")).toBeNull();
+  expect([...host.querySelectorAll("h2")].some(heading => heading.textContent?.startsWith("Workflows running"))).toBe(true);
+  expect(host.textContent).toContain("Running");
 });
 
 describe("each tile's pull requests and background work", () => {

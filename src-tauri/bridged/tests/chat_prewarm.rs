@@ -501,7 +501,11 @@ fn a_warm_process_orphaned_by_a_killed_daemon_is_reaped_at_the_next_boot() {
     seed_data_dir(&data_dir);
     // The fake boot outlives its stdin, as one stuck in a slow SessionStart
     // hook would; a real sidecar whose boot is done exits on stdin's EOF.
-    let (mut daemon, mut rpc) = DaemonProcess::spawn(&data_dir, &[("PREWARM_E2E_HOLD", "1")]);
+    // The parent-death watchdog is off: it ends the orphan within about 2
+    // seconds, before a slow machine's next boot can, and a boot that finds
+    // nothing alive rightly records no kill.
+    let (mut daemon, mut rpc) =
+        DaemonProcess::spawn(&data_dir, &[("PREWARM_E2E_HOLD", "1"), (bridge_core::adapters::PARENT_WATCHDOG_DISABLE_ENV, "1")]);
     let answer = rpc.prewarm("sonnet", None);
     assert_eq!(answer["outcome"], "warming", "{answer}");
     let pid = record_of(&data_dir, answer["reservedId"].as_str().unwrap()).pid;

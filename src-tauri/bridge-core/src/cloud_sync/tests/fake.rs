@@ -42,6 +42,9 @@ pub struct State {
     pub arrived: Vec<String>,
     /// The token and device id each request carried, with its path.
     pub credentials: Vec<(Option<String>, Option<String>, String)>,
+    /// The agent headers (A6) each request carried: `x-bridge-agent` and
+    /// `x-bridge-agent-approved`, with its path.
+    pub agents: Vec<(Option<String>, Option<String>, String)>,
     /// Answer every request with this status.
     pub fail_with: Option<u16>,
     /// Answer only the next this many requests with this status.
@@ -90,6 +93,34 @@ pub struct State {
     /// How many times each person's personal owner was deleted. The next
     /// `/v1/me` gives them a fresh owner with a new id, as the cloud does.
     deleted_owners: HashMap<String, u32>,
+    /// Org owners in which every person is an org admin, not a member.
+    pub org_admin_owners: HashSet<String>,
+    /// Org insights (#1437): the digest every context carries, as
+    /// `(digest, labels)`; none answers 404.
+    pub insight_digest: Option<(String, Vec<String>)>,
+    /// The org's decision-settings time zone; none answers 404.
+    pub decision_time_zone: Option<String>,
+    /// Slack channels an org-scope insight is delivered to.
+    pub insight_slack_channels: usize,
+    /// Every posted insight body, in order.
+    pub insights: Vec<Value>,
+    /// Every Slack message the digest sent.
+    pub slack: Vec<String>,
+    /// Shared pages (A5), by artifact id, in the cloud's keys. Only a
+    /// person in `readers` reads one through `/v1/artifacts/:id`.
+    pub artifacts: BTreeMap<String, Value>,
+    /// `(person, artifact id)`: a grant or ownership that reaches it.
+    pub readers: HashSet<(String, String)>,
+    /// Public link tokens, to the artifact each opens.
+    pub public_tokens: HashMap<String, String>,
+    /// Version bundles by hash.
+    pub bundles: HashMap<String, Vec<u8>>,
+    /// Images by full SHA-256: mime and bytes.
+    pub images: HashMap<String, (String, Vec<u8>)>,
+    /// Page rooms (A5b), by page id: the owner and each update in the
+    /// cloud's keys, in seq order. Only someone an artifact on that page
+    /// gives `editor` or `owner` pushes or pulls.
+    pub rooms: BTreeMap<String, (String, Vec<Value>)>,
 }
 
 impl State {
@@ -133,6 +164,8 @@ impl FakeCloud {
                     url: request.url().to_owned(),
                     token: header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned)),
                     device: header("x-bridge-device"),
+                    agent: header("x-bridge-agent"),
+                    approved: header("x-bridge-agent-approved"),
                     body: serde_json::from_str(&body).unwrap_or(Value::Null),
                 };
                 let (delay, held) = {
@@ -148,11 +181,16 @@ impl FakeCloud {
                 std::thread::sleep(delay);
                 let (status, answer) = handle(&mut shared.lock().unwrap(), &call);
                 let respond = move || {
+                    // A raw body (a bundle or an image), base64 in `__raw`.
+                    let (body, mime) = match (answer.get("__raw").and_then(Value::as_str), answer.get("__mime").and_then(Value::as_str)) {
+                        (Some(raw), Some(mime)) => (base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw).unwrap(), mime.to_owned()),
+                        _ => (answer.to_string().into_bytes(), "application/json".to_owned()),
+                    };
                     request
                         .respond(
-                            tiny_http::Response::from_string(answer.to_string())
+                            tiny_http::Response::from_data(body)
                                 .with_status_code(status)
-                                .with_header("Content-Type: application/json".parse::<tiny_http::Header>().unwrap()),
+                                .with_header(format!("Content-Type: {mime}").parse::<tiny_http::Header>().unwrap()),
                         )
                         .ok();
                 };
@@ -294,12 +332,125 @@ struct Call {
     url: String,
     token: Option<String>,
     device: Option<String>,
+    agent: Option<String>,
+    approved: Option<String>,
     body: Value,
+}
+
+/// The routes the weekly organization digest calls: the decision settings'
+/// time zone, the anonymized digest, and the stored insight with its Slack
+/// delivery.
+fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
+    match (call.method.as_str(), path) {
+        ("GET", "/v1/organizations/org_1/decisions/settings") => match &state.decision_time_zone {
+            Some(zone) => (200, json!({ "settings": { "time_zone": zone } })),
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("GET", "/v1/organizations/org_1/telemetry/insights_context") => match &state.insight_digest {
+            Some((digest, labels)) => {
+                let id = format!("ictx_{}", state.insights.len() + 1);
+                (200, json!({ "context_id": id, "scope": "org", "level": 1, "digest": digest, "labels": labels,
+                    "period": { "from": "2026-12-07", "to": "2026-12-13" }, "previous": { "from": "2026-11-30", "to": "2026-12-06" } }))
+            }
+            None => (404, json!({ "error": "not_found" })),
+        },
+        ("POST", "/v1/organizations/org_1/insights") => {
+            let headline = call.body.pointer("/report/headline").and_then(Value::as_str).unwrap_or_default().to_owned();
+            state.insights.push(call.body.clone());
+            for _ in 0..state.insight_slack_channels {
+                state.slack.push(format!("Bridge digest: {headline}"));
+            }
+            let insight = json!({
+                "insight_id": format!("ins_{}", state.insights.len()), "scope": "org", "scope_name": "Org",
+                "period": { "from": "2026-12-07", "to": "2026-12-13" },
+                "harness": call.body["harness"], "model": call.body["model"], "report": call.body["report"],
+                "names": {}, "created_by": { "person_id": person, "name": null }, "created_at": "2026-12-14T09:00:00.000Z",
+            });
+            (201, json!({ "insight": insight, "delivering": state.insight_slack_channels }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+/// The routes `bridge-org` reads (#1438), as a member sees them: their own
+/// rows, and a refusal for a statement that is not one SELECT.
+fn org_data_route(call: &Call, person: &str, path: &str) -> (u16, Value) {
+    match (call.method.as_str(), path) {
+        ("GET", "/v1/organizations/org_1/telemetry/access") => {
+            (200, json!({ "scope": "self", "content": false, "totals": "own", "self_id": person, "level": 2 }))
+        }
+        ("GET", "/v1/organizations/org_1/telemetry/people") => (200, json!({ "people": [{ "person_id": person, "sessions": 3 }], "next_cursor": null })),
+        ("GET", "/v1/organizations/org_1/telemetry/team-usage") => {
+            let query = call.url.split_once('?').map(|(_, query)| query);
+            if query == Some("limit=200") {
+                return (
+                    200,
+                    json!({
+                        "teams": [
+                            { "team_id": "own_00000000000000000000000000000001", "name": "Core" },
+                            { "team_id": "own_00000000000000000000000000000002", "name": "Core" }
+                        ],
+                        "next_cursor": "page2"
+                    }),
+                );
+            }
+            if query == Some("limit=200&cursor=page2") {
+                return (
+                    200,
+                    json!({
+                        "teams": [{ "team_id": "own_00000000000000000000000000000003", "name": "Growth" }],
+                        "next_cursor": null
+                    }),
+                );
+            }
+            (200, json!({ "teams": [], "next_cursor": null }))
+        }
+        ("GET", "/v1/organizations/org_1/telemetry/team-usage/own_00000000000000000000000000000003") => {
+            (200, json!({ "team": { "id": "own_00000000000000000000000000000003", "name": "Growth" } }))
+        }
+        ("POST", "/v1/organizations/org_1/telemetry/query") => {
+            let query = call.body["query"].as_str().unwrap_or_default();
+            if query.contains(';') {
+                return (400, json!({ "error": "query_refused", "detail": "query: exactly one statement" }));
+            }
+            (200, json!({ "columns": ["person_id"], "rows": [[person]], "row_count": 1, "truncated": false, "limit": 1000,
+                "scope": { "scope": "self", "self_id": person }, "views": ["v_people"] }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+/// `GET /v1/me`: the person, every owner they belong to and their devices.
+fn me_route(state: &State, person: &str) -> (u16, Value) {
+    let devices: Vec<Value> = state
+        .devices
+        .iter()
+        .filter(|(_, device)| device.person == person)
+        .map(|(id, device)| json!({ "id": id, "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z") }))
+        .collect();
+    (
+        200,
+        json!({
+            "person": { "id": person, "managed_org_id": state.managed_org },
+            "owners": state.org_owners.iter()
+                .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1",
+                    "role": if state.org_admin_owners.contains(org) { "org_admin" } else { "member" },
+                    "workos_organization_id": "org_workos_1", "policy": state.org_policy,
+                    "telemetry": state.org_telemetry }))
+                .chain(state.team_owners.iter()
+                    .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
+                        "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.to_owned(), team.clone())) { "team_admin" } else { "member" } })))
+                .chain([json!({ "id": state.personal_owner(person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
+                .collect::<Vec<_>>(),
+            "devices": devices,
+        }),
+    )
 }
 
 fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     state.requests.push(format!("{} {}", call.method, call.url));
     state.credentials.push((call.token.clone(), call.device.clone(), call.url.clone()));
+    state.agents.push((call.agent.clone(), call.approved.clone(), call.url.clone()));
     if let Some(status) = state.fail_with {
         return (status, json!({ "error": "fake_failure" }));
     }
@@ -309,6 +460,8 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             return (*status, json!({ "error": "fake_failure" }));
         }
     }
+    // The pages host on the same server: anonymous, as `bridge-pages` is.
+    if let Some(rest) = call.url.strip_prefix("/p/") { return pages_route(state, rest) }
     let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
         return (401, json!({ "error": "unauthorized" }));
     };
@@ -328,30 +481,22 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
     }
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
+    if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
+    if let Some(answer) = publish_route(state, call, &person, path) { return answer }
     match (call.method.as_str(), path) {
-        ("GET", "/v1/me") => {
-            let devices: Vec<Value> = state
-                .devices
-                .iter()
-                .filter(|(_, device)| device.person == person)
-                .map(|(id, device)| json!({ "id": id, "revoked_at": device.revoked.then_some("2026-11-29T00:00:00.000Z") }))
-                .collect();
-            (
-                200,
-                json!({
-                    "person": { "id": person, "managed_org_id": state.managed_org },
-                    "owners": state.org_owners.iter()
-                        .map(|org| json!({ "id": org, "kind": "org", "name": "Org", "org_id": "org_1", "role": "member",
-                            "workos_organization_id": "org_workos_1", "policy": state.org_policy,
-                            "telemetry": state.org_telemetry }))
-                        .chain(state.team_owners.iter()
-                            .map(|team| json!({ "id": team, "kind": "team", "name": "Team", "org_id": "org_1",
-                                "role": if state.team_admin_owners.contains(team) || state.team_admins.contains(&(person.clone(), team.clone())) { "team_admin" } else { "member" } })))
-                        .chain([json!({ "id": state.personal_owner(&person), "kind": "person", "name": "Personal", "org_id": null, "role": "member" })])
-                        .collect::<Vec<_>>(),
-                    "devices": devices,
-                }),
-            )
+        ("GET", "/v1/me") => me_route(state, &person),
+        (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
+            insight_route(state, call, &person, path)
+        }
+        (
+            _,
+            "/v1/organizations/org_1/telemetry/query"
+            | "/v1/organizations/org_1/telemetry/access"
+            | "/v1/organizations/org_1/telemetry/people"
+            | "/v1/organizations/org_1/telemetry/team-usage"
+            | "/v1/organizations/org_1/telemetry/team-usage/own_00000000000000000000000000000003",
+        ) => {
+            org_data_route(call, &person, path)
         }
         ("POST", "/v1/devices") => {
             if call.body["id"].as_str() != Some(device_id.as_str()) {
@@ -399,6 +544,173 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
         _ => owner_route(state, call, &person, &device, path, query),
     }
+}
+
+/// Shared with me, public links, readings and images (A5), or `None` for
+/// every other route.
+fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(String, bool)>, path: &str, query: &str) -> Option<(u16, Value)> {
+    let person = person.to_owned();
+    Some(match (call.method.as_str(), path) {
+            (_, _) if path.starts_with("/v1/artifacts") && device.is_none() => (403, json!({ "error": "device_not_registered" })),
+            ("GET", "/v1/artifacts") => {
+                let mine = query.split('&').any(|pair| pair == "filter=mine");
+                let artifacts: Vec<Value> = state
+                    .artifacts
+                    .iter()
+                    .filter(|(id, _)| state.readers.contains(&(person.clone(), (*id).clone())))
+                    .filter(|(_, artifact)| (artifact["viewer_role"] == "owner") == mine)
+                    .map(|(_, artifact)| artifact.clone())
+                    .collect();
+                (200, json!({ "artifacts": artifacts, "next_cursor": null }))
+            }
+            ("POST", "/v1/artifacts:resolve") => {
+                let token = call.body["public_token"].as_str().unwrap_or_default();
+                match state.public_tokens.get(token).and_then(|id| state.artifacts.get(id).map(|artifact| (id.clone(), artifact.clone()))) {
+                    Some((id, mut artifact)) => {
+                        if !state.readers.contains(&(person.clone(), id)) {
+                            artifact["viewer_role"] = json!("viewer");
+                        }
+                        (200, json!({ "artifact": artifact }))
+                    }
+                    None => (404, json!({ "error": "not_found" })),
+                }
+            }
+            ("GET", _) if path.starts_with("/v1/artifacts/") && state.artifacts.contains_key(path.trim_start_matches("/v1/artifacts/").split('/').next().unwrap_or_default()) => {
+                let mut parts = path.trim_start_matches("/v1/artifacts/").split('/');
+                let id = parts.next().unwrap_or_default().to_owned();
+                if !state.readers.contains(&(person.clone(), id.clone())) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                match (parts.next(), parts.next()) {
+                    (None, _) => (200, json!({ "artifact": state.artifacts[&id] })),
+                    (Some("versions"), Some(hash)) => match state.bundles.get(hash) {
+                        Some(bytes) => raw("application/json", bytes),
+                        None => (404, json!({ "error": "not_found" })),
+                    },
+                    _ => (404, json!({ "error": "not_found" })),
+                }
+            }
+            ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates:push") => {
+                let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates:push").to_owned();
+                if !edits(state, &person, &page) || state.rooms.get(&page).is_some_and(|(owner, _)| call.body["owner_id"] != json!(owner)) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                let owner = call.body["owner_id"].as_str().unwrap_or_default().to_owned();
+                let room = state.rooms.entry(page).or_insert_with(|| (owner, Vec::new()));
+                let mut results = Vec::new();
+                for update in call.body["updates"].as_array().cloned().unwrap_or_default() {
+                    let seq = room.1.len() as u64 + 1;
+                    room.1.push(json!({ "seq": seq, "update_id": update["update_id"], "bytes": update["bytes"], "hlc": update["hlc"], "actor": update["actor"], "person_id": person }));
+                    results.push(json!({ "seq": seq }));
+                }
+                (200, json!({ "results": results, "head_seq": room.1.len() }))
+            }
+            ("GET", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates") => {
+                let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates").to_owned();
+                if !edits(state, &person, &page) {
+                    return Some((404, json!({ "error": "not_found" })));
+                }
+                let after: u64 = query.split('&').find_map(|pair| pair.strip_prefix("after=")).and_then(|n| n.parse().ok()).unwrap_or(0);
+                let rows = state.rooms.get(&page).map(|(_, rows)| rows.clone()).unwrap_or_default();
+                let updates: Vec<Value> = rows.iter().filter(|row| row["seq"].as_u64().unwrap_or(0) > after).cloned().collect();
+                (200, json!({ "compacted": false, "head_seq": rows.len(), "has_more": false, "updates": updates }))
+            }
+            ("GET", _) if path.starts_with("/v1/pages/") && path.contains("/assets/") && device.is_some() => {
+                let page = path.trim_start_matches("/v1/pages/").split('/').next().unwrap_or_default();
+                let sha = path.rsplit('/').next().unwrap_or_default();
+                let reads = state.artifacts.iter().any(|(id, artifact)| artifact["page_id"] == page && state.readers.contains(&(person.clone(), id.clone())));
+                match state.images.get(sha) {
+                    Some((mime, bytes)) if reads => raw(mime, bytes),
+                    _ => (404, json!({ "error": "not_found" })),
+                }
+            }
+        _ => return None,
+    })
+}
+
+/// Publishing (A2), or `None` for every other route.
+fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
+    let person = person.to_owned();
+    Some(match (call.method.as_str(), path) {
+        // Publishing (A2): store a version bundle, then move the link the
+        // way the cloud does, a person's publish at once and an automatic
+        // one only forward and only while it shares the latest version.
+        ("PUT", _) if path.starts_with("/v1/artifacts/") && path.contains("/versions/") => {
+            let mut parts = path.trim_start_matches("/v1/artifacts/").split('/');
+            let (id, hash) = (parts.next().unwrap_or_default().to_owned(), parts.nth(1).unwrap_or_default().to_owned());
+            if !state.readers.contains(&(person.clone(), id)) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            state.bundles.insert(hash.clone(), call.body.to_string().into_bytes());
+            let version = json!({
+                "hash": hash, "room_seq": 0, "size_bytes": 1, "og_image_hash": null, "name": null, "author_person_id": person,
+                "actor": "person", "created_at": "2026-12-14T00:00:00.000Z", "is_current": false, "is_pinned": false,
+            });
+            (200, json!({ "created": true, "version": version }))
+        }
+        ("POST", _) if path.starts_with("/v1/artifacts/") && path.ends_with("/current") => {
+            let id = path.trim_start_matches("/v1/artifacts/").trim_end_matches("/current").to_owned();
+            if !state.readers.contains(&(person.clone(), id.clone())) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            let Some(artifact) = state.artifacts.get_mut(&id) else { return Some((404, json!({ "error": "not_found" }))) };
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let status = if call.body["mode"] == "auto" {
+                let base = call.body["base_room_seq"].as_u64().unwrap_or_default();
+                let moves = artifact["share_latest"] == true && artifact["pinned_version"].is_null() && base > artifact["current_version_room_seq"].as_u64().unwrap_or_default();
+                if moves {
+                    artifact["current_version_room_seq"] = json!(base);
+                }
+                if moves { "published" } else { "skipped_stale" }
+            } else {
+                "published"
+            };
+            if status == "published" {
+                artifact["current_version"] = call.body["hash"].clone();
+                artifact["last_published_at"] = json!(now);
+            }
+            (200, json!({ "status": status, "artifact": artifact.clone() }))
+        }
+        _ => return None,
+    })
+}
+
+/// Whether an artifact on the page gives the person `editor` or `owner`.
+fn edits(state: &State, person: &str, page: &str) -> bool {
+    state.artifacts.iter().any(|(id, artifact)| {
+        artifact["page_id"] == page && matches!(artifact["viewer_role"].as_str(), Some("editor" | "owner")) && state.readers.contains(&(person.to_owned(), id.clone()))
+    })
+}
+
+fn raw(mime: &str, bytes: &[u8]) -> (u16, Value) {
+    (200, json!({ "__raw": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes), "__mime": mime }))
+}
+
+/// `/p/<token>/bundle/<hash>.json` and `/p/<token>/assets/<sha256>`: only the
+/// current version and its images, as `bridge-pages` serves them.
+fn pages_route(state: &mut State, rest: &str) -> (u16, Value) {
+    let mut parts = rest.split('/');
+    let (Some(token), Some(kind), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return (404, json!({ "error": "not_found" })) };
+    let Some(artifact) = state.public_tokens.get(token).and_then(|id| state.artifacts.get(id)) else { return (404, json!({ "error": "not_found" })) };
+    let current = artifact["current_version"].as_str().unwrap_or_default().to_owned();
+    match kind {
+        "bundle" if file == format!("{current}.json") => raw("application/json", &state.bundles[&current]),
+        "bundle" => (302, json!({})),
+        "assets" => match state.images.get(file) {
+            Some((mime, bytes)) => raw(mime, bytes),
+            None => (404, json!({ "error": "not_found" })),
+        },
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+/// A shared page as Bridge Cloud answers it, in its keys.
+pub fn artifact_json(id: &str, page_id: &str, role: &str, version: Option<&str>) -> Value {
+    let mut artifact = shared_artifact(id);
+    artifact["page_id"] = json!(page_id);
+    artifact["viewer_role"] = json!(role);
+    artifact["current_version"] = json!(version);
+    artifact
 }
 
 fn shared_artifact(id: &str) -> Value {

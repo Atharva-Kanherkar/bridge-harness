@@ -255,5 +255,5 @@ in Settings rather than "Not listening yet." forever.
 The Mac manages the link with `phone/phone_link_status`,
 `save_phone_link_settings`, `create_phone_offer`, `cancel_phone_offer`,
 `rename_phone_device`, `revoke_phone_device` and `reset_phone_link`
-(protocol 1.92). None of them is
+(protocol 1.113). None of them is
 on the phone's allowlist.

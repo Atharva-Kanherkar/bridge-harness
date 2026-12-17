@@ -59,6 +59,14 @@ describe("ContextRing", () => {
     expect(tone(90)).toContain("text-destructive");
   });
 
+  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
+  it("leaves only the gauge in a narrow composer, with the percent still in its name", () => {
+    const ring = render(42);
+    const reading = [...ring.querySelectorAll("span")].find(span => span.textContent === "42%")!;
+    expect(reading.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(ring.getAttribute("aria-label")).toBe("Context window: 42% used");
+  });
+
   it("opens the pane when clicked", () => {
     const onOpen = vi.fn();
     const button = render(12, onOpen);

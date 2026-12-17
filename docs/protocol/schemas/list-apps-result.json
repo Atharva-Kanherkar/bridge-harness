@@ -330,6 +330,15 @@
         "id": {
           "type": "string"
         },
+        "pinned": {
+          "description": "Its sidebar pin, when it still holds one: it counts toward the limit and can be unpinned by id. Absent from an older daemon.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "version": {
           "format": "uint32",
           "minimum": 0.0,

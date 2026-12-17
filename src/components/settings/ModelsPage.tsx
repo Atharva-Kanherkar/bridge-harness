@@ -21,7 +21,7 @@ import { HarnessMark } from "../harnessMarks";
 import { friendlyError } from "../../errors";
 import { PAGES } from "./sections";
 import {
-  GhostButton, Segmented, Select, SettingsGroup, SettingsPage, SettingsRow, StatusPill, Switch, useSavedFlash,
+  GhostButton, Segmented, Select, SettingsGroup, SettingsLinks, SettingsPage, SettingsRow, StatusPill, Switch, useSavedFlash,
 } from "./kit";
 
 const VERIFICATION: ProfilePurpose[] = ["reviewer", "evaluator"];
@@ -115,6 +115,7 @@ export function ModelsPage({ profiles, adapters, version, busy, onSave, onRefres
       })}
       {stale.length === 0 && adapters.every(adapter => !adapter.available) && <SettingsRow label="No coding agent is available yet." />}
     </SettingsGroup>
+    <SettingsLinks pages={["codingAgents", "agents"]} />
   </SettingsPage>;
 }
 

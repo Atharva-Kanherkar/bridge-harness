@@ -7,6 +7,7 @@ import type { SessionListRow, TimelineEvent, TimelinePage } from "../api";
 import type { ScreenProps } from "../Console";
 import { durationLabel, startedLabel } from "../sessions";
 import { levelName } from "../telemetry";
+import { OUTSIDE_LABEL } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatDuration, formatTokens, harnessName, NOT_MEASURED } from "../usage";
 
@@ -81,7 +82,9 @@ export function SessionTimelineScreen({
       <Heading
         id="session-title"
         title={`${harnessName(session.harness)} session`}
-        description={`${who}, ${session.repo ?? "no repository"}, started ${startedLabel(session.started_at)}.`}
+        description={`${who}, ${session.repo ?? "no repository"}, started ${startedLabel(session.started_at)}.${
+          session.outside ? ` ${OUTSIDE_LABEL}: read from its transcript.` : ""
+        }`}
         action={back}
       />
       <dl aria-label="Session figures" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -100,7 +103,7 @@ export function SessionTimelineScreen({
       />
       {page.head.next_cursor ? (
         <div>
-          <Button variant="outline" size="sm" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
+          <Button variant="outline" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
             Load more events
           </Button>
         </div>
@@ -122,7 +125,7 @@ function Figure({ label, value }: { label: string; value: string }) {
 function LevelNote({ level, content, orgId, admin }: { level: number; content: boolean; orgId: string; admin: boolean }) {
   let words: string;
   if (level < 2) words = `This organization records ${levelName(level)}: turns and usage only. Tools, approvals and prompts are not recorded at this level.`;
-  else if (level < 3) words = `This organization records ${levelName(level)}: tools, approvals and pull requests, but not prompts.`;
+  else if (level < 3) words = `This organization records ${levelName(level)}: tools, approvals, pull requests and failed turns, but not prompts.`;
   else if (!content) words = "Prompts and replies are shown only to people the policy lets read them.";
   else words = `Text is hidden until you open it. Opening text is recorded in the audit log${level < 4 ? "; replies and tool output are not recorded at Prompts" : ""}.`;
   return (
@@ -235,6 +238,22 @@ function Timeline({ events, read }: { events: TimelineEvent[]; read: (eventId: s
 
 const TEXT_KINDS: Partial<Record<TimelineEvent["kind"], string>> = { prompt: "Prompt", reply: "Reply", "tool.io": "Tool output" };
 
+/** Why a turn failed, in words; the reasons are the API's `FAILURE_REASONS`. */
+export const FAILURES: Record<string, string> = {
+  usage_limit: "Plan limit reached",
+  rate_limit: "Too many requests at once",
+  auth: "Sign-in stopped working",
+  capacity: "The provider was overloaded",
+  server_error: "Error at the provider",
+  connection: "Connection lost",
+  context_full: "The conversation grew too long",
+  output_limit: "The answer grew too long",
+  model_unavailable: "Model not available",
+  safety_block: "Blocked by the provider's safety rules",
+  harness_denial: "Refused by the agent",
+  unknown: "Reason not known",
+};
+
 const DECISIONS: Record<string, string> = { allow: "Allowed", deny: "Denied", auto: "Allowed automatically" };
 
 function EventRow({ event, read }: { event: TimelineEvent; read: (eventId: string) => Promise<{ text: string }> }) {
@@ -296,6 +315,13 @@ function EventBody({ event }: { event: TimelineEvent }) {
         </>
       );
     }
+    case "turn.failed":
+      return (
+        <>
+          <span className="font-medium text-destructive">Turn failed</span>
+          <span className="text-muted-foreground">{FAILURES[event.failure?.reason ?? ""] ?? "Reason not known"}</span>
+        </>
+      );
     default:
       return <span className="text-muted-foreground">{event.kind}</span>;
   }
@@ -348,7 +374,7 @@ function TextRow({
         {event.has_text ? (
           <Button
             variant="ghost"
-            size="sm"
+           
             aria-expanded={open}
             aria-controls={open ? panel : undefined}
             className={pendingClass(busy) || undefined}

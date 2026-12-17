@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SessionListRow, TelemetryLevel, TimelineEvent, TimelinePage } from "../api";
 import { apiFor, byText, cleanup, click, FakeCloud, noReload, ORG, render, type Sent } from "../test/harness";
-import { costLabel, groupByTurn } from "./SessionTimelineScreen";
+import { costLabel, FAILURES, groupByTurn } from "./SessionTimelineScreen";
 import { SessionsScreen } from "./SessionsScreen";
 
 const SESSION = "/v1/organizations/org_1/telemetry/sessions/s_1";
@@ -95,6 +97,26 @@ describe("session timeline", () => {
     expect(firstTurn?.textContent).toContain("Pull requestacme/api#12, open");
     expect(host.textContent).toContain("Session started");
     expect(host.textContent).toContain("Session ended");
+  });
+
+  it("shows a failed turn and why, in words for every reason the API takes", async () => {
+    const failed = [
+      ev("turn.usage", 1, { turn_id: "t1", model: "opus", billing_mode: "subscription", tokens: { output: 0 } }),
+      ev("turn.failed", 1, { turn_id: "t1", failure: { reason: "auth" } }),
+      ev("turn.failed", 5, { turn_id: "t2", failure: {} }),
+    ];
+    const host = await render(<SessionsScreen api={apiFor(cloud(() => head(2, false, failed)))} org={ORG} selfId="p_self" reload={noReload} />);
+    expect(host.querySelector('section[aria-label="Turn 1"]')?.textContent).toContain("Turn failedSign-in stopped working");
+    expect(host.querySelector('section[aria-label="Turn 2"]')?.textContent).toContain("Turn failedReason not known");
+    const source = readFileSync(path.resolve(__dirname, "../../../src/org-telemetry.ts"), "utf8");
+    const block = /export const FAILURE_REASONS = \[([\s\S]*?)\] as const/.exec(source)?.[1] ?? "";
+    expect(Object.keys(FAILURES)).toEqual([...block.matchAll(/"([a-z_]+)"/g)].map((match) => match[1]));
+  });
+
+  it("says in its header when the session was not run in Bridge (#1540)", async () => {
+    const fake = cloud(() => head(4, true, events())).on(`GET ${SESSION}`, { level: 4, session: { ...session, outside: true } });
+    const host = await render(<SessionsScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+    expect(host.textContent).toContain("Ada, acme/api, started 2026-12-10 09:30 UTC. Not run in Bridge: read from its transcript.");
   });
 
   it("keeps text collapsed until asked, reads it with one request, and hides it without another", async () => {

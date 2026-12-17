@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Session, SessionStatus, Workspace } from "../types";
 import { HIDDEN_SESSION_KINDS as PROTOCOL_HIDDEN_SESSION_KINDS } from "../protocol/generated/protocol";
-import { chatBucket, chatGroupKey, chatName, chatRanks, importedSubagents, moveWithin, splitPinned, isWorkerSession, liveAgentSessions, HIDDEN_SESSION_KINDS, BRIEFING_SESSION_KIND, EXTRACTION_SESSION_KIND, EVALUATION_SESSION_KIND, CONSOLIDATION_SESSION_KIND, CONNECTOR_SESSION_KIND, CHAT_SEARCH_SESSION_KIND, WORKFLOW_SESSION_KIND, WORKFLOW_DRAFT_SESSION_KIND, CHAT_VIEW_KEY, DEFAULT_CHAT_VIEW, agentOptions, chatListTime, chatTimestamp, dayLabel, filterChats, groupChats, isHiddenSession, readChatView, statusBucket, visibleChats, writeChatView, SUGGESTION_SESSION_KIND } from "./sidebarChats";
+import { buildProjectTree, placeNames } from "../projectTree";
+import { chatBucket, chatGroupKey, chatName, chatRanks, importedSubagents, moveWithin, splitPinned, isWorkerSession, liveAgentSessions, HIDDEN_SESSION_KINDS, BRIEFING_SESSION_KIND, EXTRACTION_SESSION_KIND, EVALUATION_SESSION_KIND, CONSOLIDATION_SESSION_KIND, CONNECTOR_SESSION_KIND, CHAT_SEARCH_SESSION_KIND, WORKFLOW_SESSION_KIND, WORKFLOW_DRAFT_SESSION_KIND, CHAT_VIEW_KEY, DEFAULT_CHAT_VIEW, agentOptions, chatListTime, chatTimestamp, dayLabel, filterChats, groupChats, isHiddenSession, readChatView, statusBucket, visibleChats, visibleTreeKeys, writeChatView, SUGGESTION_SESSION_KIND } from "./sidebarChats";
 
 const chat = (id: string, overrides: Partial<Session> = {}): Session => ({
   id,
@@ -515,5 +516,53 @@ describe("moveWithin", () => {
 
   it("leaves the list alone for an id it does not hold", () => {
     expect(moveWithin(["a", "b"], "z", 0)).toEqual(["a", "b"]);
+  });
+});
+
+describe("the project tree under a search or filter", () => {
+  const project = (id: string) => ({ id, name: id, path: `/code/${id}`, createdAt: "2026-01-01T00:00:00Z" });
+  const checkout = (id: string, projectId: string | null, branch: string | null = null) =>
+    ({ ...workspace(id, id), projectId, path: `/code/wt/${id}`, branch } as Workspace);
+  // Work › Apps › web-app (two checkouts); Personal › notes; api at the top.
+  const tree = buildProjectTree({
+    layout: {
+      groups: [
+        { id: "work", name: "Work", parentId: null, position: 0, collapsed: true, color: null },
+        { id: "apps", name: "Apps", parentId: "work", position: 0, collapsed: true, color: null },
+        { id: "personal", name: "Personal", parentId: null, position: 1, collapsed: false, color: null },
+      ],
+      places: [
+        { item: { kind: "project", id: "web-app" }, groupId: "apps", position: 0, collapsed: false },
+        { item: { kind: "workspace", id: "notes" }, groupId: "personal", position: 0, collapsed: false },
+      ],
+    },
+    projects: [project("web-app"), project("api")],
+    workspaces: [checkout("web-main", "web-app", "main"), checkout("web-feature", "web-app", "feat/login"), checkout("api-main", "api"), checkout("notes", null)],
+  });
+  const none = () => 0;
+
+  it("leads only to workspaces that still list a chat", () => {
+    const shown = visibleTreeKeys(tree, id => (id === "web-feature" ? 1 : 0), "");
+    expect([...shown].sort()).toEqual(["group:apps", "group:work", "project:web-app", "workspace:web-feature"]);
+  });
+
+  it("shows a row whose name matches with everything under it, and the rows above it", () => {
+    expect([...visibleTreeKeys(tree, none, "apps")].sort())
+      .toEqual(["group:apps", "group:work", "project:web-app", "workspace:web-feature", "workspace:web-main"]);
+    expect([...visibleTreeKeys(tree, none, "personal")].sort()).toEqual(["group:personal", "workspace:notes"]);
+  });
+
+  it("finds a checkout by its branch", () => {
+    expect(visibleTreeKeys(tree, none, "feat/login").has("workspace:web-feature")).toBe(true);
+    expect(visibleTreeKeys(tree, none, "feat/login").has("workspace:web-main")).toBe(false);
+  });
+
+  it("finds a chat by the group and project its workspace sits in", () => {
+    const names = placeNames(tree);
+    const resolver = (id: string | null | undefined) => (id ? names.get(id) : undefined);
+    const chats = [chat("in-web", { title: "Login form", workspaceId: "web-feature" }), chat("in-api", { title: "Rate limits", workspaceId: "api-main" })];
+    expect(filterChats(chats, { query: "work", workspaceTitle: resolver }).map(item => item.id)).toEqual(["in-web"]);
+    expect(filterChats(chats, { query: "web-app", workspaceTitle: resolver }).map(item => item.id)).toEqual(["in-web"]);
+    expect(filterChats(chats, { query: "api", workspaceTitle: resolver }).map(item => item.id)).toEqual(["in-api"]);
   });
 });

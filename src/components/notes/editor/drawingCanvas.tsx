@@ -15,6 +15,7 @@ import "@excalidraw/excalidraw/index.css";
 import { Check } from "lucide-react";
 import { completeScene, keptAppState, keptFiles, mergeScenes, parseScene, serializeScene, type ConvertSkeletons, type SceneFile, type StoredElement } from "./drawingScene";
 import { Button } from "@/components/ui/button";
+import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useResetOnChange } from "../../../useResetOnChange";
 
 const convert: ConvertSkeletons = (skeletons, opts) => convertToExcalidrawElements(skeletons as never, opts) as unknown as StoredElement[];
@@ -23,6 +24,10 @@ const SAVE_MS = 800;
 export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
+  // Exporting the SVG takes a moment after the chunk loads (fonts, images).
+  // Until the first one lands the drawing's place shimmers; a later scene or
+  // theme keeps the last drawing up until its own SVG replaces it.
+  const [drawn, setDrawn] = useState(false);
   useResetOnChange([scene, dark], () => setFailed(false));
   useEffect(() => {
     let current = true;
@@ -35,16 +40,22 @@ export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolea
     }).then((svg: SVGSVGElement) => {
       if (!current || !host.current) return;
       // The node itself, never its markup re-parsed: labels are the person's text.
-      svg.removeAttribute("width");
+      // At the size it was drawn, so its labels read like the words around it;
+      // only a drawing wider than the page is scaled down, by width alone.
       svg.removeAttribute("height");
-      svg.setAttribute("class", "block h-auto max-h-[28rem] w-full");
+      svg.setAttribute("class", "mx-auto block h-auto max-w-full");
       svg.setAttribute("role", "img");
       host.current.replaceChildren(svg);
+      setDrawn(true);
     }, () => { if (current) setFailed(true); });
     return () => { current = false; };
   }, [scene, dark]);
   if (failed) return <p className="m-0 p-4 text-ui text-muted-foreground">This drawing could not be drawn.</p>;
-  return <div ref={host} className="min-h-24" />;
+  return <>
+    {!drawn && <SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full rounded-none" /></SkeletonRegion>}
+    {/* The SVG goes straight into this node, outside React's children. */}
+    <div ref={host} data-drawing-host="" className={drawn ? "min-h-24" : "hidden"} />
+  </>;
 }
 
 export function DrawingEditor({ body, dark, title, onSave, onClose }: {
@@ -128,8 +139,8 @@ export function DrawingEditor({ body, dark, title, onSave, onClose }: {
   return createPortal(<div role="dialog" aria-modal="true" aria-label={title ? `Drawing in ${title}` : "Drawing"} className="fixed inset-0 z-50 flex flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
       <h2 className="m-0 min-w-0 flex-1 truncate text-ui font-semibold text-foreground">{title ? `Drawing in ${title}` : "Drawing"}</h2>
-      <p className="m-0 hidden text-caption text-muted-foreground sm:block">Saved to the page as you draw. Agents can read and add to it.</p>
-      <Button variant="default" size="sm" onClick={() => { flush(); onClose(); }}>
+      <p className="m-0 hidden text-meta text-muted-foreground sm:block">Saved to the page as you draw. Agents can read and add to it.</p>
+      <Button onClick={() => { flush(); onClose(); }}>
         <Check size={14} aria-hidden="true" />Done
       </Button>
     </header>

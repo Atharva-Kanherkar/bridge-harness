@@ -31,6 +31,7 @@ mod attention;
 mod auth;
 mod auto;
 mod automations;
+mod bench;
 mod workflows;
 mod limit_recovery;
 mod browser;
@@ -43,6 +44,7 @@ mod completion;
 mod config;
 mod chat_defaults;
 mod chat_layout;
+mod project_layout;
 mod chat_tools;
 mod connectors;
 mod everywhere;
@@ -81,6 +83,7 @@ pub use account::*;
 pub use agents::*;
 pub use apps::*;
 pub use chat_layout::*;
+pub use project_layout::*;
 pub use app_preferences::*;
 pub use approvals::*;
 pub use artifacts::*;
@@ -90,6 +93,7 @@ pub use attention::*;
 pub use auth::*;
 pub use auto::*;
 pub use automations::*;
+pub use bench::*;
 pub use workflows::*;
 pub use limit_recovery::*;
 pub use browser::*;
@@ -279,6 +283,12 @@ typed_methods![
     (ArchiveProject, ArchiveProjectParams, ArchiveProjectResult),
     (UnarchiveProject, UnarchiveProjectParams, UnarchiveProjectResult),
     (ListArchivedProjects, _, ArchivedProjectsResult),
+    (GetProjectLayout, _, ProjectLayout),
+    (CreateProjectGroup, CreateProjectGroupParams, CreateProjectGroupResult),
+    (UpdateProjectGroup, UpdateProjectGroupParams, ProjectLayout),
+    (DeleteProjectGroup, DeleteProjectGroupParams, ProjectLayout),
+    (ArrangeProjects, ArrangeProjectsParams, ProjectLayout),
+    (SetProjectCollapsed, SetProjectCollapsedParams, ProjectLayout),
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
     (CommitSessionChanges, CommitSessionChangesParams, CommitSessionChangesResult),
@@ -521,9 +531,20 @@ typed_methods![
     (DecideArtifactAccessRequest, DecideArtifactAccessRequestParams, Artifact),
     (OpenArtifactLink, OpenArtifactLinkParams, OpenArtifactLinkResult),
     (DuplicateArtifact, DuplicateArtifactParams, DuplicateArtifactResult),
+    (ReadArtifact, ReadArtifactParams, ArtifactReading),
+    (ReadArtifactImage, ReadArtifactImageParams, ArtifactImage),
+    (SyncSharedPage, SyncSharedPageParams, SharedPage),
+    (PinSharedPage, PinSharedPageParams, SharedPage),
+    (RemoveSharedPage, RemoveSharedPageParams, RemoveSharedPageResult),
+    (CopySharedPage, CopySharedPageParams, CopySharedPageResult),
+    (GetAgentArtifactChange, GetAgentArtifactChangeParams, AgentArtifactChange),
+    (DecideAgentArtifactChange, DecideAgentArtifactChangeParams, AgentArtifactChange),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),
+    (RunShellCommand, RunShellCommandParams, RunShellCommandResult),
+    (StopShellCommand, StopShellCommandParams, StopShellCommandResult),
+    (StopBackgroundTask, StopBackgroundTaskParams, StopBackgroundTaskResult),
     (GetWorkerSettings, GetWorkerSettingsParams, WorkerSettings),
     (SaveWorkerSettings, SaveWorkerSettingsParams, WorkerSettings),
     (GetChatDefaults, GetChatDefaultsParams, ChatDefaultsView),
@@ -599,6 +620,8 @@ typed_methods![
     (ListHistorySources, _, ListHistorySourcesResult),
     (ScanHistory, ScanHistoryParams, ScanHistoryResult),
     (UsageInsights, InsightsParams, UsageInsightsResult),
+    (UsageRunOrgInsight, RunOrgInsightParams, UsageRunOrgInsightResult),
+    (UsageListOrgInsights, ListOrgInsightsParams, UsageListOrgInsightsResult),
     (UsageRecordPresence, RecordPresenceParams, UsageRecordPresenceResult),
     (UsageScreenTime, ScreenTimeParams, UsageScreenTimeResult),
     (GetMeterSnapshot, _, MeterRegistry),
@@ -767,6 +790,14 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
+    // bench
+    (BenchCandidates, BenchCandidatesParams, BenchCandidates),
+    (BenchEstimate, BenchEstimateParams, BenchEstimate),
+    (StartBench, StartBenchParams, BenchRunResult),
+    (CancelBench, CancelBenchParams, BenchRunResult),
+    (BenchRun, BenchRunParams, BenchRunDetail),
+    (BenchResult, BenchResultParams, BenchResultDetail),
+    (ListBenchRuns, ListBenchRunsParams, BenchRunList),
 ];
 
 /// The documented exceptions to result typing: every method whose result is

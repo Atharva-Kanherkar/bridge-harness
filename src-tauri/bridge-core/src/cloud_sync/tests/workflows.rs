@@ -149,6 +149,7 @@ fn portable_schedule_workflow(name: &str) -> wire::WorkflowDefinition {
             instructions: "Read unread triage threads on https://status.example.com/health and summarize blockers.".into(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger: wire::WorkflowTrigger::Schedule {
             cron: "*/15 * * * *".into(),
@@ -178,6 +179,7 @@ fn portable_manual_workflow(name: &str, instructions: &str) -> wire::WorkflowDef
             instructions: instructions.into(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger: wire::WorkflowTrigger::Manual,
         grants: Vec::new(),
@@ -931,6 +933,7 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
                 instructions: "Fetch open pull requests and classify risk.".into(),
                 servers: Some(vec!["claude.ai Slack".into()]),
                 files: Some(wire::WorkflowFiles::None),
+                action: None,
             },
             wire::WorkflowStep {
                 harness: wire::HarnessId::parse("codex").unwrap(),
@@ -939,6 +942,7 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
                 instructions: "Draft a concise summary message for the team.".into(),
                 servers: Some(vec!["claude.ai Linear".into()]),
                 files: None,
+                action: None,
             },
         ],
         trigger: wire::WorkflowTrigger::Event {
@@ -1164,6 +1168,186 @@ fn taking_write_away_drops_grants_and_the_other_mac_applies_the_edit() {
     b.sync(&cloud);
     assert_eq!(b.get(&id).unwrap().definition.name, "Triage, renamed");
     assert!(b.error("ana").is_none());
+}
+
+/// The weekly org digest's action, with the harness's answer scripted and
+/// everything else real: the context from the cloud, the check, the post.
+struct ScriptedDigest {
+    answer: String,
+}
+
+impl crate::workflow_run::StepActions for ScriptedDigest {
+    fn run(&self, core: &Arc<BridgeCore>, step: &wire::WorkflowStep, action: &wire::WorkflowStepAction, _session: &str, _held: &dyn Fn() -> bool) -> wire::UsageRunOrgInsightResult {
+        let wire::WorkflowStepAction::OrgInsight { org_id, scope } = action;
+        crate::org_insights::run_for_step_with(core, step, org_id, scope, &mut |_task| Ok(self.answer.clone()))
+    }
+}
+
+/// `bridge-org` (#1438) against the fake cloud: a member's tools find their
+/// one organization in the synced owners, read with their own token, carry
+/// their scope, and pass a refusal's reason through.
+#[test]
+fn bridge_org_tools_read_the_cloud_as_the_signed_in_member() {
+    let cloud = cloud_with(&[("ana", "tok_a")]);
+    cloud.with(|state| state.org_owners = vec!["own_org_1".into()]);
+    let mac = Mac::new("ana", "tok_a");
+    mac.sync(&cloud);
+    mac.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_a")));
+    assert_eq!(crate::org_tools::listing(&mac.db())["orgs"], json!([{ "orgId": "org_1", "name": "Org", "role": "member" }]));
+
+    let (status, answer) = crate::org_tools::run(&mac.core, "sql_select", &json!({ "query": "SELECT person_id FROM v_people" }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["rows"], json!([["ana"]]));
+    assert_eq!(answer["scope"]["scope"], "self");
+    assert_eq!(answer["organization"], json!({ "orgId": "org_1", "name": "Org" }));
+
+    let (status, people) = crate::org_tools::run(&mac.core, "list_people", &json!({ "limit": 5 }));
+    assert_eq!(status, 200, "{people}");
+    assert_eq!(people["people"][0]["person_id"], "ana");
+    assert_eq!(people["scope"]["self_id"], "ana", "a typed tool's answer carries the effective scope");
+
+    let (status, refused) = crate::org_tools::run(&mac.core, "sql_select", &json!({ "query": "SELECT 1; DELETE FROM events" }));
+    assert_eq!(status, 400);
+    assert_eq!(refused["error"], "query_refused: query: exactly one statement");
+
+    let (status, missing) = crate::org_tools::run(&mac.core, "seats", &json!({}));
+    assert_eq!(status, 403, "{missing}");
+    assert!(missing["error"].as_str().unwrap().contains("not available to this person"));
+    assert!(cloud.requests_matching("/v1/organizations/org_1/telemetry/query") >= 2);
+
+    // Team name resolution follows pagination and reports duplicate team names instead of picking silently.
+    let (status, paged) = crate::org_tools::run(&mac.core, "team_usage", &json!({ "team": "Growth" }));
+    assert_eq!(status, 200, "{paged}");
+    assert_eq!(paged["team"]["name"], "Growth");
+    let (status, dup) = crate::org_tools::run(&mac.core, "team_usage", &json!({ "team": "Core" }));
+    assert_eq!(status, 400, "{dup}");
+    assert!(dup["error"].as_str().unwrap().contains("Several teams"), "{dup}");
+}
+
+/// Issue acceptance 4: an org admin's Weekly org digest, from the template,
+/// fires once at Monday 09:00 in the org's time zone on a fake clock, and
+/// produces one stored insight and one Slack message against the fake server.
+#[test]
+fn the_weekly_digest_stores_one_insight_and_sends_one_slack_message() {
+    let cloud = cloud_with(&[("ana", "tok_a")]);
+    {
+        let mut state = cloud.state.lock().unwrap();
+        state.org_owners = vec!["own_org_1".into()];
+        state.org_admin_owners.insert("own_org_1".into());
+        state.decision_time_zone = Some("Europe/Berlin".into());
+        state.insight_slack_channels = 1;
+        state.insight_digest = Some((
+            "Scope: the organization, Org.\nTotals:\n- Sessions: 120 (previous period 80, up 50%)\nPeople, most tokens first:\n- Person 1 (active): 30 sessions".into(),
+            vec!["Person 1".into()],
+        ));
+    }
+    let mac = Mac::new("ana", "tok_a");
+    mac.sync(&cloud);
+    mac.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_a")));
+
+    // The template, as an org admin is offered it.
+    let orgs = crate::org_insights::digest_orgs(&mac.core);
+    assert_eq!(orgs.len(), 1, "{orgs:?}");
+    assert_eq!((orgs[0].org_id.as_str(), orgs[0].timezone.as_deref()), ("org_1", Some("Europe/Berlin")), "the org id and its decision-settings time zone");
+    let context = crate::workflow_draft::DraftContext { servers: vec![], timezone: "Asia/Tokyo".into(), harness: "claude".into(), model: "haiku".into() };
+    let writer = ("claude".to_owned(), "haiku".to_owned(), None);
+    let template = crate::workflow_templates::templates(&context, &orgs, Some(&writer))
+        .into_iter()
+        .find(|template| template.id == crate::workflow_templates::ORG_DIGEST_ID)
+        .expect("offered to an org admin");
+    let validation = workflows::ValidationContext {
+        adapters: vec![workflows::AdapterFacts { id: "claude".into(), models: vec![] }],
+        org_admin: workflows::org_admin_of(&mac.db(), "ana").unwrap(),
+        ..Default::default()
+    };
+    assert_eq!(workflows::validate(&template.definition, &validation), Ok(()));
+    let saved = mac.save(None, &template.definition);
+    let id = saved.workflow.id.clone();
+    mac.approve(&id, &saved.workflow.revision_id);
+    let workflow = mac.set_enabled(&id, true);
+
+    // The fake clock: just past the next slot, which is a Monday at 09:00 in Berlin.
+    let next = workflow_trigger::next_run_at(&mac.db(), &workflow, Utc::now()).unwrap().expect("scheduled");
+    let slot = chrono::DateTime::parse_from_rfc3339(&next).unwrap().with_timezone(&Utc);
+    let berlin = slot.with_timezone(&chrono_tz::Europe::Berlin);
+    assert_eq!((berlin.format("%a %H:%M").to_string()), "Mon 09:00");
+    let mut claimed = workflow_trigger::tick(&mac.core, slot + Duration::minutes(1)).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(workflow_trigger::tick(&mac.core, slot + Duration::minutes(2)).unwrap().is_empty(), "one run per slot");
+    let mut run = claimed.remove(0);
+    run.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Proceed { unknown: false });
+    let run_id = run.run.id.clone();
+
+    let report = json!({
+        "headline": "Sessions were up 50%",
+        "summary": "Person 1 was the most active, with 30 sessions.",
+        "highlights": [{ "title": "Busier week", "detail": "Sessions were up 50% on the period before.", "tone": "neutral" }],
+        "risks": [],
+        "recommendations": [],
+    });
+    let actions = ScriptedDigest { answer: format!("```json\n{report}\n```") };
+    crate::workflow_run::run_claimed_with(&mac.core, run, &actions).unwrap();
+
+    let state = cloud.state.lock().unwrap();
+    assert_eq!(state.insights.len(), 1, "one stored insight");
+    assert_eq!(state.insights[0]["context_id"], "ictx_1");
+    assert_eq!(state.insights[0]["report"]["headline"], "Sessions were up 50%");
+    assert_eq!(state.slack, ["Bridge digest: Sessions were up 50%"], "one Slack message");
+    drop(state);
+    let settled = workflow_trigger::require_run(&mac.db(), &run_id).unwrap();
+    assert_eq!((settled.status, settled.summary.as_deref()), (wire::WorkflowRunStatus::Succeeded, Some("Sessions were up 50%")));
+}
+
+/// W4: a weekly org digest reaches the person's other Mac intact, and an
+/// older build, which ignores the unknown `action` field, refuses that one
+/// record (its step has no instructions) instead of running it as an agent.
+#[test]
+fn older_payload_decoder_skips_an_action_step() {
+    let (cloud, a, b) = two_macs();
+    let digest = crate::workflows::test_support::org_digest("org_a");
+    let saved = a.save(None, &digest);
+    let id = saved.workflow.id.clone();
+    a.sync(&cloud);
+    assert!(a.error("ana").is_none());
+    let payload = payload_of(&cloud, &id);
+    assert_eq!(
+        payload["steps"][0]["action"],
+        json!({ "kind": "org_insight", "org_id": "org_a", "scope": { "kind": "org" } })
+    );
+    assert_eq!(payload["steps"][0]["instructions"], json!(""));
+    b.sync(&cloud);
+    assert_eq!(b.get(&id).expect("pulled").definition, digest, "intact on the other Mac");
+
+    // An agent step's payload has no `action` key, as older builds wrote it.
+    let plain = crate::cloud_sync::workflows::fuzz_payload(&portable_manual_workflow("Plain", "Do the thing."));
+    assert!(plain["steps"][0].get("action").is_none());
+
+    // The older decoder: the same payload without the field it does not know.
+    let mut older = payload.clone();
+    older["steps"][0].as_object_mut().unwrap().remove("action");
+    assert_eq!(parse_workflow("account", &older), None, "an action step read as an agent step is refused");
+
+    // This build refuses, rather than misreads, an action it does not know,
+    // and an action step with instructions or connectors.
+    let mut unknown = payload.clone();
+    unknown["steps"][0]["action"] = json!({ "kind": "send_report", "org_id": "org_a" });
+    assert_eq!(parse_workflow("account", &unknown), None);
+    let mut worded = payload.clone();
+    worded["steps"][0]["instructions"] = json!("Also email me.");
+    assert_eq!(parse_workflow("account", &worded), None);
+    let mut granted = payload.clone();
+    granted["grants"] = json!([{ "server": "claude.ai Slack", "read": true, "write": "never" }]);
+    granted["steps"][0]["servers"] = json!(["claude.ai Slack"]);
+    assert_eq!(parse_workflow("account", &granted), None);
+    let team = {
+        let mut team = payload.clone();
+        team["steps"][0]["action"]["scope"] = json!({ "kind": "team", "team_id": "team_1" });
+        team
+    };
+    assert!(matches!(
+        &parse_workflow("account", &team).expect("a team scope decodes").steps[0].action,
+        Some(wire::WorkflowStepAction::OrgInsight { scope: wire::OrgInsightScope::Team { team_id }, .. }) if team_id == "team_1"
+    ));
 }
 
 /// A record from an older build whose `always_allow` names a tool without
@@ -1830,7 +2014,7 @@ fn every_workflow_share_refusal_has_its_own_words() {
         ("anything_else", "Could not share this workflow with the team."),
     ];
     for (code, words) in cases {
-        let refusal = crate::cloud_sync::client::Refusal { status: 403, code: code.into() };
+        let refusal = crate::cloud_sync::client::Refusal::new(403, code);
         assert_eq!(crate::cloud_sync::orgs::map_workflow_share_refusal(&refusal).to_string(), words, "{code}");
     }
 }

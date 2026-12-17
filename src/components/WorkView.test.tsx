@@ -57,7 +57,7 @@ it("does not offer unsafe or internal evidence targets", () => {
 });
 it("expires pinned, hidden, future and undated records instead of reviving cached work", () => {
   render({ board: board({ tasks: [task({ pinned: true, sourceActivityAt: "2026-09-08T12:00:00Z" }), task({ sourceActivityAt: null }), task({ state: "dismissed" }), task({ sourceActivityAt: "2026-09-11T12:00:00Z" })] }) });
-  expect(text()).toContain("No recent activity to show"); expect(text()).not.toContain("Release discussion");
+  expect(text()).toContain("No activity in the past 24 hours"); expect(text()).not.toContain("Release discussion");
 });
 it("ages items out while the view stays open", () => {
   vi.useFakeTimers(); vi.setSystemTime(NOW);
@@ -74,11 +74,11 @@ it("disables refresh while a briefing is running", () => {
   render({ board: board({ suggestions: { state: "running" } }) }); expect(button("Refresh").disabled).toBe(true); expect(button("Refresh").getAttribute("aria-busy")).toBe("true");
 });
 it("offers setup with no invented activity when unconfigured", () => {
-  const setup = vi.fn(); const run = vi.fn(); const read = vi.fn();
-  render({ board: board({ tasks: [], suggestions: { state: "not_configured" } }), onOpenSettings: setup, onRunBriefing: run, onRefresh: read });
-  act(() => button("Set up integrations").click()); expect(setup).toHaveBeenCalledOnce();
-  act(() => button("Refresh").click()); expect(read).toHaveBeenCalledOnce(); expect(run).not.toHaveBeenCalled();
-  expect(text()).toContain("No recent activity to show"); expect(text()).not.toContain("facts");
+  const setup = vi.fn(); const run = vi.fn();
+  render({ board: board({ tasks: [], suggestions: { state: "not_configured" } }), onOpenSettings: setup, onRunBriefing: run });
+  act(() => button("Set up daily briefing").click()); expect(setup).toHaveBeenCalledOnce();
+  expect(button("Refresh"), "nothing to refresh until a briefing is set up").toBeUndefined(); expect(run).not.toHaveBeenCalled();
+  expect(text()).toContain("Connect your work"); expect(text()).not.toContain("facts");
 });
 it("shows loading and retryable read errors", () => {
   const read = vi.fn(); render({ board: undefined }); expect(text()).toContain("Loading activity");

@@ -88,7 +88,7 @@ export function SettingsScreen({ api, org, reload }: ScreenProps) {
           , then leave. An organization always keeps at least one owner.
         </p>
         <div>
-          <Button variant="destructive-quiet" onClick={() => setLeaving(true)}>
+          <Button variant="destructive-ghost" onClick={() => setLeaving(true)}>
             Leave {org.name}
           </Button>
         </div>

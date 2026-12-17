@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { Columns2, ExternalLink, GripVertical, History, Keyboard, Maximize2, MessageSquare, Minimize2, Plus, RotateCcw, Rows2, Search, TerminalSquare, Trash2, X } from "lucide-react";
+import { Columns2, ExternalLink, GitBranch, GripVertical, History, Keyboard, Maximize2, MessageSquare, Minimize2, Plus, RotateCcw, Rows2, Search, Trash2, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { useNow } from "../useNow";
 import { friendlyError } from "../errors";
@@ -7,13 +7,15 @@ import { cn } from "../lib/utils";
 import { addTab, appendToLastLeaf, autoSplitDirection, closeLeaves, emptyLayout, insertSplit, leafIds, reorderTab, resizeNode, restoreLayout, type PaneNode, type SplitDirection, type TerminalLayout, type TerminalTab } from "../terminal/layout";
 import type { TerminalRecord } from "../terminal/types";
 import { TERMINAL_SHORTCUTS, terminalChord, terminalCommand, type TerminalCommand } from "../terminal/shortcuts";
-import { TERMINAL_AGENTS, recentlyClosed, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "../terminal/history";
+import { TERMINAL_AGENTS, ranInShell, recentlyClosed, resumesConversation, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "../terminal/history";
 import { chatListTime } from "./sidebarChats";
 import { HarnessMark } from "./harnessMarks";
 import { TerminalSurface } from "./TerminalSurface";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Kbd } from "./ui/kbd";
+import { APP_GLYPHS } from "../apps/registry";
+import { PaneState } from "./ui/pane";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "./ui/menu-panel";
 import { RowButton } from "./ui/row";
 import { Tip } from "./ui/tooltip";
@@ -30,8 +32,8 @@ import { useLatest } from "../useLatest";
 const PANE_DRAG = "application/x-bridge-terminal-pane";
 const TAB_DRAG = "application/x-bridge-terminal-tab";
 const AGENTS = TERMINAL_AGENTS;
-/** A renamed terminal keeps its name; agents read as their label; a shell
- *  reads as its first command. The footer already names the branch. */
+/** A renamed terminal keeps its name; an agent reads as its conversation; a
+ *  shell reads as its first command. The footer already names the branch. */
 const displayTitle = (record: TerminalRecord) => terminalTitle(record);
 function measuredDirection(element: HTMLElement | undefined): SplitDirection | undefined {
   const rect = element?.getBoundingClientRect();
@@ -55,7 +57,8 @@ type PaneActions = {
   focus: (id: string) => void;
   split: (id: string, direction: SplitDirection) => void;
   close: (id: string) => void;
-  restart: (id: string) => void;
+  /** Start the terminal again: as `agentId` when given, else as it was. */
+  restart: (id: string, agentId?: string) => void;
   deleteHistory: (id: string) => void;
   rename: (id: string, title: string) => void;
   maximize: (id: string) => void;
@@ -91,12 +94,12 @@ function tabDropSide(event: DragEvent, fallback?: TabDrop["side"]): "left" | "ri
 }
 
 function IconButton({ title, onClick, children, className }: { title: string; onClick: () => void; children: ReactNode; className?: string }) {
-  return <Button variant="quiet" size="icon-2xs" tooltip={title} aria-label={title} className={className} onClick={onClick}>{children}</Button>;
+  return <Button variant="ghost" size="icon-compact" tooltip={title} aria-label={title} className={className} onClick={onClick}>{children}</Button>;
 }
 
 /** A shell's icon, or the agent's own mark. */
 function TerminalIcon({ record }: { record?: TerminalRecord }) {
-  return record?.agentId ? <HarnessMark harness={record.agentId} size={12} className="shrink-0" /> : <TerminalSquare size={12} className="shrink-0" aria-hidden="true" />;
+  return record?.agentId ? <HarnessMark harness={record.agentId} size={12} className="shrink-0" /> : <APP_GLYPHS.terminals size={12} className="shrink-0" aria-hidden="true" />;
 }
 
 /** Freshly mounted inline title editor; avoids stale drafts and Enter/Escape blur races. */
@@ -155,7 +158,7 @@ function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrom
       <div data-pane-header draggable={!renaming} title="Drag to move pane" onContextMenu={renaming ? undefined : event => actions.openMenu(id, event)} onDragStart={event => { event.dataTransfer.setData(PANE_DRAG, JSON.stringify({ workspaceId: actions.workspaceId, id })); event.dataTransfer.effectAllowed = "move"; }} className={cn("flex h-7 shrink-0 cursor-grab items-center gap-1 border-b border-border px-1 active:cursor-grabbing", focused ? "bg-accent text-foreground" : "bg-background text-muted-foreground")}>
         <GripVertical size={12} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />
         <TerminalIcon record={record} />
-        {renaming ? <InlineRenameInput initialValue={title} ariaLabel="Pane title" onDone={(next, restoreFocus) => { setRenaming(false); if (next && next !== title) actions.rename(id, next); if (restoreFocus) window.requestAnimationFrame(() => renameButton.current?.focus()); }} /> : <Button ref={renameButton} variant="ghost" size="2xs" tooltip="Rename pane" aria-label={`Rename ${title}`} className="min-w-0 flex-1 justify-start" onClick={() => setRenaming(true)}><span className="truncate">{title}</span></Button>}
+        {renaming ? <InlineRenameInput initialValue={title} ariaLabel="Pane title" onDone={(next, restoreFocus) => { setRenaming(false); if (next && next !== title) actions.rename(id, next); if (restoreFocus) window.requestAnimationFrame(() => renameButton.current?.focus()); }} /> : <Button ref={renameButton} variant="ghost" size="compact" tooltip="Rename pane" aria-label={`Rename ${title}`} className="min-w-0 flex-1 justify-start" onClick={() => setRenaming(true)}><span className="truncate">{title}</span></Button>}
         <Tip label={record.status === "running" ? "Process running" : "Process ended"}><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", record.status === "running" ? "bg-success" : "bg-muted-foreground")} /></Tip>
         <div className={cn("flex shrink-0 items-center transition-opacity group-hover/pane:opacity-100 group-focus-within/pane:opacity-100", !focused && "opacity-0")}>
           <IconButton title={`Split ${title} right`} onClick={() => actions.split(id, "horizontal")}><Columns2 size={13} /></IconButton>
@@ -166,10 +169,13 @@ function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrom
       </div>
     </>}
     <TerminalSurface record={record} focused={focused} onRecord={actions.onRecord} onSearchHandled={actions.searchHandled} searchRequest={actions.searchRequest?.id === id ? actions.searchRequest.serial : 0} />
-    {record.status !== "running" && <div data-ended-bar className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2 py-1.5 text-caption text-muted-foreground">
+    {record.status !== "running" && <div data-ended-bar className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2 py-1.5 text-meta text-muted-foreground">
       <span className="min-w-0 flex-1 truncate">Process ended{record.exitCode != null ? ` · exit ${record.exitCode}` : ""} · history kept</span>
-      <Button variant="ghost" size="2xs" onClick={() => actions.restart(id)}>{resumesConversation(record) ? <><MessageSquare />Resume conversation</> : record.agentId ? <><RotateCcw />Restart</> : <><RotateCcw />Start shell here</>}</Button>
-      <Button variant="ghost" size="2xs" onClick={() => actions.deleteHistory(id)}><Trash2 />Delete history</Button>
+      {resumesConversation(record) && <Button variant="ghost" size="compact" onClick={() => actions.restart(id, record.agentId ?? undefined)}><MessageSquare />Resume conversation</Button>}
+      {ranInShell(record)
+        ? <Button variant="ghost" size="compact" onClick={() => actions.restart(id)}><RotateCcw />Start shell here</Button>
+        : !resumesConversation(record) && <Button variant="ghost" size="compact" onClick={() => actions.restart(id)}><RotateCcw />Restart</Button>}
+      <Button variant="ghost" size="compact" onClick={() => actions.deleteHistory(id)}><Trash2 />Delete history</Button>
     </div>}
     {drop && <div aria-hidden="true" className={cn("pointer-events-none absolute z-10 rounded border-2 border-ring bg-selection/40", drop === "left" && "inset-y-0 left-0 w-1/2", drop === "right" && "inset-y-0 right-0 w-1/2", drop === "top" && "inset-x-0 top-0 h-1/2", drop === "bottom" && "inset-x-0 bottom-0 h-1/2")} />}
   </section>;
@@ -251,23 +257,25 @@ function StripTab({ tab, label, record, ended, panes, active, single, expanded, 
       ? <InlineRenameInput initialValue={label} ariaLabel={`Rename tab ${label}`} onDone={onRenameDone} />
       : <RowButton size="bare" tone="strip" shape="flush" role="tab" aria-selected={active} tabIndex={active ? 0 : -1} aria-label={label} className="h-full min-w-0 flex-1"
           onClick={onSelect} onDoubleClick={onRename} onKeyDown={onKey}>
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-caption">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-meta">
             <TerminalIcon record={record} />
             <span className="min-w-0 flex-1 truncate">{label}</span>
             {ended && <Tip label="Process ended"><span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/60" /></Tip>}
             {panes > 1 && <Tip label={`${panes} panes`}><span className="shrink-0 font-mono text-micro text-muted-foreground tabular-nums">{panes}</span></Tip>}
           </span>
         </RowButton>}
-    {!renaming && expanded && <Button variant="quiet" size="icon-3xs" tooltip="Restore panes" aria-label="Restore panes" onClick={onRestore}><Minimize2 /></Button>}
+    {!renaming && expanded && <Button variant="ghost" size="icon-compact" tooltip="Restore panes" aria-label="Restore panes" onClick={onRestore}><Minimize2 /></Button>}
     {/* Orca keeps an inactive tab's close button hidden until the tab is hovered. */}
-    {!renaming && <span className={cn("flex shrink-0", !active && "opacity-0 group-hover/tab:opacity-100 focus-within:opacity-100")}><Button variant="quiet" size="icon-3xs" tooltip="Close tab" aria-label={`Close tab ${label}`} onClick={onClose}><X /></Button></span>}
+    {!renaming && <span className={cn("flex shrink-0", !active && "opacity-0 group-hover/tab:opacity-100 focus-within:opacity-100")}><Button variant="ghost" size="icon-compact" tooltip="Close tab" aria-label={`Close tab ${label}`} onClick={onClose}><X /></Button></span>}
   </div>;
 }
 
 export type TerminalFocusRequest = { terminalId: string; nonce: number };
 
-export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, chatTitle, onOpenChat }: {
+export function TerminalWorkspace({ workspaceId, name, branch, onError, focusRequest, chatTitle, onOpenChat }: {
   workspaceId: string;
+  /** The project, for the empty state. */
+  name: string;
   branch: string;
   onError: (message: string) => void;
   /** Show this terminal: select its tab, or reopen it when it was closed. */
@@ -309,7 +317,8 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
   /** A record with what the runtime learned since this page read it. */
   const latest = (record: TerminalRecord): TerminalRecord => {
     const known = fresh.get(record.terminalId);
-    return known && !record.command && known.command ? { ...record, command: known.command } : record;
+    if (!known || known.generation !== record.generation) return record;
+    return { ...record, command: record.command ?? known.command, agentId: known.agentId, agentTitle: known.agentTitle, agentSessionId: known.agentSessionId, agentStartedAt: known.agentStartedAt };
   };
   const errorHandler = useCallback((value: unknown, fallback: string) => { if (alive.current) { setError(friendlyError(value, fallback)); setRetrySave(false); } }, []);
   const load = useCallback(async () => {
@@ -469,10 +478,10 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
     if (!alive.current) return;
     setState(s => s?.records[record.terminalId] ? { ...s, records: { ...s.records, [record.terminalId]: record } } : s);
   }, []);
-  async function restart(id: string) {
+  async function restart(id: string, agentId?: string) {
     if (busy) return;
     setBusy(true);
-    try { onRecord(await bridgeApi.createTerminal({ workspaceId, terminalId: id, restart: true })); terminalHistoryChanged(); }
+    try { onRecord(await bridgeApi.createTerminal({ workspaceId, terminalId: id, agentId, restart: true })); terminalHistoryChanged(); }
     catch (value) { errorHandler(value, "Couldn't restart the terminal."); }
     finally { if (alive.current) setBusy(false); }
   }
@@ -509,8 +518,9 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
   const layout = state?.layout ?? emptyLayout();
   const records = Object.fromEntries(Object.entries(state?.records ?? {}).map(([id, record]) => [id, latest(record)]));
   const tab = layout.tabs.find(t => t.id === layout.activeTabId);
-  // Persisted tab titles may still carry a raw agent id; label from the live record.
-  const tabLabel = (t: TerminalTab) => { const first = records[leafIds(t.root)[0]]; return first && t.title === first.title ? displayTitle(first) : t.title; };
+  // A tab is its first terminal. The saved layout's title is only what that
+  // was called when the tab opened, so read the live record.
+  const tabLabel = (t: TerminalTab) => { const first = records[leafIds(t.root)[0]]; return first ? displayTitle(first) : t.title; };
   /** The pane a tab-level action means: the focused one in the active tab, else the tab's first. */
   const tabTarget = (t: TerminalTab) => { const ids = leafIds(t.root); return t.id === layout.activeTabId && layout.activeLeafId && ids.includes(layout.activeLeafId) ? layout.activeLeafId : ids[0]; };
   const actions: PaneActions = {
@@ -518,7 +528,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
     searchHandled: () => setSearchRequest(null),
     focus: id => { if (current.current?.layout.activeLeafId !== id) change(l => ({ ...l, activeLeafId: id })); },
     split: (id, direction) => { void launch(undefined, { target: id, direction }); },
-    close: id => { void closeTerminals([id]); }, restart: id => { void restart(id); }, rename: (id, title) => { void rename(id, title); },
+    close: id => { void closeTerminals([id]); }, restart: (id, agentId) => { void restart(id, agentId); }, rename: (id, title) => { void rename(id, title); },
     deleteHistory: id => { void deleteHistory(id); },
     maximize: id => change(l => {
       const owner = l.tabs.find(t => leafIds(t.root).includes(id));
@@ -602,7 +612,9 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
   return <div data-terminal-workspace className="flex min-h-0 flex-1 flex-col"
     onDragEnd={() => { draggingTab.current = null; setTabDrop(undefined); setBackgroundDrop(false); }}
     onKeyDownCapture={event => { const id = terminalCommand(event.nativeEvent); if (id) { event.preventDefault(); event.stopPropagation(); command(id); } }}>
-    <div className="flex h-9 shrink-0 items-stretch border-b border-border bg-background">
+    <div className="flex h-10 shrink-0 items-stretch border-b border-foreground/8 bg-background">
+      {/* With no terminal open, the strip says which branch one would open on. */}
+      {state && !layout.tabs.length && branch && <span className="flex min-w-0 items-center gap-2 pl-5 text-ui text-foreground/70"><GitBranch size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0" /><span className="truncate">{branch}</span></span>}
       <div ref={strip} role="tablist" aria-label="Terminal tabs" className="flex min-w-0 items-stretch overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTabDrop(undefined); }}>
         {layout.tabs.map((t, index) => {
@@ -624,7 +636,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
         })}
       </div>
       <div className="flex shrink-0 items-center px-1.5">
-        <Button ref={newTabMenu.triggerRef} variant="quiet" size="icon-xs" disabled={busy || !state} aria-label="New tab" aria-haspopup="menu" aria-expanded={newTabMenu.open} tooltip={`New tab (${terminalChord("new-tab")})`} onClick={() => { tabMenu.close(); paneMenu.close(); newTabMenu.toggle(); }}><Plus /></Button>
+        <Button ref={newTabMenu.triggerRef} variant="ghost" size="icon" disabled={busy || !state} aria-label="New tab" aria-haspopup="menu" aria-expanded={newTabMenu.open} tooltip={`New tab (${terminalChord("new-tab")})`} onClick={() => { tabMenu.close(); paneMenu.close(); newTabMenu.toggle(); }}><Plus /></Button>
         {busy && <SkeletonRegion label="Opening terminal" className="ml-1"><Skeleton className="h-2.5 w-16" /></SkeletonRegion>}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-0.5 pr-2 pl-3">
@@ -638,7 +650,7 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
       </div>
     </div>
     <MenuPanel controller={newTabMenu} label="New tab">
-      <MenuItem label="Terminal" leading={<TerminalSquare size={13} aria-hidden="true" />} trailing={<Kbd>{terminalChord("new-tab")}</Kbd>} onClick={() => { void launch(); }} />
+      <MenuItem label="Terminal" leading={<APP_GLYPHS.terminals size={13} aria-hidden="true" />} trailing={<Kbd>{terminalChord("new-tab")}</Kbd>} onClick={() => { void launch(); }} />
       <MenuSeparator />
       <p className="px-2 pt-1 pb-1.5 text-micro text-muted-foreground">Agent CLIs</p>
       {AGENTS.map(agent => <MenuItem key={agent.id} label={agent.label} leading={<HarnessMark harness={agent.id} size={13} />} onClick={() => { void launch(agent.id); }} />)}
@@ -670,14 +682,14 @@ export function TerminalWorkspace({ workspaceId, branch, onError, focusRequest, 
       <MenuItem label="Close pane" onClick={() => pick(() => actions.close(menuPane))} />
       <MenuItem label="Delete history" onClick={() => pick(() => actions.deleteHistory(menuPane))} />
     </MenuPanel>}
-    {error && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive"><span className="flex-1">{error}</span>{(!state || retrySave) && <Button variant="link" size="inline" onClick={() => { if (state) void saveLayout(workspaceId, state.layout).then(() => setError(undefined)).catch(value => { errorHandler(value, "Couldn't save the terminal layout."); if (alive.current) setRetrySave(true); }); else void load(); }}>Retry</Button>}<Button variant="destructive-ghost" size="icon-2xs" aria-label="Dismiss terminal error" onClick={() => setError(undefined)}><X /></Button></div>}
-    {shortcuts && <div className="grid shrink-0 grid-cols-2 gap-x-5 gap-y-1 border-b border-border bg-muted/30 px-4 py-3 text-caption sm:grid-cols-3">{TERMINAL_SHORTCUTS.map(s => <div key={s.id} className="flex justify-between gap-3"><span className="text-muted-foreground">{s.label}</span><kbd className="font-mono">{terminalChord(s.id)}</kbd></div>)}</div>}
-    <div data-terminal-panel className={cn("relative min-h-0 flex-1 overflow-auto bg-code", backgroundDrop && "bg-selection/20")}
+    {error && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2 text-xs text-destructive"><span className="flex-1">{error}</span>{(!state || retrySave) && <Button variant="link" size="inline" onClick={() => { if (state) void saveLayout(workspaceId, state.layout).then(() => setError(undefined)).catch(value => { errorHandler(value, "Couldn't save the terminal layout."); if (alive.current) setRetrySave(true); }); else void load(); }}>Retry</Button>}<Button variant="destructive-ghost" size="icon-compact" aria-label="Dismiss terminal error" onClick={() => setError(undefined)}><X /></Button></div>}
+    {shortcuts && <div className="grid shrink-0 grid-cols-2 gap-x-5 gap-y-1 border-b border-border bg-muted/30 px-4 py-3 text-meta sm:grid-cols-3">{TERMINAL_SHORTCUTS.map(s => <div key={s.id} className="flex justify-between gap-3"><span className="text-muted-foreground">{s.label}</span><kbd className="font-mono">{terminalChord(s.id)}</kbd></div>)}</div>}
+    <div data-terminal-panel className={cn("relative min-h-0 flex-1 overflow-auto", root && "bg-code", backgroundDrop && "bg-selection/20")}
       onDragOver={event => { if (onBackground(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setBackgroundDrop(true); } else setBackgroundDrop(false); }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setBackgroundDrop(false); }}
       onDrop={dropOnBackground}>
       {backgroundDrop && <div aria-hidden="true" className="pointer-events-none absolute inset-2 z-10 grid place-items-center rounded-md border-2 border-dashed border-ring text-xs text-muted-foreground">Drop to add beside the last pane</div>}
-      {!state ? error ? <div role="alert" className="grid h-full place-items-center text-xs text-muted-foreground">Terminal workspace could not be opened.</div> : <SkeletonRegion label="Restoring workspace" className="flex h-full flex-col gap-2 p-3"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-1/4" /></SkeletonRegion> : root ? <div role="tabpanel" aria-label={tab ? tabLabel(tab) : undefined} className="h-full w-full" style={minimum ? { minWidth: minimum.width, minHeight: minimum.height } : undefined}><SplitTree node={root} actions={actions} chrome={chrome} /></div> : <div className="flex h-full min-h-60 flex-col items-center justify-center gap-3 px-8 text-center"><TerminalSquare size={30} strokeWidth={1.2} className="text-muted-foreground" /><Button variant="outline" size="sm" disabled={busy} onClick={() => { void launch(); }} className="mt-2">Open a terminal</Button></div>}
+      {!state ? error ? <div role="alert" className="grid h-full place-items-center text-xs text-muted-foreground">Terminal workspace could not be opened.</div> : <SkeletonRegion label="Restoring workspace" className="flex h-full flex-col gap-2 p-3"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-1/4" /></SkeletonRegion> : root ? <div role="tabpanel" aria-label={tab ? tabLabel(tab) : undefined} className="h-full w-full" style={minimum ? { minWidth: minimum.width, minHeight: minimum.height } : undefined}><SplitTree node={root} actions={actions} chrome={chrome} /></div> : <PaneState icon={APP_GLYPHS.terminals} title={`Open a terminal in ${name}`} action={<Button disabled={busy} loading={busy} onClick={() => { void launch(); }}><Plus aria-hidden="true" />Open terminal</Button>}>Start a shell{branch && ` on ${branch}`}. Find previous coding agent sessions in History.</PaneState>}
     </div>
     {focusedRecord && <div data-terminal-footer className="flex h-6 shrink-0 items-center gap-3 border-t border-border bg-background px-3 font-mono text-micro text-muted-foreground">
       <Tip label={focusedRecord.cwd}><span className="min-w-0 flex-1 truncate">{focusedRecord.cwd}</span></Tip>

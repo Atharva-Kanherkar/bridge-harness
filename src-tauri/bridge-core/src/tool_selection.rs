@@ -98,7 +98,8 @@ fn unreadable() -> BridgeError {
 }
 
 fn is_bridge(id: &str) -> bool {
-    id.trim().eq_ignore_ascii_case(BRIDGE)
+    let trimmed = id.trim();
+    trimmed.eq_ignore_ascii_case(BRIDGE) || trimmed.eq_ignore_ascii_case(crate::org_tools::SERVER_NAME)
 }
 
 /// The skill name rules of the Claude Agent SDK (`WXe` in sdk.mjs 0.3.322).
@@ -482,10 +483,10 @@ pub struct ToolLaunch {
     /// The hash of the stored choice. It differs from `effective_hash` when
     /// the launch cannot apply a part of the choice.
     pub stored_hash: String,
-    /// A workflow step on Codex: every MCP server off, found from Codex's
-    /// own config at launch, and apps, plugins and skill-installed servers
-    /// off, all checked before the step works. Never set from a stored chat
-    /// choice.
+    /// Every MCP server off. On Codex they are found from its own config at
+    /// launch, with apps, plugins and skill-installed servers off too, and all
+    /// of it is checked before the agent works. Claude's sidecar starts none.
+    /// Never set from a stored chat choice.
     pub connectors_off: bool,
 }
 
@@ -514,8 +515,9 @@ impl ToolLaunch {
         }
     }
 
-    /// The launch of a workflow step on `harness` with every connector off.
-    /// Only the Codex adapter reads it; see `codex_adapter::connectors_off`.
+    /// The launch of an unattended run on `harness` with every connector off.
+    /// The Codex adapter (`codex_adapter::connectors_off`) and Claude's sidecar
+    /// read it.
     pub fn connectors_off(harness: &str) -> Self {
         let effective_hash = hash_of(harness, &[], true, None, &[]);
         Self {
@@ -969,6 +971,7 @@ pub fn kept_thread_error(tools: Option<&ToolLaunch>, last_all_on: bool, error: B
             BridgeError::Db(_)
             | BridgeError::DatabaseDamaged(_)
             | BridgeError::WorktreeMissing(_)
+            | BridgeError::NoteRevision(_)
             | BridgeError::SessionLifecycleBusy(_)
         ) => error,
     }
@@ -999,6 +1002,9 @@ pub fn claude_sidecar_selection(tools: &ToolLaunch) -> Option<Value> {
     selection.insert("deniedMcpServers".into(), Value::from(denied));
     if let Some(skills) = &tools.claude_skills {
         selection.insert("skills".into(), Value::from(skills.clone()));
+    }
+    if tools.connectors_off {
+        selection.insert("connectorsOff".into(), Value::Bool(true));
     }
     Some(Value::Object(selection))
 }

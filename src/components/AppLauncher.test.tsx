@@ -92,9 +92,11 @@ describe("launcherSections", () => {
     expect(long.find(section => section.id === "actions")?.items.map(item => item.kind)).toEqual(["search-all"]);
   });
 
-  it("shows at most five chats", () => {
+  it("shows three recent chats at rest and up to five matches for a query", () => {
     const many = Array.from({ length: 9 }, (_, index) => ({ id: `c${index}`, title: `Chat ${index}` }));
-    expect(launcherSections({ apps: BUILTIN_APPS, query: "", badges: {}, chats: many, chatOpen: false }).find(section => section.id === "chats")?.items).toHaveLength(5);
+    const chats = (query: string) => launcherSections({ apps: BUILTIN_APPS, query, badges: {}, chats: many, chatOpen: false }).find(section => section.id === "chats")?.items;
+    expect(chats("")).toHaveLength(3);
+    expect(chats("chat")).toHaveLength(5);
   });
 });
 
@@ -166,9 +168,18 @@ describe("AppLauncher", () => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe(PIN_LIMIT_MESSAGE);
   });
 
-  it("marks pinned apps", async () => {
+  it("fills the pin only while an app is pinned and offers unpin on hover", async () => {
     await mount({ pins: ["usage"] });
-    expect(document.querySelector('[role="option"][aria-label="Usage, pinned"]')).not.toBeNull();
+    const tile = document.querySelector('[role="option"][aria-label="Usage, pinned"]')!;
+    const toggle = tile.querySelector('button[aria-label="Unpin Usage"]')!;
+    expect(toggle.querySelector('svg [fill="currentColor"]')).not.toBeNull();
+    expect(toggle.querySelector(".lucide-pin-off")?.classList.contains("group-hover/pin:block")).toBe(true);
+
+    await mount({ pins: [] });
+    const pin = document.querySelector('button[aria-label="Pin Usage to the sidebar"]')!;
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("none");
+    expect(pin.querySelector('[fill="currentColor"]')).toBeNull();
+    expect(pin.querySelector(".lucide-pin-off")).toBeNull();
   });
 
   it("pins from the tile's own button without opening the app or closing the launcher", async () => {
@@ -238,5 +249,42 @@ describe("My apps in the launcher", () => {
 
   it("has no section when the person has no apps on", () => {
     expect(launcherSections({ query: "", apps: BUILTIN_APPS, personal: [], badges: {}, chats: [], chatOpen: false }).map(section => section.id)).not.toContain("mine");
+  });
+});
+
+describe("the launcher finds what the Store finds (#1562)", () => {
+  const mineOf = (query: string, personal: Parameters<typeof launcherSections>[0]["personal"]) =>
+    launcherSections({ query, apps: BUILTIN_APPS, personal, badges: {}, chats: [], chatOpen: false }).find(section => section.id === "mine")?.items.map(item => item.key) ?? [];
+
+  it("finds a personal app by its intent, server, agent, account and project", async () => {
+    const { personalEntries } = await import("../apps/registry");
+    const personal = personalEntries([{ id: "slack-dm", name: "Slack DM", intent: "Find and message a teammate without leaving the chat", server: "claude.ai Slack", harness: "codex", account: "work", cwd: "/Users/me/billing" }]);
+    for (const query of ["teammate", "claude.ai", "codex", "work", "billing"]) {
+      expect(mineOf(query, personal), query).toEqual(["app:personal:slack-dm"]);
+    }
+    expect(mineOf("linear", personal)).toEqual([]);
+  });
+
+  it("shows and announces which account each of two same-named apps is on", async () => {
+    const { personalEntries } = await import("../apps/registry");
+    const base = { name: "Slack DM", intent: "Message a teammate", server: "claude.ai Slack", harness: "claude" };
+    await mount({ personal: personalEntries([{ ...base, id: "dm-own" }, { ...base, id: "dm-work", account: "work" }]) });
+    const tiles = [...document.querySelectorAll('[role="option"]')].filter(node => node.textContent?.includes("Slack DM"));
+    expect(tiles.map(node => node.textContent)).toEqual(["Slack DMyour own login", "Slack DMwork account"]);
+    expect(tiles.map(node => node.getAttribute("aria-label"))).toEqual(["Slack DM, your own login", "Slack DM, work account"]);
+    // A name used once keeps a plain tile.
+    expect(personalEntries([{ ...base, id: "dm-own" }])[0].distinction).toBeUndefined();
+    // The same account in two projects is told apart by the project.
+    expect(personalEntries([{ ...base, id: "a", cwd: "/r/billing" }, { ...base, id: "b", cwd: "/r/web" }]).map(entry => entry.distinction)).toEqual(["your own login, project billing", "your own login, project web"]);
+    // Only the agent differs: the label grows until it does.
+    expect(personalEntries([{ ...base, id: "a" }, { ...base, id: "b", harness: "codex" }]).map(entry => entry.distinction)).toEqual(["via claude code, your own login", "via codex, your own login"]);
+  });
+
+  it("lists a 21st app and opens it by id", async () => {
+    const { personalEntries } = await import("../apps/registry");
+    const apps = Array.from({ length: 21 }, (_, index) => ({ id: `app-${index + 1}`, name: `App ${index + 1}`, intent: `Does thing ${index + 1}`, server: "srv" }));
+    const personal = personalEntries(apps);
+    expect(mineOf("", personal)).toHaveLength(21);
+    expect(mineOf("thing 21", personal)).toEqual(["app:personal:app-21"]);
   });
 });

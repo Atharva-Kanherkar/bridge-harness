@@ -2,7 +2,7 @@
 import { act, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ComposerPill, type ComposerPillProps } from "./ComposerPill";
+import { ComposerHarnessLabel, ComposerPill, type ComposerPillProps } from "./ComposerPill";
 
 // The composer is the user's only steering wheel over a working agent, so the
 // coverage here is about what its controls *do*, not how they look: attaching
@@ -41,6 +41,39 @@ const textarea = () => container.querySelector<HTMLTextAreaElement>("textarea")!
 const stop = () => container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
 
 describe("ComposerPill", () => {
+  it("shows focus with the caret alone: the pill itself does not change", () => {
+    render();
+    const pill = container.querySelector("[data-composer-frame] form")!;
+    expect(pill.className).toContain("border-composer-border");
+    expect(pill.className).not.toMatch(/focus/);
+  });
+
+  // Contract: testing/feat-composer-shell-mode.md §Shell mode.
+  it("shows shell mode for a leading ! and runs with Run, never a bare !", () => {
+    const onSubmit = vi.fn();
+    render({ value: "!git status", shell: { folder: "harness" }, onSubmit });
+    const hint = container.querySelector("[data-shell-mode]");
+    expect(hint?.textContent).toContain("Shell");
+    expect(hint?.textContent).toContain("Runs in harness");
+    expect(container.querySelector('button[aria-label="Run"]')).not.toBeNull();
+    act(() => textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    render({ value: "!", shell: { folder: "harness" }, onSubmit });
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Run"]')?.disabled).toBe(true);
+    act(() => textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("has no shell mode without a leading ! or on a surface that does not run commands", () => {
+    render({ value: "git status!", shell: { folder: "harness" } });
+    expect(container.querySelector("[data-shell-mode]")).toBeNull();
+    expect(container.querySelector('button[aria-label="Send"]')).not.toBeNull();
+    render({ value: "!git status" });
+    expect(container.querySelector("[data-shell-mode]")).toBeNull();
+    expect(container.querySelector('button[aria-label="Send"]')).not.toBeNull();
+  });
+
   it("uploads selected images without changing the draft", () => {
     const onAttachFiles = vi.fn();
     const onChange = vi.fn();
@@ -217,6 +250,30 @@ describe("ComposerPill", () => {
     expect(onVoiceSetup).toHaveBeenCalledTimes(1);
     render({ voiceAvailable: true, voiceError: "Microphone access was denied", onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry: vi.fn() });
     expect(recoveryButton()?.textContent).toBe("Retry voice");
+  });
+
+  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
+  it.each([["setup", "Set up voice"], ["retry", "Retry voice"]] as const)("turns %s voice into an icon, then nothing, as the composer narrows, keeping its name", (voiceRecovery, label) => {
+    const onVoiceSetup = vi.fn();
+    const onVoiceRetry = vi.fn();
+    render({ voiceAvailable: false, voiceRecovery, onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceSetup, onVoiceRetry });
+    const button = [...container.querySelectorAll("button")].find(node => node.textContent === label)!;
+    const classes = (node: Element) => node.getAttribute("class")!.split(/\s+/);
+    expect(button.getAttribute("aria-label")).toBe(label);
+    expect(classes(button)).toContain("@max-sm/composer:hidden");
+    expect(classes(button.querySelector("span")!)).toContain("@max-2xl/composer:hidden");
+    const icon = button.querySelector("svg")!;
+    expect(classes(icon)).toEqual(expect.arrayContaining(["hidden", "@max-2xl/composer:block"]));
+    act(() => button.click());
+    expect((voiceRecovery === "setup" ? onVoiceSetup : onVoiceRetry)).toHaveBeenCalledTimes(1);
+  });
+
+  it("truncates a chat's plain harness name instead of drawing it over the next control", () => {
+    act(() => root.render(<ComposerHarnessLabel harness="claude" />));
+    const label = container.querySelector<HTMLElement>("[data-composer-harness-label]")!;
+    expect(label.textContent).toBe("Claude");
+    expect(label.className.split(/\s+/)).toContain("min-w-0");
+    expect(label.querySelector("span")!.className.split(/\s+/)).toContain("truncate");
   });
 
   it.each(["starting", "recording", "stopping"] as const)("protects the draft and blocks Send while %s", voiceState => {

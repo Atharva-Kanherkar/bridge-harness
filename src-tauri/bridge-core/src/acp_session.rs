@@ -3289,6 +3289,7 @@ mod tests {
             command: PathBuf::from("/opt/bridged"),
             args: vec!["--visualize-mcp".into()],
             env: vec![("BRIDGE_NOTES_TOKEN".into(), "secret".into())],
+            org: false,
         };
         let launch = test_launch().mcp_server(server.acp_entry());
         let (session, agent) = try_connect_scripted(launch, |message, wire| {

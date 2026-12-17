@@ -29,7 +29,7 @@ use std::{
     net::SocketAddr,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, PoisonError,
     },
     time::Duration,
 };
@@ -319,7 +319,7 @@ impl CredentialBroker {
     /// Load the saved keys' names and sites. Values stay in the Keychain until
     /// a call needs one.
     pub fn load_saved(&self, db: &rusqlite::Connection) -> Result<(), BridgeError> {
-        let mut saved = self.saved.lock().unwrap();
+        let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         saved.clear();
         for (name, metadata) in api_keys::list(db)? {
             saved.insert(name, SavedKey { metadata, value: None });
@@ -330,15 +330,15 @@ impl CredentialBroker {
 
     /// Record a saved key's sites, and its value when the caller just wrote it.
     pub fn put_saved(&self, name: &str, metadata: api_keys::Metadata, value: Option<Zeroizing<String>>) {
-        let mut saved = self.saved.lock().unwrap();
+        let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         let value = value.or_else(|| saved.remove(name).and_then(|existing| existing.value));
         saved.insert(name.to_owned(), SavedKey { metadata, value });
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn remove_saved(&self, name: &str) {
-        self.saved.lock().unwrap().remove(name);
-        for key in self.chat_keys.lock().unwrap().values_mut() {
+        self.saved.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
+        for key in self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner).values_mut() {
             if key.saved_as.as_deref() == Some(name) {
                 key.saved_as = None;
             }
@@ -351,24 +351,24 @@ impl CredentialBroker {
     /// local rebuild of Bridge cannot read keys an earlier build saved. A key
     /// read here stays in memory for the rest of the launch.
     pub fn saved_readable(&self, name: &str) -> bool {
-        if self.saved.lock().unwrap().get(name).is_some_and(|key| key.value.is_some()) {
+        if self.saved.lock().unwrap_or_else(PoisonError::into_inner).get(name).is_some_and(|key| key.value.is_some()) {
             return true;
         }
         let Some(value) = api_keys::read_value(name).ok().flatten() else { return false };
-        if let Some(key) = self.saved.lock().unwrap().get_mut(name) {
+        if let Some(key) = self.saved.lock().unwrap_or_else(PoisonError::into_inner).get_mut(name) {
             key.value = Some(value);
         }
         true
     }
 
     pub fn saved_metadata(&self, name: &str) -> Option<api_keys::Metadata> {
-        self.saved.lock().unwrap().get(name).map(|key| key.metadata.clone())
+        self.saved.lock().unwrap_or_else(PoisonError::into_inner).get(name).map(|key| key.metadata.clone())
     }
 
     /// Keep a chat's pasted keys for that chat. Each starts on its kind's
     /// well-known API, if it has one.
     pub fn register(&self, session_id: &str, captures: Vec<CapturedSecret>) {
-        let mut keys = self.chat_keys.lock().unwrap();
+        let mut keys = self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner);
         for capture in captures {
             if !usable_kind(capture.detector) {
                 continue;
@@ -389,26 +389,26 @@ impl CredentialBroker {
     pub fn clear_session(&self, session_id: &str) {
         self.chat_keys
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, key| key.session_id != session_id);
-        self.briefed.lock().unwrap().remove(session_id);
+        self.briefed.lock().unwrap_or_else(PoisonError::into_inner).remove(session_id);
     }
 
     pub fn forget_chat_key(&self, reference: &str) -> bool {
-        self.chat_keys.lock().unwrap().remove(reference).is_some()
+        self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner).remove(reference).is_some()
     }
 
     /// A pasted key's kind and value, for saving it under a name.
     pub fn chat_key_for_saving(&self, reference: &str) -> Option<(String, Zeroizing<String>)> {
         self.chat_keys
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(reference)
             .map(|key| (key.kind.clone(), Zeroizing::new(key.value.to_string())))
     }
 
     pub fn mark_saved_as(&self, reference: &str, name: &str) {
-        if let Some(key) = self.chat_keys.lock().unwrap().get_mut(reference) {
+        if let Some(key) = self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner).get_mut(reference) {
             key.saved_as = Some(name.to_owned());
         }
     }
@@ -417,7 +417,7 @@ impl CredentialBroker {
         let mut saved: Vec<KeySummary> = self
             .saved
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|(name, key)| KeySummary {
                 reference: name.clone(),
@@ -431,7 +431,7 @@ impl CredentialBroker {
         let mut chat: Vec<KeySummary> = self
             .chat_keys
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|(reference, key)| KeySummary {
                 reference: reference.clone(),
@@ -446,19 +446,19 @@ impl CredentialBroker {
     }
 
     pub fn set_endpoint(&self, address: SocketAddr) {
-        *self.endpoint.lock().unwrap() = Some(address);
+        *self.endpoint.lock().unwrap_or_else(PoisonError::into_inner) = Some(address);
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn endpoint(&self) -> Option<SocketAddr> {
-        *self.endpoint.lock().unwrap()
+        *self.endpoint.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The calling contract every session is launched with. Marks the session
     /// as told about the current saved keys.
     pub fn instructions(&self, session_id: &str) -> String {
         let generation = self.generation.load(Ordering::SeqCst);
-        self.briefed.lock().unwrap().insert(session_id.to_owned(), generation);
+        self.briefed.lock().unwrap_or_else(PoisonError::into_inner).insert(session_id.to_owned(), generation);
         self.contract(session_id)
     }
 
@@ -467,7 +467,7 @@ impl CredentialBroker {
         let Some(endpoint) = self.endpoint() else {
             return format!("{protection} Bridge's key proxy is not running in this session, so keys cannot be used to call APIs.");
         };
-        let saved = self.saved.lock().unwrap();
+        let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names: Vec<(&String, &SavedKey)> = saved.iter().collect();
         names.sort_by(|left, right| left.0.cmp(right.0));
         let listing = if names.is_empty() {
@@ -492,8 +492,8 @@ impl CredentialBroker {
     /// was last told. Never carries a value.
     pub fn turn_context(&self, session_id: &str, text: &str) -> Option<String> {
         let mentioned: Vec<String> = {
-            let chat_keys = self.chat_keys.lock().unwrap();
-            let saved = self.saved.lock().unwrap();
+            let chat_keys = self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner);
+            let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
             let mut seen = Vec::new();
             for reference in placeholder_references(text) {
                 let description = match chat_keys.get(reference) {
@@ -529,7 +529,7 @@ impl CredentialBroker {
         let stale = self
             .briefed
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(session_id)
             .is_some_and(|briefed| *briefed != generation);
         if mentioned.is_empty() && !stale {
@@ -546,11 +546,11 @@ impl CredentialBroker {
 
     fn resolve(&self, session_id: &str, reference: &str) -> Result<Option<ResolvedKey>, ProxyRefusal> {
         let saved_name = {
-            let chat_keys = self.chat_keys.lock().unwrap();
+            let chat_keys = self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner);
             match chat_keys.get(reference) {
                 Some(key) if key.session_id != session_id => return Ok(None),
                 Some(key) => match &key.saved_as {
-                    Some(name) if self.saved.lock().unwrap().contains_key(name) => name.clone(),
+                    Some(name) if self.saved.lock().unwrap_or_else(PoisonError::into_inner).contains_key(name) => name.clone(),
                     _ => {
                         return Ok(Some(ResolvedKey {
                             label: format!("The {} [secret:{reference}]", kind_label(&key.kind)),
@@ -560,7 +560,7 @@ impl CredentialBroker {
                     }
                 },
                 None => {
-                    let saved = self.saved.lock().unwrap();
+                    let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
                     if saved.contains_key(reference) {
                         reference.to_owned()
                     } else if let Some((name, _)) = saved
@@ -575,7 +575,7 @@ impl CredentialBroker {
             }
         };
         let (hosts, cached) = {
-            let saved = self.saved.lock().unwrap();
+            let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(key) = saved.get(&saved_name) else { return Ok(None) };
             (key.metadata.hosts.clone(), key.value.as_ref().map(|value| Zeroizing::new(value.to_string())))
         };
@@ -587,7 +587,7 @@ impl CredentialBroker {
                     .ok()
                     .flatten()
                     .ok_or_else(|| ProxyRefusal::new(500, format!("Bridge could not read {saved_name} from the Keychain. Ask the user to paste it again in Bridge under Settings, Permissions, API keys.")))?;
-                if let Some(key) = self.saved.lock().unwrap().get_mut(&saved_name) {
+                if let Some(key) = self.saved.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&saved_name) {
                     key.value = Some(Zeroizing::new(value.to_string()));
                 }
                 value
@@ -897,8 +897,8 @@ fn respond_json(request: tiny_http::Request, status: u16, body: Value) {
 
 impl Drop for CredentialBroker {
     fn drop(&mut self) {
-        self.chat_keys.get_mut().unwrap().clear();
-        self.saved.get_mut().unwrap().clear();
+        self.chat_keys.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
+        self.saved.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 
@@ -918,6 +918,45 @@ mod tests {
         let broker = CredentialBroker::with_scheme("http").unwrap();
         broker.register(session, intercepted.captured);
         (broker, reference)
+    }
+
+    /// Panic on another thread while holding `lock`, leaving it poisoned.
+    fn poison<T: Send>(lock: &Mutex<T>) {
+        thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                panic!("poison the lock");
+            });
+            assert!(holder.join().is_err());
+        });
+        assert!(lock.is_poisoned());
+    }
+
+    #[test]
+    fn a_poisoned_lock_does_not_take_the_broker_down() {
+        let (broker, reference) = broker_with_github("session");
+        poison(&broker.chat_keys);
+        poison(&broker.saved);
+        poison(&broker.briefed);
+        poison(&broker.endpoint);
+
+        let (saved, chat) = broker.summaries();
+        assert!(saved.is_empty());
+        assert_eq!(chat.len(), 1);
+        assert_eq!(chat[0].reference, reference);
+        broker.mark_saved_as(&reference, "github");
+        assert!(broker.chat_key_for_saving(&reference).is_some());
+        broker.clear_session("session");
+        assert!(broker.summaries().1.is_empty());
+    }
+
+    #[test]
+    fn drop_clears_keys_even_after_a_panic_poisoned_the_store() {
+        let (broker, _reference) = broker_with_github("session");
+        poison(&broker.chat_keys);
+        poison(&broker.saved);
+        // Before poison recovery this drop panicked instead of clearing.
+        drop(broker);
     }
 
     fn allow(broker: &CredentialBroker, reference: &str, hosts: &[&str]) {

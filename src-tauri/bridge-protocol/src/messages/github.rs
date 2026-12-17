@@ -622,6 +622,38 @@ pub struct GithubConnectResult {
     pub initialized: bool,
     /// `true` when an existing `origin` was repointed rather than added.
     pub replaced_remote: bool,
+    /// What happened to the repository's files, when the folder had no commits
+    /// of its own. Absent when it had: its history is left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<GithubConnectHistory>,
+}
+
+/// What became of a connected repository's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GithubConnectHistoryOutcome {
+    /// Its default branch is checked out, beside the files already here.
+    CheckedOut,
+    /// The repository has no commits yet, so there was nothing to bring down.
+    Empty,
+    /// Files already here have the same names. None was touched.
+    Blocked,
+    /// The files could not be fetched or written. The connection stands.
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubConnectHistory {
+    pub outcome: GithubConnectHistoryOutcome,
+    /// The repository's default branch, once known.
+    pub branch: Option<String>,
+    /// The first local files in the way, when `blocked`.
+    pub blocked_paths: Vec<String>,
+    /// How many there are in all.
+    pub blocked_total: u32,
+    /// Why, when `failed`.
+    pub message: Option<String>,
 }
 
 // --- chat-attached pull requests --------------------------------------------
@@ -1141,8 +1173,25 @@ mod tests {
             },
             initialized: true,
             replaced_remote: false,
+            history: None,
         };
         assert_eq!(round_trip(&result), result);
+        assert!(serde_json::to_value(&result).unwrap().get("history").is_none(), "an absent history is left off the wire");
+        let blocked = GithubConnectResult {
+            history: Some(GithubConnectHistory {
+                outcome: GithubConnectHistoryOutcome::Blocked,
+                branch: Some("main".into()),
+                blocked_paths: vec!["README.md".into()],
+                blocked_total: 1,
+                message: None,
+            }),
+            ..result
+        };
+        assert_eq!(
+            serde_json::to_value(&blocked).unwrap()["history"],
+            json!({"outcome": "blocked", "branch": "main", "blockedPaths": ["README.md"], "blockedTotal": 1, "message": null})
+        );
+        assert_eq!(round_trip(&blocked), blocked);
     }
 
     #[test]

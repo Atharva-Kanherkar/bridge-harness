@@ -13,6 +13,7 @@ import { friendlyError } from "../errors";
 import { normalizeAccount } from "../providerAccounts";
 import type { ChatToolItem, ChatTools, ChatToolSelection, ChatToolsDraft } from "../types";
 import { RowButton } from "@/components/ui/row";
+import { SwitchTrack } from "@/components/ui/switch";
 
 /**
  * The connectors and skills a chat starts with, beside the access control.
@@ -257,13 +258,13 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       className="min-w-0"
     >
       <Wrench size={13} aria-hidden="true" className="shrink-0" />
-      <span className="whitespace-nowrap @max-md/composer:hidden">Tools</span>
+      <span className="whitespace-nowrap @max-lg/composer:hidden">Tools</span>
       {loading
         ? <Skeleton className="h-2.5 w-8" />
         : choiceNotApplied
         ? <span className="whitespace-nowrap text-warning">not applied</span>
         : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
-      <ChevronDown size={14} className={cn("shrink-0 transition-transform", menu.open && "rotate-180")} aria-hidden="true" />
+      <ChevronDown size={14} className={cn("shrink-0 transition-transform @max-md/composer:hidden", menu.open && "rotate-180")} aria-hidden="true" />
     </Button>
     <MenuPanel controller={menu} label="Tools of this chat">
       <div className="px-2 pb-1.5 pt-1">
@@ -399,9 +400,7 @@ function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
         {meta}
       </span>
 
-      <span aria-hidden="true" className={cn("relative h-[18px] w-8 shrink-0 rounded-full transition-colors", on ? "bg-foreground" : "bg-foreground/15", busy && "opacity-60")}>
-        <span className={cn("absolute top-[2px] size-[14px] rounded-full bg-background transition-[left] duration-150", on ? "left-4" : "left-[2px]")} />
-      </span>
+      <SwitchTrack checked={on} busy={busy} />
     </span></RowButton>
     {remove}
   </div>;

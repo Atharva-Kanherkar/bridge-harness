@@ -24,7 +24,7 @@ use crate::BridgeError;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 /// What decides where chats go: Bridge's own data folders and the home
@@ -40,7 +40,7 @@ pub struct Rules {
 
 /// The OS temporary folders. Unit tests build their repositories there, so
 /// they name these themselves when they test them.
-fn default_temp_dirs() -> Vec<PathBuf> {
+pub(crate) fn default_temp_dirs() -> Vec<PathBuf> {
     if cfg!(test) {
         return Vec::new();
     }
@@ -227,24 +227,30 @@ pub struct Placement {
 /// repository) when Bridge has none. Chats Bridge cannot place stay where
 /// they are.
 pub fn place(db: &crate::runtime::DbLock, rules: &Rules) -> Result<Placement, BridgeError> {
-    let (folders, workspaces) = {
+    let (folders, workspaces, projects) = {
         let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Each folder, and whether a chat the sidebar lists ran there: one
+        // not archived and not a worker or side chat of another.
         let mut statement = db.prepare(
-            "SELECT DISTINCT cwd FROM sessions WHERE kind='imported' AND workspace_id IS NULL AND cwd IS NOT NULL AND trim(cwd) <> ''",
+            "SELECT cwd, MAX(archived_at IS NULL AND parent_session_id IS NULL) FROM sessions WHERE kind='imported' AND workspace_id IS NULL AND cwd IS NOT NULL AND trim(cwd) <> ''
+             GROUP BY cwd",
         )?;
-        let folders: Vec<String> = statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let folders: Vec<(String, bool)> = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
         let mut statement = db.prepare("SELECT id, path FROM workspaces WHERE path IS NOT NULL AND trim(path) <> '' ORDER BY created_at, id")?;
         let mut workspaces: HashMap<PathBuf, String> = HashMap::new();
         for row in statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
             let (id, path) = row?;
             workspaces.entry(PathBuf::from(path)).or_insert(id);
         }
-        (folders, workspaces)
+        let mut statement = db.prepare("SELECT path FROM projects")?;
+        let projects: HashSet<PathBuf> = statement.query_map([], |row| row.get::<_, String>(0))?.map(|path| path.map(PathBuf::from)).collect::<Result<_, _>>()?;
+        (folders, workspaces, projects)
     };
     // Without the lock: a workspace at the chat's own folder wins (an adopted
     // worktree, say); else the folder's project.
     let mut plan: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-    for cwd in folders {
+    let mut live: HashSet<PathBuf> = HashSet::new();
+    for (cwd, any_live) in folders {
         let own = PathBuf::from(cwd.trim());
         let target = if workspaces.contains_key(&own) {
             Some(own)
@@ -256,9 +262,16 @@ pub fn place(db: &crate::runtime::DbLock, rules: &Rules) -> Result<Placement, Br
             }
         };
         if let Some(target) = target {
+            if any_live {
+                live.insert(target.clone());
+            }
             plan.entry(target).or_default().push(cwd);
         }
     }
+    // Only archived chats, or only workers and side chats, ran in a folder
+    // Bridge knows nothing of (a repository the other tool no longer lists,
+    // say): no project is made for them, and they stay unfiled.
+    plan.retain(|folder, _| workspaces.contains_key(folder) || projects.contains(folder) || live.contains(folder));
     let branches: HashMap<PathBuf, Option<String>> = plan
         .keys()
         .filter(|folder| !workspaces.contains_key(*folder))

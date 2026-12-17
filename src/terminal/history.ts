@@ -21,14 +21,16 @@ export function terminalAgentLabel(agentId: string): string {
   return TERMINAL_AGENTS.find(agent => agent.id === agentId)?.label ?? agentId;
 }
 
-/** The title a terminal was born with: the agent id, or "Shell". */
-const defaultTitle = (record: TerminalRecord) => record.agentId ?? "Shell";
+/** A terminal is born with its agent's id or "Shell" as its title. A shell
+ *  keeps "Shell" when an agent is typed into it. */
+const isNamed = (record: TerminalRecord) => !!record.title && record.title !== "Shell" && record.title !== record.agentId;
 
 /** What to call a terminal. A name the person gave wins; an agent terminal
- *  is its agent; a shell is its first command, with the branch when known. */
+ *  is its conversation, or its agent until that has a topic; a shell is its
+ *  first command, with the branch when known. */
 export function terminalTitle(record: TerminalRecord, branch?: string | null): string {
-  if (record.title && record.title !== defaultTitle(record)) return record.title;
-  if (record.agentId) return terminalAgentLabel(record.agentId);
+  if (isNamed(record)) return record.title;
+  if (record.agentId) return record.agentTitle || terminalAgentLabel(record.agentId);
   if (record.command) return branch ? `${record.command} · ${branch}` : record.command;
   return "Shell";
 }
@@ -37,6 +39,9 @@ export const isClosedTerminal = (record: TerminalRecord) => record.status === "c
 
 /** A restart of this terminal resumes the agent's conversation. */
 export const resumesConversation = (record: TerminalRecord) => !!record.agentId && RESUMABLE_AGENTS.has(record.agentId);
+
+/** The agent was typed into this shell, so a plain restart opens the shell. */
+export const ranInShell = (record: TerminalRecord) => !record.agentId || !!record.agentStartedAt;
 
 export function terminalActivity(record: TerminalRecord): number {
   return Date.parse(record.lastActiveAt ?? record.closedAt ?? record.createdAt) || 0;
@@ -127,6 +132,8 @@ function watch(): () => void {
   window.addEventListener("focus", onFocus);
   let offExit: (() => void) | undefined;
   let offOutput: (() => void) | undefined;
+  let offChanged: (() => void) | undefined;
+  void bridgeApi.onTerminalChanged(() => reload()).then(off => { if (live) offChanged = off; else off(); });
   void bridgeApi.onTerminalExited(() => reload()).then(off => { if (live) offExit = off; else off(); });
   void bridgeApi.onTerminal(() => {
     const now = Date.now();
@@ -141,6 +148,7 @@ function watch(): () => void {
     window.removeEventListener("focus", onFocus);
     offExit?.();
     offOutput?.();
+    offChanged?.();
   };
 }
 

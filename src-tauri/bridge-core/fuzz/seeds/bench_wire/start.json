@@ -1,0 +1,1 @@
+{"taskIds": ["t"], "harness": "claude", "model": "m", "budgetCents": 200, "tiers": ["checks", "reference_review"], "judge": {"harness": "codex", "model": "g"}}

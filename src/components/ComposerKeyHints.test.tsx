@@ -30,6 +30,10 @@ describe("composerKeyHints", () => {
     expect(composerKeyHints("idle")).toEqual([{ keys: "↵", label: "Send" }, { keys: "⇧↵", label: "New line" }]);
   });
 
+  it("teaches Run for a ! command, whatever the turn is doing", () => {
+    expect(composerKeyHints("shell")).toEqual([{ keys: "↵", label: "Run" }, { keys: "⇧↵", label: "New line" }]);
+  });
+
   it("teaches Steer or Queue, and Stop on the interrupt chord, while a turn runs", () => {
     expect(composerKeyHints("steer")).toEqual([{ keys: "↵", label: "Steer" }, { keys: chordLabel("interrupt-turn"), label: "Stop" }]);
     expect(composerKeyHints("queue")).toEqual([{ keys: "↵", label: "Queue" }, { keys: chordLabel("interrupt-turn"), label: "Stop" }]);

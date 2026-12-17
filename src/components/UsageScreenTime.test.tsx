@@ -99,7 +99,7 @@ describe("UsageScreenTime", () => {
     const spy = vi.spyOn(bridgeApi, "screenTime").mockImplementation(async params => result(params));
     await act(async () => { root.render(<UsageScreenTime onError={() => undefined} />); });
     await settle();
-    await click(byText('[role="radio"]', "Month"));
+    await click(byText('[role="group"][aria-label="Range"] button', "Month"));
     await settle();
     const params = spy.mock.calls.at(-1)![0];
     expect((new Date(`${params.untilDay}T00:00:00Z`).getTime() - new Date(`${params.sinceDay}T00:00:00Z`).getTime()) / 86_400_000).toBe(29);

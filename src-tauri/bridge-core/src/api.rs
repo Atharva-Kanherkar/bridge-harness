@@ -988,13 +988,17 @@ pub fn list_apps(core: &Arc<BridgeCore>) -> Result<wire::ListAppsResult, BridgeE
 fn personal_entries(db: &rusqlite::Connection) -> Result<(Vec<wire::PersonalAppEntry>, Vec<wire::UnreadablePersonalApp>), BridgeError> {
     let off = crate::apps::registry::disabled_ids(db)?;
     let pins = crate::apps::registry::pins(db)?;
-    let catalogue = crate::apps::personal::catalogue(db)?;
+    let mut catalogue = crate::apps::personal::catalogue(db)?;
+    let position = |id: &str| pins.iter().position(|pin| pin == id).map(|index| index as u32);
+    for app in &mut catalogue.unreadable {
+        app.pinned = position(&app.id);
+    }
     let entries = catalogue
         .apps
         .into_iter()
         .map(|app| wire::PersonalAppEntry {
             enabled: !off.contains(&app.id),
-            pinned: pins.iter().position(|pin| pin == &app.id).map(|index| index as u32),
+            pinned: position(&app.id),
             app,
         })
         .collect();
@@ -1037,6 +1041,63 @@ pub fn arrange_chats(core: &Arc<BridgeCore>, params: &wire::ArrangeChatsParams) 
     Ok(layout)
 }
 
+/// The project layout: the groups, and where each project, folder and
+/// checkout sits in the rail. See [`crate::project_layout`].
+pub fn get_project_layout(core: &Arc<BridgeCore>) -> Result<wire::ProjectLayout, BridgeError> {
+    core.with_read(crate::project_layout::layout)
+}
+
+/// Publish the project layout hint when a change moved it, so every client
+/// rereads it.
+fn project_layout_moved(core: &Arc<BridgeCore>, (layout, changed): (wire::ProjectLayout, bool)) -> wire::ProjectLayout {
+    if changed {
+        core.events.publish(CoreEvent::ProjectLayoutChanged);
+    }
+    layout
+}
+
+/// Make a project group.
+pub fn create_project_group(core: &Arc<BridgeCore>, params: &wire::CreateProjectGroupParams) -> Result<wire::CreateProjectGroupResult, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let (group_id, layout) = crate::project_layout::create_group(
+        &*core.try_db()?,
+        &params.name,
+        params.parent_id.as_deref(),
+        params.index,
+        params.color.as_deref(),
+        &now,
+    )?;
+    core.events.publish(CoreEvent::ProjectLayoutChanged);
+    Ok(wire::CreateProjectGroupResult { group_id, layout })
+}
+
+/// Rename a project group or change its colour.
+pub fn update_project_group(core: &Arc<BridgeCore>, params: &wire::UpdateProjectGroupParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = crate::project_layout::update_group(&*core.try_db()?, &params.id, params.name.as_deref(), params.color.as_deref(), &now)?;
+    Ok(project_layout_moved(core, moved))
+}
+
+/// Delete a project group. Nothing in it is deleted.
+pub fn delete_project_group(core: &Arc<BridgeCore>, params: &wire::DeleteProjectGroupParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = crate::project_layout::delete_group(&*core.try_db()?, &params.id, &now)?;
+    Ok(project_layout_moved(core, moved))
+}
+
+/// Move groups, projects, folders or checkouts into a container, in order.
+pub fn arrange_projects(core: &Arc<BridgeCore>, params: &wire::ArrangeProjectsParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let moved = crate::project_layout::arrange(&*core.try_db()?, &params.container, &params.children, &now)?;
+    Ok(project_layout_moved(core, moved))
+}
+
+/// Fold or unfold a group, project or folder in the rail.
+pub fn set_project_collapsed(core: &Arc<BridgeCore>, params: &wire::SetProjectCollapsedParams) -> Result<wire::ProjectLayout, BridgeError> {
+    let moved = crate::project_layout::set_collapsed(&*core.try_db()?, &params.item, params.collapsed)?;
+    Ok(project_layout_moved(core, moved))
+}
+
 /// Every personal app's latest version, most recently locked first.
 pub fn list_personal_apps(core: &Arc<BridgeCore>) -> Result<wire::ListPersonalAppsResult, BridgeError> {
     Ok(wire::ListPersonalAppsResult { apps: crate::apps::personal::list(&*core.try_db()?)? })
@@ -1070,7 +1131,8 @@ pub fn lock_personal_app(core: &Arc<BridgeCore>, params: &wire::LockPersonalAppP
         &*core.try_db()?,
         &params.draft_id,
         &params.content_hash,
-        params.allow_wider,
+        // An acceptance without the review it accepts is not one.
+        if params.allow_wider { params.review.as_deref() } else { None },
         chrono::Utc::now(),
     )?;
     if matches!(result, wire::LockPersonalAppResult::Locked { .. }) {
@@ -1586,6 +1648,37 @@ pub fn save_review_job_settings(
     crate::reviews::save_job_settings(core, &params.settings)
 }
 
+// ── bench ────────────────────────────────────────────────────────────────────
+// The person's own chats replayed against a model and graded. See `bench`.
+
+pub fn bench_candidates(core: &Arc<BridgeCore>, params: &wire::BenchCandidatesParams) -> Result<wire::BenchCandidates, BridgeError> {
+    crate::bench::runner::candidates(core, params)
+}
+
+pub fn bench_estimate(core: &Arc<BridgeCore>, params: &wire::BenchEstimateParams) -> Result<wire::BenchEstimate, BridgeError> {
+    crate::bench::runner::estimate(core, params)
+}
+
+pub fn start_bench(core: &Arc<BridgeCore>, params: &wire::StartBenchParams) -> Result<wire::BenchRunResult, BridgeError> {
+    Ok(wire::BenchRunResult { run: crate::bench::runner::start(core, params)? })
+}
+
+pub fn cancel_bench(core: &Arc<BridgeCore>, params: &wire::CancelBenchParams) -> Result<wire::BenchRunResult, BridgeError> {
+    Ok(wire::BenchRunResult { run: crate::bench::runner::cancel(core, &params.run_id)? })
+}
+
+pub fn bench_run(core: &Arc<BridgeCore>, params: &wire::BenchRunParams) -> Result<wire::BenchRunDetail, BridgeError> {
+    crate::bench::runner::run(core, &params.run_id)
+}
+
+pub fn bench_result(core: &Arc<BridgeCore>, params: &wire::BenchResultParams) -> Result<wire::BenchResultDetail, BridgeError> {
+    crate::bench::runner::result(core, params)
+}
+
+pub fn list_bench_runs(core: &Arc<BridgeCore>, params: &wire::ListBenchRunsParams) -> Result<wire::BenchRunList, BridgeError> {
+    crate::bench::runner::runs(core, params)
+}
+
 fn is_cursor_bugbot(harness: &str) -> bool {
     matches!(
         harness.trim().to_ascii_lowercase().as_str(),
@@ -1632,11 +1725,62 @@ pub fn github_connect(
         .github_surface
         .connect_repository(Path::new(&path), &remote_url)
         .map_err(github_error)?;
+    let history = bring_down_history(core, workspace_id, Path::new(&path))?;
+    core.link_new_repository(workspace_id)?;
     Ok(wire::GithubConnectResult {
         repository: github_wire(connected.repository)?,
         initialized: connected.initialized,
         replaced_remote: connected.replaced_remote,
+        history,
     })
+}
+
+/// The most file names a refusal carries; the total says how many there were.
+const BLOCKED_PATHS_SHOWN: usize = 20;
+
+/// Put a just-connected repository's files into a folder that has no commits
+/// of its own, so the two share history and the first push is not refused.
+/// `None` when the folder already has commits: that history is the person's to
+/// combine. The connection stands whatever happens here, so a remote that
+/// cannot be read is an outcome, not an error.
+fn bring_down_history(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+    folder: &Path,
+) -> Result<Option<wire::GithubConnectHistory>, BridgeError> {
+    use wire::GithubConnectHistoryOutcome as Outcome;
+    const REMOTE: &str = "origin";
+    if git::has_commits(folder) {
+        return Ok(None);
+    }
+    let answer = |outcome| wire::GithubConnectHistory { outcome, branch: None, blocked_paths: Vec::new(), blocked_total: 0, message: None };
+    let branch = match git::fetch_default_branch(folder, REMOTE)? {
+        Ok(Some(branch)) => branch,
+        Ok(None) => return Ok(Some(answer(Outcome::Empty))),
+        Err(message) => return Ok(Some(wire::GithubConnectHistory { message: Some(message), ..answer(Outcome::Failed) })),
+    };
+    // The download ran unlocked; only writing the files excludes a checkout or
+    // a chat starting here. A commit made meanwhile keeps its history.
+    let checked_out = with_workspace_lock(core, workspace_id, || {
+        if git::has_commits(folder) {
+            return Ok(None);
+        }
+        git::check_out_beside_local_files(folder, REMOTE, &branch).map(Some)
+    })?;
+    let history = match checked_out {
+        None => return Ok(None),
+        Some(Ok(())) => {
+            crate::repo_stamp::invalidate_containing(folder);
+            answer(Outcome::CheckedOut)
+        }
+        Some(Err(git::RemoteFilesRefusal::WouldReplace(mut paths))) => {
+            let blocked_total = u32::try_from(paths.len()).unwrap_or(u32::MAX);
+            paths.truncate(BLOCKED_PATHS_SHOWN);
+            wire::GithubConnectHistory { blocked_paths: paths, blocked_total, ..answer(Outcome::Blocked) }
+        }
+        Some(Err(git::RemoteFilesRefusal::Failed(message))) => wire::GithubConnectHistory { message: Some(message), ..answer(Outcome::Failed) },
+    };
+    Ok(Some(wire::GithubConnectHistory { branch: Some(branch), ..history }))
 }
 
 pub fn github_checkout(
@@ -1932,7 +2076,9 @@ pub fn refresh_workspace(
 /// The app polls this every few seconds for the chat on screen. It used to
 /// return the whole app state, rebuilt under the database lock each time
 /// (59 MB on a lived-in install), which the app then swapped in wholesale.
-/// The row is written only when a count or the branch moved.
+/// The row is written only when a count or the branch moved. A plain folder
+/// that has become a repository is linked first, so the answer carries its
+/// project.
 pub fn refresh_workspace_stats(
     core: &Arc<BridgeCore>,
     workspace_id: &str,
@@ -1941,6 +2087,7 @@ pub fn refresh_workspace_stats(
     // status scan cannot delay checkout, message submission, or editor saves.
     core.workspace_path(workspace_id)?;
     let path = locked_workspace_path(core, workspace_id)?;
+    core.link_new_repository(workspace_id)?;
     let stats = git::stats(Path::new(&path))?;
     let branch = git::current_branch(Path::new(&path));
     Ok(crate::workspaces::RefreshedWorkspace {
@@ -5730,6 +5877,19 @@ pub use crate::terminal_workspace::{
     workspace as get_terminal_workspace,
 };
 
+// A person's `!` command from the chat composer. See `shell_command`.
+pub use crate::shell_command::{run as run_shell_command, stop as stop_shell_command};
+
+/// `sessions/stop_background_task`: stop one process an agent left running.
+pub fn stop_background_task(
+    core: &Arc<BridgeCore>,
+    params: &bridge_protocol::messages::StopBackgroundTaskParams,
+) -> Result<bridge_protocol::messages::StopBackgroundTaskResult, BridgeError> {
+    Ok(bridge_protocol::messages::StopBackgroundTaskResult {
+        stopped: crate::live_turn::stop_background_task(core, &params.session_id, &params.item_id)?,
+    })
+}
+
 pub fn open_terminal(core: &Arc<BridgeCore>, workspace_id: &str, terminal_id: &str) -> Result<(), BridgeError> {
     crate::terminal_workspace::create(core, &wire::CreateTerminalParams {
         workspace_id: workspace_id.into(), terminal_id: terminal_id.into(), agent_id: None, cwd: None, restart: true, chat_id: None,
@@ -7126,6 +7286,25 @@ pub fn usage_insights(
     params: &wire::InsightsParams,
 ) -> Result<wire::UsageInsightsResult, BridgeError> {
     crate::usage_insights::insights(core, params)
+}
+
+/// An org insight (#1437): the scope's digest from Bridge Cloud, a report
+/// from one or two tool-less hidden turns, checked and posted. Blocking for
+/// up to two turns of `usage_insights::MAX_WALL_SECONDS`; the daemon host
+/// gives it a longer call timeout.
+pub fn usage_run_org_insight(
+    core: &Arc<BridgeCore>,
+    params: &wire::RunOrgInsightParams,
+) -> Result<wire::UsageRunOrgInsightResult, BridgeError> {
+    crate::org_insights::run(core, params)
+}
+
+/// The org insights the signed-in person may read, newest period first.
+pub fn usage_list_org_insights(
+    core: &Arc<BridgeCore>,
+    params: &wire::ListOrgInsightsParams,
+) -> Result<wire::UsageListOrgInsightsResult, BridgeError> {
+    crate::org_insights::list(core, params)
 }
 
 /// Screen Time: stores the minutes the person was active in a Bridge window,
@@ -9479,6 +9658,13 @@ fn workflow_validation_context(core: &Arc<BridgeCore>, with_servers: bool) -> cr
         // workflow whose Slack needs signing in again can still be edited.
         servers: connectors.as_ref().map(|configuration| configuration.connector_health.keys().cloned().collect()).unwrap_or_default(),
         servers_unknown: connectors.as_ref().and_then(crate::marketplace::connector_answer_problem),
+        // From the cached owner list: no network call to save a workflow.
+        org_admin: core
+            .with_read(|db| match crate::bridge_account::stored_user(db)? {
+                Some(user) => crate::workflows::org_admin_of(db, &user.id),
+                None => Ok(Default::default()),
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -9645,7 +9831,27 @@ pub fn preview_workflow_trigger(core: &Arc<BridgeCore>, params: &wire::PreviewWo
 pub fn list_workflow_templates(core: &Arc<BridgeCore>) -> Result<wire::WorkflowTemplateList, BridgeError> {
     let options = workflow_options(core);
     let context = workflow_draft_context(core, options.servers);
-    Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context) })
+    let orgs = crate::org_insights::digest_orgs(core);
+    let writer = if orgs.is_empty() { None } else { crate::usage_insights::selection(core).ok() };
+    let writer = writer.map(|writer| {
+        let descriptors = core.adapter_registry.descriptors();
+        let models = descriptors.iter().find(|descriptor| descriptor.id == writer.0).map(|descriptor| descriptor.models.as_slice()).unwrap_or_default();
+        listed_writer(writer, models)
+    });
+    Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context, &orgs, writer.as_ref()) })
+}
+
+/// The digest step's writer, on a model its harness lists. With no briefing
+/// profile the writer is Claude's `sonnet` alias, which a saved workflow step
+/// may not name, so an unlisted model becomes the catalog's briefing default.
+fn listed_writer(writer: crate::workflow_templates::InsightWriter, models: &[crate::model::ModelOption]) -> crate::workflow_templates::InsightWriter {
+    let (harness, model, effort) = writer;
+    if models.is_empty() || models.iter().any(|listed| listed.id == model) {
+        return (harness, model, effort);
+    }
+    let model = workflow_default_model(Some(model.clone()), models).unwrap_or(model);
+    // An effort chosen for another model may not apply to this one.
+    (harness, model, None)
 }
 
 /// The model a workflow on `harness` starts on: the fast tier's resolution,
@@ -12258,6 +12464,10 @@ pub(crate) fn notes_edit_page(params: &wire::EditPageParams) -> crate::notes::se
         edits: params.edits.clone().unwrap_or_default(),
         append: params.append.clone(),
         allow_deleting_children: params.allow_deleting_children.unwrap_or(false),
+        // A person's editor saves against its own base and merges; revisions
+        // are the agents' contract (artifacts A6).
+        if_rev: None,
+        drawing: None,
     }
 }
 
@@ -12278,6 +12488,7 @@ pub(crate) fn notes_update_note(params: &wire::UpdateNoteParams) -> crate::notes
         state: params.state.clone(),
         add_session_id: params.add_session_id.clone(),
         values: params.values.clone().unwrap_or_default().into_iter().map(|(prop, value)| (prop, (!value.is_null()).then_some(value))).collect(),
+        if_rev: None,
     }
 }
 
@@ -12342,6 +12553,16 @@ pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams
 // (`cloud_sync::artifacts`); the rest answer `artifact_not_available` until
 // the slice that owns it lands (see `docs/artifacts.md`, wire contract table).
 
+/// A change an agent asked for that waits on the person (A6).
+pub fn get_agent_artifact_change(_core: &Arc<BridgeCore>, params: &wire::GetAgentArtifactChangeParams) -> Result<wire::AgentArtifactChange, BridgeError> {
+    crate::artifacts_agent::get_change(&params.id)
+}
+
+/// The person approves or declines what an agent asked to share.
+pub fn decide_agent_artifact_change(core: &Arc<BridgeCore>, params: &wire::DecideAgentArtifactChangeParams) -> Result<wire::AgentArtifactChange, BridgeError> {
+    crate::artifacts_agent::decide_change(core, &params.id, params.decision == wire::ArtifactAccessDecision::Approve)
+}
+
 pub fn publish_artifact(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> crate::artifacts::Result<wire::PublishArtifactResult> {
     crate::cloud_sync::artifacts::publish(core, params)
 }
@@ -12394,12 +12615,36 @@ pub fn decide_artifact_access_request(core: &Arc<BridgeCore>, params: &wire::Dec
     crate::cloud_sync::artifacts::decide_access_request(core, params)
 }
 
-pub fn open_artifact_link(_core: &Arc<BridgeCore>, _params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::OpenArtifactLink)
+pub fn open_artifact_link(core: &Arc<BridgeCore>, params: &wire::OpenArtifactLinkParams) -> crate::artifacts::Result<wire::OpenArtifactLinkResult> {
+    crate::cloud_sync::shared::open_link(core, params)
 }
 
-pub fn duplicate_artifact(_core: &Arc<BridgeCore>, _params: &wire::DuplicateArtifactParams) -> crate::artifacts::Result<wire::DuplicateArtifactResult> {
-    crate::artifacts::not_available(bridge_protocol::MethodName::DuplicateArtifact)
+pub fn duplicate_artifact(core: &Arc<BridgeCore>, params: &wire::DuplicateArtifactParams) -> crate::artifacts::Result<wire::DuplicateArtifactResult> {
+    crate::cloud_sync::shared::duplicate(core, params)
+}
+
+pub fn read_artifact(core: &Arc<BridgeCore>, params: &wire::ReadArtifactParams) -> crate::artifacts::Result<wire::ArtifactReading> {
+    crate::cloud_sync::shared::read(core, params)
+}
+
+pub fn read_artifact_image(core: &Arc<BridgeCore>, params: &wire::ReadArtifactImageParams) -> crate::artifacts::Result<wire::ArtifactImage> {
+    crate::cloud_sync::shared::read_image(core, params)
+}
+
+pub fn sync_shared_page(core: &Arc<BridgeCore>, params: &wire::SyncSharedPageParams) -> crate::artifacts::Result<wire::SharedPage> {
+    crate::cloud_sync::mirror::sync(core, params)
+}
+
+pub fn pin_shared_page(core: &Arc<BridgeCore>, params: &wire::PinSharedPageParams) -> crate::artifacts::Result<wire::SharedPage> {
+    crate::cloud_sync::mirror::pin(core, params)
+}
+
+pub fn remove_shared_page(core: &Arc<BridgeCore>, params: &wire::RemoveSharedPageParams) -> crate::artifacts::Result<wire::RemoveSharedPageResult> {
+    crate::cloud_sync::mirror::remove(core, params)
+}
+
+pub fn copy_shared_page(core: &Arc<BridgeCore>, params: &wire::CopySharedPageParams) -> crate::artifacts::Result<wire::CopySharedPageResult> {
+    crate::cloud_sync::mirror::copy(core, params)
 }
 
 pub fn delete_note(core: &Arc<BridgeCore>, params: &wire::DeleteNoteParams) -> Result<wire::UnitResult, BridgeError> {
@@ -12525,6 +12770,99 @@ mod workflow_default_model_tests {
         assert_eq!(workflow_default_model(None, &catalog[..2]).as_deref(), Some("claude-haiku-4-5"), "else any fast model");
         assert_eq!(workflow_default_model(None, &catalog[..1]).as_deref(), Some("claude-sonnet-5-5"), "else any model");
         assert_eq!(workflow_default_model(Some("haiku".into()), &[]).as_deref(), Some("haiku"), "no catalog to check against");
+    }
+
+    #[test]
+    fn the_digest_writer_names_a_model_its_harness_lists() {
+        let catalog = [model("claude-sonnet-5-5", CapabilityTier::Standard, true), model("claude-haiku-5-5", CapabilityTier::Fast, true)];
+        let writer = |model: &str, effort: Option<&str>| ("claude".to_owned(), model.to_owned(), effort.map(str::to_owned));
+        assert_eq!(listed_writer(writer("claude-sonnet-5-5", Some("high")), &catalog), writer("claude-sonnet-5-5", Some("high")), "a configured writer is kept");
+        assert_eq!(listed_writer(writer("sonnet", Some("high")), &catalog), writer("claude-haiku-5-5", None), "an alias becomes the briefing default");
+        assert_eq!(listed_writer(writer("sonnet", None), &[]), writer("sonnet", None), "no catalog to check against");
+    }
+}
+
+#[cfg(test)]
+mod connect_history_tests {
+    use super::*;
+    use wire::GithubConnectHistoryOutcome as Outcome;
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=Bridge Test", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    /// A plain folder open in Bridge, then pointed at `remote.git`, which has
+    /// one commit holding `files`.
+    fn connected(files: &[&str]) -> (tempfile::TempDir, Arc<BridgeCore>, String, PathBuf) {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(scratch.path()).unwrap();
+        let (data, source, folder) = (base.join("data"), base.join("remote"), base.join("site"));
+        for directory in [&data, &source, &folder] {
+            std::fs::create_dir(directory).unwrap();
+        }
+        let core = Arc::new(BridgeCore::for_tests(&data));
+        let id = core.create_workspace("Site").unwrap().workspaces[0].id.clone();
+        core.connect_workspace_folder(&id, folder.to_str().unwrap()).unwrap();
+        git(&source, &["init", "-q", "-b", "main"]);
+        for file in files {
+            std::fs::write(source.join(file), "theirs\n").unwrap();
+        }
+        if !files.is_empty() {
+            git(&source, &["add", "."]);
+            git(&source, &["commit", "-q", "-m", "base"]);
+        }
+        git(&folder, &["init", "-q", "-b", "main"]);
+        git(&folder, &["remote", "add", "origin", source.to_str().unwrap()]);
+        (scratch, core, id, folder)
+    }
+
+    #[test]
+    fn connecting_a_repository_brings_its_files_and_links_the_open_folder() {
+        let (_scratch, core, id, folder) = connected(&["index.html"]);
+        std::fs::write(folder.join("draft.md"), "mine\n").unwrap();
+        let history = bring_down_history(&core, &id, &folder).unwrap().unwrap();
+        assert_eq!((history.outcome, history.branch.as_deref()), (Outcome::CheckedOut, Some("main")));
+        assert!(folder.join("index.html").exists() && folder.join("draft.md").exists());
+
+        let refreshed = refresh_workspace_stats(&core, &id).unwrap().workspace.unwrap();
+        assert!(refreshed.project_id.is_some(), "the poll's own answer carries the new project");
+        assert_eq!((refreshed.branch.as_deref(), refreshed.dirty_files), (Some("main"), 1));
+        assert_eq!(bring_down_history(&core, &id, &folder).unwrap(), None, "a folder with commits keeps its own history");
+    }
+
+    #[test]
+    fn files_in_the_way_are_named_up_to_a_limit_and_the_folder_stays_plain() {
+        let names: Vec<String> = (0..BLOCKED_PATHS_SHOWN + 5).map(|index| format!("page-{index:02}.html")).collect();
+        let (_scratch, core, id, folder) = connected(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        for name in &names {
+            std::fs::write(folder.join(name), "mine\n").unwrap();
+        }
+        let history = bring_down_history(&core, &id, &folder).unwrap().unwrap();
+        assert_eq!((history.outcome, history.blocked_total), (Outcome::Blocked, 25));
+        assert_eq!(history.blocked_paths, names[..BLOCKED_PATHS_SHOWN]);
+        assert_eq!(std::fs::read_to_string(folder.join(&names[0])).unwrap(), "mine\n");
+        assert!(refresh_workspace_stats(&core, &id).unwrap().workspace.unwrap().project_id.is_none());
+
+        // Moving them away and connecting again finishes the job.
+        for name in &names {
+            std::fs::remove_file(folder.join(name)).unwrap();
+        }
+        assert_eq!(bring_down_history(&core, &id, &folder).unwrap().unwrap().outcome, Outcome::CheckedOut);
+    }
+
+    #[test]
+    fn an_empty_or_unreachable_repository_still_counts_as_connected() {
+        let (_scratch, core, id, folder) = connected(&[]);
+        assert_eq!(bring_down_history(&core, &id, &folder).unwrap().unwrap().outcome, Outcome::Empty);
+        git(&folder, &["remote", "set-url", "origin", folder.join("gone").to_str().unwrap()]);
+        let history = bring_down_history(&core, &id, &folder).unwrap().unwrap();
+        assert_eq!((history.outcome, history.message.as_deref()), (Outcome::Failed, Some("The repository could not be reached.")));
     }
 }
 

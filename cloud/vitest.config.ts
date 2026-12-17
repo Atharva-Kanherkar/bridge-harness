@@ -6,6 +6,11 @@ import { defineConfig } from "vitest/config";
 
 const migrationsDir = path.join(import.meta.dirname, "migrations");
 
+/** The org insight check's cases, shared with bridge-core so the Mac and the cloud agree (#1437). */
+const insightCases = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-insights/validator-cases.json"), "utf8");
+/** The org insights eval's contexts, whose digests must match `renderDigest`. */
+const insightEvalContexts = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-insights/eval-contexts.json"), "utf8");
+
 /** Each migration file's name and the SHA-256 of its bytes, for the schema pin. */
 const migrationDigests = readdirSync(migrationsDir)
   .toSorted()
@@ -29,6 +34,8 @@ export default defineConfig({
           WORKOS_WEBHOOK_SECRET: "whsec_test_bridge_cloud",
           TEST_MIGRATIONS: await readD1Migrations(migrationsDir),
           MIGRATION_DIGESTS: JSON.stringify(migrationDigests),
+          INSIGHT_VALIDATOR_CASES: insightCases,
+          INSIGHT_EVAL_CONTEXTS: insightEvalContexts,
           APNS_TEAM_ID: "TEAMID1234",
           APNS_KEY_ID: "KEYID12345",
           APNS_TOPIC: "dev.bridge.companion",
@@ -36,6 +43,8 @@ export default defineConfig({
           TEST_APNS_PUBLIC_KEY: apnsKey.publicKey.export({ type: "spki", format: "pem" }).toString(),
           ADMIN_ORIGIN: "https://admin.test",
           API_ORIGIN: "https://cloud.test",
+          // Retention deletes in tests; one test turns it off on its store.
+          TELEMETRY_RETENTION: "on",
           // Wraps each organization's telemetry data key; made per run.
           TELEMETRY_CONTENT_KEY: randomBytes(32).toString("base64"),
           // Presigned image uploads (assets-presign.ts): a stand-in R2 S3 token.
@@ -46,6 +55,7 @@ export default defineConfig({
           PAGES_ORIGIN: "https://pages.test",
           // Seals public and invite tokens (artifact-tokens.ts); made per run.
           ARTIFACT_TOKEN_KEY: randomBytes(32).toString("base64"),
+          PAGE_TOKEN_KEY: randomBytes(32).toString("base64"),
         },
         // A stand-in for the built console, so the tests never need a build.
         assets: {

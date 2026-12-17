@@ -45,6 +45,11 @@ pub struct AccountStatus {
     /// to keep the session in. False leaves Bridge working as it does signed
     /// out.
     pub available: bool,
+    /// The origin shared pages open on (`https://<pages-host>`), so a pasted
+    /// `/a/` or `/p/` link to it opens in Notes. None when this build's
+    /// Bridge Cloud has no known pages host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages_origin: Option<String>,
 }
 
 /// What the organization that manages the signed-in person records of their
@@ -68,6 +73,46 @@ pub struct TeamTelemetryStatus {
     /// it records the person and this build knows where the console is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub my_usage_url: Option<String>,
+    /// The budget that covers the person and is closest to its limit this
+    /// month, once it reaches 80%. Read from the organization about every 15
+    /// minutes while capture is on; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<TeamBudget>,
+}
+
+/// A monthly budget on billed spend (API keys plus seats) and where it
+/// stands. API-equivalent value never counts toward it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamBudget {
+    pub target_kind: TeamBudgetTarget,
+    /// The organization's or team's name, or the person's own.
+    pub name: String,
+    /// Whole percent of the budget spent this month, rounded down.
+    pub percent: u32,
+    pub state: TeamBudgetState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month_microusd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent_microusd: Option<u64>,
+    /// `YYYY-MM`, a UTC month.
+    pub month: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamBudgetTarget {
+    Org,
+    Team,
+    Person,
+}
+
+/// `warning` from 80%, `over` from 100%.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamBudgetState {
+    Warning,
+    Over,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -110,6 +155,7 @@ mod tests {
             }),
             error: None,
             available: true,
+            pages_origin: Some("https://bridge-pages.agentclash.dev".into()),
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
@@ -117,6 +163,7 @@ mod tests {
                 "state": "signed_in",
                 "user": { "id": "user_1", "email": "ada@example.com", "name": "Ada Lovelace", "avatarUrl": "https://example.com/a.png" },
                 "available": true,
+                "pagesOrigin": "https://bridge-pages.agentclash.dev",
             })
         );
     }

@@ -7,6 +7,8 @@ import type { HarnessPressure, PersonFigures, PersonUsage, PlanReading, SessionR
 import type { ScreenProps } from "../Console";
 import { sessionHref } from "../sessions";
 import { levelName } from "../telemetry";
+import { FindingsPanel } from "../FindingsPanel";
+import { CostLedgerCards, OutsideMark } from "../ledgers";
 import { AppLink, Heading, Notice } from "../ui";
 import {
   compareNullable,
@@ -22,6 +24,7 @@ import {
   type Range,
   rangeOf,
 } from "../usage";
+import { DeleteAgentData } from "./DeleteAgentData";
 import { TRACK, TrendChart } from "./OverviewScreen";
 
 /**
@@ -448,7 +451,10 @@ function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; or
               <td className={`${FIRST} tabular-nums`}>
                 <AppLink href={sessionHref(orgId, row.session_id, personId)}>{row.started_at.slice(0, 16).replace("T", " ")}</AppLink>
               </td>
-              <td className="py-1.5 pl-3 text-right">{harnessName(row.harness)}</td>
+              <td className="py-1.5 pl-3 text-right">
+                {harnessName(row.harness)}
+                <OutsideMark outside={row.outside} />
+              </td>
               <td className="py-1.5 pl-3 text-right">{row.repo ?? "No repository"}</td>
               <td className={CELL}>{formatCount(row.turns)}</td>
               <td className={CELL}>{formatTokens(row.tokens_total)}</td>
@@ -465,7 +471,7 @@ function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; or
       <Notice error={current?.error ?? null} />
       {current?.next ? (
         <div>
-          <Button variant="outline" size="sm" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
+          <Button variant="outline" className={pendingClass(busy) || undefined} disabled={busy} onClick={() => void more()}>
             Load more sessions
           </Button>
         </div>
@@ -491,6 +497,9 @@ export function PersonUsageView({
   description,
   back,
   nothingYet,
+  version = 0,
+  own = false,
+  footer,
 }: {
   api: ScreenProps["api"];
   org: ScreenProps["org"];
@@ -501,6 +510,12 @@ export function PersonUsageView({
   description?: (usage: PersonUsage | null) => string;
   back?: ReactNode;
   nothingYet: string;
+  /** Changed to read the person again, after their data was deleted. */
+  version?: number;
+  /** The signed-in person's own page: what needs attention is theirs to fix, not to acknowledge. */
+  own?: boolean;
+  /** Below everything, whatever was read. */
+  footer?: (usage: PersonUsage | null) => ReactNode;
 }) {
   const [ownDays, setOwnDays] = useState<Range>(30);
   const days = controlledDays ?? ownDays;
@@ -508,7 +523,7 @@ export function PersonUsageView({
   const [metric, setMetric] = useState<PersonMetric>("sessions");
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
   const subject = `${org.id}:${personId}`;
-  const key = `${subject}:${range.from}:${range.to}`;
+  const key = `${subject}:${range.from}:${range.to}:${version}`;
   const [state, setState] = useState<{ subject: string; key: string; usage: PersonUsage | null; error: unknown } | null>(null);
 
   useEffect(() => {
@@ -546,6 +561,7 @@ export function PersonUsageView({
         description={description?.(usage) ?? `Agent work in ${org.name}, the last ${days} days.`}
         action={filters}
       />
+      <FindingsPanel key={version} api={api} org={org} personId={personId} own={own} />
       <Notice error={error} />
       {usage === null ? (
         error ? null : (
@@ -558,6 +574,7 @@ export function PersonUsageView({
       ) : (
         <>
           <Kpis usage={usage} />
+          <CostLedgerCards ledgers={usage.kpis.ledgers} />
           <Section title="Daily trend" action={<Segmented<PersonMetric> label="Trend metric" className={TRACK} value={metric} options={METRICS} onChange={setMetric} />}>
             <TrendChart
               from={usage.from}
@@ -572,16 +589,18 @@ export function PersonUsageView({
           <Tools usage={usage} orgName={org.name} />
           <Pressure usage={usage} />
           <Accounts usage={usage} />
-          <Sessions api={api} orgId={org.id} personId={personId} range={range} />
+          <Sessions key={version} api={api} orgId={org.id} personId={personId} range={range} />
         </>
       )}
+      {footer?.(usage)}
     </section>
   );
 }
 
 /** `/{org_id}/people/{person_id}`: someone in the caller's scope, opened from the People list. */
-export function PersonUsageScreen({ api, org, personId }: ScreenProps & { personId: string }) {
+export function PersonUsageScreen({ api, org, personId, selfId }: ScreenProps & { personId: string }) {
   const admin = org.role === "org_owner" || org.role === "org_admin";
+  const [version, setVersion] = useState(0);
   const back = (
     <span className="flex flex-wrap gap-4">
       <AppLink href={`/${org.id}/people`}>All people</AppLink>
@@ -599,6 +618,20 @@ export function PersonUsageScreen({ api, org, personId }: ScreenProps & { person
         `${usage?.person.name && usage.person.email && usage.person.email !== usage.person.name ? `${usage.person.email}. ` : ""}Agent work in ${org.name}.`
       }
       nothingYet="Nothing recorded for this person in this range."
+      version={version}
+      footer={(usage) =>
+        org.role === "org_owner" ? (
+          <DeleteAgentData
+            api={api}
+            orgId={org.id}
+            personId={personId}
+            own={personId === selfId}
+            owner
+            name={usage?.person.name || usage?.person.email || "this person"}
+            onDeleted={() => setVersion((value) => value + 1)}
+          />
+        ) : null
+      }
     />
   );
 }

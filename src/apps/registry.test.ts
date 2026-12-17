@@ -1,6 +1,9 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { APP_VIEWS } from "../navigationHistory";
-import { appForView, appMatches, appsBadge, appById, badgeText, BUILTIN_APPS, CARD_APPS, isAppId, NON_APP_VIEWS } from "./registry";
+import { AppWindow, ChartLine, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints } from "lucide-react";
+import { APP_GLYPHS, APPS_GLYPH, appForView, appMatches, appsBadge, appById, badgeText, builtinEntry, BUILTIN_APPS, CARD_APPS, isAppId, NON_APP_VIEWS, personalEntry } from "./registry";
 
 describe("built-in apps", () => {
   // The launcher is the only way into these screens now. A new screen that
@@ -74,5 +77,78 @@ describe("the mock and the frontend agree on the apps (core is pinned to both by
     const { MOCK_APP_IDS } = await import("../appsMock");
     const drawn = [...BUILTIN_APPS.map(app => app.id as string), ...CARD_APPS.map(app => app.id)];
     expect([...MOCK_APP_IDS].sort()).toEqual([...drawn].sort());
+  });
+});
+
+describe("app glyphs", () => {
+  it("maps every app id to the line mark issue #1490 names", () => {
+    expect(APP_GLYPHS).toEqual({
+      notes: FilePenLine, trails: Spline, pulls: GitPullRequestArrow, reviews: FileCheck2,
+      workflows: Waypoints, memory: Layers3, "mission-control": PanelsTopLeft, terminals: Terminal,
+      usage: ChartLine, projects: Folders, agents: Cpu, store: Package,
+    });
+    expect(APPS_GLYPH).toBe(Grid2X2);
+    expect(Object.keys(APP_GLYPHS).sort()).toEqual(BUILTIN_APPS.map(app => app.id).sort());
+  });
+
+  it("gives an app the same mark everywhere, and a personal app its own", () => {
+    for (const app of BUILTIN_APPS) {
+      expect(app.icon, app.id).toBe(APP_GLYPHS[app.id]);
+      expect(builtinEntry(app).icon, app.id).toBe(APP_GLYPHS[app.id]);
+    }
+    expect(personalEntry({ id: "dm", name: "Slack DM", intent: "Message a teammate", server: "Slack" }).icon).toBe(AppWindow);
+  });
+
+  // The marks apps wore before #1490. Importing one again means a screen drew
+  // an app's icon by hand instead of reading APP_GLYPHS.
+  it("has no screen still drawing a retired app mark", () => {
+    const retired = /\b(Blocks|NotebookPen|Route|Library|LayoutGrid|TerminalSquare|SquareTerminal|ChartNoAxesColumn|BarChart3|Store)\b/;
+    const offenders = readdirSync("src", { recursive: true, encoding: "utf8" })
+      .filter(path => /\.tsx?$/.test(path) && !path.includes(".test."))
+      .filter(path => [...readFileSync(join("src", path), "utf8").matchAll(/import \{([^}]*)\} from "lucide-react"/g)].some(match => retired.test(match[1])));
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe("finding a personal app", () => {
+  const slack = { id: "slack-dm", name: "Slack DM", intent: "Find and message a teammate", server: "claude.ai Slack", harness: "codex", account: "work", cwd: "/Users/me/billing" };
+
+  it("matches the name, intent, server, agent, account and project, and nothing else", async () => {
+    const { personalMatches } = await import("./registry");
+    for (const query of ["slack dm", "TEAMMATE", "claude.ai", "codex", "work", "billing", "my apps", ""]) {
+      expect(personalMatches(slack, query), query).toBe(true);
+    }
+    expect(personalMatches(slack, "linear")).toBe(false);
+    expect(personalMatches({ id: "a", name: "A", intent: "b", server: "c" }, "codex"), "an app with no stated agent").toBe(false);
+  });
+
+  it("tells apps that share a name apart by their connection", async () => {
+    const { personalEntries } = await import("./registry");
+    const other = { ...slack, id: "slack-dm-2", harness: "claude", account: undefined, cwd: undefined };
+    const [first, second] = personalEntries([slack, other]);
+    expect(first.name).toBe(second.name);
+    expect(first.description).toBe("claude.ai Slack via codex work account project billing · Find and message a teammate");
+    expect(second.description).toBe("claude.ai Slack via claude code · Find and message a teammate");
+    expect(personalEntries([slack])[0].description, "a unique name keeps its intent").toBe("Find and message a teammate");
+  });
+});
+
+describe("restoring a saved app's connection for Edit in chat", () => {
+  const workspaces = [{ id: "w-billing", path: "/Users/me/billing" }, { id: "w-web", path: "/Users/me/web" }];
+  const harnesses = [{ id: "claude", available: true }, { id: "codex", available: false }];
+
+  it("finds the project open at the app's folder and its agent", async () => {
+    const { restoreConnection, missingConnectionNote } = await import("./navigation");
+    const restored = restoreConnection({ harness: "claude", account: "work", cwd: "/Users/me/billing" }, workspaces, harnesses);
+    expect(restored).toEqual({ workspaceId: "w-billing", harness: "claude", missing: [] });
+    expect(missingConnectionNote(restored.missing)).toBe("");
+    expect(restoreConnection({ harness: "claude" }, workspaces, harnesses)).toEqual({ workspaceId: null, harness: "claude", missing: [] });
+  });
+
+  it("names what is not here, so the chat asks before previewing", async () => {
+    const { restoreConnection, missingConnectionNote } = await import("./navigation");
+    const restored = restoreConnection({ harness: "codex", cwd: "/Users/me/gone" }, workspaces, harnesses);
+    expect(restored).toEqual({ workspaceId: null, harness: null, missing: ["the project at /Users/me/gone", "the agent codex"] });
+    expect(missingConnectionNote(restored.missing)).toContain("Before you call apps_draft, ask me which connection to use.");
   });
 });

@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { Board } from "../api";
 import type { OrgView } from "../Console";
-import { emptyBoard, fullBoard } from "../test/boards";
+import { emptyBoard, fullBoard, noLedgers } from "../test/boards";
+import { FINDINGS, findingList, signIn } from "../test/findings";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, noReload, ORG, render } from "../test/harness";
 import { OverviewScreen, rangeOf } from "./OverviewScreen";
 
@@ -10,6 +11,7 @@ const BOARD = "GET /v1/organizations/org_1/telemetry/overview";
 
 function cloudWith(board: Board | ((query: URLSearchParams) => Board)) {
   return new FakeCloud()
+    .on(FINDINGS, findingList([]))
     .on(BOARD, (sent) => (typeof board === "function" ? board(new URL(sent.url).searchParams) : board))
     .on("GET /v1/organizations/org_1/telemetry/teams", {
       teams: [{ team_id: "own_platform", name: "Platform", ...emptyBoard().totals }],
@@ -23,12 +25,31 @@ const queries = (cloud: FakeCloud) =>
 const show = (cloud: FakeCloud, org: OrgView = ORG) =>
   render(<OverviewScreen api={apiFor(cloud)} org={org} selfId="p_ada" reload={noReload} />);
 
+const ledger = (host: HTMLElement, label: string) =>
+  [...host.querySelectorAll('[aria-label="Cost ledgers"] dt')].find((dt) => dt.textContent === label)?.parentElement?.textContent ?? null;
+
 const figure = (host: HTMLElement, label: string) =>
   [...host.querySelectorAll('[aria-label="Key figures"] dt')].find((dt) => dt.textContent === label)?.parentElement?.textContent ?? null;
 
 afterEach(cleanup);
 
 describe("overview", () => {
+  it("puts what needs attention first for those who run it, and never asks for a member who sees totals", async () => {
+    const host = await show(cloudWith(fullBoard()).on(FINDINGS, findingList([signIn()])));
+    const order = [...host.querySelectorAll("section section, dl")].map((element) => element.getAttribute("aria-label"));
+    expect(order[0]).toBe("Needs attention");
+    expect(host.querySelector('section[aria-label="Needs attention"]')?.textContent).toContain("Ada Lovelace's Claude sign-in stopped working");
+    await cleanup();
+    const member = cloudWith(fullBoard());
+    const theirs = await show(member, { ...ORG, role: "member" });
+    expect(theirs.textContent).not.toContain("Needs attention");
+    expect(member.count(FINDINGS)).toBe(0);
+    await cleanup();
+    const teamAdmin = cloudWith(fullBoard()).on("GET /v1/organizations/org_1/telemetry/access", { level: 2, scope: { teams: [], people: [] }, totals: "own" });
+    const run = await show(teamAdmin, { ...ORG, role: "member", teamAdmin: true });
+    expect(run.textContent).toContain("Nothing needs attention.");
+  });
+
   it("shows the key figures, cost beside tokens, and labels API-equivalent as not billed", async () => {
     const host = await show(cloudWith(fullBoard()));
     expect(figure(host, "Active people")).toBe("Active people2");
@@ -44,6 +65,28 @@ describe("overview", () => {
     const labels = [...host.querySelectorAll('[aria-label="Key figures"] dt')].map((dt) => dt.textContent);
     expect(labels.slice(2, 5)).toEqual(["Tokens", "Billed spend", "API-equivalent value"]);
     expect(host.textContent).not.toContain("Total cost");
+  });
+
+  it("shows a Bridge ledger and an all agents ledger that names what ran outside Bridge (#1540)", async () => {
+    const host = await show(cloudWith(fullBoard()));
+    expect(ledger(host, "Bridge ledger")).toBe("Bridge ledger$4.00Agents run in Bridge");
+    expect(ledger(host, "All agents ledger")).toBe("All agents ledger$4.60Includes $0.60 from 3 turns not run in Bridge, at list price");
+  });
+
+  it("says nothing ran outside Bridge when the two ledgers agree, one turn in the singular, and unpriced turns as such (#1540)", async () => {
+    const board = fullBoard();
+    const same = await show(cloudWith({ ...board, kpis: { ...board.kpis, ledgers: noLedgers({ bridge_microusd: 4_000_000, all_microusd: 4_000_000 }) } }));
+    expect(ledger(same, "All agents ledger")).toBe("All agents ledger$4.00Nothing ran outside Bridge");
+    await cleanup();
+    const one = await show(
+      cloudWith({ ...board, kpis: { ...board.kpis, ledgers: noLedgers({ bridge_microusd: 0, all_microusd: 10_000, outside_microusd: 10_000, outside_turns: 1 }) } }),
+    );
+    expect(ledger(one, "All agents ledger")).toBe("All agents ledger$0.01Includes $0.01 from 1 turn not run in Bridge, at list price");
+    await cleanup();
+    const unpriced = await show(
+      cloudWith({ ...board, kpis: { ...board.kpis, ledgers: noLedgers({ bridge_microusd: 10_000, all_microusd: 10_000, outside_turns: 2 }) } }),
+    );
+    expect(ledger(unpriced, "All agents ledger")).toBe("All agents ledger$0.01Includes 2 turns not run in Bridge, none of them priced");
   });
 
   it("leaves out unpriced turns when there are none", async () => {

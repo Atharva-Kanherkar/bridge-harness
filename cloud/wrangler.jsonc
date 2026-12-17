@@ -21,6 +21,8 @@
   },
   // Request logs would carry headers; the Worker writes its own redacted line.
   "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  // Hourly: wake a twenty-fourth of the organizations' telemetry stores (#1436).
+  "triggers": { "crons": ["0 * * * *"] },
   // APNs: APNS_TEAM_ID, APNS_KEY_ID and APNS_TOPIC are vars, APNS_PRIVATE_KEY
   // a secret. Unset, pairing an iPhone answers 503 push_unavailable.
   "vars": { "WORKOS_CLIENT_IDS": "", "APNS_TEAM_ID": "", "APNS_KEY_ID": "", "APNS_TOPIC": "" },
@@ -60,6 +62,7 @@
   "env": {
     "staging": {
       "name": "bridge-cloud-staging",
+      "triggers": { "crons": ["0 * * * *"] },
       "workers_dev": false,
       "preview_urls": false,
       // The API, and the admin console on its own hostname (src/console.ts).
@@ -81,6 +84,8 @@
         "PAGES_ORIGIN": "https://bridge-pages-staging.agentclash.dev",
         "PAGES_BUCKET_NAME": "bridge-pages-staging"
       },
+      // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
+      "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-staging" }],
       "d1_databases": [
         {
           "binding": "DB",
@@ -105,6 +110,7 @@
     },
     "production": {
       "name": "bridge-cloud-production",
+      "triggers": { "crons": ["0 * * * *"] },
       "workers_dev": false,
       "preview_urls": false,
       "routes": [
@@ -124,6 +130,8 @@
         "PAGES_ORIGIN": "https://bridge-pages.agentclash.dev",
         "PAGES_BUCKET_NAME": "bridge-pages-production"
       },
+      // bridge-pages' revocation queue (A4). Deploy bridge-pages first.
+      "services": [{ "binding": "PAGES_PURGE", "service": "bridge-pages-production" }],
       "d1_databases": [
         {
           "binding": "DB",

@@ -7,6 +7,66 @@
       "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
       "type": "string"
     },
+    "OrgInsightScope": {
+      "description": "Whose usage an org insight reads (#1437): the organization, a team and every team inside it, or one person. A person scope without an id is the caller.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "org"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "team"
+              ],
+              "type": "string"
+            },
+            "teamId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "teamId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "person"
+              ],
+              "type": "string"
+            },
+            "personId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "WorkBriefLimits": {
       "additionalProperties": false,
       "description": "Hard bounds on a briefing run. Reaching one terminates the run; a preflight estimate over one refuses it.",
@@ -381,6 +441,17 @@
       "additionalProperties": false,
       "description": "One step of a workflow. Steps run in order, each in its own session.",
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WorkflowStepAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What this step does instead of an agent turn. A step with an action has empty `instructions` and runs on its harness without tools."
+        },
         "effort": {
           "type": [
             "string",
@@ -424,6 +495,35 @@
         "model"
       ],
       "type": "object"
+    },
+    "WorkflowStepAction": {
+      "description": "A step Bridge runs itself rather than as an agent turn.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Write an organization insight, as `usage/run_org_insight` does, for the step's harness and model.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "orgInsight"
+              ],
+              "type": "string"
+            },
+            "orgId": {
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/definitions/OrgInsightScope"
+            }
+          },
+          "required": [
+            "kind",
+            "orgId",
+            "scope"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "WorkflowTrigger": {
       "description": "What starts a workflow.",

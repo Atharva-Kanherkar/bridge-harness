@@ -320,8 +320,10 @@ struct IsolationComposition {
     nested_provider_sandbox: bool,
 }
 
-fn isolation_composition(macos: bool, runtime_network_denied: bool) -> IsolationComposition {
-    if macos && runtime_network_denied {
+/// A replay takes the outer layer alone everywhere: Codex's policy cannot say
+/// which paths are unreadable, and the agent needs its whole directory.
+fn isolation_composition(macos: bool, runtime_network_denied: bool, replay: bool) -> IsolationComposition {
+    if replay || (macos && runtime_network_denied) {
         // Only the outer Seatbelt can deny all egress; Codex must not nest.
         IsolationComposition { outer_bridge_sandbox: true, nested_provider_sandbox: false }
     } else if macos {
@@ -376,6 +378,7 @@ fn launch(
     let composition = isolation_composition(
         cfg!(target_os = "macos"),
         read_only_sandbox.is_some_and(|sandbox| sandbox.runtime_network_denied()),
+        read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()),
     );
     let outer_sandbox = read_only_sandbox.filter(|_| composition.outer_bridge_sandbox);
     let sandbox_policy = read_only_sandbox.map(|sandbox| {
@@ -389,13 +392,13 @@ fn launch(
             json!({ "type": "dangerFullAccess" })
         }
     });
-    // An interactive chat gets Bridge's `visualize` server alongside the
+    // An interactive chat gets Bridge's `bridge` server alongside the
     // user's own servers.
-    let visualize = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
+    let bridge_server = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
         .then(|| crate::mcp_apps::ServerLaunch::for_session(bridge_session_id.filter(|_| interactive)))
         .flatten();
     let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
-        let mut command = app_server_command(&binary, cwd, outer_sandbox, visualize.as_ref(), tools)?;
+        let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -428,7 +431,9 @@ fn launch(
         if read_only_sandbox.is_none() {
             crate::build_cache::apply(&mut command, std::path::Path::new(cwd));
         }
-        crate::credential_broker::apply_proxy_pass(&mut command);
+        if !read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()) {
+            crate::credential_broker::apply_proxy_pass(&mut command);
+        }
         crate::adapters::configure_process_group(&mut command);
         if let Some(on_progress) = on_progress {
             on_progress(crate::adapters::StartupPhase::Spawning);
@@ -814,13 +819,13 @@ fn app_server_command(
     program: &std::path::Path,
     cwd: &str,
     outer_sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
-    visualize: Option<&crate::mcp_apps::ServerLaunch>,
+    bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     tools: Option<&ToolLaunch>,
 ) -> Result<Command, BridgeError> {
     let mut command = crate::worker_sandbox::command(program, outer_sandbox)?;
     binary::hydrate_command_path(&mut command);
     let selection = tools.map(crate::tool_selection::codex_overrides).unwrap_or_default();
-    for value in chat_config_overrides(visualize).iter().chain(&selection) {
+    for value in chat_config_overrides(bridge_server).iter().chain(&selection) {
         command.args(["-c", value]);
     }
     command.args(["app-server", "--listen", "stdio://"]).current_dir(std::path::Path::new(cwd));
@@ -849,10 +854,10 @@ fn prepare_isolated_codex_home(
 /// tools competing for one decision.
 const CODEX_BUNDLED_VISUALIZE_OFF: &str = "plugins.visualize@openai-bundled.enabled=false";
 
-/// `-c` values for a session: none for a worker, Bridge's `visualize` server
+/// `-c` values for a session: none for a worker, Bridge's `bridge` server
 /// (and the bundled plugin it supersedes switched off) for a chat that has it.
-fn chat_config_overrides(visualize: Option<&crate::mcp_apps::ServerLaunch>) -> Vec<String> {
-    let Some(launch) = visualize else {
+fn chat_config_overrides(bridge_server: Option<&crate::mcp_apps::ServerLaunch>) -> Vec<String> {
+    let Some(launch) = bridge_server else {
         return Vec::new();
     };
     let mut overrides = launch.codex_overrides();
@@ -1019,6 +1024,35 @@ fn schema_declares(predicate: fn(&str) -> bool) -> bool {
 pub fn supports_native_compaction() -> bool {
     static SUPPORTS: OnceLock<bool> = OnceLock::new();
     *SUPPORTS.get_or_init(|| schema_declares(schema_supports_compact))
+}
+
+/// Whether this Codex build can stop one of a thread's background processes.
+pub fn supports_background_terminate() -> bool {
+    static SUPPORTS: OnceLock<bool> = OnceLock::new();
+    *SUPPORTS.get_or_init(|| schema_declares(schema_supports_background_terminate))
+}
+
+fn schema_supports_background_terminate(schema: &str) -> bool {
+    schema.contains("thread/backgroundTerminals/terminate")
+        && schema.contains("ThreadBackgroundTerminalsTerminateParams")
+}
+
+pub(crate) const BACKGROUND_TERMINATE_UNSUPPORTED: &str =
+    "This version of Codex cannot stop background processes. Update Codex to stop them from Bridge.";
+
+/// The request id names the task it stops, so the reply (Codex answers on
+/// the event stream, not to this call) can be reported against its row.
+pub(crate) const BACKGROUND_TERMINATE_REQUEST_PREFIX: &str = "bridge-stop-background:";
+
+fn background_terminate_request(own_thread: &str, task: &crate::adapters::BackgroundTaskTarget) -> Value {
+    json!({
+        "method": "thread/backgroundTerminals/terminate",
+        "id": format!("{BACKGROUND_TERMINATE_REQUEST_PREFIX}{}", task.item_id),
+        "params": {
+            "threadId": task.thread_id.as_deref().unwrap_or(own_thread),
+            "processId": task.provider_id,
+        },
+    })
 }
 
 fn schema_supports_compact(schema: &str) -> bool {
@@ -1281,6 +1315,23 @@ impl AdapterRuntime for CodexRuntime {
     fn stop_subagent(&self, provider_id: &str, turn_id: Option<&str>) -> Result<(), BridgeError> {
         let turn_id = turn_id.ok_or_else(|| BridgeError::Invalid("Subagent has no live turn to interrupt".into()))?;
         self.request("turn/interrupt", json!({"threadId":provider_id,"turnId":turn_id}))
+    }
+    fn stop_background_task(&self, task: &crate::adapters::BackgroundTaskTarget) -> Result<(), BridgeError> {
+        match self.stop_background_task_request(task) {
+            Some(request) => request(),
+            None => Err(BridgeError::Invalid(BACKGROUND_TERMINATE_UNSUPPORTED.into())),
+        }
+    }
+    /// `thread/backgroundTerminals/terminate` is experimental: absent from the
+    /// stable schema, present under `--experimental`, which the session
+    /// runtime initializes with. An older Codex has no such call at all.
+    fn stop_background_task_request(&self, task: &crate::adapters::BackgroundTaskTarget) -> Option<crate::adapters::InterruptRequest> {
+        if !supports_background_terminate() {
+            return None;
+        }
+        let writer = self.writer.clone();
+        let request = background_terminate_request(&self.thread_id, task);
+        Some(Box::new(move || write_value(&writer, &request)))
     }
     fn interrupt_request(&self) -> Option<crate::adapters::InterruptRequest> {
         let turn_id = self.current_turn.lock().unwrap().clone()?;
@@ -1647,23 +1698,27 @@ mod tests {
         // macOS cannot apply a second Seatbelt inside Bridge's: the inner
         // sandbox_apply is rejected and the tool never starts. The default
         // composition therefore leaves Codex's own policy as the one boundary.
-        let macos = isolation_composition(true, false);
+        let macos = isolation_composition(true, false, false);
         assert!(!macos.outer_bridge_sandbox);
         assert!(macos.nested_provider_sandbox);
 
         // The opt-in total egress denial can only be expressed by the outer
         // profile, so Codex's own sandbox is turned off instead of nested.
-        let macos_hard_deny = isolation_composition(true, true);
+        let macos_hard_deny = isolation_composition(true, true, false);
         assert!(macos_hard_deny.outer_bridge_sandbox);
         assert!(!macos_hard_deny.nested_provider_sandbox);
 
         // Landlock stacks, so Linux keeps both layers.
-        let linux = isolation_composition(false, false);
+        let linux = isolation_composition(false, false, false);
         assert!(linux.outer_bridge_sandbox);
         assert!(linux.nested_provider_sandbox);
 
+        // A replay hides paths, which only the outer profile can.
+        let replays = [isolation_composition(true, false, true), isolation_composition(false, false, true)];
+        assert!(replays.iter().all(|replay| replay.outer_bridge_sandbox && !replay.nested_provider_sandbox));
+
         // Whatever the composition, at least one OS boundary remains.
-        for composition in [macos, macos_hard_deny, linux] {
+        for composition in [macos, macos_hard_deny, linux, replays[0], replays[1]] {
             assert!(
                 composition.outer_bridge_sandbox || composition.nested_provider_sandbox,
                 "a read-only worker must never start without an OS boundary"
@@ -2053,6 +2108,10 @@ mod tests {
         // The method name alone is not the capability: a schema that mentions
         // it without the params type is not one Bridge can call.
         assert!(!schema_supports_compact(r#"{"method":"thread/compact/start"}"#));
+        assert!(schema_supports_background_terminate(
+            r#"{"method":"thread/backgroundTerminals/terminate","params":{"$ref":"ThreadBackgroundTerminalsTerminateParams"}}"#
+        ));
+        assert!(!schema_supports_background_terminate(r#"{"method":"thread/backgroundTerminals/list"}"#));
     }
 
     #[test]
@@ -2483,6 +2542,7 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         };
         let overrides = chat_config_overrides(Some(&launch));
         assert_eq!(
@@ -2508,17 +2568,18 @@ mod tests {
             command: std::path::PathBuf::from("/Applications/Bridge.app/Contents/MacOS/bridged"),
             args: vec![crate::mcp_apps::HELPER_FLAG.to_owned()],
             env: Vec::new(),
+            org: false,
         }
     }
 
-    fn fake_command(visualize: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Command {
-        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, visualize, tools).unwrap()
+    fn fake_command(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Command {
+        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, bridge_server, tools).unwrap()
     }
 
     /// The arguments of the real `codex app-server` command after the program
     /// path, with or without the watchdog wrapper.
-    fn launch_args(visualize: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Vec<String> {
-        let command = fake_command(visualize, tools);
+    fn launch_args(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Vec<String> {
+        let command = fake_command(bridge_server, tools);
         let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         let start = if command.get_program() == FAKE_CODEX { 0 } else { args.iter().position(|arg| arg == FAKE_CODEX).unwrap() + 1 };
         args[start..].to_vec()
@@ -3037,4 +3098,15 @@ done"#;
         assert_eq!(processes.len(), 1);
     }
 
+
+    #[test]
+    fn a_background_stop_terminates_one_process_on_its_own_thread() {
+        let task = crate::adapters::BackgroundTaskTarget { item_id: "exec".into(), provider_id: "4242".into(), thread_id: None };
+        assert_eq!(
+            background_terminate_request("root", &task),
+            json!({"method":"thread/backgroundTerminals/terminate","id":"bridge-stop-background:exec","params":{"threadId":"root","processId":"4242"}})
+        );
+        let child = crate::adapters::BackgroundTaskTarget { thread_id: Some("kid".into()), ..task };
+        assert_eq!(background_terminate_request("root", &child)["params"]["threadId"], "kid");
+    }
 }

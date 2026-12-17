@@ -49,6 +49,7 @@ impl Failure {
             Self::Pass(PassError::SignInAgain) => "Bridge Cloud did not accept your sign-in. Sign in to Bridge again.".into(),
             Self::Pass(PassError::DeviceRevoked) => "Bridge Cloud removed this Mac from your devices. Sign in to Bridge again.".into(),
             Self::Pass(PassError::Unreachable) => "Bridge could not reach Bridge Cloud.".into(),
+            Self::Pass(PassError::TimedOut) => "Bridge Cloud is busy and did not answer in time. Try again.".into(),
             Self::Pass(PassError::Server(status)) => format!("Bridge Cloud had a problem (error {status}). Try again."),
             Self::Pass(PassError::Rejected(status)) => format!("Bridge Cloud refused a request from this version of Bridge (error {status})."),
             Self::Pass(PassError::Malformed) => "Bridge Cloud sent an answer this version of Bridge cannot read.".into(),
@@ -61,7 +62,7 @@ impl Failure {
     pub fn transient(&self) -> bool {
         match self {
             Self::Pass(error) => error.transient(),
-            Self::Refused(Refusal { status, code }) => *status == 429 || (*status >= 500 && code != "push_unavailable"),
+            Self::Refused(Refusal { status, code, .. }) => *status == 429 || (*status >= 500 && code != "push_unavailable"),
         }
     }
 }
@@ -172,7 +173,7 @@ impl Cloud<'_> {
 
     pub fn remove(&self, core: &BridgeCore, companion_id: &str) -> Result<(), Failure> {
         if !plain_companion_id(companion_id) {
-            return Err(Failure::Refused(Refusal { status: 404, code: "not_found".into() }));
+            return Err(Failure::Refused(Refusal::new(404, "not_found")));
         }
         let mut session = Session::open(core, self.config, self.auth)?;
         let _: Value = self.call(&mut session, Method::DELETE, &format!("/v1/companions/{companion_id}"), None)?;

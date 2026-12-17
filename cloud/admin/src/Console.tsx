@@ -19,6 +19,9 @@ import { SessionsScreen } from "./screens/SessionsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
+import { BudgetsScreen } from "./screens/BudgetsScreen";
+import { InsightsScreen } from "./screens/InsightsScreen";
+import { DecisionsScreen } from "./screens/DecisionsScreen";
 import { RepositoriesScreen } from "./screens/RepositoriesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
 import { Notice } from "./ui";
@@ -55,7 +58,7 @@ export interface ScreenProps {
  * usage per person; Members manages who is in the organization. Sessions
  * (#1432) is for everyone: a member sees their own. Team usage and
  * Repositories (#1433) are for those who run the organization's telemetry,
- * like People; Teams manages
+ * like People, and so are Budgets (#1434) and Insights (#1437); Teams manages
  * the teams themselves.
  */
 export const SCREENS = [
@@ -64,10 +67,13 @@ export const SCREENS = [
   { slug: "sessions", label: "Sessions", Screen: SessionsScreen, admin: false },
   { slug: "teams-usage", label: "Team usage", Screen: TeamsUsageScreen, admin: false },
   { slug: "repositories", label: "Repositories", Screen: RepositoriesScreen, admin: false },
+  { slug: "budgets", label: "Budgets", Screen: BudgetsScreen, admin: false },
+  { slug: "insights", label: "Insights", Screen: InsightsScreen, admin: false },
   { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
   { slug: "seats", label: "Seats", Screen: SeatsScreen, admin: true },
+  { slug: "decisions", label: "Plan decisions", Screen: DecisionsScreen, admin: true },
   { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen, admin: true },
   { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },
   { slug: "rules", label: "Rules", Screen: RulesScreen, admin: true },
@@ -83,7 +89,7 @@ const isAdminRole = (role: Role) => role === "org_owner" || role === "org_admin"
 const runsOverview = (org: OrgView) => isAdminRole(org.role) || org.teamAdmin === true;
 
 /** Screens that name people in teams: org owners, org admins and team admins only. */
-const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories"]);
+const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories", "budgets", "insights"]);
 
 /**
  * The screens `org` offers this person. Overview (#1429) is for org owners,
@@ -160,12 +166,12 @@ function Header({
         <span className="text-ui text-muted-foreground">{org.name}</span>
       ) : null}
       {onNewOrganization ? (
-        <Button variant="ghost" size="sm" onClick={onNewOrganization}>
+        <Button variant="ghost" onClick={onNewOrganization}>
           New organization
         </Button>
       ) : null}
       <span className="ml-auto truncate text-meta text-muted-foreground">{email}</span>
-      <Button variant="ghost" size="sm" onClick={onSignOut}>
+      <Button variant="ghost" onClick={onSignOut}>
         Sign out
       </Button>
     </header>

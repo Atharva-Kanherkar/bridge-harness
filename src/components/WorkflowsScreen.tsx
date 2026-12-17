@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Radio } from "@base-ui/react/radio";
-import { Check, ExternalLink, FileUp, FolderGit2, Play, Plus, Settings2, Sparkles, Workflow as WorkflowIcon, X } from "lucide-react";
+import { Check, CornerDownLeft, Import, ListFilter, Plus, Search, SlidersHorizontal, WandSparkles, Waypoints, X } from "lucide-react";
 import { MAX_WORKFLOW_IMPORT_BYTES, WORKFLOW_IMPORT_TOO_LARGE, bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { CloudOwner, ForkSessionResult, Project, Workflow, WorkflowDefinition, WorkflowDraft, WorkflowImportResult, WorkflowOptions, WorkflowRun, WorkflowSettingsSnapshot, WorkflowSummary, WorkflowTemplate } from "../protocol/generated/protocol";
@@ -8,19 +8,25 @@ import { openExternalUrl } from "../externalLinks";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { SCREEN_CONTENT, ScreenHeading } from "./ui/screen";
+import { ScreenHeading } from "./ui/screen";
+import { AppTabs } from "@/components/ui/app-tabs";
+import { ToolbarSeparator, type AppCrumb } from "@/components/ui/app-toolbar";
+import { FilterMenu } from "@/components/ui/filter-menu";
+import { PaneState } from "@/components/ui/pane";
+import { SearchReveal } from "@/components/ui/search-reveal";
+import { AppScreen } from "./AppScreen";
 import { AutomationsPanel } from "./AutomationsPanel";
-import { WorkflowDetail } from "./workflows/WorkflowDetail";
+import { WorkflowDetail, WorkflowDetailActions, type WorkflowDetailProps } from "./workflows/WorkflowDetail";
 import { WorkflowEditor, type EditorSubmit } from "./workflows/WorkflowEditor";
 import { CLAUDE_CONNECTORS_URL, WorkflowRunView } from "./workflows/WorkflowRunView";
-import { ACTIVE_RUN_STATUSES, RUN_STATUS_LABEL, costLine, relativeTime, runTone, triggerSummary } from "./workflows/format";
+import { ACTIVE_RUN_STATUSES, costLine, triggerSummary } from "./workflows/format";
 import { WorkflowTemplates } from "./workflows/WorkflowTemplates";
-import { CHIP, Dot, ErrorNote, OwnerBadge, StatusChip, ownerLabel, shareErrorText, writableTeams } from "./workflows/parts";
+import { ErrorNote, Note, ownerLabel, shareErrorText, writableTeams } from "./workflows/parts";
+import { LIBRARY_FILTERS, WorkflowLibrary, filterLibrary, type LibraryFilter } from "./workflows/WorkflowLibrary";
 import { RadioGroup } from "@/components/ui/radio-group";
 import { WorkflowInbox } from "./workflows/WorkflowInbox";
 import { needsYouCount } from "./workflows/notify";
 import { RowButton } from "@/components/ui/row";
-import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
 import { Checkbox } from "@/components/ui/checkbox";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { useNow } from "../useNow";
@@ -32,23 +38,12 @@ type Editing = { workflow: Workflow | null; initial?: WorkflowDefinition | null;
 
 const requestId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`);
 
-/** Granted connectors Claude says cannot be reached, as "Slack needs sign-in". */
-export function connectorTrouble(row: WorkflowSummary): string | null {
-  const blocked = (row.connectors ?? []).filter(status => status.state === "needs_sign_in" || status.state === "missing");
-  if (blocked.length === 0) return null;
-  return blocked.map(status => `${status.server.replace(/^claude\.ai /, "")} ${status.state === "missing" ? "is no longer connected" : "needs sign-in"}`).join(", ");
-}
+export { connectorTrouble } from "./workflows/WorkflowLibrary";
 
 /** Each queued run's place in line, oldest first. */
 export function queuePositions(runs: WorkflowRun[]): Map<string, number> {
   const queued = runs.filter(run => run.status === "queued" && !run.sessionId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return new Map(queued.map((run, index) => [run.id, index + 1]));
-}
-
-function summaryStatus(row: WorkflowSummary): { label: string; tone: "ok" | "warn" | "idle" } {
-  if (!row.approved) return { label: "needs approval", tone: "warn" };
-  if (!row.enabled) return { label: row.disabledReason === "project_removed" ? "project gone" : "paused", tone: "warn" };
-  return { label: "active", tone: "ok" };
 }
 
 export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "workflows", initialDraft = null, onDraftOpened, focusRun = null, onRunFocused }: {
@@ -80,7 +75,10 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [drafting, setDrafting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [imported, setImported] = useState<WorkflowImportResult | null>(null);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<LibraryFilter>("all");
   const importInput = useRef<HTMLInputElement>(null);
+  const describeField = useRef<HTMLInputElement>(null);
   const importToken = useRef(0);
   const importRun = useRef(0);
   // A layout effect runs in the same commit as the change, before an import
@@ -91,6 +89,10 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   const [refreshing, setRefreshing] = useState(false);
   const selectedId = useLatest(selected?.id ?? null);
   const now = useNow(60_000);
+  // The draft box's long example needs the wide layout; the scroll area is as
+  // wide as main, which the container queries below measure too.
+  const scroller = useRef<HTMLDivElement>(null);
+  const wide = useWiderThan(scroller, 760);
   const [owners, setOwners] = useState<CloudOwner[]>([]);
   const [sharing, setSharing] = useState<Workflow | null>(null);
   const [shareTeamId, setShareTeamId] = useState("");
@@ -203,7 +205,10 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
 
   const draftFromText = async () => {
     const text = describe.trim();
-    if (!text) return;
+    if (!text) {
+      describeField.current?.focus();
+      return;
+    }
     setDrafting(true);
     setError(null);
     try {
@@ -401,111 +406,98 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
   };
 
   const projectName = useMemo(() => new Map(projects.map(project => [project.id, project.name])), [projects]);
-  const heading = <ScreenHeading title="Workflows" action={<>
-    <Button size="xs" disabled={busy} onClick={() => { setEditorError(null); setEditing({ workflow: null }); }}><Plus size={13}/>New workflow</Button>
-    <Button size="xs" variant="secondary" onClick={() => setSettingsOpen(true)}><Settings2 size={13}/>Settings</Button>
-  </>}/>;
+  const newWorkflow = () => { setEditorError(null); setEditing({ workflow: null }); };
+  const backToLibrary = () => { setOpenRun(null); setSelected(null); };
+  const needsYouRuns = needsYouCount(allRuns);
+  const visible = rows ? filterLibrary(rows, query, filter) : null;
+  const filtered = query.trim() !== "" || filter !== "all";
+  const clearFilters = () => { setQuery(""); setFilter("all"); };
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLElement | null>(null);
 
   const removed = selected !== null && removedId === selected.id;
   let body;
+  let crumbs: AppCrumb[] = [];
+  let actions: ReactNode = null;
   if (selected && openRun) {
-    body = <WorkflowRunView workflow={selected} run={openRun} removed={removed} onBack={() => setOpenRun(null)} onContinue={onContinueInChat} queuePosition={queuePositions(allRuns).get(openRun.id) ?? null}/>;
+    crumbs = [{ label: "Library", onClick: backToLibrary }, { label: selected.definition.name, onClick: () => setOpenRun(null) }, { label: "Run" }];
+    actions = <div ref={setToolbarSlot} className="contents"/>;
+    body = <WorkflowRunView workflow={selected} run={openRun} removed={removed} toolbar={toolbarSlot} onContinue={onContinueInChat} queuePosition={queuePositions(allRuns).get(openRun.id) ?? null}/>;
   } else if (selected && !removed) {
     const summary = rows?.find(row => row.id === selected.id);
-    body = <WorkflowDetail workflow={selected} runs={runs} projects={projects} nextRunAt={summary?.nextRunAt ?? null} busy={busy}
-      onBack={() => setSelected(null)}
-      onRun={dryRun => void runWorkflow(selected.id, dryRun)}
-      onToggle={() => void act(() => bridgeApi.setWorkflowEnabled(selected.id, !selected.enabled))}
-      onApprove={() => void act(() => bridgeApi.approveWorkflow(selected.id, selected.revisionId))}
-      onEdit={() => { setEditorError(null); setEditing({ workflow: selected }); }}
-      onDelete={() => setConfirmDelete(true)}
-      onCopy={() => void copyToPersonal(selected.id)}
-      onRevoke={identity => void act(() => bridgeApi.revokeAlwaysAllow(selected.id, identity))}
-      onShare={teams.length > 0 ? () => openShare(selected) : undefined}
-      onOpenRun={run => void act(() => openRunOf(run))}/>;
+    crumbs = [{ label: "Library", onClick: backToLibrary }];
+    const detail: WorkflowDetailProps = {
+      workflow: selected, runs, projects, nextRunAt: summary?.nextRunAt ?? null, busy,
+      estimatedCost: costLine(summary?.averageRunCostMicrousd, summary?.monthlyCostEstimateMicrousd),
+      onRun: dryRun => void runWorkflow(selected.id, dryRun),
+      onToggle: () => void act(() => bridgeApi.setWorkflowEnabled(selected.id, !selected.enabled)),
+      onApprove: () => void act(() => bridgeApi.approveWorkflow(selected.id, selected.revisionId)),
+      onEdit: () => { setEditorError(null); setEditing({ workflow: selected }); },
+      onDelete: () => setConfirmDelete(true),
+      onCopy: () => void copyToPersonal(selected.id),
+      onRevoke: identity => void act(() => bridgeApi.revokeAlwaysAllow(selected.id, identity)),
+      onShare: teams.length > 0 ? () => openShare(selected) : undefined,
+      onOpenRun: run => void act(() => openRunOf(run)),
+    };
+    actions = <WorkflowDetailActions {...detail}/>;
+    body = <WorkflowDetail {...detail}/>;
   } else {
+    actions = <>
+      <Button variant="ghost" size="icon" aria-label="Workflow settings" tooltip="Workflow settings" onClick={() => setSettingsOpen(true)}><SlidersHorizontal strokeWidth={1.6}/></Button>
+      <ToolbarSeparator/>
+      <Button disabled={busy} onClick={newWorkflow}><Plus strokeWidth={1.6}/>New workflow</Button>
+    </>;
     body = <>
-      {heading}
-      <form className="mb-5 flex items-center gap-2 rounded-panel border border-border bg-card px-3 py-2" onSubmit={event => { event.preventDefault(); void draftFromText(); }}>
-        <Sparkles size={14} className="shrink-0 text-muted-foreground"/>
-        <Input unstyled className="min-w-0 flex-1" aria-label="Describe a job" value={describe} onChange={event => setDescribe(event.target.value)} disabled={drafting}
-          placeholder={'Describe a job: "every weekday at 9, summarise my Slack mentions and Linear issues"'}/>
-        <Button size="xs" type="submit" loading={drafting} disabled={!describe.trim()}>Draft it</Button>
-        <Button size="xs" variant="secondary" type="button" loading={importing} tooltip="Import an n8n or Zapier export" onClick={() => importInput.current?.click()}><FileUp size={13}/>Import</Button>
+      <ScreenHeading title="Library" action={<>
+        {tab === "workflows" && <SearchReveal label="Search workflows" value={query} onChange={setQuery}/>}
+        {tab === "workflows" && <FilterMenu label="Filter workflows" icon={ListFilter} value={filter} options={LIBRARY_FILTERS} onChange={setFilter}/>}
+        <Button variant="outline" loading={importing} tooltip="Import an n8n or Zapier export" onClick={() => importInput.current?.click()}><Import strokeWidth={1.6}/>Import</Button>
         <input ref={importInput} type="file" accept=".json,application/json" className="hidden" aria-label="Choose an n8n or Zapier export"
           onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; void importFile(file); }}/>
+      </>}/>
+      <form className="mb-4 flex h-11 items-center gap-3 rounded-app-field border border-foreground/12 bg-foreground/3 pr-2.5 pl-4 text-ui" onSubmit={event => { event.preventDefault(); void draftFromText(); }}>
+        <WandSparkles size={16} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/68"/>
+        <Input ref={describeField} unstyled size="bare" look="app-field" className="min-w-0 flex-1" aria-label="Describe a job" value={describe} onChange={event => setDescribe(event.target.value)} disabled={drafting}
+          placeholder={wide ? "Describe a workflow, like “Summarize open issues every Friday”" : "Describe a job to automate"}/>
+        <Button variant="secondary" type="submit" loading={drafting} tooltip="Draft a workflow from this"><CornerDownLeft strokeWidth={1.6}/>Draft</Button>
       </form>
-      {imported && <section aria-label="Imported workflows" className="mb-5 overflow-hidden rounded-panel border border-border bg-card">
-        <div className="flex items-center gap-2 px-4 py-2.5">
-          <p className="min-w-0 flex-1 text-caption text-muted-foreground">{imported.drafts.length} workflows from {imported.format === "zapier" ? "Zapier" : "n8n"}. Open each to review it; nothing is saved until you save it.</p>
-          <Button size="icon-xs" variant="quiet" tooltip="Dismiss" aria-label="Dismiss imported workflows" onClick={() => setImported(null)}><X size={12}/></Button>
+      {imported && <section aria-label="Imported workflows" className="mb-4 overflow-hidden rounded-app-field border border-foreground/12">
+        <div className="flex items-center gap-2 py-2 pr-2.5 pl-4">
+          <p className="min-w-0 flex-1 text-meta text-foreground/70">{imported.drafts.length} workflows from {imported.format === "zapier" ? "Zapier" : "n8n"}. Open each to review it; nothing is saved until you save it.</p>
+          <Button variant="ghost" size="icon" tooltip="Dismiss" aria-label="Dismiss imported workflows" onClick={() => setImported(null)}><X strokeWidth={1.6}/></Button>
         </div>
-        <div className="divide-y divide-border border-t border-border">{imported.drafts.map((item, index) => (
+        <div className="divide-y divide-foreground/8 border-t border-foreground/8">{imported.drafts.map((item, index) => (
           <RowButton key={`${index}-${item.sourceName}`} size="bare" tone="plain" shape="flush" className="w-full" onClick={() => openDraft(item.draft)}>
             <span className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2.5">
               <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">{item.sourceName}</span>
-              <span className="shrink-0 text-caption text-muted-foreground">{triggerSummary(item.draft.definition.trigger)} · {item.draft.notes.length} {item.draft.notes.length === 1 ? "note" : "notes"}</span>
+              <span className="shrink-0 text-meta text-foreground/65">{triggerSummary(item.draft.definition.trigger)} · {item.draft.notes.length} {item.draft.notes.length === 1 ? "note" : "notes"}</span>
             </span>
           </RowButton>
         ))}</div>
       </section>}
-      <SegmentedGroup tabs label="Workflows sections" className="w-fit">
-        <SegmentedItem tab active={tab === "workflows"} onClick={() => setTab("workflows")}>Workflows</SegmentedItem>
-        <SegmentedItem tab active={tab === "templates"} onClick={() => setTab("templates")}>Templates</SegmentedItem>
-        <SegmentedItem tab active={tab === "inbox"} onClick={() => setTab("inbox")}>
-          <span className="inline-flex items-center gap-1.5">Inbox{needsYouCount(allRuns) > 0 && <span aria-label={`${needsYouCount(allRuns)} need you`} className="rounded-full bg-foreground px-1.5 text-micro font-semibold leading-4 text-background">{needsYouCount(allRuns)}</span>}</span>
-        </SegmentedItem>
-        <SegmentedItem tab active={tab === "native"} onClick={() => setTab("native")}>Native schedules</SegmentedItem>
-      </SegmentedGroup>
-      {tab === "native" ? <div className="mt-4"><AutomationsPanel embedded/></div>
+      <AppTabs label="Workflows sections" value={tab} onChange={setTab} tabs={[
+        { value: "workflows", label: "All", count: rows?.length },
+        { value: "inbox", label: "Inbox", count: needsYouRuns > 0 ? needsYouRuns : undefined, countLabel: needsYouRuns > 0 ? `${needsYouRuns} need you` : undefined },
+        { value: "templates", label: "Templates" },
+        { value: "native", label: "Native schedules" },
+      ]}/>
+      {tab === "native" ? <AutomationsPanel/>
         : tab === "templates" ? <WorkflowTemplates busy={busy} onTry={template => void tryTemplate(template)} onCustomize={customizeTemplate}/>
         : tab === "inbox" ? <WorkflowInbox runs={allRuns} names={new Map((rows ?? []).map(row => [row.id, row.name]))} onOpenRun={run => void act(() => openRunOf(run))} onChanged={() => void refreshList()}/>
-        : rows === null
+        : visible === null
         ? <SkeletonRows label="Loading workflows" rows={4} lead="icon" trailing className="mt-4" />
-        : rows.length === 0
-          ? <div className="mt-6 flex flex-col items-center rounded-card border border-dashed border-border px-6 py-12 text-center">
-            <div className="flex h-11 w-11 items-center justify-center rounded-tile border border-border bg-accent text-muted-foreground"><WorkflowIcon size={18}/></div>
-            <h2 className="mt-4 text-message font-semibold text-foreground">Automate a job you do every day</h2>
-            <Button size="sm" className="mt-5" onClick={() => setEditing({ workflow: null })}><Plus size={13}/>New workflow</Button>
-          </div>
-          : <div className="mt-4 divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">{rows.map(row => {
-            const status = summaryStatus(row);
-            const next = relativeTime(row.nextRunAt, now);
-            const last = row.lastRun;
-            const trouble = connectorTrouble(row);
-            const cost = costLine(row.averageRunCostMicrousd, row.monthlyCostEstimateMicrousd);
-            const needsYou = !row.approved || last?.status === "waiting_approval" || last?.status === "failed" || Boolean(trouble) || Boolean(row.repoFileError);
-            return <article key={row.id} className="flex items-start gap-3.5 px-4 py-3.5 hover:bg-accent">
-              <RowButton size="bare" tone="plain" className="flex-1 items-start" onClick={() => open(row.id)}><span className="flex min-w-0 flex-1 items-start gap-3.5 text-foreground">
-                <div className="relative mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-tile border border-border bg-accent text-muted-foreground">
-                  <WorkflowIcon size={15}/>{needsYou && <span aria-label="Needs you" className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-foreground ring-2 ring-card"/>}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2"><h3 className="truncate text-ui font-semibold text-foreground">{row.name}</h3><OwnerBadge owner={row.owner}/><StatusChip label={status.label} tone={status.tone}/></div>
-                  <p className="mt-1 text-meta text-muted-foreground">{triggerSummary(row.trigger)}{row.files === "worktree" ? " · worktree" : ""}</p>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
-                    <span className={CHIP}>{row.projectId ? <span className="inline-flex items-center gap-1"><FolderGit2 size={10}/>{projectName.get(row.projectId) ?? "missing project"}</span> : "No project"}</span>
-                    <span className={CHIP}>{row.harness} · {row.model}</span>
-                    {next && <span>next {next}</span>}
-                    {last && <span className="inline-flex items-center gap-1.5"><Dot tone={runTone(last.status)}/>{RUN_STATUS_LABEL[last.status]} {relativeTime(last.finishedAt ?? last.createdAt, now)}</span>}
-                    {cost && <span>{cost}</span>}
-                  </div>
-                  {trouble && <p className="mt-1.5 text-caption text-foreground">{trouble} in Claude.</p>}
-                  {row.repoFileError && <p role="alert" className="mt-1.5 text-caption text-destructive">Repo file export failed: {row.repoFileError}</p>}
-                </div>
-              </span></RowButton>
-              {trouble
-                ? <Button size="xs" variant="secondary" onClick={() => void openExternalUrl(CLAUDE_CONNECTORS_URL)}><ExternalLink size={10}/>Reconnect</Button>
-                : <Button size="xs" variant="secondary" disabled={busy || !row.approved || !row.enabled} onClick={() => void runWorkflow(row.id, false)}><Play size={10}/>Run now</Button>}
-            </article>;
-          })}</div>}
+        : rows?.length === 0
+          ? <PaneState plain icon={Waypoints} title="Automate a job you do every day" action={<Button variant="outline" onClick={newWorkflow}><Plus aria-hidden="true"/>New workflow</Button>}>Describe the job above, start from a template, or set one up step by step.</PaneState>
+          : visible.length === 0 && filtered
+            ? <PaneState plain role="status" icon={Search} title={`No workflows match${query.trim() ? ` “${query.trim()}”` : ""}${filter !== "all" ? ` in ${LIBRARY_FILTERS.find(entry => entry.value === filter)?.label}` : ""}.`} action={<Button variant="outline" onClick={clearFilters}>Clear filters</Button>}/>
+            : <WorkflowLibrary rows={visible} projectName={projectName} now={now} busy={busy} onOpen={open}
+              onRun={id => void runWorkflow(id, false)} onReconnect={() => void openExternalUrl(CLAUDE_CONNECTORS_URL)}/>}
     </>;
   }
 
-  return <div className="h-full min-h-0 overflow-y-auto"><div className={SCREEN_CONTENT}>
+  return <AppScreen app="workflows" crumbs={crumbs} actions={actions} scrollRef={scroller}>
     {body}
-    {removed && !openRun && <p role="status" className="mt-3 rounded-panel border border-border bg-card px-4 py-2.5 text-caption text-foreground">That workflow is no longer on this Mac.</p>}
-    {shareNotice && <p role="status" className="mt-3 rounded-panel border border-border bg-card px-4 py-2.5 text-caption text-foreground">{shareNotice}</p>}
+    {removed && !openRun && <Note role="status" className="mt-4">That workflow is no longer on this Mac.</Note>}
+    {shareNotice && <Note role="status" className="mt-4">{shareNotice}</Note>}
     <ErrorNote message={error}/>
     <WorkflowEditor key={editing ? (editing.workflow?.revisionId ?? (editing.initial ? `draft-${editing.initial.name}` : "new")) : "closed"} open={!!editing} workflow={editing?.workflow ?? null} initial={editing?.initial ?? null} notes={editing?.notes ?? []}
       options={options} projects={projects} busy={busy} error={editorError} onCancel={() => setEditing(null)} onSubmit={submit => void submitEditor(submit)}
@@ -514,7 +506,7 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
       <DialogHeader><DialogTitle>{selected.owner ? "Delete this workflow for the team?" : "Delete this workflow?"}</DialogTitle><DialogDescription>{selected.owner
         ? `It is removed from ${ownerLabel(selected.owner)} for every member, with each member's runs of it. Copies members made to personal stay.`
         : "Its runs and their record go too. Chats you continued from a run stay."}</DialogDescription></DialogHeader>
-      <DialogPanel><p className="rounded-panel border border-border bg-muted p-3 text-caption text-foreground">{selected.definition.name}</p></DialogPanel>
+      <DialogPanel><p className="rounded-panel border border-border bg-muted p-3 text-meta text-foreground">{selected.definition.name}</p></DialogPanel>
       <DialogFooter><Button variant="ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={busy} onClick={() => void act(async () => {
         await bridgeApi.deleteWorkflow(selected.id);
         setConfirmDelete(false);
@@ -528,24 +520,24 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
           <DialogDescription>The team gets the definition only. Each member approves it for themselves and runs it with their own connectors. Your workflow stays as it is.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3 px-6 pb-2">
-          {sharing && <p className="rounded-md border border-border bg-background px-3 py-2 text-caption text-foreground">{sharing.definition.name}</p>}
+          {sharing && <p className="rounded-md border border-border bg-background px-3 py-2 text-meta text-foreground">{sharing.definition.name}</p>}
           <RadioGroup aria-label="Choose a team" value={shareTeamId} onValueChange={setShareTeamId} disabled={shareBusy}>
             <div className="grid gap-1.5">
               {teams.map(team => {
                 const parent = team.parentOwnerId ? owners.find(owner => owner.id === team.parentOwnerId) : undefined;
                 const chosen = shareTeamId === team.id;
                 return <Radio.Root key={team.id} value={team.id} nativeButton
-                  render={<Button variant={chosen ? "secondary" : "outline"} size="lg" className="w-full justify-between text-left" />}>
+                  render={<Button variant={chosen ? "secondary" : "outline"} className="w-full justify-between text-left" />}>
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">
                     <span className="truncate font-medium">{team.name}</span>
-                    {parent && <span className="truncate text-caption text-muted-foreground">{parent.name}</span>}
+                    {parent && <span className="truncate text-meta text-muted-foreground">{parent.name}</span>}
                   </span>
                   {chosen && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
                 </Radio.Root>;
               })}
             </div>
           </RadioGroup>
-          {shareFailure && <p role="alert" className="text-caption text-destructive">{shareFailure}</p>}
+          {shareFailure && <p role="alert" className="text-meta text-destructive">{shareFailure}</p>}
         </div>
         <DialogFooter variant="bare" className="items-center">
           <Button variant="ghost" disabled={shareBusy} onClick={() => setSharing(null)}>Cancel</Button>
@@ -554,7 +546,22 @@ export function WorkflowsScreen({ projects, onContinueInChat, initialTab = "work
       </DialogContent>
     </Dialog>
     <WorkflowSettingsDialog open={settingsOpen} snapshot={settings} onClose={() => setSettingsOpen(false)} onSaved={next => { setSettings(next); void refreshList(); }}/>
-  </div></div>;
+  </AppScreen>;
+}
+
+/** Whether `ref`'s element is at least `width` px wide, following resizes. */
+function useWiderThan(ref: RefObject<HTMLElement>, width: number): boolean {
+  const [wider, setWider] = useState(true);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const measure = () => setWider(node.clientWidth >= width);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref, width]);
+  return wider;
 }
 
 function WorkflowSettingsDialog({ open, snapshot, onClose, onSaved }: {
@@ -586,14 +593,14 @@ function WorkflowSettingsDialog({ open, snapshot, onClose, onSaved }: {
     <DialogHeader><DialogTitle>Workflow settings</DialogTitle><DialogDescription>These apply to every workflow.</DialogDescription></DialogHeader>
     <DialogPanel><div className="space-y-3">
       <label className="flex items-center gap-2 text-ui text-foreground"><Checkbox aria-label="Pause all workflows" checked={paused} onCheckedChange={checked => setPaused(checked === true)}/>Pause all workflows</label>
-      <label className="block text-caption font-medium text-muted-foreground">Keep this much of each plan for my own chats (percent)
+      <label className="block text-meta font-medium text-muted-foreground">Keep this much of each plan for my own chats (percent)
         <Input aria-label="Quota reserve" type="number" min={0} max={90} className="mt-1 w-28" value={reserve} onChange={event => setReserve(Number(event.target.value))}/>
       </label>
-      <p className="text-caption text-muted-foreground">Workflows wait while a provider is above {100 - reserve}% of any usage window.</p>
-      <label className="block text-caption font-medium text-muted-foreground">Run at most this many workflows at once
+      <p className="text-meta text-muted-foreground">Workflows wait while a provider is above {100 - reserve}% of any usage window.</p>
+      <label className="block text-meta font-medium text-muted-foreground">Run at most this many workflows at once
         <Input aria-label="Workflows at once" type="number" min={1} max={5} className="mt-1 w-28" value={concurrent} onChange={event => setConcurrent(Number(event.target.value))}/>
       </label>
-      <p className="text-caption text-muted-foreground">The rest wait in line and start as soon as one finishes.</p>
+      <p className="text-meta text-muted-foreground">The rest wait in line and start as soon as one finishes.</p>
       <ErrorNote message={error}/>
     </div></DialogPanel>
     <DialogFooter><Button variant="ghost" onClick={onClose}>Cancel</Button><Button onClick={() => void save()}>Save</Button></DialogFooter>

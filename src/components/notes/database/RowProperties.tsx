@@ -101,7 +101,7 @@ export function RowProperties({ page, workspaces, notes, chatTitle, onOpenChat, 
     return property ? [{ notice, property }] : [];
   });
   return <div aria-label="Row properties">
-    {notices.map(({ notice, property }) => <p key={`${notice.kind}-${notice.propertyId}`} role="status" className="m-0 mb-1 flex flex-wrap items-baseline gap-x-1 rounded-md bg-muted px-2 py-1.5 text-meta text-foreground">
+    {notices.map(({ notice, property }) => <p key={`${notice.kind}-${notice.propertyId}`} role="status" className="m-0 mb-1 flex flex-wrap items-baseline gap-x-1 rounded-app bg-foreground/6 px-2 py-1.5 text-meta text-foreground">
       {property.name} in the file could not be read as a {(TYPE_LABELS[notice.expected] ?? notice.expected).toLowerCase()}:{" "}
       <code className="rounded bg-background px-1 font-mono text-meta text-muted-foreground">{notice.raw}</code>
     </p>)}
@@ -115,7 +115,7 @@ export function RowProperties({ page, workspaces, notes, chatTitle, onOpenChat, 
       </dd>
     </div>)}
     <div ref={addAnchor} className="relative">
-      <Button variant="quiet" size="sm" className="-ml-1.5 mt-0.5" onClick={() => setAdding(current => !current)} aria-expanded={adding}>
+      <Button variant="ghost" className="-ml-1.5 mt-0.5" onClick={() => setAdding(current => !current)} aria-expanded={adding}>
         <Plus size={14} aria-hidden="true" />Add a property
       </Button>
       {adding && <Floating anchor={addAnchor} label="Add a property" onClose={() => setAdding(false)}>

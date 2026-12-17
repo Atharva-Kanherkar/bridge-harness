@@ -67,11 +67,11 @@ function Tab({ view, index, count, active, onSelect, actions, onDragStart, onDro
     onDrop={event => { event.preventDefault(); onDrop(); }}
     className="group relative inline-flex items-center"
   >
-    <Button variant="quiet" size="xs" role="tab" aria-selected={active} onClick={onSelect}>
+    <Button variant="ghost" role="tab" aria-selected={active} onClick={onSelect}>
       {viewIcon(view.type)}<span className={clsx(active && "font-medium")}>{view.name}</span>
     </Button>
     {/* The view's menu waits for hover unless the view is open. */}
-    <span className={clsx("transition-opacity", active || menu ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100")}><Button variant="quiet" size="icon-2xs" aria-label={`${view.name} view menu`} aria-expanded={!!menu} onClick={() => { setName(view.name); setMenu(menu ? null : "main"); }}>
+    <span className={clsx("transition-opacity", active || menu ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100")}><Button variant="ghost" size="icon-compact" aria-label={`${view.name} view menu`} aria-expanded={!!menu} onClick={() => { setName(view.name); setMenu(menu ? null : "main"); }}>
       <MoreHorizontal aria-hidden="true" />
     </Button></span>
     {menu && <Floating anchor={anchor} label={`${view.name} view`} onClose={close} width="w-56">
@@ -104,14 +104,14 @@ function NewView({ onCreate }: { onCreate: (type: string, name: string) => void 
   const anchor = useRef<HTMLDivElement>(null);
   const label = VIEW_TYPES.find(([id]) => id === type)![1];
   return <div ref={anchor} className="relative">
-    <Button variant="quiet" size="xs" aria-expanded={open} onClick={() => { setOpen(current => !current); setName(""); }}><Plus aria-hidden="true" />New view</Button>
+    <Button variant="ghost" aria-expanded={open} onClick={() => { setOpen(current => !current); setName(""); }}><Plus aria-hidden="true" />New view</Button>
     {open && <Floating anchor={anchor} label="New view" onClose={() => setOpen(false)} width="w-64">
       <form onSubmit={event => { event.preventDefault(); onCreate(type, name.trim() || label); setOpen(false); }} className="flex flex-col gap-1.5 p-1">
         <SegmentedGroup label="View type" className="grid grid-cols-2">
           {VIEW_TYPES.map(([id, words]) => <SegmentedItem key={id} active={type === id} onClick={() => setType(id)}><span className="inline-flex items-center gap-1.5">{viewIcon(id)}{words}</span></SegmentedItem>)}
         </SegmentedGroup>
         <Input size="sm" aria-label="New view name" value={name} placeholder={label} onChange={event => setName(event.target.value)} />
-        <Button type="submit" size="sm">Create</Button>
+        <Button type="submit">Create</Button>
       </form>
     </Floating>}
   </div>;

@@ -1,6 +1,6 @@
 import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
-import { badRequest, json, notFound } from "./http";
+import { badRequest, HttpError, json, notFound } from "./http";
 import {
   ATTRIBUTIONS,
   type Attribution,
@@ -25,7 +25,8 @@ import {
 import type { TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
 import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
-import { ORG_ID, OWNER_ID, queryInt, strictQuery } from "./validate";
+import { checkSelect, QUERY_BUDGET, QUERY_LIMITS, QueryRefused, VIEWS, type DirectoryPerson, type ViewScope } from "./telemetry-query";
+import { ORG_ID, OWNER_ID, queryInt, readJson, strictObject, strictQuery } from "./validate";
 
 /**
  * `GET /v1/organizations/:org_id/telemetry/...`: what an organization's
@@ -55,14 +56,14 @@ function parseDay(raw: string, name: string): string {
 }
 
 /** `from` and `to`, inclusive UTC days. By default the 30 days ending today. */
-export function parseRange(query: Map<string, string>, now: number): DayRange {
+export function parseRange(query: Map<string, string>, now: number, maxDays: number = READ_LIMITS.maxDays): DayRange {
   const toRaw = query.get("to");
   const fromRaw = query.get("from");
   const to = toRaw === undefined ? dayOf(now) : parseDay(toRaw, "to");
   const from = fromRaw === undefined ? dayOf(dayMs(to) - (READ_LIMITS.defaultDays - 1) * DAY_MS) : parseDay(fromRaw, "from");
   if (from > to) throw badRequest("query.from: on or before to");
-  if ((dayMs(to) - dayMs(from)) / DAY_MS + 1 > READ_LIMITS.maxDays) {
-    throw badRequest(`query.from: at most ${READ_LIMITS.maxDays} days up to to`);
+  if ((dayMs(to) - dayMs(from)) / DAY_MS + 1 > maxDays) {
+    throw badRequest(`query.from: at most ${maxDays} days up to to`);
   }
   return { from, to };
 }
@@ -162,6 +163,10 @@ async function orgStore(ctx: Context) {
 /** The level each kind's text needs (#1424): prompts at Prompts, replies and tool output at Transcripts. */
 const TEXT_LEVEL: Partial<Record<EventKind, TelemetryLevel>> = { prompt: 3, reply: 4, "tool.io": 4 };
 
+/** The kinds whose text `level` shows; none below Prompts. */
+export const textKindsAt = (level: TelemetryLevel): EventKind[] =>
+  Object.entries(TEXT_LEVEL).flatMap(([kind, needs]) => (needs <= level ? [kind as EventKind] : []));
+
 /** Whether the caller may read `personId`'s text at all at the organization's current level. */
 const readsText = (access: TelemetryAccess, personId: string) => access.level >= 3 && mayReadContent(access, personId);
 
@@ -175,7 +180,7 @@ function sessionFor(access: TelemetryAccess, session: SessionView) {
 /** The kinds a timeline shows at `level`; text kinds only to a caller who may read them. */
 function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
   const kinds: EventKind[] = ["session.started", "session.ended", "turn.usage"];
-  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked");
+  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed");
   if (content) {
     for (const [kind, needs] of Object.entries(TEXT_LEVEL)) if (needs <= level) kinds.push(kind as EventKind);
   }
@@ -184,10 +189,10 @@ function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
 
 /** A timeline row as the caller may see it: Activity details only from level 2, `has_text` only on text kinds. */
 function eventFor(level: TelemetryLevel, event: TimelineEvent) {
-  const { tool, approval, pr, has_text: hasText, ...rest } = event;
+  const { tool, approval, pr, failure, has_text: hasText, ...rest } = event;
   return {
     ...rest,
-    ...(level >= 2 ? { tool, approval, pr } : {}),
+    ...(level >= 2 ? { tool, approval, pr, failure } : {}),
     ...(TEXT_LEVEL[event.kind] === undefined ? {} : { has_text: hasText }),
   };
 }
@@ -218,7 +223,7 @@ export async function telemetryAccessHandler(ctx: Context): Promise<Response> {
 }
 
 /** Names and emails for a page of people, read from the directory in chunks D1 accepts. */
-async function peopleNames(db: D1Database, ids: string[]) {
+export async function peopleNames(db: D1Database, ids: string[]) {
   const names = new Map<string, { name: string | null; email: string | null }>();
   for (let start = 0; start < ids.length; start += 50) {
     const chunk = ids.slice(start, start + 50);
@@ -231,7 +236,7 @@ async function peopleNames(db: D1Database, ids: string[]) {
   return names;
 }
 
-async function teamNames(db: D1Database, orgId: string, ids: string[]) {
+export async function teamNames(db: D1Database, orgId: string, ids: string[]) {
   const names = new Map<string, string>();
   for (let start = 0; start < ids.length; start += 50) {
     const chunk = ids.slice(start, start + 50);
@@ -248,7 +253,7 @@ async function teamNames(db: D1Database, orgId: string, ids: string[]) {
   return names;
 }
 
-async function isOrgMember(db: D1Database, orgId: string, personId: string): Promise<boolean> {
+export async function isOrgMember(db: D1Database, orgId: string, personId: string): Promise<boolean> {
   const row = await db
     .prepare(
       `SELECT 1 AS hit FROM memberships m JOIN owners o ON o.id = m.owner_id
@@ -289,7 +294,7 @@ async function liveTeamIds(db: D1Database, orgId: string): Promise<string[]> {
 }
 
 /** The organization's active managed members among `people`, and whether each has a device that still syncs. */
-async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
+export async function managedPeople(db: D1Database, orgId: string, people: string[] | null) {
   const allowed = people === null ? null : JSON.stringify(people);
   const { results } = await db
     .prepare(
@@ -892,13 +897,13 @@ const isMembersCursor = (key: unknown): key is [string, Attribution, number] =>
  * The organization's telemetry for a caller who runs it: org owners and
  * admins, and team admins. Anyone else gets the same 404 as no access.
  */
-async function runnerStore(ctx: Context) {
+export async function runnerStore(ctx: Context) {
   const opened = await orgStore(ctx);
   if (opened.access.scope !== "org" && typeof opened.access.scope !== "object") throw notFound();
   return opened;
 }
 
-interface LiveTeam {
+export interface LiveTeam {
   id: string;
   name: string;
   /** The team it sits in, when that is a live team. */
@@ -906,7 +911,7 @@ interface LiveTeam {
 }
 
 /** The organization's live teams, each with its parent team. */
-async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
+export async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
   const { results } = await db
     .prepare(
       `SELECT t.id, t.name,
@@ -920,7 +925,7 @@ async function liveTeams(db: D1Database, orgId: string): Promise<LiveTeam[]> {
 }
 
 /** Each live team's direct members who are still members of the organization. */
-async function directMembers(db: D1Database, orgId: string): Promise<Map<string, string[]>> {
+export async function directMembers(db: D1Database, orgId: string): Promise<Map<string, string[]>> {
   const { results } = await db
     .prepare(
       `SELECT m.owner_id AS team_id, m.person_id
@@ -938,7 +943,7 @@ async function directMembers(db: D1Database, orgId: string): Promise<Map<string,
 }
 
 /** Today's people in a team and every team inside it, each once. */
-function subtreePeople(teamId: string, teams: LiveTeam[], members: Map<string, string[]>): string[] {
+export function subtreePeople(teamId: string, teams: LiveTeam[], members: Map<string, string[]>): string[] {
   const people = new Set<string>();
   const seen = new Set<string>();
   const walk = (id: string) => {
@@ -1245,4 +1250,92 @@ export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Re
     people_total: people.length,
     next_cursor: offset + limit < people.length ? encodeCursor("repository-people", [repo, offset + limit]) : null,
   });
+}
+
+// --------------------------------------------------------------- SQL (#1438)
+
+const MAX_QUERY_BODY_BYTES = 16 * 1024;
+
+/** The caller's people with their names and today's teams, for `v_people`. Teams outside the caller's view are left out. */
+async function directoryFor(db: D1Database, orgId: string, access: TelemetryAccess): Promise<DirectoryPerson[]> {
+  const allowed = access.people === null ? null : JSON.stringify(access.people);
+  const { results } = await db
+    .prepare(
+      `SELECT p.id, p.name, p.email
+       FROM owners oo JOIN memberships m ON m.owner_id = oo.id JOIN persons p ON p.id = m.person_id
+       WHERE oo.org_id = ?1 AND oo.kind = 'org' AND oo.deleted_at IS NULL
+         AND (?2 IS NULL OR p.id IN (SELECT value FROM json_each(?2)))
+       ORDER BY p.id`,
+    )
+    .bind(orgId, allowed)
+    .all<{ id: string; name: string | null; email: string | null }>();
+  const teams = await liveTeams(db, orgId);
+  const members = await directMembers(db, orgId);
+  const allowedTeams = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  const teamsOf = new Map<string, { id: string; name: string }[]>();
+  for (const team of treeOrder(teams)) {
+    for (const person of members.get(team.id) ?? []) {
+      if (allowedTeams !== null && person !== access.selfId && !allowedTeams.has(team.id)) continue;
+      teamsOf.set(person, [...(teamsOf.get(person) ?? []), team]);
+    }
+  }
+  return results.map((row) => ({
+    person_id: row.id,
+    name: row.name,
+    email: row.email,
+    team_ids: (teamsOf.get(row.id) ?? []).map((team) => team.id),
+    team_names: (teamsOf.get(row.id) ?? []).map((team) => team.name),
+  }));
+}
+
+const TIMED_OUT = Symbol("timed out");
+
+/**
+ * `POST .../telemetry/query` `{ query }`: one read-only SELECT over the
+ * caller's views (#1438). The views hold what #1428 lets the caller read and
+ * no text. A query that runs past its budget answers 422 `query_timeout` and
+ * no rows; one the checks refuse or SQLite cannot run answers 400 with why.
+ */
+export async function telemetryQueryHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const body = strictObject(await readJson(ctx.request, MAX_QUERY_BODY_BYTES), ["query"], "body");
+  try {
+    checkSelect(body.query);
+  } catch (error) {
+    if (error instanceof QueryRefused) throw new HttpError(400, "query_refused", error.detail);
+    throw error;
+  }
+  const { access, orgId, store } = await orgStore(ctx);
+  const scope: ViewScope = {
+    people: access.people,
+    selfId: access.selfId,
+    allSeats: access.scope === "org",
+    directory: await directoryFor(ctx.env.DB, orgId, access),
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), QUERY_BUDGET.ms);
+  });
+  const running = store.query(orgId, body.query as string, scope);
+  running.catch(() => {});
+  const answer = await Promise.race([running, budget]).finally(() => clearTimeout(timer));
+  if (answer === TIMED_OUT) {
+    throw new HttpError(422, "query_timeout", `query: ran past its ${QUERY_BUDGET.ms} ms budget; narrow the days or the joins`);
+  }
+  if ("refused" in answer) throw new Error("an organization's telemetry store refused its own organization");
+  if ("problem" in answer) throw new HttpError(400, answer.problem, answer.detail);
+  return json(
+    200,
+    {
+      columns: answer.columns,
+      rows: answer.rows,
+      row_count: answer.row_count,
+      truncated: answer.truncated,
+      limit: QUERY_LIMITS.rows,
+      scope: accessView(access),
+      views: Object.keys(VIEWS),
+    },
+    undefined,
+    NO_STORE,
+  );
 }

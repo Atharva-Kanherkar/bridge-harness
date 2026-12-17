@@ -71,8 +71,27 @@ export const AUDIT_ACTIONS = [
   "seat.end",
   "seat.change",
   "seat.import",
+  "budget.create",
+  "budget.update",
+  "budget.archive",
+  "decision.request",
+  "decision.withdraw",
+  "decision.approve",
+  "decision.hold",
+  "decision.dismiss",
+  "decision.run",
+  "decision.settings",
+  "insight.generate",
+  "insight.settings",
+  "finding.acknowledge",
+  "finding.reopen",
+  "finding.settings",
   "telemetry.content_viewed",
   "telemetry.content_searched",
+  "telemetry.exported",
+  "telemetry.person_deleted",
+  "telemetry.retention_run",
+  "telemetry.erased",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -295,7 +314,7 @@ const CSV_COLUMNS = [
  */
 export function csvCell(value: string | null): string {
   let text = value ?? "";
-  if (/^[\t\r ]*[=+\-@]|^[\t\r]/.test(text)) text = `'${text}`;
+  if (/^[\t\r\n ]*[=+\-@]|^[\t\r\n]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 

@@ -13,6 +13,7 @@
 
 import { isToolItem, itemSignature, toolCallDisplay, type ConversationItem, type Rendered } from "./conversation";
 import { modelLabel } from "./utils";
+import { isShellRunItem } from "./transcript/shellRun";
 
 /** Added, modified, deleted: the letter a file wears in the card. */
 export type ChangeMark = "A" | "M" | "D";
@@ -525,13 +526,14 @@ function entryTurn(entry: Rendered): number | undefined {
 
 /**
  * Where each turn ends on screen: the key of its last drawn row that is the
- * agent's (not the person's message, not bookkeeping), keyed by turn.
+ * agent's (not the person's message or `!` command, not bookkeeping), keyed
+ * by turn.
  */
 export function turnEndKeys(entries: readonly Rendered[]): Map<number, string> {
   const out = new Map<number, string>();
   for (const entry of entries) {
     if (entry.kind === "raw-group") continue;
-    if (entry.kind === "item" && (isBookkeeping(entry.item) || (entry.item.type === "message" && entry.item.role === "user"))) continue;
+    if (entry.kind === "item" && (isBookkeeping(entry.item) || (entry.item.type === "message" && entry.item.role === "user") || isShellRunItem(entry.item))) continue;
     const turn = entryTurn(entry);
     if (turn !== undefined) out.set(turn, entry.key);
   }
@@ -544,6 +546,18 @@ export interface TurnEndOptions {
   cwd?: string | null;
   sessionModel?: string | null;
   now?: number;
+  /** Close a turn whose agent rows are all hidden under the person's message,
+   *  so what it changed is not lost with them. */
+  underPrompt?: boolean;
+}
+
+/** The person's message of each turn the agent worked in and left no row of. */
+function promptEndKeys(entries: readonly Rendered[], ends: ReadonlyMap<number, string>, byTurn: ReadonlyMap<number, readonly ConversationItem[]>): Array<[number, string]> {
+  return entries.flatMap((entry): Array<[number, string]> => {
+    if (entry.kind !== "item" || entry.item.type !== "message" || entry.item.role !== "user" || ends.has(entry.item.turn)) return [];
+    const worked = byTurn.get(entry.item.turn)?.some(item => !isBookkeeping(item) && !(item.type === "message" && item.role === "user"));
+    return worked ? [[entry.item.turn, entry.key]] : [];
+  });
 }
 
 /**
@@ -555,12 +569,16 @@ export function describeTurnEnds(entries: readonly Rendered[], items: readonly C
   const models = turnModels(items, options.sessionModel);
   const byTurn = new Map<number, ConversationItem[]>();
   for (const item of items) {
+    // A `!` command the person ran after the turn is not the agent's time.
+    if (isShellRunItem(item)) continue;
     const rows = byTurn.get(item.turn);
     if (rows) rows.push(item);
     else byTurn.set(item.turn, [item]);
   }
   const out = new Map<string, TurnEnd>();
-  for (const [turn, key] of turnEndKeys(entries)) {
+  const keys = turnEndKeys(entries);
+  if (options.underPrompt) for (const [turn, key] of promptEndKeys(entries, keys, byTurn)) keys.set(turn, key);
+  for (const [turn, key] of keys) {
     if (options.liveTurn !== undefined && options.liveTurn !== null && turn === options.liveTurn) continue;
     const rows = byTurn.get(turn) ?? [];
     const stamps = rows.map(item => (item.createdAt ? Date.parse(item.createdAt) : NaN)).filter(Number.isFinite);

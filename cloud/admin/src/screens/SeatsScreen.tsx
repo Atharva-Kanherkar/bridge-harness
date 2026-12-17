@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import { ApiError, type Api, type DetectedSeat, type PersonRow, type SeatFieldsInput, type SeatRow, type SeatSummary } from "../api";
+import { ApiError, DELETED_PERSON, isDeletedPerson, type Api, type DetectedSeat, type PersonRow, type SeatFieldsInput, type SeatRow, type SeatSummary } from "../api";
 import type { ScreenProps } from "../Console";
 import { downloadCsv } from "../csv";
 import {
@@ -35,7 +35,8 @@ const defaultSeatDay = (startedOn?: string) => {
   const today = todayUtc();
   return startedOn && startedOn > today ? startedOn : today;
 };
-const personOf = (row: { name: string | null; email: string | null; person_id: string }) => row.name || row.email || row.person_id;
+const personOf = (row: { name: string | null; email: string | null; person_id: string }) =>
+  isDeletedPerson(row.person_id) ? DELETED_PERSON : row.name || row.email || row.person_id;
 const paidBy = (source: string) => BILLING_SOURCE_LABELS[source] ?? source;
 const seatHarnessLabel = (value: string) => (value === "other" ? "Other" : harnessName(value));
 const MAX_CSV_BYTES = 1024 * 1024;
@@ -471,11 +472,11 @@ function ImportDialog({ api, orgId, onClose, onDone }: { api: Api; orgId: string
                 void pick(file);
               }}
             />
-            <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={() => picker.current?.click()}>
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => picker.current?.click()}>
               {fileName ? "Choose another file" : "Choose a CSV file"}
             </Button>
             <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{fileName ?? "No file chosen"}</span>
-            <Button type="button" variant="ghost" size="sm" onClick={() => downloadCsv(SEAT_CSV_TEMPLATE, "bridge-seats-template.csv")}>
+            <Button type="button" variant="ghost" onClick={() => downloadCsv(SEAT_CSV_TEMPLATE, "bridge-seats-template.csv")}>
               Download template
             </Button>
           </div>
@@ -675,16 +676,16 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       </td>
                       <td className={`${CELL} whitespace-nowrap`}>
                         <Button
-                          variant="quiet"
-                          size="sm"
+                          variant="ghost"
+                         
                           aria-label={`Change ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
                           onClick={() => setDialog({ kind: "change", seat })}
                         >
                           Change
                         </Button>
                         <Button
-                          variant="destructive-quiet"
-                          size="sm"
+                          variant="destructive-ghost"
+                         
                           aria-label={`End ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
                           onClick={() => setDialog({ kind: "end", seat })}
                         >
@@ -759,7 +760,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       <td className={CELL}>
                         <Button
                           variant="outline"
-                          size="sm"
+                         
                           aria-label={`Add ${personOf(row)}'s ${seatHarnessLabel(row.harness)} seat`}
                           onClick={() =>
                             setDialog({

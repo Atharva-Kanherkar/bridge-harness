@@ -44,6 +44,7 @@ fn definition(grants: Vec<wire::WorkflowGrant>) -> wire::WorkflowDefinition {
             instructions: "Summarise my Slack mentions.".into(),
             servers: None,
             files: None,
+            action: None,
         }],
         trigger: wire::WorkflowTrigger::Schedule { cron: "0 9 * * 1-5".into(), timezone: "UTC".into() },
         grants,

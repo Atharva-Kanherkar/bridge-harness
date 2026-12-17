@@ -8,9 +8,9 @@ import {
   formatDuration, formatLeverage, readScreenTimePreferences, SCREEN_TIME_PREFERENCES_EVENT, screenTimeParams, summarizeScreenTime, writeScreenTimePreferences,
   type ScreenTimeRange,
 } from "../screenTime";
-import { LAYOUT_CARD, UsageLoadingState, useScrub } from "./UsageLayoutParts";
+import { LAYOUT_SECTION, UsageLoadingState, useScrub } from "./UsageLayoutParts";
 import { Switch } from "./settings/kit";
-import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { HarnessesCard, HoursCard, ProjectsCard, PullRequestsCard } from "./UsageScreenTimeBreakdown";
 import { useResetOnChange } from "../useResetOnChange";
 
@@ -48,7 +48,7 @@ function axisHours(hours: number): string {
 }
 
 function Legend() {
-  return <span className="inline-flex items-center gap-3 text-caption text-muted-foreground">
+  return <span className="inline-flex items-center gap-3 text-meta text-muted-foreground">
     <span className="inline-flex items-center gap-1.5"><span className={cn("size-2 rounded-xs", YOU)} aria-hidden="true" />You</span>
     <span className="inline-flex items-center gap-1.5"><span className={cn("size-2 rounded-xs", AGENTS)} aria-hidden="true" />Agents</span>
   </span>;
@@ -67,17 +67,17 @@ function DailyChart({ result, range }: { result: UsageScreenTimeResult; range: S
   const humanTotal = days.reduce((sum, day) => sum + day.humanSeconds, 0);
   const agentTotal = days.reduce((sum, day) => sum + day.agentSeconds, 0);
 
-  return <section aria-label="Daily time" className={LAYOUT_CARD}>
+  return <section aria-label="Daily time" className={LAYOUT_SECTION}>
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1">
-      <h2 className="text-ui font-medium text-foreground">Daily time</h2>
+      <h2 className="text-body font-semibold text-foreground">Daily time</h2>
       <Legend />
-      <p role="status" aria-live="polite" className="ml-auto text-caption tabular-nums text-muted-foreground">
+      <p role="status" aria-live="polite" className="ml-auto text-meta tabular-nums text-muted-foreground">
         {active
           ? <>{dayLabel(active.day, today)}: you <span className="text-foreground">{formatDuration(active.humanSeconds)}</span> · agents <span className="text-foreground">{formatDuration(active.agentSeconds)}</span></>
           : <>{RANGE_TOTALS[range]}: you <span className="text-foreground">{formatDuration(humanTotal)}</span> · agents <span className="text-foreground">{formatDuration(agentTotal)}</span></>}
       </p>
     </div>
-    {peak === 0 ? <p className="py-10 text-center text-caption text-muted-foreground">No time recorded in this range.</p> : <div
+    {peak === 0 ? <p className="py-10 text-center text-meta text-muted-foreground">No time recorded in this range.</p> : <div
       role="group"
       tabIndex={0}
       aria-label="Your time and agent time per day. Use the arrow keys to read one day."
@@ -87,10 +87,10 @@ function DailyChart({ result, range }: { result: UsageScreenTimeResult; range: S
       className="grid grid-cols-[2.75rem_minmax(0,1fr)] gap-x-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <div className="relative h-44" aria-hidden="true">
-        {scale.ticks.map(tick => <span key={tick} className="absolute right-0 translate-y-1/2 text-caption tabular-nums text-muted-foreground" style={{ bottom: `${scale.max > 0 ? (tick / scale.max) * 100 : 0}%` }}>{axisHours(tick)}</span>)}
+        {scale.ticks.map(tick => <span key={tick} className="absolute right-0 translate-y-1/2 text-meta tabular-nums text-muted-foreground" style={{ bottom: `${scale.max > 0 ? (tick / scale.max) * 100 : 0}%` }}>{axisHours(tick)}</span>)}
       </div>
       <div className="relative h-44">
-        {scale.ticks.map(tick => <span key={tick} className="absolute inset-x-0 border-t border-border" style={{ bottom: `${scale.max > 0 ? (tick / scale.max) * 100 : 0}%` }} aria-hidden="true" />)}
+        {scale.ticks.map(tick => <span key={tick} className="absolute inset-x-0 border-t border-foreground/9" style={{ bottom: `${scale.max > 0 ? (tick / scale.max) * 100 : 0}%` }} aria-hidden="true" />)}
         <div className="absolute inset-0 flex items-end">
           {days.map((day, index) => <div
             key={day.day}
@@ -108,7 +108,7 @@ function DailyChart({ result, range }: { result: UsageScreenTimeResult; range: S
         {days.map((day, index) => labelled.has(index) && <span
           key={day.day}
           className={cn(
-            "absolute top-0 whitespace-nowrap text-caption tabular-nums text-muted-foreground",
+            "absolute top-0 whitespace-nowrap text-meta tabular-nums text-muted-foreground",
             // A week centres a label under each day; a month pins its end labels to the edges.
             range === 30 && index === 0 ? "" : range === 30 && index === days.length - 1 ? "-translate-x-full" : "-translate-x-1/2",
             day.day === today && "text-foreground",
@@ -127,13 +127,13 @@ function CumulativeChart({ result, cumulative }: { result: UsageScreenTimeResult
   // Drawn from where the range began, so the growth inside it reads; both
   // ends are labelled with their real totals.
   const paths = seriesPaths(cumulative.map(value => value - start), end - start, CUMULATIVE);
-  return <section aria-label="Your total time" className={LAYOUT_CARD}>
+  return <section aria-label="Your total time" className={LAYOUT_SECTION}>
     <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-      <h2 className="text-ui font-medium text-foreground">Your total time</h2>
-      <span className="text-caption text-muted-foreground">all time, at the end of each day</span>
+      <h2 className="text-body font-semibold text-foreground">Your total time</h2>
+      <span className="text-meta text-muted-foreground">all time, at the end of each day</span>
       <span data-testid="screen-time-all-time" className="ml-auto text-body tabular-nums text-foreground">{formatDuration(result.allTime.humanSeconds)}</span>
     </div>
-    {end === 0 ? <p className="py-6 text-center text-caption text-muted-foreground">Your total starts with the first minute you spend in Bridge.</p> : <>
+    {end === 0 ? <p className="py-6 text-center text-meta text-muted-foreground">Your total starts with the first minute you spend in Bridge.</p> : <>
       <div className="relative h-[88px]">
         <svg viewBox={`0 0 ${CUMULATIVE.width} ${CUMULATIVE.height}`} preserveAspectRatio="none" className="block h-full w-full overflow-visible text-foreground" aria-hidden="true">
           <defs><linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="currentColor" stopOpacity={0.22} /><stop offset="1" stopColor="currentColor" stopOpacity={0.02} /></linearGradient></defs>
@@ -142,7 +142,7 @@ function CumulativeChart({ result, cumulative }: { result: UsageScreenTimeResult
           <path d={end > start ? paths.line : `M0,${CUMULATIVE.height} L${CUMULATIVE.width},${CUMULATIVE.height}`} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
         </svg>
       </div>
-      <div className="mt-1.5 flex justify-between text-caption tabular-nums text-muted-foreground">
+      <div className="mt-1.5 flex justify-between text-meta tabular-nums text-muted-foreground">
         <span>{formatDayShort(result.sinceDay)} · {formatDuration(start)} before</span>
         <span className="text-foreground">Today · {formatDuration(end)}</span>
       </div>
@@ -201,54 +201,52 @@ export function UsageScreenTime({ onError, refreshKey = 0 }: { onError: (message
     setPreferences({ track });
   };
 
-  return <div className="space-y-5">
+  return <div className="space-y-6">
     <div className="flex flex-wrap items-center gap-3">
-      <div role="radiogroup" aria-label="Range" className="u-segmented">
-        {([7, 30] as const).map(option => <Button variant="quiet" size="xs" key={option} role="radio" aria-checked={range === option} data-active={range === option} onClick={() => setRange(option)}>{RANGE_LABELS[option]}</Button>)}
-      </div>
-      {result && !stale && <span className="text-caption tabular-nums text-muted-foreground">{formatDayShort(result.sinceDay)} to {formatDayShort(result.untilDay)}</span>}
-      <label className="ml-auto inline-flex items-center gap-2 text-caption text-muted-foreground">
+      <Segmented<ScreenTimeRange> label="Range" value={range} options={([7, 30] as const).map(option => ({ value: option, label: RANGE_LABELS[option] }))} onChange={setRange} />
+      {result && !stale && <span className="text-meta tabular-nums text-muted-foreground">{formatDayShort(result.sinceDay)} to {formatDayShort(result.untilDay)}</span>}
+      <label className="ml-auto inline-flex items-center gap-3 text-ui text-foreground/70">
         Track my time
         <Switch checked={preferences.track} onChange={setTracking} label="Track my time" />
       </label>
     </div>
 
-    {result && <ul aria-label="Screen Time notes" className="space-y-1 text-caption text-muted-foreground empty:hidden">
+    {result && <ul aria-label="Screen Time notes" className="space-y-1 text-meta text-muted-foreground empty:hidden">
       {!preferences.track && <li>Your time is not being recorded. Agent time still counts.</li>}
       {preferences.track && !result.allTime.humanSinceDay && <li>Bridge counts your time from now on. Agent time includes your earlier chats.</li>}
       {counting && <li role="status">Still counting agent time from before Screen Time. The figures grow until it finishes.</li>}
     </ul>}
 
-    {!result || !summary ? loading ? <UsageLoadingState /> : null : <div aria-busy={loading} className={cn("space-y-5 transition-opacity", stale && "opacity-50")}>
+    {!result || !summary ? loading ? <UsageLoadingState /> : null : <div aria-busy={loading} className={cn("space-y-8 transition-opacity", stale && "opacity-50")}>
       <section aria-label="Summary" className="flex flex-wrap items-end justify-between gap-6">
         <div>
-          <div data-testid="screen-time-today" className="text-5xl font-light leading-none tracking-display tabular-nums text-foreground">{formatDuration(summary.today.humanSeconds)}</div>
-          <p className="mt-2.5 text-body text-muted-foreground">in Bridge today · agents worked <span className="font-medium tabular-nums text-foreground">{formatDuration(summary.today.agentSeconds)}</span></p>
+          <div data-testid="screen-time-today" className="font-display text-4xl font-semibold leading-none tracking-tight tabular-nums text-foreground">{formatDuration(summary.today.humanSeconds)}</div>
+          <p className="mt-2.5 text-ui text-foreground/70">in Bridge today · agents worked <span className="font-medium tabular-nums text-foreground">{formatDuration(summary.today.agentSeconds)}</span></p>
         </div>
-        <dl className="flex flex-wrap divide-x divide-border">
+        <dl className="flex flex-wrap gap-y-3 divide-x divide-foreground/8">
           {[
             { label: "Daily average", value: formatDuration(summary.dailyAverageSeconds), detail: "your time" },
             { label: RANGE_TOTALS[shownRange], value: formatDuration(summary.humanSeconds), detail: "your time" },
             { label: "All time", value: formatDuration(result.allTime.humanSeconds), detail: result.allTime.humanSinceDay ? `since ${formatDayShort(result.allTime.humanSinceDay)}` : "starting now" },
             { label: "Agent time", value: formatDuration(summary.agentSeconds), detail: summary.leverage !== null ? `${formatLeverage(summary.leverage)} yours` : RANGE_TOTALS[shownRange].toLowerCase() },
-          ].map(tile => <div key={tile.label} className="px-5 first:pl-0 last:pr-0">
-            <dt className="text-caption text-muted-foreground">{tile.label}</dt>
+          ].map(tile => <div key={tile.label} className="px-6 first:pl-0 last:pr-0">
+            <dt className="text-meta text-muted-foreground">{tile.label}</dt>
             <dd className="mt-1 text-lg tracking-tight tabular-nums text-foreground">{tile.value}</dd>
-            <dd className="text-caption tabular-nums text-muted-foreground">{tile.detail}</dd>
+            <dd className="text-meta tabular-nums text-muted-foreground">{tile.detail}</dd>
           </div>)}
         </dl>
       </section>
       <DailyChart result={result} range={shownRange} />
-      <div className="grid gap-5 xl:grid-cols-2">
+      <div className="grid gap-x-8 gap-y-8 @3xl/usage:grid-cols-2">
         <ProjectsCard projects={result.projects} />
         <PullRequestsCard pullRequests={result.pullRequests} />
       </div>
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="grid gap-x-8 gap-y-8 @3xl/usage:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <HoursCard hours={result.hours} />
         <HarnessesCard harnesses={result.harnesses} />
       </div>
       <CumulativeChart result={result} cumulative={summary.cumulative} />
-      <p className="text-caption text-muted-foreground">Your time counts whole minutes the Bridge window was in front and in use, pausing after 5 idle minutes. Agent time adds up every chat and worker, so agents can outpace the clock. Both stay on this Mac.</p>
+      <p className="text-meta text-muted-foreground">Your time counts whole minutes the Bridge window was in front and in use, pausing after 5 idle minutes. Agent time adds up every chat and worker, so agents can outpace the clock. Both stay on this Mac.</p>
     </div>}
   </div>;
 }

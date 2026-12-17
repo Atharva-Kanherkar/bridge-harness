@@ -1,8 +1,5 @@
-// Presets: the agent definitions, as a list and one detail page each.
-//
-// The old page drew a third sidebar of its own, so content started 440px into
-// the window and the column jumped every time you left the page. It is now the
-// same list-and-detail shape as Harnesses and Prompts, in the same column.
+// Presets: the agent definitions, as a list and one detail page each. Settings
+// and the Agents app both draw them from here; each brings its own page frame.
 //
 // Saving follows the screen's one rule, with one carve-out that the rule
 // implies rather than contradicts: a preset that has never been saved has no
@@ -11,115 +8,103 @@
 // switches and selects write the stored record with exactly one field replaced.
 
 import { useMemo } from "react";
-import { Plus } from "lucide-react";
+import { Code2, FilePenLine, ListChecks, ListTree, Network, Plus, Search, type LucideIcon } from "lucide-react";
 import type { AdapterDescriptor, AgentDefinition, AgentRole, ReasoningEffort } from "../../types";
+import { harnessLabel } from "../../utils";
 import { HarnessMark } from "../harnessMarks";
 import { friendlyError } from "../../errors";
+import { ListRow } from "@/components/ui/list-row";
 import {
-  Field, GhostButton, SaveBar, Select, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow,
+  Field, GhostButton, SaveBar, Select, SettingsBlockRow, SettingsGroup, SettingsLinks, SettingsPage, SettingsRow,
   StatusPill, Switch, TextArea, TextButton, useSavedFlash,
 } from "./kit";
+import { adapterSupportsAgentRole, type PresetEditor } from "./agentPresets";
 import { PAGES } from "./sections";
 import type { ModelOption } from "./HarnessesPage";
 
-const ROLES: { id: AgentRole; label: string }[] = [
-  { id: "orchestrator", label: "Main chat" }, { id: "research", label: "Research" },
-  { id: "implementation", label: "Write code" }, { id: "verification", label: "Check results" },
-  { id: "planning", label: "Planning" }, { id: "documentation", label: "Write documentation" },
+const ROLES: { id: AgentRole; label: string; icon: LucideIcon }[] = [
+  { id: "orchestrator", label: "Main chat", icon: Network }, { id: "research", label: "Research", icon: Search },
+  { id: "implementation", label: "Write code", icon: Code2 }, { id: "verification", label: "Check results", icon: ListChecks },
+  { id: "planning", label: "Planning", icon: ListTree }, { id: "documentation", label: "Write documentation", icon: FilePenLine },
 ];
 const EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
 
-export function newAgent(): AgentDefinition {
-  return {
-    id: "", name: "New agent", description: "", role: "orchestrator", harness: "bridge",
-    model: null, effort: "medium", systemPrompt: "", enabled: true, isDefault: false,
-    isBuiltIn: false, createdAt: "", updatedAt: "",
-  };
+/** One preset in a list: what it does, who runs it, and its state. */
+export function PresetRow({ agent, onOpen }: { agent: AgentDefinition; onOpen: () => void }) {
+  const role = ROLES.find(item => item.id === agent.role);
+  return <ListRow
+    icon={role?.icon ?? Network}
+    title={agent.name}
+    openLabel={`Edit ${agent.name}`}
+    description={[agent.isBuiltIn ? "Built in" : role?.label ?? agent.role, agent.harness === "bridge" ? "Bridge chooses the model" : harnessLabel(agent.harness)].join(" · ")}
+    onOpen={onOpen}
+    end={<>
+      {agent.isDefault && <span>Default</span>}
+      {!agent.enabled && <StatusPill>Off</StatusPill>}
+    </>}
+  />;
 }
 
-export function PresetsPage({
-  agents, adapters, modelOptions, busy, draft, supportsRole,
-  onOpen, onClose, onNew, onDraft, onSave, onRemove, onMakeDefault, onError,
-}: {
+/** What a preset's page says under its name. */
+export function presetDescription(draft: AgentDefinition): string {
+  return draft.id && draft.isBuiltIn ? "Built-in Bridge role. Reset restores its original instructions and choices." : "Your agent. You can delete it at any time.";
+}
+
+/** Make default, and Delete or Reset, for a preset that has been saved. */
+export function PresetActions({ draft, busy, editor }: { draft: AgentDefinition; busy: boolean; editor: PresetEditor }) {
+  if (!draft.id) return null;
+  return <>
+    {draft.role === "orchestrator" && !draft.isDefault && <TextButton disabled={busy || !draft.enabled} onClick={() => void editor.makeDefault(draft)}>Make default</TextButton>}
+    <TextButton tone="destructive" disabled={busy} onClick={() => void editor.remove(draft)}>{draft.isBuiltIn ? "Reset" : "Delete"}</TextButton>
+  </>;
+}
+
+export function PresetsPage({ agents, adapters, modelOptions, busy, editor, onError }: {
   agents: AgentDefinition[];
   adapters: AdapterDescriptor[];
   modelOptions: ModelOption[];
   busy: boolean;
-  /** The preset being edited, or undefined on the list page. */
-  draft?: AgentDefinition;
-  supportsRole: (adapter: AdapterDescriptor, role: string) => boolean;
-  onOpen: (agent: AgentDefinition) => void;
-  onClose: () => void;
-  onNew: () => void;
-  onDraft: (next: AgentDefinition) => void;
-  onSave: (next: AgentDefinition) => Promise<void>;
-  onRemove: (agent: AgentDefinition) => void;
-  onMakeDefault: (agent: AgentDefinition) => void;
+  editor: PresetEditor;
   onError: (message: string) => void;
 }) {
+  const { draft } = editor;
+  if (draft) return <SettingsPage
+    title={draft.id ? draft.name : "New agent"}
+    breadcrumb={[{ label: PAGES.agents.label, onClick: editor.close }, { label: draft.id ? draft.name : "New agent" }]}
+    description={presetDescription(draft)}
+    action={<PresetActions draft={draft} busy={busy} editor={editor} />}
+  >
+    <PresetForm draft={draft} stored={agents.find(item => item.id === draft.id)} adapters={adapters} modelOptions={modelOptions} busy={busy} editor={editor} onError={onError} />
+  </SettingsPage>;
+
   const mine = agents.filter(agent => !agent.isBuiltIn);
   const builtIn = agents.filter(agent => agent.isBuiltIn);
-  const row = (agent: AgentDefinition) => <SettingsRow
-    key={agent.id}
-    lead={<HarnessMark harness={agent.harness} size={14} />}
-    label={agent.name}
-    openLabel={`Edit ${agent.name}`}
-    description={`${agent.role} · ${agent.harness}`}
-    onOpen={() => onOpen(agent)}
-    control={<>
-      {agent.isDefault && <StatusPill tone="info">Default</StatusPill>}
-      {!agent.enabled && <StatusPill>Off</StatusPill>}
-    </>}
-  />;
-  if (draft) {
-    return <PresetDetail
-      draft={draft}
-      stored={agents.find(item => item.id === draft.id)}
-      adapters={adapters}
-      modelOptions={modelOptions}
-      busy={busy}
-      supportsRole={supportsRole}
-      onBack={onClose}
-      onDraft={onDraft}
-      onSave={onSave}
-      onRemove={onRemove}
-      onMakeDefault={onMakeDefault}
-      onError={onError}
-    />;
-  }
-
   return <SettingsPage
     title={PAGES.agents.label}
     description="Save a model and instructions you want to reuse. Start a new chat with one from the agent menu, or type # in a chat."
-    action={<GhostButton onClick={onNew}><Plus size={12} strokeWidth={1.7} aria-hidden="true" />New agent</GhostButton>}
+    action={<GhostButton onClick={editor.create}><Plus aria-hidden="true" />New agent</GhostButton>}
   >
-    <SettingsGroup anchor="your-agents" label="Your agents" note={`${mine.length} total`}>
-      {mine.length === 0 && <SettingsRow label="No agents yet" description="Create one when you want your own reusable instructions. Bridge's built-in agents are below." />}
-      {mine.map(row)}
+    {mine.length > 0 && <SettingsGroup anchor="your-agents" label="Personal" note={`${mine.length} total`}>
+      {mine.map(agent => <PresetRow key={agent.id} agent={agent} onOpen={() => editor.open(agent.id ?? "")} />)}
+    </SettingsGroup>}
+    <SettingsGroup anchor={mine.length === 0 ? "your-agents" : undefined} label="Built in" note={`${builtIn.length} from Bridge`}>
+      {builtIn.map(agent => <PresetRow key={agent.id} agent={agent} onOpen={() => editor.open(agent.id ?? "")} />)}
     </SettingsGroup>
-    <SettingsGroup label="Bridge defaults" note={`${builtIn.length} built in`}>
-      {builtIn.map(row)}
-    </SettingsGroup>
+    <SettingsLinks pages={["codingAgents", "models"]} />
   </SettingsPage>;
 }
 
-function PresetDetail({
-  draft, stored, adapters, modelOptions, busy, supportsRole,
-  onBack, onDraft, onSave, onRemove, onMakeDefault, onError,
-}: {
+export function PresetForm({ draft, stored, adapters, modelOptions, busy, editor, onError }: {
   draft: AgentDefinition;
   stored?: AgentDefinition;
   adapters: AdapterDescriptor[];
   modelOptions: ModelOption[];
   busy: boolean;
-  supportsRole: (adapter: AdapterDescriptor, role: string) => boolean;
-  onBack: () => void;
-  onDraft: (next: AgentDefinition) => void;
-  onSave: (next: AgentDefinition) => Promise<void>;
-  onRemove: (agent: AgentDefinition) => void;
-  onMakeDefault: (agent: AgentDefinition) => void;
+  editor: PresetEditor;
   onError: (message: string) => void;
 }) {
+  const { change: onDraft, save: onSave, close: onBack } = editor;
+  const supportsRole = adapterSupportsAgentRole;
   const [isFlashed, flash] = useSavedFlash();
   const isNew = !draft.id;
   const dirty = isNew || !stored
@@ -153,22 +138,7 @@ function PresetDetail({
       onError(friendlyError(error, "Couldn't save the agent.")));
   };
 
-  return <SettingsPage
-    title={isNew ? "New agent" : draft.name}
-    breadcrumb={[{ label: PAGES.agents.label, onClick: onBack }, { label: isNew ? "New agent" : draft.name }]}
-    description={isNew
-      ? "Your agent. You can delete it at any time."
-      : draft.isBuiltIn ? "Built-in Bridge role. Reset restores its original instructions and choices." : "Your agent. You can delete it at any time."}
-    action={!isNew && <>
-      {draft.role === "orchestrator" && !draft.isDefault && <TextButton
-        disabled={busy || !draft.enabled}
-        onClick={() => onMakeDefault(draft)}
-      >Make default</TextButton>}
-      <TextButton tone="destructive" disabled={busy} onClick={() => onRemove(draft)}>
-        {draft.isBuiltIn ? "Reset" : "Delete"}
-      </TextButton>
-    </>}
-  >
+  return <>
     <SettingsGroup label="Setup">
       <SettingsRow
         label="Enabled"
@@ -266,5 +236,5 @@ function PresetDetail({
       onSave={() => void onSave(draft).catch(error => onError(friendlyError(error, isNew ? "Couldn't create the agent." : "Couldn't save the agent.")))}
       onDiscard={() => (isNew || !stored) ? onBack() : onDraft(structuredClone(stored))}
     />
-  </SettingsPage>;
+  </>;
 }

@@ -1,0 +1,174 @@
+// A published page, drawn read-only. The Markdown goes through Bridge's own
+// renderer, so a page looks the way it does in Bridge; drawings use the notes
+// editor's Excalidraw preview, loaded only when the page has one.
+
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
+import { Markdown, loadMath, useDarkTheme } from "@/components/Markdown";
+import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
+import { parseScene } from "@/components/notes/editor/drawingScene";
+import { splitPieces, type Bundle, type BundleDatabase, type Piece } from "./bundle";
+
+const DrawingPreview = lazy(() => import("@/components/notes/editor/drawingCanvas").then((module) => ({ default: module.DrawingPreview })));
+
+function Drawing({ body }: { body: string }) {
+  const scene = useMemo(() => parseScene(body), [body]);
+  const dark = useDarkTheme();
+  if (!scene) return <Markdown text={`\`\`\`\n${body}\n\`\`\``} />;
+  return (
+    <figure data-drawing="" className="m-0 overflow-hidden rounded-lg border border-border bg-card">
+      <Suspense fallback={<SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full rounded-none" /></SkeletonRegion>}>
+        <DrawingPreview scene={scene} dark={dark} />
+      </Suspense>
+    </figure>
+  );
+}
+
+/**
+ * An image of the page. Until its bytes arrive it is a shimmering block of its
+ * own size (or a fixed height when the bundle has none), so the text around it
+ * does not jump. A failed image drops the shimmer and shows its alt text.
+ */
+function PageImage({ src, alt, width, height }: { src: string; alt: string; width?: number; height?: number }) {
+  const [settled, setSettled] = useState(false);
+  const sized = Boolean(width && height);
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      width={width}
+      height={height}
+      aria-busy={settled ? undefined : true}
+      onLoad={() => setSettled(true)}
+      onError={() => setSettled(true)}
+      className={cn("h-auto max-w-full rounded-lg border border-border", !settled && "skeleton-shimmer", !settled && !sized && "min-h-40 w-full")}
+    />
+  );
+}
+
+function cellText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (Array.isArray(value)) return value.map(cellText).join(", ");
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function Database({ database, title }: { database: BundleDatabase | undefined; title: string }) {
+  if (!database) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground">
+        <Table2 size={14} aria-hidden="true" />
+        {title || "Database"}
+      </div>
+    );
+  }
+  return (
+    <section className="overflow-hidden rounded-lg border border-border" aria-label={database.title || title || "Database"}>
+      <header className="flex items-center gap-2 border-b border-border px-3 py-2 text-ui font-medium">
+        <Table2 size={14} aria-hidden="true" className="text-muted-foreground" />
+        {database.title || title || "Database"}
+      </header>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-ui">
+          <thead>
+            <tr className="text-left text-muted-foreground">
+              <th className="border-b border-border px-3 py-1.5 font-medium">Name</th>
+              {database.columns.map((column) => (
+                <th key={column.id} className="border-b border-border px-3 py-1.5 font-medium">
+                  {column.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {database.rows.map((row) => (
+              <tr key={row.id} className="border-b border-border last:border-b-0">
+                <td className="px-3 py-1.5">{row.title}</td>
+                {database.columns.map((column) => (
+                  <td key={column.id} className="px-3 py-1.5 text-muted-foreground">
+                    {cellText(row.cells[column.id])}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {database.truncated && (
+        <p className="border-t border-border px-3 py-1.5 text-meta text-muted-foreground">
+          Showing {database.rows.length} of {database.totalRows} rows.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function Pieces({ pieces, bundle, asset }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string }) {
+  return (
+    <>
+      {pieces.map((piece, index) => {
+        const key = `${piece.kind}-${index}`;
+        switch (piece.kind) {
+          case "markdown":
+            return <Markdown key={key} text={piece.text} />;
+          case "drawing":
+            return <Drawing key={key} body={piece.body} />;
+          case "image": {
+            const image = bundle.images.find((candidate) => candidate.shortHash === piece.shortHash);
+            if (!image) return null;
+            return (
+              <PageImage key={key} src={asset(image.sha256)} alt={piece.alt} width={image.width ?? undefined} height={image.height ?? undefined} />
+            );
+          }
+          case "toggle":
+            return (
+              <details key={key} className="group/toggle">
+                <summary className="flex cursor-default list-none items-center gap-1.5 font-medium [&::-webkit-details-marker]:hidden">
+                  <ChevronRight size={14} aria-hidden="true" className="text-muted-foreground transition-transform group-open/toggle:rotate-90" />
+                  {piece.summary || "Toggle"}
+                </summary>
+                <div className="mt-2 flex flex-col gap-3 pl-5">
+                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} />
+                </div>
+              </details>
+            );
+          case "database":
+            return <Database key={key} title={piece.title} database={bundle.databases.find((database) => database.blockId === piece.blockId)} />;
+          case "page":
+            return (
+              <a key={key} href={`/a/${piece.artifactId}`} className="inline-flex w-fit items-center gap-2 rounded-lg border border-border px-3 py-2 text-ui hover:bg-accent">
+                <FileText size={14} aria-hidden="true" className="text-muted-foreground" />
+                {piece.title || "Untitled"}
+              </a>
+            );
+          case "notice":
+            return (
+              <div key={key} role="note" className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-ui text-muted-foreground">
+                <Code2 size={14} aria-hidden="true" />
+                {piece.block === "app" ? "This app runs in Bridge. Open the page in Bridge to use it." : "This HTML block shows in Bridge only."}
+              </div>
+            );
+        }
+      })}
+    </>
+  );
+}
+
+export function Page({ bundle, asset }: { bundle: Bundle; asset: (sha256: string) => string }) {
+  const pieces = useMemo(() => splitPieces(bundle.markdown), [bundle.markdown]);
+  useEffect(() => {
+    // Math's stylesheet and KaTeX itself load only for a page that has math.
+    if (!bundle.features.includes("math")) return;
+    void import("katex/dist/katex.min.css");
+    void loadMath();
+  }, [bundle.features]);
+  return (
+    <article className="flex flex-col gap-4 text-message">
+      {bundle.title && <h1 className="text-title font-semibold">{bundle.title}</h1>}
+      <Pieces pieces={pieces} bundle={bundle} asset={asset} />
+    </article>
+  );
+}

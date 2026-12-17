@@ -1,6 +1,7 @@
 import { useMemo, useRef } from "react";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { AppScreen } from "../AppScreen";
 import type { Session } from "../../types";
 import { readShowWorkerChatsInMissionControl } from "../../missionControlSettings";
 import { boardChats, planBoard, readLayout } from "./layout";
@@ -76,8 +77,8 @@ export function MissionControlSkeleton({ sessions, className }: { sessions: read
       : <span key={index} className="flex h-full w-40 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2"><Skeleton index={index} className="size-2.5 shrink-0 rounded-full" /><Skeleton index={index} className="w-3/4" /></span>)}
   </div>;
   // the canvas is the board's own, around the region: the region owns no colour.
-  return <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-sidebar", className)}><SkeletonRegion label="Opening Mission Control" className="flex min-h-0 min-w-0 flex-1 flex-col">
-    {count > 0 && <div className="flex h-10 shrink-0 items-center gap-3 border-b border-border bg-background px-3">
+  return <AppScreen app="mission-control" fill><div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", count > 0 && "bg-sidebar", className)}><SkeletonRegion label="Opening Mission Control" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    {count > 0 && <div className="flex h-11 shrink-0 items-center gap-4 border-b border-foreground/8 bg-background px-5">
       <Skeleton className="size-1.5 shrink-0 rounded-full" />
       <Skeleton className="h-2.5 w-16" />
       <Skeleton className="ml-auto h-6 w-40 rounded-md" />
@@ -94,5 +95,5 @@ export function MissionControlSkeleton({ sessions, className }: { sessions: read
         {plan.queue === "rail" && queue}
       </div>
     </div>
-  </SkeletonRegion></div>;
+  </SkeletonRegion></div></AppScreen>;
 }

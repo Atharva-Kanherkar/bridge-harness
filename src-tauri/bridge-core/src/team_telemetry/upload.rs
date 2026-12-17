@@ -21,6 +21,16 @@ pub(crate) const MAX_BATCH_EVENTS: usize = 500;
 pub(crate) const MAX_BATCH_BYTES: usize = 900 * 1024;
 const FAILURE_BASE: Duration = Duration::from_secs(60);
 const FAILURE_CAP: Duration = Duration::from_secs(30 * 60);
+/// How long a busy Cloud's `Retry-After` may hold the outbox, and the wait
+/// when it gives none.
+const BUSY_MIN: Duration = Duration::from_secs(5);
+const BUSY_MAX: Duration = Duration::from_secs(10 * 60);
+const BUSY_DEFAULT: Duration = Duration::from_secs(30);
+/// Each request's limit when no flush deadline sets one: the client's own
+/// (30 s), or a short one in tests so a timeout can be waited out.
+const REQUEST_TIMEOUT: Option<Duration> = if cfg!(test) { Some(Duration::from_secs(3)) } else { None };
+/// Said while Bridge Cloud is too busy to take a batch (#1541).
+pub(crate) const BUSY: &str = "Bridge Cloud is busy, so agent telemetry is waiting. Bridge will send it shortly.";
 
 /// How a run of uploads ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,13 +70,20 @@ enum Answer {
     Bad(String),
     TooLarge,
     NotRegistered,
+    /// Cloud turned the batch away before storing any of it: wait this long.
+    Busy(Option<Duration>),
+    /// Connected, but no answer in time. Cloud may still store the batch;
+    /// sending it again is harmless, as every event id is stored once.
+    TimedOut,
     Transient(String),
 }
 
 fn answer_of(result: Result<Result<serde_json::Value, Refusal>, CallError>) -> Answer {
     match result {
         Ok(Ok(_)) => Answer::Accepted,
+        Err(CallError::TimedOut) => Answer::TimedOut,
         Ok(Err(refusal)) => match (refusal.status, refusal.code.as_str()) {
+            (503, "telemetry_busy") => Answer::Busy(refusal.retry_after),
             (409, "telemetry_off") | (403, "not_managed") => Answer::Off,
             (403, "device_not_registered") => Answer::NotRegistered,
             (413, _) => Answer::TooLarge,
@@ -80,6 +97,25 @@ fn answer_of(result: Result<Result<serde_json::Value, Refusal>, CallError>) -> A
         },
         Err(error) => Answer::Transient(PassError::from(error).message()),
     }
+}
+
+/// Limits for the next request: half and all of what a flush deadline
+/// leaves, else the short test limit; `None` keeps the client's own.
+fn request_limits(deadline: Option<Instant>) -> Option<(Duration, Duration)> {
+    match deadline {
+        Some(deadline) => {
+            let left = deadline.saturating_duration_since(Instant::now());
+            Some((left / 2, left))
+        }
+        None => REQUEST_TIMEOUT.map(|total| (total, total)),
+    }
+}
+
+/// When a batch a busy Cloud turned away goes again: its `Retry-After`,
+/// kept between 5 s and 10 min, else 30 s.
+fn busy_until(now: DateTime<Utc>, retry_after: Option<Duration>) -> DateTime<Utc> {
+    let wait = retry_after.unwrap_or(BUSY_DEFAULT).clamp(BUSY_MIN, BUSY_MAX);
+    now + chrono::Duration::from_std(wait).unwrap_or_else(|_| chrono::Duration::seconds(30))
 }
 
 fn next_attempt(core: &BridgeCore, person_id: &str, now: DateTime<Utc>) -> DateTime<Utc> {
@@ -104,14 +140,14 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
     let mut sent = 0;
     let mut batches = 0;
     let mut registered_again = false;
+    let mut halved_after_timeout = false;
     let mut dropped = None;
     while batches < upload.max_batches {
-        if let Some(deadline) = upload.deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+        if let Some((connect, total)) = request_limits(upload.deadline) {
+            if total.is_zero() {
                 break;
             }
-            session = match session.with_timeouts(upload.config, left / 2, left) {
+            session = match session.with_timeouts(upload.config, connect, total) {
                 Ok(session) => session,
                 Err(error) => return fail(upload, &error.message()),
             };
@@ -178,6 +214,18 @@ pub(crate) fn run(upload: &Upload<'_>) -> Result<Ended, BridgeError> {
                 }
             }
             Answer::NotRegistered => return fail_batch(upload, &ids, "Bridge Cloud does not know this Mac yet. Bridge will try again."),
+            Answer::Busy(retry_after) => return fail_batch_at(upload, &ids, BUSY, busy_until(now, retry_after)),
+            // A batch Cloud could not finish in time goes again at half the
+            // size, once a run; a second timeout waits like any failure. A
+            // flush's own short deadline is not Cloud being busy.
+            Answer::TimedOut if upload.deadline.is_some() => {
+                return fail_batch(upload, &ids, &PassError::TimedOut.message());
+            }
+            Answer::TimedOut if ids.len() > 1 && !halved_after_timeout => {
+                halved_after_timeout = true;
+                size = (ids.len() / 2).max(1);
+            }
+            Answer::TimedOut => return fail_batch(upload, &ids, BUSY),
             Answer::Transient(error) => return fail_batch(upload, &ids, &error),
         }
     }
@@ -225,6 +273,10 @@ fn fail(upload: &Upload<'_>, error: &str) -> Result<Ended, BridgeError> {
 
 fn fail_batch(upload: &Upload<'_>, ids: &[String], error: &str) -> Result<Ended, BridgeError> {
     let next = next_attempt(upload.core, upload.person_id, Utc::now());
+    fail_batch_at(upload, ids, error, next)
+}
+
+fn fail_batch_at(upload: &Upload<'_>, ids: &[String], error: &str, next: DateTime<Utc>) -> Result<Ended, BridgeError> {
     let db = upload.core.try_db()?;
     outbox::mark_attempt(&db, ids, next)?;
     outbox::record(&db, upload.person_id, upload.capture_id, Uploaded::Failed { error, next })?;

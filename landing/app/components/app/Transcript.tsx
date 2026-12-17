@@ -1,4 +1,4 @@
-import { ArrowLeftRight, Check, ChevronDown, Circle, CircleCheck, FileText, LoaderCircle, Pencil, SquareTerminal } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, Circle, CircleCheck, FileText, LoaderCircle, Pencil, Terminal } from "lucide-react";
 import HarnessMark from "./HarnessMark";
 import { harnessLabel, type Entry, type Tone } from "../../content/appScenes";
 
@@ -197,7 +197,7 @@ export default function TranscriptEntry({ entry, p = 1 }: { entry: Entry; p?: nu
           <div className="border-t border-border">
             {entry.rows.slice(0, rowsShown).map((row, i) => (
               <div key={i} className="flex items-center gap-2 border-b border-border px-3.5 py-2 animate-entry-in last:border-b-0 motion-reduce:animate-none">
-                {row.label === "Ran" ? <SquareTerminal size={12} className="shrink-0 text-faint" aria-hidden="true" /> : row.label === "Edited" ? <Pencil size={12} className="shrink-0 text-faint" aria-hidden="true" /> : <FileText size={12} className="shrink-0 text-faint" aria-hidden="true" />}
+                {row.label === "Ran" ? <Terminal size={12} className="shrink-0 text-faint" aria-hidden="true" /> : row.label === "Edited" ? <Pencil size={12} className="shrink-0 text-faint" aria-hidden="true" /> : <FileText size={12} className="shrink-0 text-faint" aria-hidden="true" />}
                 <span className="text-[12px] text-foreground">{row.label}</span>
                 <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground">{row.path}</span>
                 {i < rowsDone ? row.stat && <small className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{row.stat}</small> : <Spinner size={11} />}

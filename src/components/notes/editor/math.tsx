@@ -39,7 +39,7 @@ export function MathPopover({ edit, onSave, onRemove, onClose }: { edit: MathEdi
       onSubmit={event => { event.preventDefault(); if (latex.trim()) onSave(latex.trim()); else if (edit.existing) onRemove(); else onClose(); }}
       className="fixed z-50 w-[23rem] rounded-panel bg-popover p-2 shadow-lg ring-1 ring-border"
     >
-      <div className="rounded-lg bg-muted px-2.5 py-2 font-mono text-meta leading-relaxed has-focus-visible:ring-2 has-focus-visible:ring-ring">
+      <div className="rounded-lg bg-muted px-2.5 py-2 font-mono text-meta leading-relaxed">
       <Textarea unstyled size="bare"
         ref={box}
         aria-label="TeX"
@@ -61,9 +61,9 @@ export function MathPopover({ edit, onSave, onRemove, onClose }: { edit: MathEdi
           : preview.html ? <div dangerouslySetInnerHTML={{ __html: preview.html }} /> : <p className="m-0 text-meta text-faint">The formula shows here as you type.</p>}
       </div>
       <div className="mt-2 flex items-center gap-1">
-        <span className="flex-1 text-caption text-faint">Enter to keep · Shift+Enter for a new line</span>
-        {edit.existing && <Button variant="quiet" size="xs" onClick={onRemove}>Remove</Button>}
-        <Button variant="default" size="xs" type="submit">Done</Button>
+        <span className="flex-1 text-meta text-faint">Enter to keep · Shift+Enter for a new line</span>
+        {edit.existing && <Button variant="ghost" onClick={onRemove}>Remove</Button>}
+        <Button type="submit">Done</Button>
       </div>
     </form>
   </>, document.body);

@@ -34,7 +34,7 @@ MUTANTS = [
     ("legacy-target-always-direct", CORE, 'target: if kind == "orchestrator" {', "target: if false {", "rust"),
     ("specialist-effort-unchecked", CORE, "if serde_json::from_value::<crate::delegation::Effort>(serde_json::json!(value)).is_err()", "if false", "rust"),
     ("worker-classified-by-kind", LIVE, "parent_session_id IS NOT NULL AND EXISTS(SELECT 1 FROM worker_runtime WHERE session_id=?1),", "kind='worker' AND EXISTS(SELECT 1 FROM worker_runtime WHERE session_id=?1),", "rust"),
-    ("visualize-needs-no-write-mode", MCP, "(interactive || write_mode.is_none())", "write_mode.is_none()", "rust"),
+    ("bridge-server-needs-no-write-mode", MCP, "(interactive || write_mode.is_none())", "write_mode.is_none()", "rust"),
     ("top-level-never-interactive", CORE, '"SELECT parent_session_id IS NULL AND NOT EXISTS(', '"SELECT 0 AND NOT EXISTS(', "rust"),
 ]
 

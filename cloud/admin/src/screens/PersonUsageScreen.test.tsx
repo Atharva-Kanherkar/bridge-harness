@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonUsage, SessionRow } from "../api";
-import { personUsage } from "../test/boards";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, noReload, ORG, render } from "../test/harness";
+import { noLedgers, personUsage } from "../test/boards";
+import { FINDINGS, findingList, signIn } from "../test/findings";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render } from "../test/harness";
 import { PersonUsageScreen, toolGroups } from "./PersonUsageScreen";
 
 const BO = { id: "p_bo", name: "Bo", email: "bo@acme.test" };
@@ -21,6 +22,7 @@ function bo(overrides: Partial<PersonUsage> = {}): PersonUsage {
       active_minutes: 95,
       unpriced_turns: 0,
       active_days: 3,
+      ledgers: noLedgers({ bridge_microusd: 7_500_000, all_microusd: 7_500_000 }),
     },
     trend: [
       { day: "2026-12-08", harness: "claude", sessions: 2, turns: 12, tokens: 6000, billed_microusd: null, api_equivalent_microusd: 6_000_000, active_minutes: 60 },
@@ -79,6 +81,7 @@ const session = (id: string): SessionRow => ({
 function cloud(usage = bo()) {
   return new FakeCloud()
     .on("GET /v1/organizations/org_1/telemetry/people/p_bo", usage)
+    .on(FINDINGS, findingList([]))
     .on("GET /v1/organizations/org_1/telemetry/sessions", (sent) =>
       sent.url.includes("cursor=")
         ? { sessions: [session("s_3")], next_cursor: null }
@@ -91,6 +94,15 @@ const section = (host: HTMLElement, label: string) => host.querySelector(`[aria-
 afterEach(cleanup);
 
 describe("person page", () => {
+  it("lists what needs attention about this person, with no link back to the page it is on", async () => {
+    const fake = cloud().on(FINDINGS, findingList([signIn({ person: { person_id: "p_bo", name: "Bo" } })]));
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} personId="p_bo" selfId="p_ada" reload={noReload} />);
+    const panel = host.querySelector('section[aria-label="Needs attention"]')!;
+    expect([...panel.querySelectorAll("a")].map((link) => link.textContent)).toEqual(["Failed session"]);
+    expect([...panel.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Open", "All", "Acknowledge"]);
+    expect(new URL(fake.sent.find((sent) => sent.path.endsWith("/findings"))!.url).searchParams.get("person")).toBe("p_bo");
+  });
+
   it("shows the key figures, with tokens beside billed and API-equivalent kept apart", async () => {
     const host = await render(<PersonUsageScreen api={apiFor(cloud())} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
     expect(host.querySelector("h1")?.textContent).toBe("Bo");
@@ -102,6 +114,7 @@ describe("person page", () => {
     expect(harness[0]).toBe("Claude2126,000None$6.0060");
     expect(harness[1]).toBe("Codex283,000$1.50None35");
     expect(section(host, "Models")).toContain("opus");
+    expect(section(host, "Cost ledgers")).toBe("Bridge ledger$7.50Agents run in BridgeAll agents ledger$7.50Nothing ran outside Bridge");
   });
 
   it("switches the daily trend between figures", async () => {
@@ -143,6 +156,13 @@ describe("person page", () => {
     const codex = section(host, "Codex plan pressure");
     expect(codex).toContain("Not measured. Codex sent no plan readings in this range.");
     expect(codex).not.toContain("0%");
+  });
+
+  it("labels a session not run in Bridge beside its harness (#1540)", async () => {
+    const fake = cloud().on("GET /v1/organizations/org_1/telemetry/sessions", { sessions: [{ ...session("s_1"), outside: true }, session("s_2")], next_cursor: null });
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    const harness = [...host.querySelectorAll('[aria-label="Sessions"] tbody tr')].map((row) => row.querySelectorAll("td")[1]?.textContent);
+    expect(harness).toEqual(["Claude, Not run in Bridge", "Claude"]);
   });
 
   it("lists sessions that called a model, a page at a time", async () => {
@@ -203,6 +223,7 @@ describe("person page", () => {
     let firstLoads = 0;
     const fake = new FakeCloud()
       .on("GET /v1/organizations/org_1/telemetry/people/p_bo", bo())
+      .on(FINDINGS, findingList([]))
       .on("GET /v1/organizations/org_1/telemetry/sessions", (sent) => {
         if (sent.url.includes("cursor=next_1")) {
           return new Promise((resolve) => {
@@ -222,5 +243,46 @@ describe("person page", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(host.querySelectorAll('[aria-label="Sessions"] tbody tr')).toHaveLength(1);
     expect(host.querySelector('[aria-label="Reading sessions"]')).toBeNull();
+  });
+
+  it("lets an org owner delete the person's agent data after confirming, then shows the empty page", async () => {
+    let deleted = false;
+    const fake = cloud()
+      .on("GET /v1/organizations/org_1/telemetry/people/p_bo", () => (deleted ? personUsage({ person: BO }) : bo()))
+      .on("DELETE /v1/organizations/org_1/telemetry/people/p_bo", () => {
+        deleted = true;
+        return { deleted: { events: 40, bodies: 5, rollup_rows: 9 }, tombstone: "deleted_00ff", scope: "all", pending: false };
+      });
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    await click(byText("Delete agent data"));
+    expect(document.body.textContent).toContain("Delete Bo's agent data?");
+    expect(document.body.textContent).toContain("Their seats and plan decisions stay, shown as Deleted person.");
+    expect(fake.writes()).toHaveLength(0);
+    await click(inDialog("Delete agent data"));
+    expect(fake.writes().map((sent) => `${sent.method} ${sent.path}`)).toEqual(["DELETE /v1/organizations/org_1/telemetry/people/p_bo"]);
+    expect(host.textContent).toContain("Deleted 40 recorded events and every total built from them.");
+    expect(host.textContent).toContain("Nothing recorded for this person in this range.");
+  });
+
+  it("says when seats, budgets or decisions were tombstoned with zero events or rollups", async () => {
+    const fake = cloud(personUsage({ person: BO }))
+      .on("DELETE /v1/organizations/org_1/telemetry/people/p_bo", () => ({
+        deleted: { events: 0, bodies: 0, rollup_rows: 0 },
+        tombstone: "deleted_00ff",
+        scope: "all",
+        pending: false,
+      }));
+    const host = await render(<PersonUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} personId="p_bo" />);
+    await click(byText("Delete agent data"));
+    await click(inDialog("Delete agent data"));
+    expect(host.textContent).toContain("Moved their seats, budgets and plan decisions to Deleted person.");
+  });
+
+  it("offers deletion to org owners only", async () => {
+    for (const role of ["org_admin", "member"] as const) {
+      const host = await render(<PersonUsageScreen api={apiFor(cloud())} org={{ ...ORG, role }} selfId="p_self" reload={noReload} personId="p_bo" />);
+      expect(host.textContent).not.toContain("Delete agent data");
+      await cleanup();
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { TerminalSquare, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
+import { APP_GLYPHS } from "../../apps/registry";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { isClosedTerminal, terminalHistoryChanged, terminalTitle, useTerminalHistory } from "../../terminal/history";
@@ -41,14 +42,14 @@ export function ClosedTerminals({ query, onOpenTerminal }: { query: string; onOp
     void remove(closed);
   };
 
-  return <SettingsGroup label="Closed terminals" note="A closed terminal keeps its output here until you delete it. Open brings it back in Agent Fleet.">
-    {error && <p role="alert" className="px-4 pt-3 text-ui text-destructive">{error}</p>}
+  return <SettingsGroup label="Closed terminals" note="A closed terminal keeps its output here until you delete it. Open brings it back in Terminals.">
+    {error && <p role="alert" className="pt-3 text-ui text-destructive">{error}</p>}
     {closed.length === 0
-      ? <div className="p-8 text-center text-muted-foreground"><TerminalSquare size={24} className="mx-auto mb-3" /><p className="text-ui">{needle ? "No closed terminals match your search." : "No closed terminals."}</p></div>
+      ? <div className="p-8 text-center text-muted-foreground"><APP_GLYPHS.terminals size={24} className="mx-auto mb-3" /><p className="text-ui">{needle ? "No closed terminals match your search." : "No closed terminals."}</p></div>
       : <>
         <ul className="divide-y divide-border" aria-label="Closed terminals">
           {closed.map(record => <li key={`${record.workspaceId}:${record.terminalId}`} data-closed-terminal={record.terminalId} className="flex flex-wrap items-center gap-3 p-4">
-            {record.agentId ? <HarnessMark harness={record.agentId} size={14} className="shrink-0 text-muted-foreground" /> : <TerminalSquare size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+            {record.agentId ? <HarnessMark harness={record.agentId} size={14} className="shrink-0 text-muted-foreground" /> : <APP_GLYPHS.terminals size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-ui font-medium text-foreground">{terminalTitle(record)}</span>
               <span className="mt-1 block truncate text-meta text-muted-foreground">{shortPath(record.cwd)} · closed {new Date(closedAt(record)).toLocaleDateString()}{record.historyTruncated ? " · older output trimmed" : ""}</span>

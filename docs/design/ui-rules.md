@@ -1,7 +1,9 @@
 # UI rules
 
 How Bridge's interface stays one interface. These rules are enforced by
-`bun run lint`; this page says what to do instead when a rule fires.
+`bun run lint`; this page says what to do instead when a rule fires. The parts
+themselves, the button standard and how a screen is put together are in
+[`design-system.md`](design-system.md).
 
 ```mermaid
 flowchart LR
@@ -31,47 +33,62 @@ button, field, row or tooltip looks like.
    not. (`shadcn/no-restyle`)
 2. **No raw `<button>`, `<input>`, `<select>` or `<textarea>` in feature
    code.** Use the primitive. (`bridge/no-raw-controls`)
-3. **No native `title` tooltips.** Use `<Tip label="…">` or `tooltip=` on
+3. **Every button outside chat is on the button standard**: the looks and sizes
+   in [`design-system.md`](design-system.md), no height of its own, a name on
+   every icon-only one, one filled button per toolbar.
+   (`bridge/button-standard`)
+4. **No native `title` tooltips.** Use `<Tip label="…">` or `tooltip=` on
    `Button`. An icon-only control still needs its own `aria-label`.
    (`bridge/no-native-title-tooltip`)
-4. **No arbitrary appearance values.** `text-[13px]`, `rounded-[10px]`,
+5. **No arbitrary appearance values.** `text-[13px]`, `rounded-[10px]`,
    `p-[7px]`, `bg-[#333]` are errors. Arbitrary *layout* values
    (`w-[320px]`, `grid-cols-[1fr_auto]`, `max-h-[60vh]`) are allowed.
    (`shadcn/no-arbitrary-values`)
-5. **Only theme colours.** `text-red-500` and colours that are not declared in
+6. **Only theme colours.** `text-red-500` and colours that are not declared in
    `src/index.css` are errors. (`shadcn/no-raw-colors`)
-6. **Only classes Tailwind can generate.** A typo such as
+7. **Only classes Tailwind can generate.** A typo such as
    `transition-shadows` renders nothing and is an error.
    (`shadcn/no-unknown-classes`)
-7. **Round from the role radii.** Cards take `rounded-card`, panels
-   `rounded-panel` and small icon tiles `rounded-tile` (all in
-   `src/index.css`), not `rounded-xl` or `rounded-2xl`, which are the bubble,
-   dialog and composer steps. `Skeleton` accepts the three roles so a
-   placeholder keeps the shape of what it stands in for.
-7. **Static class strings on primitives**, so the linter can read them. Use
+8. **Round from the role radii.** Controls and rows take `rounded-control`,
+   cards `rounded-card`, panels `rounded-panel` and small icon tiles
+   `rounded-tile` (all in `src/index.css`), not `rounded-xl` or `rounded-2xl`,
+   which are the bubble, dialog and composer steps. `Skeleton` accepts the four
+   roles so a placeholder keeps the shape of what it stands in for.
+9. **Static class strings on primitives**, so the linter can read them. Use
    `cn("a", cond && "b")`, not a template string. (`shadcn/require-static-classes`)
-8. **No inline `style` for a static value.** Inline style is for values
+10. **No inline `style` for a static value.** Inline style is for values
    computed at runtime (a measured width, a per-item delay).
+11. **A text field shows focus with its caret, nothing else.** No ring, border
+    or shadow change on the field or on the frame around it: no
+    `focus-within:ring-*` or `has-focus-visible:border-*`. A field matches
+    `:focus-visible` on a mouse click, so a ring there shows on every click.
+    Controls (buttons, tabs, switches, checkboxes, selects, menu items) keep
+    their `focus-visible` ring, which only the keyboard draws.
+    (`src/components/ui/textFocus.test.tsx`)
 
 ## What to reach for
 
 | You need | Use |
 |---|---|
-| An action beside other content | `Button` (`variant`: `default` `outline` `secondary` `ghost` `quiet` `text` `link` `chip` `destructive` `destructive-outline` `destructive-ghost` `destructive-quiet`; `size`: `2xs` `xs` `sm` `default` `lg` `xl`, `icon-3xs` … `icon-xl`, `inline`; `shape="round"` for the composer's send and stop) |
-| A filter pill that toggles | `Button variant="chip" size="2xs" aria-pressed={on}` |
-| A row's delete or remove | `Button variant="destructive-quiet" size="icon-xs"`: muted until hovered |
+| An action beside other content | `Button` (`variant`: `default` `outline` `secondary` `ghost` `destructive` `destructive-ghost` `link`; `size`: `default` `compact` `icon` `icon-compact` `inline`) |
+| A filter or a view switcher | `FilterMenu` |
+| The actions a screen or row does not show | `MoreMenu` |
+| A list's search | `SearchReveal` |
+| A filter that toggles | `Button variant="outline" aria-pressed={on}` |
+| A row's delete or remove | In the row's `MoreMenu`, or `Button variant="destructive-ghost"` when it is the row's only action |
 | A link styled as a button | `Button render={<a href=… />}` |
 | The small text action on a rendered block (Copy, Expand, Zoom) | `BlockAction` (`floating` pins it to the block's corner) |
-| An icon-only action | `Button size="icon-xs" variant="quiet" tooltip="Close tab"` |
-| A link-like action inside a sentence | `Button variant="text" size="inline"` |
+| An icon-only action | `Button size="icon" variant="ghost" tooltip="Close tab"` |
+| A link-like action inside a sentence | `Button variant="link" size="inline"` |
 | A line that is clicked as a whole (list item, tree node, menu-like choice) | `RowButton` (`size`: `sm` `default` `lg` `card` `bare`; `tone`: `default` `muted` `selection` `nav` `tab` `choice` `surface` `plain`; `shape`: `rounded` `card` `panel` `flush`; `active`). With `size="bare"`, put the row's own layout and padding on a child element |
 | Navigation (settings rail, a page list) | `RowButton tone="nav" active={current}` |
 | A selectable option card | `RowButton tone="choice" role="radio" aria-checked={chosen}` |
-| Two to four visible choices | `Segmented`, or `SegmentedGroup` + `SegmentedItem`; `tabs`/`tab` for a section switcher |
+| The sections of an app screen | `AppTabs` |
+| Two to four visible choices | `Segmented`, or `SegmentedGroup` + `SegmentedItem` |
 | One choice from a short list with descriptions | `RadioGroup` + `Radio` |
 | A hint on hover or focus | `Tip`, or `tooltip=` on `Button` |
 | A text field | `Input` (`size="sm"` for dense rows, `mono` for paths and ids, `unstyled` inside a header or composer), `Textarea`, `InputGroup` for a field with an adornment |
-| On or off | `Switch` |
+| On or off | `Switch`; `SwitchTrack` for the picture inside a `menuitemcheckbox` row |
 | On or off, with a label | `Checkbox` |
 | A choice from a list | `SelectField` (value, options, onChange); compose `Select` parts only when an option needs more than a label |
 | A menu | `MenuPanel`, `MenuItem` |
@@ -82,7 +99,10 @@ button, field, row or tooltip looks like.
 | A framed block | `Card` |
 | A key hint | `Kbd` |
 | Empty, loading or failed pane | `PaneState`, `Empty`, `Skeleton*` (`SkeletonRows density`: `default` `menu` `flush` `card`) |
-| A page heading | `ScreenHeading`, `SCREEN_CONTENT` |
+| An app screen and its toolbar | `AppScreen`, or `AppPage` + `AppToolbar` |
+| A page heading | `ScreenHeading`; `SectionHeading` for a part of the page |
+| A list on an app screen | `ListRow` |
+| A table | `DataGrid` and its parts |
 | A settings page | `src/components/settings/kit.tsx`, which composes the primitives above |
 
 ## Tokens worth knowing

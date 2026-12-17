@@ -45,7 +45,7 @@ export function VoiceMicrophoneTest({ onActiveChange }: { onActiveChange(active:
   }, [voice.active, voice.state]);
 
   return <SettingsBlockRow label="Try your microphone" description="Say a short sentence, then finish to review it here.">
-    <div ref={container} className="u-glass-soft rounded-lg border border-border px-3 py-2 text-ui leading-relaxed has-focus-visible:border-ring"
+    <div ref={container} className="u-glass-soft rounded-lg border border-border px-3 py-2 text-ui leading-relaxed"
       onKeyDownCapture={event => {
         if (!voice.active || event.nativeEvent.isComposing) return;
         if (event.key === "Escape" || (event.key === "Enter" && !(event.target instanceof Element && event.target.closest("button")))) {
@@ -61,7 +61,7 @@ export function VoiceMicrophoneTest({ onActiveChange }: { onActiveChange(active:
         className="block min-h-14 w-full" />
       <VoiceStatus {...voice} />
       <div className="mt-1 flex items-center justify-between gap-2">
-        <span className="text-caption text-muted-foreground">Audio stays on this Mac.</span>
+        <span className="text-meta text-muted-foreground">Audio stays on this Mac.</span>
         <div className="flex items-center gap-1">
           {text && !voice.active && <TextButton onClick={() => update("")}>Clear test</TextButton>}
           <VoiceControls state={voice.state} available={voice.available} unavailableReason={voice.unavailableReason}

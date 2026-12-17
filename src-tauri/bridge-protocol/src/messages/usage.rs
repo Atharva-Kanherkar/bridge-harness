@@ -408,6 +408,155 @@ pub struct UsageInsightsResult {
     pub detail: Option<String>,
 }
 
+/// Whose usage an org insight reads (#1437): the organization, a team and
+/// every team inside it, or one person. A person scope without an id is the
+/// caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum OrgInsightScope {
+    Org,
+    #[serde(rename_all = "camelCase")]
+    Team { team_id: String },
+    #[serde(rename_all = "camelCase")]
+    Person {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person_id: Option<String>,
+    },
+}
+
+/// Params for `usage/run_org_insight`: fetch the scope's digest from Bridge
+/// Cloud, have the briefing harness write a report on it, check the report
+/// and post it. `from` and `to` are inclusive UTC days; without them the
+/// period is the 7 days ending yesterday.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunOrgInsightParams {
+    pub org_id: String,
+    pub scope: OrgInsightScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+/// Params for `usage/list_org_insights`: the reports the caller may read,
+/// newest period first, optionally for one scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListOrgInsightsParams {
+    pub org_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<OrgInsightScope>,
+}
+
+/// How an org insight run ended. `unavailable` means nothing was asked (signed
+/// out, no Bridge Cloud, no harness, a scope the caller may not use, or
+/// telemetry off); `failed` means a run started and no report was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgInsightRunStatus {
+    Ready,
+    Failed,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgInsightRisk {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgInsightRecommendation {
+    pub title: String,
+    pub why: String,
+    pub action: String,
+    /// `org`, a team name or a `Person N` label from the digest.
+    pub target: String,
+}
+
+/// What the model wrote, as Bridge Cloud kept it. People appear as `Person N`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgInsightReport {
+    pub headline: String,
+    pub summary: String,
+    pub highlights: Vec<UsageInsightHighlight>,
+    pub risks: Vec<OrgInsightRisk>,
+    pub recommendations: Vec<OrgInsightRecommendation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgInsightPeriod {
+    pub from: String,
+    pub to: String,
+}
+
+/// A person the reader may name, behind a label or as the report's author.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgInsightPerson {
+    pub person_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// One kept report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgInsight {
+    pub insight_id: String,
+    /// `org`, `team:<team id>` or `person:<person id>`.
+    pub scope: String,
+    pub scope_name: String,
+    pub period: OrgInsightPeriod,
+    pub harness: String,
+    pub model: String,
+    pub report: OrgInsightReport,
+    /// Names for the labels whose person the reader may see; any other label
+    /// stays `Person N`.
+    pub names: std::collections::BTreeMap<String, OrgInsightPerson>,
+    pub created_by: OrgInsightPerson,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRunOrgInsightResult {
+    pub status: OrgInsightRunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insight: Option<OrgInsight>,
+    /// Why there is no insight, when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Which scopes the caller may generate: `teams` is absent when any team is
+/// theirs to use (an org owner or admin).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgInsightMayGenerate {
+    pub org: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageListOrgInsightsResult {
+    /// The organization's capture level; 0 is off.
+    pub level: i64,
+    pub may_generate: OrgInsightMayGenerate,
+    pub insights: Vec<OrgInsight>,
+    /// The console's Insights page for the organization, when this build
+    /// knows the console.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

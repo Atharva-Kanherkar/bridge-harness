@@ -38,6 +38,18 @@ export function audienceSentence(artifact: Artifact): string {
   }
 }
 
+/**
+ * The one link to send. While the public link is on (and not paused) that is
+ * the public link; otherwise the signed-in one. Both show the same published
+ * version, so the person never has to choose between two links.
+ */
+export function shareLink(artifact: Artifact): { url: string; isPublic: boolean } {
+  const publicUrl = artifact.links.publicUrl;
+  return artifact.publicLinkRole && publicUrl && !artifact.publicLinkSuspended
+    ? { url: publicUrl, isPublic: true }
+    : { url: artifact.links.webUrl, isPublic: false };
+}
+
 interface ShareDialogProps {
   artifact: Artifact;
   onClose: () => void;
@@ -132,6 +144,7 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
   };
 
   const people = artifact.grants.filter(grant => grant.principalKind !== "organization");
+  const link = shareLink(artifact);
 
   // Removing access is always allowed, including during a takedown.
   // One change: every grant, invite and the public link go, or nothing does.
@@ -152,20 +165,20 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
           <p className="m-0 mt-1 text-meta text-muted-foreground">{audienceSentence(artifact)} {artifact.currentVersion ? "They see the published version, not your draft." : "Publish the page so they have something to open."}</p>
         </header>
 
-        {takenDown ? <p role="alert" className="m-0 rounded-md bg-muted px-3 py-2 text-meta text-foreground">
+        {takenDown ? <p role="alert" className="m-0 rounded-app bg-foreground/6 px-3 py-2 text-meta text-foreground">
           An organization admin took this page down{artifact.takedown?.reason ? `: ${artifact.takedown.reason}` : ""}. You can remove access, but not add it.
-        </p> : policy?.artifacts === "off" && <p role="note" className="m-0 rounded-md bg-muted px-3 py-2 text-meta text-foreground">
+        </p> : policy?.artifacts === "off" && <p role="note" className="m-0 rounded-app bg-foreground/6 px-3 py-2 text-meta text-foreground">
           Your organization has turned off sharing pages. You can remove access, but not add it.
         </p>}
 
         <section aria-labelledby="share-people-title" className="flex flex-col gap-2">
-          <h3 id="share-people-title" className="m-0 text-caption font-medium text-faint">Add people</h3>
+          <h3 id="share-people-title" className="m-0 text-meta font-medium text-faint">Add people</h3>
           <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); invite(); }}>
             <Input size="sm" type="email" aria-label="Email address" placeholder="name@example.com" value={email} disabled={blocked || !!refused("people")} onChange={event => setEmail(event.target.value)} className="min-w-0 flex-1" />
             <SelectField label="Role for the invite" size="sm" value={inviteRole} disabled={blocked || !!refused("people")} onChange={value => setInviteRole(value as ArtifactGrantRole)} options={ROLE_OPTIONS} className="w-32" />
             <PrimaryButton type="submit" busy={busy === "invite"} disabled={!!busy || blocked || !!refused("people") || !email.trim()}>Share</PrimaryButton>
           </form>
-          <p className="m-0 text-caption text-muted-foreground">
+          <p className="m-0 text-meta text-muted-foreground">
             {refused("people") ?? (policy && !policy.peopleOutsideOrg
               ? "Only people in your organization can be added."
               : "A colleague gets access at once. Anyone else gets a link that works for this page only.")}
@@ -173,14 +186,14 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
         </section>
 
         {(teams.length > 0 || org) && <section aria-labelledby="share-groups-title" className="flex flex-col gap-2">
-          <h3 id="share-groups-title" className="m-0 text-caption font-medium text-faint">Teams and organization</h3>
+          <h3 id="share-groups-title" className="m-0 text-meta font-medium text-faint">Teams and organization</h3>
           {teams.length > 0 && <div className="flex items-center gap-2">
             <SelectField label="Team" size="sm" placeholder="Choose a team" value={team} disabled={blocked || !!refused("team")} onChange={setTeam} options={teams.filter(item => !sharedTeams.has(item.id)).map(item => ({ value: item.id, label: item.name }))} className="min-w-0 flex-1" />
-            <Button variant="outline" size="sm" loading={busy === "team"} disabled={!!busy || blocked || !!refused("team") || !team} onClick={() => void share("team", { grants: [{ principalKind: "team", principalId: team, role: "viewer" }] }, "Couldn't share with that team.").then(() => { if (aliveRef.current) setTeam(""); })}>Add team</Button>
+            <Button variant="outline" loading={busy === "team"} disabled={!!busy || blocked || !!refused("team") || !team} onClick={() => void share("team", { grants: [{ principalKind: "team", principalId: team, role: "viewer" }] }, "Couldn't share with that team.").then(() => { if (aliveRef.current) setTeam(""); })}>Add team</Button>
           </div>}
-          {teams.length > 0 && refused("team") && <p className="m-0 text-caption text-muted-foreground">{refused("team")}</p>}
+          {teams.length > 0 && refused("team") && <p className="m-0 text-meta text-muted-foreground">{refused("team")}</p>}
           {org && artifact.orgId && <label className="flex items-center justify-between gap-3 text-ui text-foreground">
-            <span>Everyone in {org.name} can view{!orgGrant && refused("organization") && <span className="block text-caption text-muted-foreground">{refused("organization")}</span>}</span>
+            <span>Everyone in {org.name} can view{!orgGrant && refused("organization") && <span className="block text-meta text-muted-foreground">{refused("organization")}</span>}</span>
             <Switch
               aria-label={`Everyone in ${org.name} can view`}
               checked={!!orgGrant}
@@ -193,47 +206,47 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
         </section>}
 
         {(people.length > 0 || artifact.pendingInvites.length > 0 || inherited) && <section aria-labelledby="share-access-title" className="flex flex-col gap-1">
-          <h3 id="share-access-title" className="m-0 mb-1 text-caption font-medium text-faint">People with access</h3>
+          <h3 id="share-access-title" className="m-0 mb-1 text-meta font-medium text-faint">People with access</h3>
           <ul className="m-0 flex list-none flex-col gap-1 p-0">
             {inherited && <li className="text-ui text-muted-foreground">{inherited}</li>}
             {people.map(grant => <li key={`${grant.principalKind}:${grant.principalId}`} className="flex items-center gap-2">
               <span className="min-w-0 flex-1 truncate text-ui text-foreground">
-                {grant.displayName}<span className="ml-1.5 text-caption text-muted-foreground">{grant.suspended ? "Paused by your organization's policy" : KIND_LABEL[grant.principalKind]}</span>
+                {grant.displayName}<span className="ml-1.5 text-meta text-muted-foreground">{grant.suspended ? "Paused by your organization's policy" : KIND_LABEL[grant.principalKind]}</span>
                 {grant.email && grant.email !== grant.displayName && <span className="block truncate text-meta text-muted-foreground">{grant.email}</span>}
               </span>
               <SelectField label={`Role for ${grant.displayName}`} size="sm" value={grant.role} disabled={!!busy} onChange={value => setRole(grant, value as ArtifactGrantRole)} options={ROLE_OPTIONS} className="w-32" />
-              <Button variant="quiet" size="xs" aria-label={`Remove ${grant.displayName}`} loading={busy === `remove:${grant.principalId}`} disabled={!!busy} onClick={() => remove(grant)}>Remove</Button>
+              <Button variant="ghost" aria-label={`Remove ${grant.displayName}`} loading={busy === `remove:${grant.principalId}`} disabled={!!busy} onClick={() => remove(grant)}>Remove</Button>
             </li>)}
             {artifact.pendingInvites.map(invite => <li key={invite.id} className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-ui text-foreground">{invite.email}<span className="ml-1.5 text-caption text-muted-foreground">Invited · {ROLE_OPTIONS.find(option => option.value === invite.role)?.label.toLowerCase()}</span></span>
+              <span className="min-w-0 flex-1 truncate text-ui text-foreground">{invite.email}<span className="ml-1.5 text-meta text-muted-foreground">Invited · {ROLE_OPTIONS.find(option => option.value === invite.role)?.label.toLowerCase()}</span></span>
               {inviteLinks[invite.id]
-                ? <Button variant="quiet" size="xs" aria-label={`Copy invite link for ${invite.email}`} onClick={() => copy(inviteLinks[invite.id] ?? "", "invite link")}>Copy link</Button>
-                : <Button variant="quiet" size="xs" aria-label={`New invite link for ${invite.email}`} loading={busy === `relink:${invite.email}`} disabled={!!busy || blocked} onClick={() => newInviteLink(invite.email, invite.role)}>New link</Button>}
-              <Button variant="quiet" size="xs" aria-label={`Revoke invite for ${invite.email}`} loading={busy === `revoke:${invite.id}`} disabled={!!busy} onClick={() => void run(`revoke:${invite.id}`, () => bridgeApi.revokeArtifactInvite(artifact.id, invite.id), "Couldn't revoke that invite.")}>Revoke</Button>
+                ? <Button variant="ghost" aria-label={`Copy invite link for ${invite.email}`} onClick={() => copy(inviteLinks[invite.id] ?? "", "invite link")}>Copy link</Button>
+                : <Button variant="ghost" aria-label={`New invite link for ${invite.email}`} loading={busy === `relink:${invite.email}`} disabled={!!busy || blocked} onClick={() => newInviteLink(invite.email, invite.role)}>New link</Button>}
+              <Button variant="ghost" aria-label={`Revoke invite for ${invite.email}`} loading={busy === `revoke:${invite.id}`} disabled={!!busy} onClick={() => void run(`revoke:${invite.id}`, () => bridgeApi.revokeArtifactInvite(artifact.id, invite.id), "Couldn't revoke that invite.")}>Revoke</Button>
             </li>)}
           </ul>
         </section>}
 
         {(artifact.accessRequests ?? []).length > 0 && <section aria-labelledby="share-requests-title" className="flex flex-col gap-1">
-          <h3 id="share-requests-title" className="m-0 mb-1 text-caption font-medium text-faint">Asking for access</h3>
+          <h3 id="share-requests-title" className="m-0 mb-1 text-meta font-medium text-faint">Asking for access</h3>
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
             {(artifact.accessRequests ?? []).map(request => <li key={request.id} className="flex items-start gap-2">
               <span className="min-w-0 flex-1 text-ui text-foreground">
-                {request.displayName}<span className="ml-1.5 text-caption text-muted-foreground">asks to {ROLE_OPTIONS.find(option => option.value === request.role)?.label.toLowerCase().replace("can ", "")}</span>
+                {request.displayName}<span className="ml-1.5 text-meta text-muted-foreground">asks to {ROLE_OPTIONS.find(option => option.value === request.role)?.label.toLowerCase().replace("can ", "")}</span>
                 {request.email && request.email !== request.displayName && <span className="block truncate text-meta text-muted-foreground">{request.email}</span>}
                 {request.note && <span className="block truncate text-meta text-muted-foreground">{request.note}</span>}
               </span>
               <SelectField label={`Role for ${request.displayName}`} size="sm" value={approveRoles[request.id] ?? "viewer"} disabled={!!busy || takenDown} onChange={value => setApproveRoles(roles => ({ ...roles, [request.id]: value as ArtifactGrantRole }))} options={ROLE_OPTIONS} className="w-32" />
-              <Button variant="outline" size="xs" aria-label={`Approve ${request.displayName}`} loading={busy === `approve:${request.id}`} disabled={!!busy || takenDown} onClick={() => void run(`approve:${request.id}`, () => bridgeApi.decideArtifactAccessRequest({ artifactId: artifact.id, requestId: request.id, decision: "approve", role: approveRoles[request.id] ?? "viewer" }), "Couldn't approve that request.")}>Approve</Button>
-              <Button variant="quiet" size="xs" aria-label={`Deny ${request.displayName}`} loading={busy === `deny:${request.id}`} disabled={!!busy} onClick={() => void run(`deny:${request.id}`, () => bridgeApi.decideArtifactAccessRequest({ artifactId: artifact.id, requestId: request.id, decision: "deny" }), "Couldn't deny that request.")}>Deny</Button>
+              <Button variant="outline" aria-label={`Approve ${request.displayName}`} loading={busy === `approve:${request.id}`} disabled={!!busy || takenDown} onClick={() => void run(`approve:${request.id}`, () => bridgeApi.decideArtifactAccessRequest({ artifactId: artifact.id, requestId: request.id, decision: "approve", role: approveRoles[request.id] ?? "viewer" }), "Couldn't approve that request.")}>Approve</Button>
+              <Button variant="ghost" aria-label={`Deny ${request.displayName}`} loading={busy === `deny:${request.id}`} disabled={!!busy} onClick={() => void run(`deny:${request.id}`, () => bridgeApi.decideArtifactAccessRequest({ artifactId: artifact.id, requestId: request.id, decision: "deny" }), "Couldn't deny that request.")}>Deny</Button>
             </li>)}
           </ul>
         </section>}
 
-        <section aria-labelledby="share-link-title" className="flex flex-col gap-2 border-t border-border pt-3">
+        <section aria-labelledby="share-link-title" className="flex flex-col gap-2 border-t border-foreground/8 pt-3">
           <h3 id="share-link-title" className="sr-only">Public link</h3>
           <label className="flex items-center justify-between gap-3 text-ui text-foreground">
-            <span>Anyone with the link can view<span className="block text-caption text-muted-foreground">{artifact.publicLinkSuspended
+            <span>Anyone with the link can view<span className="block text-meta text-muted-foreground">{artifact.publicLinkSuspended
               ? "Paused: your organization no longer allows public links, so the link opens nothing."
               : (!artifact.publicLinkRole && refused("public_link")) || "No sign-in. Search engines are asked not to list it."}</span></span>
             <Switch
@@ -243,13 +256,14 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
               onCheckedChange={on => void share("link", { publicLink: on ? "viewer" : "off" }, "Couldn't change the public link.")}
             />
           </label>
-          {artifact.links.publicUrl && <div className="flex items-center gap-2 rounded-md bg-muted px-2 py-1.5">
-            <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{artifact.links.publicUrl}</span>
-            <Button variant="quiet" size="xs" onClick={() => copy(artifact.links.publicUrl ?? "", "public link")}>Copy</Button>
-            <Button variant="quiet" size="xs" loading={busy === "reset"} disabled={!!busy || blocked || !!refused("public_link")} onClick={() => void run("reset", () => bridgeApi.resetArtifactLink(artifact.id), "Couldn't reset the link.", "New link made. The old one no longer works.")}>Reset</Button>
-          </div>}
+          <div className="flex items-center gap-2 rounded-app bg-foreground/6 px-2 py-1.5">
+            <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{link.url}</span>
+            <Button variant="ghost" onClick={() => copy(link.url, "link")}>Copy link</Button>
+            {link.isPublic && <Button variant="ghost" loading={busy === "reset"} disabled={!!busy || blocked || !!refused("public_link")} onClick={() => void run("reset", () => bridgeApi.resetArtifactLink(artifact.id), "Couldn't reset the link.", "New link made. The old one no longer works.")}>Reset</Button>}
+          </div>
+          {!link.isPublic && <p className="m-0 -mt-1 text-meta text-muted-foreground">Only people with access can open this link. They sign in first.</p>}
           <label className="flex items-center justify-between gap-3 text-ui text-foreground">
-            <span>Always share the latest version<span className="block text-caption text-muted-foreground">Off, people see the version you choose in Publish.</span></span>
+            <span>Always share the latest version<span className="block text-meta text-muted-foreground">Off, people see the version you choose in Publish.</span></span>
             <Switch
               aria-label="Always share the latest version"
               checked={artifact.shareLatest}
@@ -268,7 +282,7 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
           </label>
         </section>
 
-        {shared && <Button variant="quiet" size="xs" className="self-start" loading={busy === "stop"} disabled={!!busy} onClick={stopSharing}>Stop sharing</Button>}
+        {shared && <Button variant="ghost" className="self-start" loading={busy === "stop"} disabled={!!busy} onClick={stopSharing}>Stop sharing</Button>}
         {error && <p role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         {notice && !error && <p role="status" className="m-0 text-meta text-muted-foreground">{notice}</p>}
       </div>

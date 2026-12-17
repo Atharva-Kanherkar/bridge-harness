@@ -1253,7 +1253,9 @@ fn launch(
     }
     // Bridge's own chat tools, as Claude, Codex and OpenCode chats get them.
     if let Some(server) = bridge_server {
-        spawn = spawn.mcp_server(server.acp_entry());
+        for entry in server.acp_entries() {
+            spawn = spawn.mcp_server(entry);
+        }
     }
     if let Some(sandbox) = sandbox {
         spawn = spawn.read_only(sandbox)?;

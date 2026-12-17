@@ -408,6 +408,48 @@
       "resultSchema": "archived-projects-result.json"
     },
     {
+      "command": "get_project_layout",
+      "domain": "workspaces",
+      "method": "workspaces/get_project_layout",
+      "paramsSchema": null,
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "create_project_group",
+      "domain": "workspaces",
+      "method": "workspaces/create_project_group",
+      "paramsSchema": "create-project-group-params.json",
+      "resultSchema": "create-project-group-result.json"
+    },
+    {
+      "command": "update_project_group",
+      "domain": "workspaces",
+      "method": "workspaces/update_project_group",
+      "paramsSchema": "update-project-group-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "delete_project_group",
+      "domain": "workspaces",
+      "method": "workspaces/delete_project_group",
+      "paramsSchema": "delete-project-group-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "arrange_projects",
+      "domain": "workspaces",
+      "method": "workspaces/arrange_projects",
+      "paramsSchema": "arrange-projects-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
+      "command": "set_project_collapsed",
+      "domain": "workspaces",
+      "method": "workspaces/set_project_collapsed",
+      "paramsSchema": "set-project-collapsed-params.json",
+      "resultSchema": "project-layout.json"
+    },
+    {
       "command": "workspace_changes",
       "domain": "workspaces",
       "method": "workspaces/workspace_changes",
@@ -777,6 +819,27 @@
       "method": "sessions/arrange_chats",
       "paramsSchema": "arrange-chats-params.json",
       "resultSchema": "chat-layout.json"
+    },
+    {
+      "command": "run_shell_command",
+      "domain": "sessions",
+      "method": "sessions/run_shell_command",
+      "paramsSchema": "run-shell-command-params.json",
+      "resultSchema": "run-shell-command-result.json"
+    },
+    {
+      "command": "stop_shell_command",
+      "domain": "sessions",
+      "method": "sessions/stop_shell_command",
+      "paramsSchema": "stop-shell-command-params.json",
+      "resultSchema": "stop-shell-command-result.json"
+    },
+    {
+      "command": "stop_background_task",
+      "domain": "sessions",
+      "method": "sessions/stop_background_task",
+      "paramsSchema": "stop-background-task-params.json",
+      "resultSchema": "stop-background-task-result.json"
     },
     {
       "command": "get_worker_settings",
@@ -2137,6 +2200,62 @@
       "resultSchema": "duplicate-artifact-result.json"
     },
     {
+      "command": "read_artifact",
+      "domain": "artifacts",
+      "method": "artifacts/read_artifact",
+      "paramsSchema": "read-artifact-params.json",
+      "resultSchema": "artifact-reading.json"
+    },
+    {
+      "command": "read_artifact_image",
+      "domain": "artifacts",
+      "method": "artifacts/read_artifact_image",
+      "paramsSchema": "read-artifact-image-params.json",
+      "resultSchema": "artifact-image.json"
+    },
+    {
+      "command": "sync_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/sync_shared_page",
+      "paramsSchema": "sync-shared-page-params.json",
+      "resultSchema": "shared-page.json"
+    },
+    {
+      "command": "pin_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/pin_shared_page",
+      "paramsSchema": "pin-shared-page-params.json",
+      "resultSchema": "shared-page.json"
+    },
+    {
+      "command": "remove_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/remove_shared_page",
+      "paramsSchema": "remove-shared-page-params.json",
+      "resultSchema": "remove-shared-page-result.json"
+    },
+    {
+      "command": "copy_shared_page",
+      "domain": "artifacts",
+      "method": "artifacts/copy_shared_page",
+      "paramsSchema": "copy-shared-page-params.json",
+      "resultSchema": "copy-shared-page-result.json"
+    },
+    {
+      "command": "get_agent_artifact_change",
+      "domain": "artifacts",
+      "method": "artifacts/get_agent_artifact_change",
+      "paramsSchema": "get-agent-artifact-change-params.json",
+      "resultSchema": "agent-artifact-change.json"
+    },
+    {
+      "command": "decide_agent_artifact_change",
+      "domain": "artifacts",
+      "method": "artifacts/decide_agent_artifact_change",
+      "paramsSchema": "decide-agent-artifact-change-params.json",
+      "resultSchema": "agent-artifact-change.json"
+    },
+    {
       "command": "summary",
       "domain": "usage",
       "method": "usage/summary",
@@ -2191,6 +2310,20 @@
       "method": "usage/insights",
       "paramsSchema": "insights-params.json",
       "resultSchema": "usage-insights-result.json"
+    },
+    {
+      "command": "run_org_insight",
+      "domain": "usage",
+      "method": "usage/run_org_insight",
+      "paramsSchema": "run-org-insight-params.json",
+      "resultSchema": "usage-run-org-insight-result.json"
+    },
+    {
+      "command": "list_org_insights",
+      "domain": "usage",
+      "method": "usage/list_org_insights",
+      "paramsSchema": "list-org-insights-params.json",
+      "resultSchema": "usage-list-org-insights-result.json"
     },
     {
       "command": "record_presence",
@@ -3451,11 +3584,60 @@
       "method": "reviews/save_review_job_settings",
       "paramsSchema": "save-review-job-settings-params.json",
       "resultSchema": "review-job-settings.json"
+    },
+    {
+      "command": "bench_candidates",
+      "domain": "bench",
+      "method": "bench/bench_candidates",
+      "paramsSchema": "bench-candidates-params.json",
+      "resultSchema": "bench-candidates.json"
+    },
+    {
+      "command": "bench_estimate",
+      "domain": "bench",
+      "method": "bench/bench_estimate",
+      "paramsSchema": "bench-estimate-params.json",
+      "resultSchema": "bench-estimate.json"
+    },
+    {
+      "command": "start_bench",
+      "domain": "bench",
+      "method": "bench/start_bench",
+      "paramsSchema": "start-bench-params.json",
+      "resultSchema": "bench-run-result.json"
+    },
+    {
+      "command": "cancel_bench",
+      "domain": "bench",
+      "method": "bench/cancel_bench",
+      "paramsSchema": "cancel-bench-params.json",
+      "resultSchema": "bench-run-result.json"
+    },
+    {
+      "command": "bench_run",
+      "domain": "bench",
+      "method": "bench/bench_run",
+      "paramsSchema": "bench-run-params.json",
+      "resultSchema": "bench-run-detail.json"
+    },
+    {
+      "command": "bench_result",
+      "domain": "bench",
+      "method": "bench/bench_result",
+      "paramsSchema": "bench-result-params.json",
+      "resultSchema": "bench-result-detail.json"
+    },
+    {
+      "command": "list_bench_runs",
+      "domain": "bench",
+      "method": "bench/list_bench_runs",
+      "paramsSchema": "list-bench-runs-params.json",
+      "resultSchema": "bench-run-list.json"
     }
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 102
+    "minor": 113
   },
   "reserved": {
     "cancel": "$/cancel",

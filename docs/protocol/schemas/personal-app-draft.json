@@ -13,6 +13,10 @@
     "appId": {
       "type": "string"
     },
+    "appOff": {
+      "description": "The preview belongs to a locked app that is turned off: its design can be read, and every tool call from it is refused until it is on again.",
+      "type": "boolean"
+    },
     "contentHash": {
       "type": "string"
     },

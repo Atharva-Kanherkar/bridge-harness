@@ -53,6 +53,10 @@ const POOL_SIZE: usize = GENERAL_LANES + GITHUB_LANES + INPUT_LANES + STOP_LANES
 // and refreshing its result after the action succeeds.
 const CLAUDE_MARKETPLACE_CALL_TIMEOUT: Duration = Duration::from_secs(400);
 
+// An org insight runs up to two hidden turns of 180 seconds each, plus the
+// Bridge Cloud calls around them.
+const ORG_INSIGHT_CALL_TIMEOUT: Duration = Duration::from_secs(420);
+
 /// One more connection than the pool, carrying only the notification stream.
 /// The daemon writes a connection's frames under one writer lock, a response
 /// as a single line, so a live stream sharing an invoke lane waited behind
@@ -315,8 +319,12 @@ enum LaneClass {
 impl LaneClass {
     fn of(method: MethodName) -> Self {
         match method {
-            MethodName::InterruptTurn | MethodName::StopSession => Self::Stop,
+            MethodName::InterruptTurn
+            | MethodName::StopSession
+            | MethodName::StopShellCommand
+            | MethodName::StopBackgroundTask => Self::Stop,
             MethodName::SubmitInput
+            | MethodName::RunShellCommand
             | MethodName::PrepareTurn
             | MethodName::SendTurn
             | MethodName::ResolveApproval
@@ -447,6 +455,8 @@ impl DaemonProxy {
                 == Some("claude")
         {
             client.call_with_timeout(method, params, CLAUDE_MARKETPLACE_CALL_TIMEOUT)
+        } else if method == MethodName::UsageRunOrgInsight {
+            client.call_with_timeout(method, params, ORG_INSIGHT_CALL_TIMEOUT)
         } else {
             client.call(method, params)
         };
@@ -1138,6 +1148,8 @@ fn emit_reconciliation<E: Fn(&str, Value)>(emit: &E) {
     emit(NotificationName::AppsChanged.as_str(), Value::Null);
     // The chat layout is one small read; a gap costs one reread.
     emit(NotificationName::ChatLayoutChanged.as_str(), Value::Null);
+    // So is the project layout.
+    emit(NotificationName::ProjectLayoutChanged.as_str(), Value::Null);
     // App preferences are one small record; a gap costs one reread.
     emit(NotificationName::AppPreferencesChanged.as_str(), Value::Null);
     // Who is signed in is one small read; a gap costs one reread.
@@ -1404,10 +1416,10 @@ mod tests {
             seen.iter()
                 .map(|(kind, _)| kind.as_str())
                 .collect::<Vec<_>>(),
-            vec!["state-changed", "adapters-changed", "attention/changed", "apps/changed", "sessions/chat_layout_changed", "config/app_preferences_changed", "account/changed", "sync/changed", "stream-lagged", "session-output"],
+            vec!["state-changed", "adapters-changed", "attention/changed", "apps/changed", "sessions/chat_layout_changed", "workspaces/project_layout_changed", "config/app_preferences_changed", "account/changed", "sync/changed", "stream-lagged", "session-output"],
         );
         assert_eq!(seen[0].1, Value::Null);
-        assert_eq!(seen[9].1["data"], "x");
+        assert_eq!(seen[10].1["data"], "x");
     }
 
     #[test]

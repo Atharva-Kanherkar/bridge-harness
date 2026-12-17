@@ -78,9 +78,6 @@ final class MenuController: NSObject, NSMenuDelegate {
     // A detached custom view must never reveal NSMenuItem's default title.
     let card = MenuCardItem(title: "", action: nil, keyEquivalent: "")
     let refresh = NSMenuItem(title: "Refresh usage", action: #selector(refreshUsage), keyEquivalent: "r")
-    // Unread chats, above the usage card. Choosing it opens Bridge.
-    let attention = NSMenuItem(title: "", action: #selector(openBridge), keyEquivalent: "")
-    let attentionSeparator = NSMenuItem.separator()
     let refreshOptions = NSMenu(title: "Refresh interval")
     lazy var breakdown = ModelBreakdownMenu(state: state)
     var tracking = false
@@ -104,6 +101,7 @@ final class MenuController: NSObject, NSMenuDelegate {
             self?.callback(Int32(100 + index))
         }
         state.openSettings = { [weak self] in self?.openSettingsFromCard() }
+        state.openBridge = { [weak self] in self?.openBridgeFromCard() }
         state.surfaceChanged = { [weak self] in
             guard let self = self else { return }
             self.breakdown.update()
@@ -121,15 +119,10 @@ final class MenuController: NSObject, NSMenuDelegate {
         item.button?.setAccessibilityTitle("Bridge usage menu")
         menu.delegate = self
         menu.autoenablesItems = false
-        attention.target = self
-        attention.image = Self.menuSymbol("bell")
-        attention.isHidden = true
-        attentionSeparator.isHidden = true
-        menu.addItem(attention)
-        menu.addItem(attentionSeparator)
         menu.addItem(card)
-        menu.addItem(breakdown.item)
         menu.addItem(.separator())
+        breakdown.item.image = Self.menuSymbol("chart.bar")
+        menu.addItem(breakdown.item)
         refresh.target = self
         refresh.image = Self.menuSymbol("arrow.clockwise")
         menu.addItem(refresh)
@@ -143,10 +136,10 @@ final class MenuController: NSObject, NSMenuDelegate {
         }
         interval.submenu = refreshOptions
         menu.addItem(interval)
-        addAction("Menu Bar Settings…", #selector(openSettings), key: ",")
-        addAction("Open Bridge", #selector(openBridge)).image = Self.menuBridgeIcon()
+        addAction("Menu bar settings…", #selector(openSettings), key: ",").image = Self.menuSymbol("slider.horizontal.3")
+        addAction("Open Bridge", #selector(openBridge)).image = Self.menuSymbol("macwindow")
         menu.addItem(.separator())
-        addAction("Quit Bridge", #selector(quit), key: "q")
+        addAction("Quit Bridge", #selector(quit), key: "q").image = Self.menuSymbol("power")
         item.menu = menu
         rebuildCard()
     }
@@ -248,13 +241,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         let accessible = accessibleTitle(layout.custom && layout.hasContent ? layout.accessibilityTitle : status.accessibilityTitle, attention: presentation.attention)
         item.button?.toolTip = accessible
         item.button?.setAccessibilityTitle(accessible)
-        // The title updates in place; showing or hiding the row waits for the
-        // menu to close, like every other structural change here.
-        attention.title = unread ?? "No unread chats"
-        attention.isEnabled = unread != nil
         if !tracking {
-            attention.isHidden = unread == nil
-            attentionSeparator.isHidden = unread == nil
             for (index, seconds) in [0, 60, 300, 900, 1800].enumerated() {
                 refreshOptions.items[index].state = presentation.settings.refreshSeconds == seconds ? .on : .off
             }
@@ -303,6 +290,11 @@ final class MenuController: NSObject, NSMenuDelegate {
         // the Settings window, matching CodexBar's hosted-action boundary.
         menu.cancelTrackingWithoutAnimation()
         callback(2)
+    }
+    // Unread chats are listed in Bridge, so their row in the card opens it.
+    func openBridgeFromCard() {
+        menu.cancelTrackingWithoutAnimation()
+        callback(3)
     }
     @objc func openSettings() { callback(2) }
     @objc func openBridge() { callback(3) }

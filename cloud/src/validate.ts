@@ -647,6 +647,7 @@ export function parsePolicyPatch(body: unknown): PolicyPatch {
     }
     out.telemetry_retention_days = value;
   }
+  if ("telemetry_self_delete" in obj) out.telemetry_self_delete = boolean(obj.telemetry_self_delete, "body.telemetry_self_delete");
   if ("artifacts" in obj) {
     if (obj.artifacts !== "on" && obj.artifacts !== "off") throw badRequest("body.artifacts: on or off");
     out.artifacts = obj.artifacts;

@@ -23,6 +23,8 @@ export interface Policy {
   telemetry_member_visibility: "own" | "team_totals" | "org_totals";
   telemetry_content_readers: "org_admins" | "org_and_team_admins";
   telemetry_retention_days: number;
+  /** Whether a person may delete their own recorded agent work. */
+  telemetry_self_delete: boolean;
   /** Published artifacts (docs/artifacts.md): off stops new publishing and sharing. */
   artifacts: "on" | "off";
   artifact_audiences: ArtifactAudience[];
@@ -34,6 +36,45 @@ export interface Policy {
 export type ArtifactAudience = "people" | "team" | "organization" | "public_link";
 
 export type PolicyPatch = Partial<Omit<Policy, "version">>;
+
+/** What an export of recorded agent work covers (#1436). */
+export interface TelemetryExportQuery {
+  data: "events" | "rollups";
+  from: string;
+  to: string;
+  /** Events only: include each event's text. */
+  text?: boolean;
+}
+
+/** The export's path, as the API takes it. */
+export function telemetryExportPath(orgId: string, query: TelemetryExportQuery): string {
+  const params = new URLSearchParams({ data: query.data, from: query.from, to: query.to });
+  if (query.data === "events" && query.text) params.set("text", "true");
+  return `/v1/organizations/${encodeURIComponent(orgId)}/telemetry/export?${params.toString()}`;
+}
+
+/** The file name an export gets when the API does not name one. */
+export const telemetryExportName = (query: TelemetryExportQuery) =>
+  `bridge-telemetry-${query.data}-${query.from}-${query.to}.${query.data === "events" ? "jsonl" : "csv"}`;
+
+/**
+ * What deleting a person's agent data removed so far, and the id their seats
+ * and decisions now carry. `content`, a person's own, keeps the daily totals;
+ * `all`, an org owner's, removes everything. `pending`: the rest is deleted
+ * in the background.
+ */
+export interface PersonDeletion {
+  deleted: { events: number; bodies: number; rollup_rows: number };
+  tombstone: string | null;
+  scope: "content" | "all";
+  pending: boolean;
+}
+
+/** A person whose agent data was deleted: their seats and decisions keep this id in place of theirs. */
+export const isDeletedPerson = (personId: string | null | undefined) => typeof personId === "string" && personId.startsWith("deleted_");
+
+/** How the console names a deleted person. */
+export const DELETED_PERSON = "Deleted person";
 
 export interface Owner {
   id: string;
@@ -85,6 +126,19 @@ export interface HeatCell {
   top?: Record<HeatMetric, { person_id: string; value: number }[]>;
 }
 
+/**
+ * Cost two ways (#1540): `bridge_microusd` is agents run in Bridge;
+ * `all_microusd` adds agents not run in Bridge (Claude Code or Codex in a
+ * terminal, read from their transcripts at list price), which are
+ * `outside_microusd` over `outside_turns`. Null when nothing in it was priced.
+ */
+export interface CostLedgers {
+  bridge_microusd: number | null;
+  all_microusd: number | null;
+  outside_microusd: number | null;
+  outside_turns: number;
+}
+
 /** `GET .../telemetry/overview`: the Overview screen's numbers. Who-fields are null for members. */
 export interface Board {
   from: string;
@@ -94,7 +148,7 @@ export interface Board {
   totals: UsageTotals;
   by_harness: (UsageTotals & { harness: string | null })[];
   people_reporting: number;
-  kpis: BoardFigures & { active_people: number; unpriced_turns: number };
+  kpis: BoardFigures & { active_people: number; unpriced_turns: number; ledgers: CostLedgers };
   trend: (BoardFigures & { day: string; harness: string | null })[];
   heatmap: { tz: string; cells: HeatCell[] };
   pressure: {
@@ -197,7 +251,7 @@ export interface PersonUsage {
   by_harness: (UsageTotals & { harness: string | null })[];
   by_account?: AccountUsageRow[];
   quota: PlanReading[];
-  kpis: PersonFigures & { unpriced_turns: number; active_days: number };
+  kpis: PersonFigures & { unpriced_turns: number; active_days: number; ledgers: CostLedgers };
   trend: (PersonFigures & { day: string; harness: string | null })[];
   models: {
     model: string | null;
@@ -284,6 +338,8 @@ export interface SessionRow {
   has_text?: boolean;
   /** From start to end; null until the session ends. */
   duration_ms?: number | null;
+  /** An agent not run in Bridge, read from its transcript (#1540). */
+  outside?: boolean;
 }
 
 /** A row of the sessions explorer (#1432): a session with its person's name and teams. */
@@ -317,6 +373,69 @@ export interface SessionsPage {
   next_cursor: string | null;
 }
 
+/** The "Needs attention" rules (#1439), in `cloud/src/detectors/types.ts`. */
+export type FindingRule = "login_expired" | "provider_down" | "limit_days" | "spend_jump" | "tool_failing" | "harness_silent" | "person_silent";
+
+interface FindingBase {
+  finding_id: string;
+  severity: "high" | "medium" | "low";
+  status: "open" | "acknowledged" | "resolved";
+  /** Whether the last check still saw it; an open one it did not is a past day's, or not fixed yet. */
+  firing: boolean;
+  person: { person_id: string; name: string | null } | null;
+  harness: string | null;
+  tool: string | null;
+  /** The words, written by the API for this reader. */
+  title: string;
+  detail: string;
+  fix: string;
+  first_seen: string;
+  last_seen: string;
+  acknowledged: { name: string | null; at: string } | null;
+}
+
+/** One thing that needs attention. Evidence the console links to is typed; the rest is in the words. */
+export type Finding = FindingBase &
+  (
+    | { rule: "login_expired"; evidence: { session_id: string | null } }
+    | { rule: "spend_jump"; evidence: { sessions: { session_id: string; microusd: number }[] } }
+    | { rule: Exclude<FindingRule, "login_expired" | "spend_jump">; evidence: Record<string, unknown> }
+  );
+
+export interface FindingList {
+  level: TelemetryLevel;
+  /** When the store last checked, or null before its first check. */
+  last_run: string | null;
+  /** Rules the organization's level records nothing for. */
+  needs_activity: FindingRule[];
+  may_acknowledge: boolean;
+  may_configure: boolean;
+  findings: Finding[];
+}
+
+export interface FindingSettings {
+  outage_people: number;
+  limit_days: number;
+  spend_times: number;
+  spend_floor_microusd: number;
+  tool_min_calls: number;
+  tool_fail_percent: number;
+  tool_people: number;
+  silent_people: number;
+  silent_days: number;
+  person_silent_days: number;
+  /** Rules turned off, and rules that send an alert. */
+  off: FindingRule[];
+  alerts: FindingRule[];
+}
+
+export interface FindingSettingsView {
+  settings: FindingSettings;
+  defaults: FindingSettings;
+  /** How many digest channels there are for an alert to go to. */
+  channels: number;
+}
+
 export type TimelineKind =
   | "session.started"
   | "session.ended"
@@ -324,6 +443,7 @@ export type TimelineKind =
   | "tool.completed"
   | "approval.decided"
   | "pr.linked"
+  | "turn.failed"
   | "prompt"
   | "reply"
   | "tool.io";
@@ -342,6 +462,8 @@ export interface TimelineEvent {
   tool?: { name?: string; kind?: "builtin" | "mcp" | "skill" | "subagent"; mcp_server?: string; success?: boolean; duration_ms?: number; error_class?: string };
   approval?: { decision?: "allow" | "deny" | "auto"; tool?: string };
   pr?: { repo?: string; number?: number; state?: string };
+  /** Why a turn failed: one of a fixed list, never the error's words. */
+  failure?: { reason?: string };
   /** Only on prompts, replies and tool output. */
   has_text?: boolean;
 }
@@ -617,6 +739,214 @@ export interface SeatImportPreview {
   rows: SeatImportRow[];
   valid: boolean;
 }
+
+/** Budgets (#1434): a monthly limit on billed spend for the organization, a team or a person. */
+export type BudgetTarget = "org" | "team" | "person";
+
+/** A channel as the API shows it: Slack and webhook URLs only as a hint. */
+export type BudgetChannel =
+  | { channel_id: string; kind: "email"; people: string[] }
+  | { channel_id: string; kind: "slack" | "webhook"; hint: string };
+
+/** A channel to save: a new one, or `{channel_id}` to keep a stored one with its secrets. */
+export type BudgetChannelInput = { kind: "email"; people: string[] } | { kind: "slack" | "webhook"; url: string } | { channel_id: string };
+
+export interface BudgetSpend {
+  api_key_microusd: number;
+  seats_microusd: number;
+  total_microusd: number;
+  unpriced_turns: number;
+}
+
+export interface Budget {
+  budget_id: string;
+  target_kind: BudgetTarget;
+  target_id: string;
+  target_name: string;
+  month_microusd: number;
+  thresholds: number[];
+  channels: BudgetChannel[];
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+  last_failure: { at: string; channel_id: string; kind: BudgetChannel["kind"] | null; error: string } | null;
+  can_edit: boolean;
+}
+
+export interface BudgetStatus extends Budget {
+  month: string;
+  spent: BudgetSpend;
+  percent: number;
+  forecast_microusd: number;
+  /** Thresholds reached this month, each recorded once. */
+  fired: number[];
+  /** Thresholds with an alert delivered on some channel this month. */
+  sent: number[];
+  /** Cumulative billed spend at the end of each day of the month so far. */
+  days: { day: string; total_microusd: number }[];
+}
+
+export interface BudgetList {
+  month: string;
+  today: string;
+  level: TelemetryLevel;
+  may_create: Record<BudgetTarget, boolean>;
+  budgets: BudgetStatus[];
+  /** Names for targets and email people. */
+  people: Record<string, { name: string | null; email: string | null }>;
+  /** Who and what the caller may budget or email. */
+  choices: { people: { person_id: string; name: string | null; email: string | null }[]; teams: { id: string; name: string }[] };
+}
+
+export interface BudgetInput {
+  target_kind: BudgetTarget;
+  target_id: string;
+  month_microusd: number;
+  thresholds: number[];
+  channels: BudgetChannelInput[];
+}
+
+/** A saved budget, and each new webhook's signing secret, shown this once. */
+export interface BudgetSaved {
+  budget: Budget;
+  signing_secrets: { channel_id: string; secret: string }[];
+}
+
+/** Org insights (#1437): a model's report on a scope's usage, checked against the figures it read. */
+export type InsightTone = "neutral" | "good" | "watch";
+
+export interface InsightReport {
+  headline: string;
+  summary: string;
+  highlights: { title: string; detail: string; tone: InsightTone }[];
+  risks: { title: string; detail: string }[];
+  recommendations: { title: string; why: string; action: string; target: string }[];
+}
+
+export interface Insight {
+  insight_id: string;
+  /** `org`, `team:<owner id>` or `person:<person id>`. */
+  scope: string;
+  scope_name: string;
+  period: { from: string; to: string };
+  harness: string;
+  model: string;
+  /** People appear in the text as `Person N`. */
+  report: InsightReport;
+  /** The `Person N` labels this reader may see a name for. */
+  names: Record<string, { person_id: string; name: string | null }>;
+  created_by: { person_id: string; name: string | null };
+  created_at: string;
+}
+
+export interface InsightList {
+  level: TelemetryLevel;
+  /** `teams` is null when the caller may generate for any team. */
+  may_generate: { org: boolean; teams: string[] | null };
+  insights: Insight[];
+  next_cursor: string | null;
+}
+
+export interface InsightSettings {
+  channels: BudgetChannel[];
+  last_failure: Budget["last_failure"];
+}
+
+export interface InsightSettingsView extends InsightSettings {
+  choices: { people: { person_id: string; name: string | null; email: string | null }[] };
+}
+
+export interface InsightSettingsSaved extends InsightSettings {
+  signing_secrets: { channel_id: string; secret: string }[];
+}
+
+/** Plan decisions (#1435): rule suggestions and members' seat requests, for admins to decide. */
+export type DecisionKind = "upgrade" | "downgrade" | "cancel" | "budget_warning" | "new_seat" | "change";
+export type DecisionStatus = "pending" | "held" | "approved" | "dismissed" | "withdrawn" | "expired";
+export type RequestKind = "new_seat" | "change" | "cancel";
+export type SkipReason = "not_seen" | "stalled" | "cooldown";
+
+export interface Decision {
+  decision_id: string;
+  seat_id: string | null;
+  person_id: string | null;
+  harness: string | null;
+  kind: DecisionKind;
+  evidence: Record<string, unknown>;
+  reason_text: string;
+  status: DecisionStatus;
+  source: "rule" | "request";
+  /** The plan proposed or asked for, and the organization's latest price on it. */
+  plan: string | null;
+  plan_label: string | null;
+  monthly_microusd: number | null;
+  created_at: string;
+  updated_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  comment: string | null;
+  /** The seat it is about, as it is now. */
+  seat: Seat | null;
+}
+
+export interface DecisionRunReport {
+  at: string;
+  today: string;
+  dry_run: boolean;
+  seats: number;
+  proposed: { kind: DecisionKind; seat_id: string | null; person_id: string | null; harness: string | null; plan: string | null; monthly_microusd: number | null; reason_text: string; action: "create" | "update" }[];
+  created: number;
+  updated: number;
+  expired: number;
+  skipped_counts: Record<SkipReason, number>;
+  skipped: { seat_id: string; person_id: string; harness: string; reason: SkipReason }[];
+}
+
+export type DecisionPeople = Record<string, { name: string | null; email: string | null }>;
+
+export interface DecisionList {
+  status: "open" | "history";
+  today: string;
+  decisions: Decision[];
+  last_run: DecisionRunReport | null;
+  people: DecisionPeople;
+}
+
+export interface DecisionSettings {
+  time_zone: string;
+  upgrade_peak_percent: number;
+  upgrade_peak_weeks: number;
+  upgrade_cap_hits: number;
+  upgrade_rate_limit_days: number;
+  upgrade_active_days: number;
+  downgrade_min_monthly_microusd: number;
+  downgrade_peak_percent: number;
+  cancel_active_days: number;
+  budget_warning_percent: number;
+}
+
+export interface DecisionApprovalInput {
+  on?: string;
+  plan?: string;
+  plan_label?: string | null;
+  monthly_microusd?: number;
+  billing_source?: string;
+  payment_ref?: string | null;
+  note?: string | null;
+  comment?: string | null;
+}
+
+export interface MyDecisions {
+  seats: Seat[];
+  requests: Decision[];
+  plans: Record<string, string[]>;
+}
+
+export type DecisionRequestInput =
+  | { kind: "new_seat"; harness: string; plan: string; plan_label?: string | null; reason: string }
+  | { kind: "change"; seat_id: string; plan: string; plan_label?: string | null; reason: string }
+  | { kind: "cancel"; seat_id: string; reason: string };
 
 export interface PersonRow {
   person_id: string;
@@ -943,6 +1273,109 @@ export class Api {
     return (await this.request<{ detected: DetectedSeat[] }>("GET", `/v1/organizations/${enc(orgId)}/seats/detected`)).detected;
   }
 
+  /** The decision queue: open items oldest first, or the last decided ones, with the last applied run. */
+  decisions(orgId: string, status: "open" | "history"): Promise<DecisionList> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions?status=${status}`);
+  }
+
+  /** Run the plan rules now; `dryRun` previews and writes nothing. */
+  runDecisions(orgId: string, dryRun: boolean): Promise<{ report: DecisionRunReport; people: DecisionPeople }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions:run${dryRun ? "?dry_run=1" : ""}`);
+  }
+
+  async decisionSettings(orgId: string): Promise<DecisionSettings> {
+    return (await this.request<{ settings: DecisionSettings }>("GET", `/v1/organizations/${enc(orgId)}/decisions/settings`)).settings;
+  }
+
+  async updateDecisionSettings(orgId: string, patch: Partial<DecisionSettings>): Promise<DecisionSettings> {
+    return (await this.request<{ settings: DecisionSettings }>("PUT", `/v1/organizations/${enc(orgId)}/decisions/settings`, patch)).settings;
+  }
+
+  /** Approve a decision: a plan change or new seat with its plan and price, a cancel on a day. */
+  approveDecision(orgId: string, decisionId: string, input: DecisionApprovalInput): Promise<{ decision: Decision; ended: Seat | null; seat: Seat | null }> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:approve`, input);
+  }
+
+  async holdDecision(orgId: string, decisionId: string): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:hold`, {})).decision;
+  }
+
+  async dismissDecision(orgId: string, decisionId: string, comment: string | null): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:dismiss`, comment ? { comment } : {})).decision;
+  }
+
+  /** The caller's own seats and seat requests, and the plans they may ask for. */
+  myDecisions(orgId: string): Promise<MyDecisions> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/decisions/mine`);
+  }
+
+  async requestDecision(orgId: string, input: DecisionRequestInput): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/requests`, input)).decision;
+  }
+
+  async withdrawDecision(orgId: string, decisionId: string): Promise<Decision> {
+    return (await this.request<{ decision: Decision }>("POST", `/v1/organizations/${enc(orgId)}/decisions/${enc(decisionId)}:withdraw`, {})).decision;
+  }
+
+  /** This month's budgets the caller may read, where each stands, and what they may budget. */
+  budgets(orgId: string): Promise<BudgetList> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/budgets`);
+  }
+
+  createBudget(orgId: string, input: BudgetInput): Promise<BudgetSaved> {
+    return this.request("POST", `/v1/organizations/${enc(orgId)}/budgets`, input);
+  }
+
+  /** Change the amount, thresholds or channels; `channels` replaces the list. */
+  updateBudget(orgId: string, budgetId: string, patch: Partial<Omit<BudgetInput, "target_kind" | "target_id">>): Promise<BudgetSaved> {
+    return this.request("PATCH", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}`, patch);
+  }
+
+  async archiveBudget(orgId: string, budgetId: string): Promise<Budget> {
+    return (await this.request<{ budget: Budget }>("POST", `/v1/organizations/${enc(orgId)}/budgets/${enc(budgetId)}:archive`)).budget;
+  }
+
+  /** What needs attention, as far as the caller may see it. `all` adds what was acknowledged or is over. */
+  findings(orgId: string, query: { status: "open" | "all"; person?: string }): Promise<FindingList> {
+    const params = new URLSearchParams({ status: query.status });
+    if (query.person) params.set("person", query.person);
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/findings?${params.toString()}`);
+  }
+
+  /** Acknowledge a finding, or open it again. */
+  async setFindingStatus(orgId: string, findingId: string, status: "acknowledged" | "open"): Promise<Finding> {
+    return (await this.request<{ finding: Finding }>("PATCH", `/v1/organizations/${enc(orgId)}/telemetry/findings/${enc(findingId)}`, { status })).finding;
+  }
+
+  /** The rules' thresholds and which are on. Org owners and admins only. */
+  findingSettings(orgId: string): Promise<FindingSettingsView> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/findings/settings`);
+  }
+
+  /** Change the settings given; the rest stay. */
+  async updateFindingSettings(orgId: string, patch: Partial<FindingSettings>): Promise<FindingSettings> {
+    return (await this.request<{ settings: FindingSettings }>("PUT", `/v1/organizations/${enc(orgId)}/telemetry/findings/settings`, patch)).settings;
+  }
+
+  /** Insights the caller may read, newest period first; `scope` narrows to one. */
+  insights(orgId: string, query: { scope?: string; cursor?: string } = {}): Promise<InsightList> {
+    const params = new URLSearchParams();
+    if (query.scope) params.set("scope", query.scope);
+    if (query.cursor) params.set("cursor", query.cursor);
+    const text = params.toString();
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/insights${text ? `?${text}` : ""}`);
+  }
+
+  /** Where the weekly org digest goes. Org owners and admins only. */
+  insightSettings(orgId: string): Promise<InsightSettingsView> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/insights/settings`);
+  }
+
+  /** Replace the digest channels; `{channel_id}` keeps a stored one with its secrets. */
+  updateInsightSettings(orgId: string, channels: BudgetChannelInput[]): Promise<InsightSettingsSaved> {
+    return this.request("PUT", `/v1/organizations/${enc(orgId)}/insights/settings`, { channels });
+  }
+
   async people(orgId: string): Promise<PersonRow[]> {
     return (await this.request<{ people: PersonRow[] }>("GET", `/v1/organizations/${enc(orgId)}/people`)).people;
   }
@@ -1157,6 +1590,36 @@ export class Api {
     const extra: Record<string, string> = { limit: "50" };
     if (after) extra.after = after;
     return this.request("GET", `/v1/organizations/${enc(orgId)}/audit${filterQuery(filters, extra)}`);
+  }
+
+  /** Recorded agent work as the file the API names: events as JSON lines, or the daily rollups as CSV. */
+  async exportTelemetry(orgId: string, query: TelemetryExportQuery): Promise<{ blob: Blob; filename: string }> {
+    const { response, filename } = await this.#telemetryExport(orgId, query);
+    return { blob: await response.blob(), filename };
+  }
+
+  /** The same export as it arrives, for a caller that writes it straight to a file. */
+  async exportTelemetryStream(orgId: string, query: TelemetryExportQuery): Promise<{ body: ReadableStream<Uint8Array>; filename: string }> {
+    const { response, filename } = await this.#telemetryExport(orgId, query);
+    if (!response.body) throw new ApiError(0, "network");
+    return { body: response.body, filename };
+  }
+
+  async #telemetryExport(orgId: string, query: TelemetryExportQuery): Promise<{ response: Response; filename: string }> {
+    const response = await this.#send("GET", telemetryExportPath(orgId, query));
+    const disposition = response.headers.get("content-disposition") ?? "";
+    return { response, filename: /filename="([^"]+)"/.exec(disposition)?.[1] ?? telemetryExportName(query) };
+  }
+
+  /** Delete one person's recorded agent work: an org owner's call, or the person's own when the policy allows. */
+  deletePersonTelemetry(orgId: string, personId: string): Promise<PersonDeletion> {
+    return this.request("DELETE", `/v1/organizations/${enc(orgId)}/telemetry/people/${enc(personId)}`);
+  }
+
+  /** Erase all of the organization's recorded agent work; `confirm` is its name, exactly. */
+  async eraseTelemetry(orgId: string, confirm: string): Promise<{ events: number; bodies: number }> {
+    return (await this.request<{ erased: { events: number; bodies: number } }>("POST", `/v1/organizations/${enc(orgId)}/telemetry:erase`, { confirm }))
+      .erased;
   }
 
   /** The whole log for these filters, as the file the API names. */

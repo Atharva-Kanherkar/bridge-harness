@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from "react";
-import { AppWindow, Pencil, ShieldCheck } from "lucide-react";
+import { AppWindow, CircleAlert, Pencil, RotateCcw, ShieldCheck } from "lucide-react";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { bridgeApi } from "../api";
 import { errorMessage, friendlyError } from "../errors";
@@ -8,8 +8,13 @@ import { McpAppFrame, useRetainedFrame } from "../mcp-apps/McpAppFrame";
 import { ConnectorApprovalSheet } from "./ConnectorApprovalSheet";
 import { useDarkTheme } from "./Markdown";
 import { accountName, connectionExtras, connectionLabel, connectionNote, connectionPhrase, LIVE_READS_UNAVAILABLE, projectName } from "./personalAppShared";
-import { VisualActionsContext } from "./VisualCall";
+import { FrameActionsContext } from "../mcp-apps/frameActions";
+import { useLatest } from "../useLatest";
+import { editAppRequest, useAppNavigation } from "../apps/navigation";
+import { HarnessMark } from "./harnessMarks";
+import { MetaLine } from "./ui/app-page";
 import { Button } from "./ui/button";
+import { PaneState } from "./ui/pane";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
 /** What core offered for a write: the exact call the sheet shows. */
@@ -69,13 +74,25 @@ export const CLOSED_WHILE_SENDING = "The app was closed while the action was bei
  * canonical JSON it would send, shown in the sheet, and runs only when the
  * person sends it. One write waits at a time.
  */
-export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }: { sessionId?: string; openId: string; contentHash: string; readOnly: boolean }) {
+export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, onExpired }: {
+  sessionId?: string;
+  openId: string;
+  contentHash: string;
+  readOnly: boolean;
+  /** The pane's way to make a fresh open when this one cannot be read. It
+   *  answers whether it did; the pane does that once on its own. */
+  onExpired?: (manual: boolean) => boolean;
+}) {
   const [app, setApp] = useState<PersonalAppOpen>();
   const [error, setError] = useState("");
+  // Each Try again reads the open afresh.
+  const [attempt, setAttempt] = useState(0);
+  const expired = useLatest(onExpired);
+  const navigation = useAppNavigation();
   const [pending, setPending] = useState<Offer>();
   const [busy, setBusy] = useState(false);
   const slot = useRef<Slot | null>(null);
-  const actions = useContext(VisualActionsContext);
+  const actions = useContext(FrameActionsContext);
   const dark = useDarkTheme();
   // Every call the view waits on, a write in the sheet included, holds the
   // frame: it stays mounted wherever the card scrolls until the call settles.
@@ -89,9 +106,22 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
   }, []);
   useEffect(() => {
     let current = true;
-    void bridgeApi.getPersonalAppOpen({ sessionId, openId, contentHash }).then(value => { if (current) setApp(value); }, reason => { if (current) setError(friendlyError(reason, "Couldn't open this app.")); });
+    void bridgeApi.getPersonalAppOpen({ sessionId, openId, contentHash }).then(value => { if (current) { setApp(value); setError(""); } }, reason => {
+      if (!current) return;
+      // An open that expired is made again once, without asking.
+      if (expired.current?.(false)) return;
+      setError(friendlyError(reason, "Couldn't open this app."));
+    });
     return () => { current = false; };
-  }, [sessionId, openId, contentHash]);
+  }, [sessionId, openId, contentHash, attempt, expired]);
+  // Reading the open again never repeats a call: a write that was waiting
+  // settled as closed when it failed, and nothing is retried for it.
+  const again = () => {
+    if (expired.current?.(true)) return;
+    setError("");
+    setAttempt(count => count + 1);
+  };
+  const retry = <Button size={sessionId ? "xs" : "default"} variant="outline" onClick={again}><RotateCcw aria-hidden="true" />Try again</Button>;
   // A card that goes away settles the view's waiting call instead of leaving it hanging.
   useEffect(() => () => {
     const held = slot.current;
@@ -108,7 +138,9 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
   };
 
   if (!app) return error
-    ? <div ref={ref} role="alert" className="rounded-card border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">{error}</div>
+    ? !sessionId
+      ? <div ref={ref}><PaneState icon={CircleAlert} role="alert" title="This app couldn't open" action={retry}>{error}</PaneState></div>
+      : <div ref={ref} role="alert" className="space-y-2 rounded-card border border-dashed border-border px-4 py-3 text-xs text-muted-foreground"><p>{error}</p>{!readOnly && retry}</div>
     : <div ref={ref}><SkeletonRegion label="Loading app"><Skeleton className="h-40 rounded-card" /></SkeletonRegion></div>;
 
   // A write never runs on its first call: core offers it, the sheet shows the
@@ -167,6 +199,32 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
     held.reject(new Error(WRITE_DECLINED));
   };
 
+  const view = live && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
+    personalView={{ html: app.viewHtml, resourceUri: `ui://bridge/personal/${app.appId}@${app.contentHash}` }}
+    onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />;
+  // Modal: while a real request waits, nothing behind it can be reached.
+  const review = pending && <ConnectorApprovalSheet modal busy={busy} onApprove={() => void approve()} onDeny={deny}
+    effect={`${pending.tool} on ${connectionPhrase(pending)}. Send makes this real request. Nothing is sent until you send it.`}
+    detail={pending.argumentsJson} />;
+
+  // In its own pane the app is the page: the toolbar has its name and access,
+  // so what is left is where it comes from, the approval promise and the view.
+  if (!sessionId) return <div ref={ref} data-personal-app-state="open" className="min-w-0 text-foreground">
+    <MetaLine><HarnessMark harness={app.harness} size={17} /><span>{[connectionLabel(app.harness), app.server, ...connectionExtras(app), `v${app.version}`].join(" · ")}</span></MetaLine>
+    <div className="mt-4 flex items-start gap-3 rounded-control bg-foreground/6 px-4 py-3 text-ui text-foreground/80">
+      <ShieldCheck size={18} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
+      <div className="min-w-0 space-y-2 leading-relaxed">
+        <p>{app.writes.length ? `This app is live. You'll see the exact request first, and approving it sends a real request to ${app.server}.` : "This app only reads. It has no way to send or change anything."}</p>
+        {connectionNote(app.harness) && <p>{connectionNote(app.harness)}</p>}
+        {isolated === false && <p>{LIVE_READS_UNAVAILABLE}</p>}
+      </div>
+    </div>
+    {/* The view paints itself with the card color, so it is given the page's. */}
+    <div className="mt-6 [--card:var(--background)]">{view}</div>
+    {review}
+    {navigation && <div className="mt-6"><Button variant="ghost" onClick={() => navigation.startAppChat(editAppRequest({ id: app.appId, name: app.name, version: app.version }), { harness: app.harness, account: app.account, cwd: app.cwd })}><Pencil aria-hidden="true" />Edit in chat</Button></div>}
+  </div>;
+
   return <div ref={ref} data-personal-app-state="open" className="min-w-0 overflow-hidden rounded-card border border-border bg-card text-foreground">
     <div className="flex items-center gap-2.5 border-b border-border px-4 py-3">
       <AppWindow size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -175,7 +233,7 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
     </div>
     <div className="space-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">
       <p>{app.intent}</p>
-      <p className="flex items-center gap-1.5 text-foreground"><ShieldCheck size={12} aria-hidden="true" />Writes ask first. You see the exact call before anything is sent.</p>
+      <p className="flex items-center gap-1.5 text-foreground"><ShieldCheck size={12} aria-hidden="true" />Writes ask first. You see the exact call, and approving it sends a real request.</p>
       {connectionNote(app.harness) && <p>{connectionNote(app.harness)}</p>}
       {readOnly && <p>History. Live tools are disabled.</p>}
       {!readOnly && isolated === false && <p>{LIVE_READS_UNAVAILABLE}</p>}
@@ -183,14 +241,10 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly }
         <div className="mt-2 space-y-1 break-words"><p>Reads: {app.reads.join(", ") || "None"}</p><p>Writes: {app.writes.join(", ") || "None"}</p><p>Account: {accountName(app.account)}</p><p>Project: {projectName(app.cwd)}</p><p className="break-all font-mono text-micro">{app.contentHash}</p></div>
       </details>
     </div>
-    {live && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
-      personalView={{ html: app.viewHtml, resourceUri: `ui://bridge/personal/${app.appId}@${app.contentHash}` }}
-      onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />}
-    {pending && <ConnectorApprovalSheet inFlow busy={busy} onApprove={() => void approve()} onDeny={deny}
-      effect={`${pending.tool} on ${connectionPhrase(pending)}. Nothing is sent until you send it.`}
-      detail={pending.argumentsJson} />}
-    {sessionId && <div className="flex items-center gap-2 border-t border-border px-4 py-3">
+    {view}
+    {review}
+    <div className="flex items-center gap-2 border-t border-border px-4 py-3">
       <Button size="sm" variant="ghost" disabled={readOnly || !actions?.ask} onClick={() => actions?.ask?.(`Revise the personal app “${app.name}” (app_id: ${app.appId}), starting from version ${app.version}. Keep its current server and tool access unless I ask to change them. `)}><Pencil aria-hidden="true" />Revise</Button>
-    </div>}
+    </div>
   </div>;
 }
