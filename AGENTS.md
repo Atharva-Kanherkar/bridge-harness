@@ -29,6 +29,10 @@ If a design need seems to require stepping outside Tailwind, that is a signal to
 - **After any UI change run `bun run lint` and fix every error it prints.** Each error names the fix. The baseline in `lint-baseline.json` only goes down: never raise a count, and run `bun run lint:update` when you lower one.
 - **UI changes need before and after screenshots** in the PR, dark and light.
 
+## UI copy
+
+Keep interface text brief. Cut repeated headings, filler, and instructions that restate visible controls. Aim for one or two short sentences. Keep privacy limits, irreversible consequences, and recovery steps visible.
+
 ## Development
 
 ```bash
