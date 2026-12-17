@@ -411,6 +411,29 @@ fn a_new_thread_carries_its_pair_and_a_capped_request_keeps_the_comment() {
     assert!(add_with(&mut room.as_person(TEAMMATE, "editor"), &notes, &bad).is_err());
 }
 
+#[test]
+fn a_thread_saved_after_text_landed_above_it_pins_its_quote_not_its_old_offsets() {
+    let (_dir, notes) = service();
+    let page = page_with(&notes, "alpha beta gamma, beta two");
+    // Someone types above the selection between selecting and saving.
+    set_text(&notes, &page, "Note: alpha beta gamma, beta two");
+    let room = Room::default();
+    let params = wire::AddPageCommentParams {
+        page_id: page.clone(),
+        anchor: Some(wire::CommentAnchor { exact: "beta".into(), prefix: "alpha ".into(), suffix: " gamma".into(), start_utf16: 6, end_utf16: 10, ..Default::default() }),
+        body: "This one".into(),
+        ..Default::default()
+    };
+    add_with(&mut room.as_person(TEAMMATE, "editor"), &notes, &params).unwrap();
+    let posted = room.state().calls.iter().find(|call| call.0 == "POST").and_then(|call| call.2.clone()).unwrap();
+    assert_eq!((posted["anchor"]["start_utf16"].as_u64(), posted["anchor"]["end_utf16"].as_u64()), (Some(12), Some(16)), "{posted}");
+    // Its context goes and "beta" is twice on the page: only the pair knows.
+    set_text(&notes, &page, "Note: alpha beta, gamma, beta two");
+    let listed = list_with(&mut room.as_person(TEAMMATE, "editor"), &notes, &page).unwrap();
+    // On the first "beta"; the comma typed at its end joins the passage.
+    assert_eq!((listed.threads[0].placement, listed.threads[0].start_utf16, listed.threads[0].end_utf16), (wire::CommentPlacement::Anchored, Some(12), Some(17)));
+}
+
 // ---------------------------------------------------------------- the turn
 
 fn claimed_for(thread: &wire::CommentThread) -> Claimed {

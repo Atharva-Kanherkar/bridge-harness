@@ -303,6 +303,16 @@ pub(crate) fn find_quote(body: &str, anchor: &CloudAnchor) -> Option<(u32, u32)>
     Some((utf16_of_byte(body, start) as u32, utf16_of_byte(body, end) as u32))
 }
 
+/// Where a new thread's passage is in the page now: at its offsets while
+/// the quote is still there, else where its quote is.
+fn where_now(body: &str, anchor: &CloudAnchor) -> Option<(u32, u32)> {
+    let under = doc::byte_of_utf16(body, anchor.start_utf16 as usize).zip(doc::byte_of_utf16(body, anchor.end_utf16 as usize)).and_then(|(from, to)| body.get(from..to));
+    if under == Some(anchor.exact.as_str()) {
+        return Some((anchor.start_utf16, anchor.end_utf16));
+    }
+    find_quote(body, anchor)
+}
+
 /// Where `exact` is in `text`: the hit with its context nearest `near`, else
 /// the only hit.
 fn quote_in(text: &str, exact: &str, prefix: &str, suffix: &str, offset: impl Fn(usize) -> u32, near: u32) -> Option<usize> {
@@ -609,14 +619,20 @@ pub(crate) fn add_with(cloud: &mut dyn CommentCloud, notes: &NotesService, param
             return Err(invalid("A reply sits in its thread; only a new thread is on a passage."));
         }
     } else if let Some(anchor) = &params.anchor {
-        body["anchor"] = serde_json::to_value(CloudAnchor::from(anchor)).map_err(|error| invalid(error.to_string()))?;
-        // The sticky pair keeps the passage as people type around it.
-        if let Ok((Some(page), _)) = load(notes, page_id) {
-            if let (Some(start), Some(end)) = (page.sticky_at_utf16(anchor.start_utf16), page.sticky_at_utf16(anchor.end_utf16)) {
-                body["yjs_start"] = json!(B64.encode(start));
-                body["yjs_end"] = json!(B64.encode(end));
+        let mut anchor = CloudAnchor::from(anchor);
+        // The sticky pair keeps the passage as people type around it. Text
+        // that landed above the selection since it was made moved the
+        // passage: pin the pair where the quote is now.
+        if let Ok((Some(page), text)) = load(notes, page_id) {
+            if let Some((start, end)) = where_now(&text, &anchor) {
+                if let (Some(pair_start), Some(pair_end)) = (page.sticky_at_utf16(start), page.sticky_at_utf16(end)) {
+                    (anchor.start_utf16, anchor.end_utf16) = (start, end);
+                    body["yjs_start"] = json!(B64.encode(pair_start));
+                    body["yjs_end"] = json!(B64.encode(pair_end));
+                }
             }
         }
+        body["anchor"] = serde_json::to_value(anchor).map_err(|error| invalid(error.to_string()))?;
     }
     if params.send_to_agent == Some(true) {
         body["send_to_agent"] = json!(true);
@@ -860,7 +876,13 @@ fn run_claimed(cloud: &mut dyn CommentCloud, notes: &NotesService, agent: &dyn C
         scope.spawn(move || drop(sender.send(agent.generate(INSTRUCTIONS, &prompt))));
         loop {
             match answers.recv_timeout(HEARTBEAT) {
-                Ok(answer) => break answer.map_err(|_| "agent_failed"),
+                Ok(answer) => {
+                    // The thread only says the agent failed; the log says why.
+                    break answer.map_err(|error| {
+                        eprintln!("[comments] the agent could not answer: {error}");
+                        "agent_failed"
+                    });
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if !heartbeat(cloud, claimed) {
                         eprintln!("[comments] a request's lease could not be renewed");
