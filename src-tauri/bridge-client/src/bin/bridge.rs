@@ -5,6 +5,10 @@
 //!           [--wait finished,needsYou,...]               or wait server-side and exit by state
 //! bridge exec --json [flags] --method <m> [--params <json>]
 //!                                                        call one protocol method
+//! bridge bench --json --candidates [--workspace <id>]     list the chats that can be replayed
+//! bridge bench --json --harness <id> --model <id> --budget-cents <n>
+//!           [--workspace <id>] [--limit <n>] [--effort <level>]
+//!                                                        replay the newest of them and grade it
 //! bridge learning run --database <bridge.db> --trigger <...>
 //! bridge meter --json                                    print the menu-bar meter registry
 //! bridge tokens [--database <path> | --data-dir <dir>]   print the token report
@@ -20,12 +24,16 @@
 //! duration of the command — CI never keeps a user daemon alive. Every event
 //! and result is a JSON line on stdout; diagnostics go to stderr. The
 //! `--timeout` budget covers the whole command, setup calls included.
+//!
+//! `bench` connects the same way. It prints the estimate, then a line for each
+//! step of each chat, then the finished run. It spends real tokens up to
+//! `--budget-cents`, and cancels the run when its `--timeout` is over.
 
 use bridge_client::{ClientError, DaemonClient, Endpoint, SessionEventStream};
 use bridge_core::token_report::{self, Cohort, NaiveDate, ReportOptions};
 use bridge_protocol::MethodName;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -38,6 +46,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("exec") => exec(&args[1..]),
+        Some("bench") => bench(&args[1..]),
         Some("learning") if args.get(1).map(String::as_str) == Some("run") => {
             learning_run(&args[2..])
         }
@@ -50,6 +59,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "usage:\n  bridge exec --json [--data-dir <dir>] [--timeout <secs>] \
                  (--harness <id> [--model <id>] [--wait <states>] \"<prompt>\" | --method <name> [--params <json>])\n  \
+                 {BENCH_USAGE}\n  \
                  bridge learning run --database <bridge.db> --trigger \
                  <manual|in-app|codex:ID|claude:ID|opencode:ID> [--credential-ref <reference>]\n  \
                  bridge meter --json\n  \
@@ -728,6 +738,151 @@ fn finish_turn(
 
 // --- learning run (unchanged behavior, re-homed off the Tauri crate) ----------
 
+// --- bench --------------------------------------------------------------------
+
+const BENCH_USAGE: &str = "bridge bench --json [--data-dir <dir>] [--workspace <id>] \
+    (--candidates | --harness <id> --model <id> --budget-cents <n> [--effort <level>] [--limit <n>] [--timeout <secs>])";
+const BENCH_POLL: Duration = Duration::from_secs(1);
+
+#[derive(Debug, PartialEq)]
+struct BenchFlags {
+    data_dir: PathBuf,
+    workspace: Option<String>,
+    timeout: Duration,
+    /// Absent when only the candidates are wanted.
+    start: Option<BenchStart>,
+}
+
+#[derive(Debug, PartialEq)]
+struct BenchStart {
+    harness: String,
+    model: String,
+    effort: Option<String>,
+    budget_cents: u32,
+    limit: usize,
+}
+
+fn parse_bench_flags(args: &[String]) -> Result<BenchFlags, String> {
+    let (mut data_dir, mut workspace, mut harness, mut model, mut effort) = (None, None, None, None, None);
+    let (mut budget, mut limit) = (None, 5usize);
+    let mut timeout = Duration::from_secs(4 * 60 * 60);
+    let (mut json, mut candidates) = (false, false);
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        let mut number = |flag: &str| flag_value(&mut iter, flag)?.parse::<u32>().map_err(|_| format!("{flag} must be a whole number"));
+        match flag.as_str() {
+            "--json" => json = true,
+            "--candidates" => candidates = true,
+            "--budget-cents" => budget = Some(number(flag)?),
+            "--limit" => limit = number(flag)? as usize,
+            "--timeout" => timeout = Duration::from_secs(number(flag)?.into()),
+            "--data-dir" => data_dir = Some(PathBuf::from(flag_value(&mut iter, flag)?)),
+            "--workspace" => workspace = Some(flag_value(&mut iter, flag)?.to_owned()),
+            "--harness" => harness = Some(flag_value(&mut iter, flag)?.to_owned()),
+            "--model" => model = Some(flag_value(&mut iter, flag)?.to_owned()),
+            "--effort" => effort = Some(flag_value(&mut iter, flag)?.to_owned()),
+            other => return Err(format!("unknown flag {other}")),
+        }
+    }
+    let data_dir = data_dir
+        .or_else(|| std::env::var_os("BRIDGE_DATA_DIR").map(PathBuf::from))
+        .ok_or("--data-dir is required (or set BRIDGE_DATA_DIR)")?;
+    if !json {
+        return Err("bench emits JSON lines; pass --json explicitly".into());
+    }
+    if limit == 0 {
+        return Err("--limit must be at least 1".into());
+    }
+    let start = match (candidates, harness, model, budget) {
+        (true, None, None, None) => None,
+        (false, Some(harness), Some(model), Some(budget_cents)) => Some(BenchStart { harness, model, effort, budget_cents, limit }),
+        (true, ..) => return Err("--candidates only lists; leave out --harness, --model and --budget-cents".into()),
+        _ => return Err("a run needs --harness, --model and --budget-cents; --candidates lists the chats it would use".into()),
+    };
+    Ok(BenchFlags { data_dir, workspace, timeout, start })
+}
+
+fn bench(args: &[String]) -> ExitCode {
+    let flags = match parse_bench_flags(args) {
+        Ok(flags) => flags,
+        Err(message) => {
+            eprintln!("bridge bench: {message}\nusage: {BENCH_USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let budget = Budget::new(flags.timeout);
+    let outcome = connect_or_host(&flags.data_dir, &budget).and_then(|(host, client)| {
+        let outcome = bench_run(&client, &flags, &budget);
+        drop(client);
+        host.finish();
+        outcome
+    });
+    outcome.unwrap_or_else(|message| {
+        eprintln!("bridge bench: {message}");
+        ExitCode::FAILURE
+    })
+}
+
+/// What changed about each chat since `seen`, oldest first.
+fn bench_steps(detail: &Value, seen: &mut HashMap<String, Value>) -> Vec<Value> {
+    let results = detail["results"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut steps = Vec::new();
+    for result in results {
+        let step = json!({
+            "type": "bench.task",
+            "taskId": result["task"]["taskId"],
+            "title": result["task"]["title"],
+            "phase": result["phase"],
+            "verdict": result["verdict"],
+            "tier": result["tier"],
+            "error": result["error"],
+        });
+        let id = result["task"]["taskId"].as_str().unwrap_or_default().to_owned();
+        if result["phase"] != "queued" && seen.insert(id, step.clone()).as_ref() != Some(&step) {
+            steps.push(step);
+        }
+    }
+    steps
+}
+
+fn bench_run(client: &DaemonClient, flags: &BenchFlags, budget: &Budget) -> Result<ExitCode, String> {
+    let found = budget.call(client, MethodName::BenchCandidates, Some(json!({"workspaceId": flags.workspace})))?;
+    let Some(start) = &flags.start else {
+        emit(&json!({"type": "bench.candidates", "result": found}));
+        return Ok(ExitCode::SUCCESS);
+    };
+    let tasks: Vec<&Value> = found["tasks"].as_array().into_iter().flatten().take(start.limit).map(|task| &task["taskId"]).collect();
+    if tasks.is_empty() {
+        return Err("no chat here can be replayed; --candidates says why".into());
+    }
+    let params = json!({"taskIds": tasks, "harness": start.harness, "model": start.model});
+    let estimate = budget.call(client, MethodName::BenchEstimate, Some(params.clone()))?;
+    emit(&json!({"type": "bench.estimate", "tasks": tasks.len(), "result": estimate}));
+    let mut params = params;
+    params["effort"] = json!(start.effort);
+    params["budgetCents"] = json!(start.budget_cents);
+    let started = budget.call(client, MethodName::StartBench, Some(params))?;
+    let run = json!({"runId": started["run"]["runId"]});
+    emit(&json!({"type": "bench.started", "runId": run["runId"]}));
+    let mut seen = HashMap::new();
+    loop {
+        let detail = match budget.call(client, MethodName::BenchRun, Some(run.clone())) {
+            Ok(detail) => detail,
+            Err(message) => {
+                // Nobody is left to read the result, so stop paying for it.
+                let _ = client.call_with_timeout(MethodName::CancelBench, Some(run), Duration::from_secs(10));
+                return Err(message);
+            }
+        };
+        bench_steps(&detail, &mut seen).iter().for_each(emit);
+        if detail["run"]["status"] != "running" {
+            emit(&json!({"type": "bench.run", "result": detail["run"]}));
+            return Ok(if detail["run"]["status"] == "completed" { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+        }
+        std::thread::sleep(BENCH_POLL);
+    }
+}
+
 fn learning_run(args: &[String]) -> ExitCode {
     let value_after = |flag: &str| {
         args.iter()
@@ -1168,5 +1323,44 @@ mod tests {
         let flags = parse(&["--json", "--data-dir", "/tmp/x", "--harness", "claude", "--wait", "finished,needs_you", "do it"]).unwrap();
         assert_eq!(flags.wait.unwrap(), vec!["finished", "needsYou"]);
         assert!(parse(&["--json", "--data-dir", "/tmp/x", "--method", "health/health", "--wait", "idle"]).is_err());
+    }
+
+    #[test]
+    fn a_bench_run_names_its_model_and_its_budget() {
+        let parse = |args: &[&str]| parse_bench_flags(&strings(&[&["--json", "--data-dir", "/tmp/x"], args].concat()));
+        assert_eq!(parse(&["--candidates", "--workspace", "w"]).unwrap().start, None);
+        let run = parse(&["--harness", "claude", "--model", "m", "--budget-cents", "200", "--limit", "1"]).unwrap();
+        assert_eq!(
+            run.start,
+            Some(BenchStart { harness: "claude".into(), model: "m".into(), effort: None, budget_cents: 200, limit: 1 })
+        );
+        for (args, reason) in [
+            (&[][..], "--budget-cents"),
+            (&["--harness", "claude", "--model", "m"][..], "--budget-cents"),
+            (&["--candidates", "--model", "m"][..], "only lists"),
+            (&["--candidates", "--limit", "0"][..], "at least 1"),
+            (&["--budget-cents", "two"][..], "whole number"),
+            (&["--harness"][..], "needs a value"),
+            (&["--skip-sandbox"][..], "unknown flag"),
+        ] {
+            assert!(parse(args).unwrap_err().contains(reason), "{args:?}");
+        }
+        assert!(parse_bench_flags(&strings(&["--data-dir", "/tmp/x", "--candidates"])).unwrap_err().contains("--json"));
+    }
+
+    #[test]
+    fn bench_prints_each_step_once() {
+        let detail = |phase: &str, verdict: Value| {
+            json!({"results": [
+                {"task": {"taskId": "a", "title": "A"}, "phase": phase, "verdict": verdict},
+                {"task": {"taskId": "b", "title": "B"}, "phase": "queued", "verdict": null},
+            ]})
+        };
+        let mut seen = HashMap::new();
+        assert!(bench_steps(&detail("queued", Value::Null), &mut seen).is_empty());
+        assert_eq!(bench_steps(&detail("replaying", Value::Null), &mut seen).len(), 1);
+        assert!(bench_steps(&detail("replaying", Value::Null), &mut seen).is_empty());
+        let done = bench_steps(&detail("done", json!("resolved")), &mut seen);
+        assert_eq!((done.len(), &done[0]["verdict"]), (1, &json!("resolved")));
     }
 }
