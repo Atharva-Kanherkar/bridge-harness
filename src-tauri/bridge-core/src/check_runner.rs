@@ -247,27 +247,29 @@ pub struct CommandOutcome {
 /// digest covers the real exit status and captured output, so it is evidence the
 /// command ran rather than evidence a message was received.
 pub fn execute(worktree: &Path, command: &ShellCommand) -> CommandOutcome {
-    let started = Instant::now();
     let mut builder = Command::new(&command.program);
-    builder
-        .args(&command.arguments)
-        .current_dir(worktree)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // Own the process group so a timeout can kill the whole tree. `cargo test`
-    // and `bun run` both spawn children; killing only the direct child leaves a
-    // grandchild holding the pipes open, and the drain threads would never end.
+    builder.args(&command.arguments).current_dir(worktree);
     // Verification runs the real build (`cargo test`, `bun run check`), so this
     // is where a shared cache pays off most: a check in a fresh worker worktree
     // reuses the repository's artifacts instead of compiling the world.
     crate::build_cache::apply(&mut builder, worktree);
+    run_bounded(builder, &command.program, Duration::from_secs(CHECK_TIMEOUT_SECONDS), &|| false)
+}
+
+/// Run a prepared command to its end, its time limit or `stop`, and turn it
+/// into a verdict. A stopped command reads as blocked: it says nothing.
+pub(crate) fn run_bounded(mut builder: Command, program: &str, limit: Duration, stop: &dyn Fn() -> bool) -> CommandOutcome {
+    let started = Instant::now();
+    builder.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Own the process group so a timeout can kill the whole tree. `cargo test`
+    // and `bun run` both spawn children; killing only the direct child leaves a
+    // grandchild holding the pipes open, and the drain threads would never end.
     crate::adapters::configure_process_group(&mut builder);
     let spawned = builder.spawn();
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
-            let detail = format!("could not start {}: {error}", command.program);
+            let detail = format!("could not start {program}: {error}");
             return CommandOutcome {
                 status: CheckStatus::Blocked,
                 output_digest: digest(&detail),
@@ -282,11 +284,12 @@ pub fn execute(worktree: &Path, command: &ShellCommand) -> CommandOutcome {
     // until the timeout killed it and recorded a passing command as failed.
     let stdout = child.stdout.take().map(drain_on_thread);
     let stderr = child.stderr.take().map(drain_on_thread);
-    let deadline = Duration::from_secs(CHECK_TIMEOUT_SECONDS);
+    let mut stopped = false;
     let exit = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() >= deadline => {
+            Ok(None) if started.elapsed() >= limit || stop() => {
+                stopped = started.elapsed() < limit;
                 // Terminate the group, not just the leader, so no descendant
                 // survives holding stdout/stderr open.
                 if !crate::adapters::terminate_process_group(child.id()) {
@@ -297,7 +300,7 @@ pub fn execute(worktree: &Path, command: &ShellCommand) -> CommandOutcome {
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(error) => {
-                let detail = format!("could not wait for {}: {error}", command.program);
+                let detail = format!("could not wait for {program}: {error}");
                 return CommandOutcome {
                     status: CheckStatus::Blocked,
                     output_digest: digest(&detail),
@@ -310,11 +313,10 @@ pub fn execute(worktree: &Path, command: &ShellCommand) -> CommandOutcome {
     let err = stderr.map(join_drain).unwrap_or_default();
     let elapsed = started.elapsed().as_secs();
     let Some(exit) = exit else {
-        let detail = format!(
-            "timed out after {CHECK_TIMEOUT_SECONDS}s and was killed\n--- stdout ---\n{out}\n--- stderr ---\n{err}"
-        );
+        let ended = if stopped { "stopped".to_owned() } else { format!("timed out after {}s and was killed", limit.as_secs()) };
+        let detail = format!("{ended}\n--- stdout ---\n{out}\n--- stderr ---\n{err}");
         return CommandOutcome {
-            status: CheckStatus::Failed,
+            status: if stopped { CheckStatus::Blocked } else { CheckStatus::Failed },
             output_digest: digest(&detail),
             detail,
         };

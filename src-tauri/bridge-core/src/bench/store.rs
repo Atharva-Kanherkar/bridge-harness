@@ -361,7 +361,9 @@ pub fn interrupt_running(db: &Connection, now: &str) -> Result<usize, BridgeErro
     Ok(runs)
 }
 
-pub fn add_spend(db: &Connection, run_id: &str, task_id: &str, microusd: u64) -> Result<(), BridgeError> {
+/// Add to a task's spend and its run's. Negative when a provider's final
+/// figure is below the running estimate it replaces.
+pub fn add_spend(db: &Connection, run_id: &str, task_id: &str, microusd: i64) -> Result<(), BridgeError> {
     let transaction = db.unchecked_transaction()?;
     transaction.execute("UPDATE bench_runs SET spent_microusd=spent_microusd+?2 WHERE id=?1", params![run_id, microusd])?;
     transaction.execute(
