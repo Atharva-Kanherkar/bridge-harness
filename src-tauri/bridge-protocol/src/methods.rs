@@ -612,6 +612,14 @@ methods![
     (PostReview, "reviews", "post_review"),
     (GetReviewJobSettings, "reviews", "get_review_job_settings"),
     (SaveReviewJobSettings, "reviews", "save_review_job_settings"),
+    // bench: the person's own chats replayed against a model and graded
+    (BenchCandidates, "bench", "bench_candidates"),
+    (BenchEstimate, "bench", "bench_estimate"),
+    (StartBench, "bench", "start_bench"),
+    (CancelBench, "bench", "cancel_bench"),
+    (BenchRun, "bench", "bench_run"),
+    (BenchResult, "bench", "bench_result"),
+    (ListBenchRuns, "bench", "list_bench_runs"),
 ];
 
 impl MethodName {

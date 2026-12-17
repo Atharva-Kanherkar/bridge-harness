@@ -1291,6 +1291,87 @@ async fn retry_review(
 }
 
 #[tauri::command]
+async fn bench_candidates(
+    workspace_id: Option<String>,
+    session_ids: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchCandidates, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchCandidatesParams { workspace_id, session_ids };
+    blocking("Bridge Bench", move || api::bench_candidates(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_estimate(
+    task_ids: Vec<String>,
+    harness: String,
+    model: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchEstimate, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchEstimateParams { task_ids, harness, model };
+    blocking("Bridge Bench", move || api::bench_estimate(&core, &params)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn start_bench(
+    task_ids: Vec<String>,
+    harness: String,
+    model: String,
+    effort: Option<String>,
+    budget_cents: u32,
+    tiers: Option<Vec<bridge_protocol::messages::BenchTier>>,
+    judge: Option<bridge_protocol::messages::BenchModel>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::StartBenchParams { task_ids, harness, model, effort, budget_cents, tiers, judge };
+    blocking("Bridge Bench", move || api::start_bench(&core, &params)).await
+}
+
+#[tauri::command]
+async fn cancel_bench(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::CancelBenchParams { run_id };
+    blocking("Bridge Bench", move || api::cancel_bench(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_run(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunDetail, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchRunParams { run_id };
+    blocking("Bridge Bench", move || api::bench_run(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_result(
+    run_id: String,
+    task_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchResultDetail, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchResultParams { run_id, task_id };
+    blocking("Bridge Bench", move || api::bench_result(&core, &params)).await
+}
+
+#[tauri::command]
+async fn list_bench_runs(
+    workspace_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunList, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ListBenchRunsParams { workspace_id };
+    blocking("Bridge Bench", move || api::list_bench_runs(&core, &params)).await
+}
+
+#[tauri::command]
 async fn decide_review(
     job_id: String,
     decisions: Vec<bridge_protocol::messages::ReviewFindingDecisionInput>,
@@ -5117,6 +5198,7 @@ fn start_embedded(
     bridge_core::memory_consolidation_live::start_consolidation_maintenance(core.clone());
     bridge_core::title_jobs_live::start_title_maintenance(core.clone());
     bridge_core::reviews::start_review_maintenance(core.clone());
+    bridge_core::bench::runner::recover(&core);
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
@@ -5325,6 +5407,13 @@ pub fn run() -> i32 {
             post_review,
             get_review_job_settings,
             save_review_job_settings,
+            bench_candidates,
+            bench_estimate,
+            start_bench,
+            cancel_bench,
+            bench_run,
+            bench_result,
+            list_bench_runs,
             get_state,
             get_app_state,
             get_app_state_delta,

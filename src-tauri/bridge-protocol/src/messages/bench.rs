@@ -209,8 +209,9 @@ pub struct BenchEstimateParams {
 #[serde(rename_all = "camelCase")]
 pub struct BenchEstimate {
     pub tokens: u64,
-    /// At the model's list price. Absent when Bridge has no price and the
-    /// harness reports its own cost while it runs.
+    /// At the model's list price, without the simulated person and the judge.
+    /// Absent when Bridge has no price and the harness reports its own cost
+    /// while it runs.
     pub cost_microusd: Option<u64>,
     pub wall_ms: u64,
     /// Tasks whose chat recorded no usage, filled in with the median of the
@@ -329,9 +330,10 @@ pub struct BenchResult {
     /// Web, GitHub and remote lookups the model made. The sandbox hides the
     /// answer on this machine; it cannot hide a public repository.
     pub outside_lookups: u32,
+    /// What the model itself used, cached input included.
     pub tokens_in: u64,
     pub tokens_out: u64,
-    /// The replay, its simulated person and its judge.
+    /// The model, its simulated person and its judge.
     pub cost_microusd: u64,
     pub wall_ms: u64,
     /// Content stamp of the replay that was graded.

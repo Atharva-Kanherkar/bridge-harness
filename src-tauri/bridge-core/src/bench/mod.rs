@@ -7,14 +7,18 @@
 //! * `models`: model families, the judge, and the estimate.
 //! * `store`: tasks, runs and results.
 //! * `report`: a run in numbers, and when two runs may be compared.
+//! * `runner`: the calls a client makes, and the thread that drives a run.
 
 pub mod grade;
 pub mod mining;
 pub mod models;
 pub mod replay;
 pub mod report;
+pub mod runner;
 pub mod session;
 pub mod store;
+
+pub use runner::BenchRuntime;
 
 #[cfg(test)]
 pub(crate) mod fixtures;

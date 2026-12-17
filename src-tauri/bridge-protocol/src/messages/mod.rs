@@ -781,6 +781,14 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
+    // bench
+    (BenchCandidates, BenchCandidatesParams, BenchCandidates),
+    (BenchEstimate, BenchEstimateParams, BenchEstimate),
+    (StartBench, StartBenchParams, BenchRunResult),
+    (CancelBench, CancelBenchParams, BenchRunResult),
+    (BenchRun, BenchRunParams, BenchRunDetail),
+    (BenchResult, BenchResultParams, BenchResultDetail),
+    (ListBenchRuns, ListBenchRunsParams, BenchRunList),
 ];
 
 /// The documented exceptions to result typing: every method whose result is
