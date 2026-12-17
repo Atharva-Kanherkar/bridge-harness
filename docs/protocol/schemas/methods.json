@@ -2753,6 +2753,34 @@
       "resultSchema": "share-taste-rule-result.json"
     },
     {
+      "command": "propose_playbook",
+      "domain": "sync",
+      "method": "sync/propose_playbook",
+      "paramsSchema": "propose-playbook-params.json",
+      "resultSchema": "playbook.json"
+    },
+    {
+      "command": "list_my_playbooks",
+      "domain": "sync",
+      "method": "sync/list_my_playbooks",
+      "paramsSchema": "list-my-playbooks-params.json",
+      "resultSchema": "my-playbooks.json"
+    },
+    {
+      "command": "list_playbook_drafts",
+      "domain": "sync",
+      "method": "sync/list_playbook_drafts",
+      "paramsSchema": null,
+      "resultSchema": "playbook-drafts.json"
+    },
+    {
+      "command": "resolve_playbook_draft",
+      "domain": "sync",
+      "method": "sync/resolve_playbook_draft",
+      "paramsSchema": "resolve-playbook-draft-params.json",
+      "resultSchema": "resolve-playbook-draft-result.json"
+    },
+    {
       "command": "list_companions",
       "domain": "companion",
       "method": "companion/list_companions",
@@ -3700,7 +3728,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 115
+    "minor": 116
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -17,7 +17,7 @@ import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, Prewar
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
 import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
 import type { UnavailableKind } from "./protocol/generated/protocol";
-import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, ShareTasteRuleResult, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
@@ -26,7 +26,7 @@ import { mockCancelPhoneOffer, mockCreatePhoneOffer, mockPhoneLinkStatus, mockRe
 import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
 import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
 import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
-import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
+import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListMyPlaybooks, mockListPlaybookDrafts, mockListSyncDevices, mockProposePlaybook, mockResolvePlaybookDraft, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, mockTelemetryStatus, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
@@ -2664,6 +2664,12 @@ export const bridgeApi = {
   listCloudOwners: async (): Promise<CloudOwners> => hasBackend() ? call("sync/list_cloud_owners") : mockListCloudOwners(),
   leaveCloudOwner: async (ownerId: string): Promise<CloudOwners> => hasBackend() ? call("sync/leave_cloud_owner", { ownerId }) : mockLeaveCloudOwner(ownerId),
   shareTasteRule: async (recordId: string, teamOwnerId: string): Promise<ShareTasteRuleResult> => hasBackend() ? call("sync/share_taste_rule", { recordId, teamOwnerId }) : mockShareTasteRule(recordId, teamOwnerId),
+  /** Propose a rule to a team or the organization for an admin to decide (#1440). */
+  proposePlaybook: async (params: ProposePlaybookParams): Promise<Playbook> => hasBackend() ? call("sync/propose_playbook", params) : mockProposePlaybook(params),
+  listMyPlaybooks: async (orgId: string): Promise<MyPlaybooks> => hasBackend() ? call("sync/list_my_playbooks", { orgId }) : mockListMyPlaybooks(),
+  /** Proposals chats drafted on this Mac, waiting for the person to send or discard. */
+  listPlaybookDrafts: async (): Promise<PlaybookDrafts> => hasBackend() ? call("sync/list_playbook_drafts") : mockListPlaybookDrafts(),
+  resolvePlaybookDraft: async (params: ResolvePlaybookDraftParams): Promise<ResolvePlaybookDraftResult> => hasBackend() ? call("sync/resolve_playbook_draft", params) : mockResolvePlaybookDraft(params),
   /** The person's paired iPhones and this Mac's forwarding switches. Asks Bridge Cloud; signed out it answers at once. */
   listCompanions: async (): Promise<CompanionList> => hasBackend() ? call("companion/list_companions") : mockListCompanions(),
   /** A single-use pairing link (valid ten minutes) and its QR code. */

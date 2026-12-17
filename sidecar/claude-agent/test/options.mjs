@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BRIDGE_ORG_READ_TOOLS, buildOptions, chatToolSelection, permissionOptions, sdkEffort, sdkFlagSettings, withDeniedServers } from "../options.mjs";
+import { BRIDGE_ORG_READ_TOOLS, BRIDGE_ORG_REVIEWED_TOOLS, buildOptions, chatToolSelection, permissionOptions, sdkEffort, sdkFlagSettings, withDeniedServers } from "../options.mjs";
 
 const base = {
   sessionId: "11111111-1111-4111-8111-111111111111",
@@ -212,7 +212,7 @@ test("ask mode allows bridge-org read-only tools and subagents are denied bridge
   for (const mode of ["Shared", "Isolated"]) {
     const options = permissionOptions(mode, false, servers);
     assert.equal(options.permissionMode, "acceptEdits");
-    for (const tool of BRIDGE_ORG_READ_TOOLS) {
+    for (const tool of [...BRIDGE_ORG_READ_TOOLS, ...BRIDGE_ORG_REVIEWED_TOOLS]) {
       assert.ok(options.allowedTools.includes(tool), `${mode} allows ${tool}`);
     }
   }

@@ -136,6 +136,19 @@ their teams; anyone else 404):
   must confirm it in Bridge. Nothing reaches Bridge Cloud until the person
   presses Send on the draft. Incognito chats are refused. The draft is
   validated like the cloud does (lengths, control characters).
+- Amended during P7b:
+  - `fromRecordId` is dropped: the cloud stores no link to the personal
+    rule, so the desktop sends the rule's text and kind instead.
+  - `path_globs` stays on `sync/propose_playbook` (a personal rule's paths go
+    with it); the chat tool takes no paths.
+  - Drafts are capped at 3 per chat and 20 on the Mac (429 past that), and
+    refuse credentials as `memory_propose` does.
+  - Proposing needs no Taste rules sync, only a signed-in person in an
+    organization; Share with team still needs it.
+  - The tool is in the Claude sidecar's reviewed allowlist
+    (`BRIDGE_ORG_REVIEWED_TOOLS`), since Bridge shows the draft to the
+    person before anything is sent, like `memory_propose`.
+  - The drafts table is schema migration 142.
 
 ## Unit Tests
 
