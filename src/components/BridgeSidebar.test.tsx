@@ -385,34 +385,16 @@ describe("BridgeSidebar theming", () => {
     expect(html).not.toMatch(/bg-\[#|bg-white\/|backdrop-blur/);
   });
 
-  it("uses the chat-row accent for the active repository instead of an opaque black header", () => {
+  it("leaves an open repository unfilled so only the open chat is highlighted", () => {
     localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
     const html = render({
       activeSessionId: "chat-1",
       chats: [session("chat-1", { workspaceId: "workspace-1" })],
     });
     const repository = groupHeader(html, "harness");
-    expect(repository).toContain("bg-accent");
+    expect(repository).not.toContain("bg-accent font-medium");
+    expect(repository).toContain("hover:bg-accent/70");
     expect(repository).not.toContain("bg-sidebar ");
-  });
-
-  it("fills only the repository that holds the open chat", () => {
-    localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
-    const other: Workspace = { ...workspace, id: "workspace-2", title: "deck-shell" };
-    const html = render({
-      workspaces: [workspace, other],
-      activeSessionId: "chat-1",
-      chats: [
-        session("chat-1", { title: "Policy engine budget", workspaceId: "workspace-1" }),
-        session("chat-2", { title: "Deck polish", workspaceId: "workspace-2" }),
-      ],
-    });
-    const active = groupHeader(html, "harness");
-    const idle = groupHeader(html, "deck-shell");
-    expect(active).toContain("bg-accent font-medium");
-    expect(idle).not.toContain("bg-accent font-medium");
-    expect(idle).toContain("hover:bg-accent/70");
-    expect(idle.split("hover:bg-accent/70").join("")).not.toContain("bg-accent/70");
   });
 
   it("lets repository groups scroll out instead of pinning the active repository", () => {

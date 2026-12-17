@@ -536,6 +536,9 @@ pub struct BridgeCore {
     pub team_telemetry: crate::team_telemetry::TeamTelemetryRuntime,
     /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
+    /// The Bridge phone app on the local network: the listener's report,
+    /// signed-in phones and the sign-in throttle. See `phone_link`.
+    pub phone_link: Arc<crate::phone_link::PhoneLinkRuntime>,
     /// Last time each session produced adapter output, used by the worker
     /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
     /// only — process death is already handled by the reader-thread EOF path.
@@ -936,6 +939,7 @@ impl BridgeCore {
             sync: Default::default(),
             team_telemetry: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),
@@ -1172,6 +1176,7 @@ impl BridgeCore {
             sync,
             team_telemetry: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),

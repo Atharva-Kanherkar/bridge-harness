@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 32 32">
+  <title>Bridge</title>
+  <rect width="32" height="32" fill="#000000"/>
+  <path fill="#e4e4e4" fill-rule="evenodd" d="M8 5h13v3h3v7h-3v3h4v6h-3v3H8V5Zm4 4v5h8V9h-8Zm0 10v4h9v-4h-9Z"/>
+</svg>

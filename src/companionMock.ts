@@ -22,7 +22,7 @@ export function mockListCompanions(): CompanionList {
 }
 
 /** A finder pattern in each corner: enough to look like a QR code in the dev server. */
-function fakeQr(size = 25): string[] {
+export function fakeQr(size = 25): string[] {
   const finder = (x: number, y: number) => {
     const ring = Math.max(Math.abs(x - 3), Math.abs(y - 3));
     return ring !== 2 && ring <= 3;
