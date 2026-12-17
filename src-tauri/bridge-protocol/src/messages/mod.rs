@@ -383,6 +383,9 @@ typed_methods![
     (GetDreamReport, GetDreamReportParams, MemoryDreamReport),
     (UndoDreamOperation, UndoDreamOperationParams, MemoryDreamUndoResult),
     (UndoDream, UndoDreamParams, MemoryDreamUndoResult),
+    (GetCleanupSuggestions, _, MemoryCleanupSuggestions),
+    (CleanUp, CleanUpParams, MemoryCleanUpResult),
+    (GetTopics, _, MemoryTopics),
     // taste
     (ListTasteRules, ListTasteRulesParams, ListTasteRulesResult),
     (GetTasteEvidence, GetTasteEvidenceParams, TasteEvidence),

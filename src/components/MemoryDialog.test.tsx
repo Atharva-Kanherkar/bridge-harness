@@ -1080,6 +1080,18 @@ describe("MemoryDialog retention", () => {
     expect(update).toHaveBeenCalledWith("propose");
   });
 
+  it("says what a dream that only sorted did", async () => {
+    vi.mocked(bridgeApi.memoryActivityLog).mockResolvedValue([{
+      source: "consolidation", status: "completed", applied: 0, refused: 0, at: new Date().toISOString(), runId: "d1",
+      dream: { merged: 0, corrected: 0, expired: 0, grouped: 0, retired: 0, approved: 0, rejected: 0, kept: 5, undone: 0, sorted: 12, topics: 1 },
+    }]);
+    mount();
+    await flush();
+    click(tab("Activity"));
+    expect(container.textContent).toMatch(/Dreamed at \d\d:\d\d: sorted 12 into 1 topic(?!s)/);
+    expect(container.textContent).not.toContain("nothing to change");
+  });
+
   it("shows already-known counts and nothing-new runs in Activity", async () => {
     vi.mocked(bridgeApi.memoryActivityLog).mockResolvedValue([
       { source: "extraction", status: "completed", applied: 2, refused: 0, known: 3, at: new Date().toISOString() },
@@ -1091,5 +1103,67 @@ describe("MemoryDialog retention", () => {
     expect(container.textContent).toContain("2 proposals written, 3 already known");
     expect(container.textContent).toContain("Nothing new to read");
     expect(container.textContent).not.toContain("nothing_new");
+  });
+});
+
+describe("Memory clean-up", () => {
+  const notice = () => document.querySelector('[aria-label="Memory clean-up"]');
+  const suggest = (...found: [string, string][]) => vi.spyOn(bridgeApi, "memoryCleanupSuggestions").mockImplementation(async () => ({
+    scopeKey: "account:local",
+    suggestions: found.map(([id, reason]) => ({ record: store.find(item => item.id === id)!, reason })),
+  }));
+
+  it("shows nothing when there is nothing to clear, or the read fails", async () => {
+    const onError = vi.fn();
+    const read = suggest();
+    mount({ onError });
+    await flush();
+    expect(read).toHaveBeenCalled();
+    expect(notice()).toBeNull();
+    read.mockRejectedValue(new Error("no"));
+    act(() => memoryHandler!({ scopeKey: "account:local" }));
+    await flush();
+    expect(notice()).toBeNull();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("clears every suggestion in one call", async () => {
+    suggest(["r-tabs", "agent_reply"], ["r-tz", "duplicate"]);
+    const clean = vi.spyOn(bridgeApi, "cleanUpMemory").mockImplementation(async retire => ({ retired: retire, kept: [], refused: [] }));
+    mount();
+    await flush();
+    expect(notice()!.textContent).toContain("2 saved memories look like mistakes");
+    click(buttonNamed("Clear 2")!);
+    await flush();
+    expect(clean).toHaveBeenCalledTimes(1);
+    expect(clean).toHaveBeenCalledWith(["r-tabs", "r-tz"], []);
+    expect(notice()).toBeNull();
+  });
+
+  it("keeps one and leaves the rest to decide", async () => {
+    suggest(["r-tabs", "agent_reply"], ["r-tz", "duplicate"]);
+    const clean = vi.spyOn(bridgeApi, "cleanUpMemory").mockImplementation(async (_retire, keep) => ({ retired: [], kept: keep, refused: [] }));
+    mount();
+    await flush();
+    click(buttonNamed("Show")!);
+    expect(notice()!.textContent).toContain("An agent's message, saved as your words");
+    expect(notice()!.textContent).toContain("Repeats another memory");
+    click(document.querySelector('[aria-label="Keep: Prefers tabs over spaces"]')!);
+    await flush();
+    expect(clean).toHaveBeenCalledWith([], ["r-tabs"]);
+    expect(notice()!.textContent).toContain("1 saved memory looks like a mistake");
+    expect(buttonNamed("Clear 1")).toBeTruthy();
+  });
+
+  it("says so when a memory changed since, and keeps it listed", async () => {
+    const onError = vi.fn();
+    suggest(["r-tabs", "agent_reply"]);
+    vi.spyOn(bridgeApi, "cleanUpMemory").mockImplementation(async retire => ({ retired: [], kept: [], refused: retire.map(id => ({ id, reason: "changed" })) }));
+    mount({ onError });
+    await flush();
+    click(buttonNamed("Clear 1")!);
+    await flush();
+    expect(onError).toHaveBeenCalledWith("1 memory changed since, so nothing was done to it.");
+    expect(notice()).not.toBeNull();
   });
 });

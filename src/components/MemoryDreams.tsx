@@ -34,7 +34,9 @@ function spendLabel(microusd: number): string {
 /** One line for a settled dream: "Dreamed at 03:02: merged 6, approved 4 · $0.04". */
 export function dreamSummary(entry: MemoryActivityEntry): string {
   const tally = entry.dream;
-  const counts = tally ? DREAM_COUNTS.filter(([key]) => tally[key] > 0).map(([key, label]) => `${label} ${tally[key]}`) : [];
+  const counts = tally ? DREAM_COUNTS.filter(([key]) => (tally[key] ?? 0) > 0).map(([key, label]) => `${label} ${tally[key]}`) : [];
+  const { sorted = 0, topics = 0 } = tally ?? {};
+  if (sorted > 0) counts.push(`sorted ${sorted} into ${topics} ${topics === 1 ? "topic" : "topics"}`);
   const spend = (entry.spendMicrousd ?? 0) > 0 ? ` · ${spendLabel(entry.spendMicrousd ?? 0)}` : "";
   const undone = tally && tally.undone > 0 ? ` · ${tally.undone} undone` : "";
   return `Dreamed at ${dreamClock(entry.at)}: ${counts.length ? counts.join(", ") : "nothing to change"}${spend}${undone}`;
@@ -132,7 +134,7 @@ export function DreamRun({ entry, onError }: { entry: MemoryActivityEntry; onErr
       {report === undefined
         ? <SkeletonRows label="Reading this dream" rows={2} meta={false} framed={false} />
         : report.operations.length === 0
-          ? <p className="py-1 text-faint">Nothing changed this night.</p>
+          ? <p className="py-1 text-faint">{(entry.dream?.sorted ?? 0) > 0 ? "No memory changed this night. It only sorted them into topics." : "Nothing changed this night."}</p>
           : <>
             <ul className="divide-y divide-border">
               {report.operations.map(operation => (

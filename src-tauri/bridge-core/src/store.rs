@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 139;
+const LATEST_SCHEMA_VERSION: i64 = 140;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1070,6 +1070,9 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Phones paired with this Mac for the phone link: public device
             // keys and ticket hashes only. See `phone_link::registry`.
             139 => crate::phone_link::install_registry(&transaction)?,
+            // Topics the nightly dream sorts memories into, and which topic
+            // each memory is in. See `memory_topics`.
+            140 => crate::memory_topics::install_store(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

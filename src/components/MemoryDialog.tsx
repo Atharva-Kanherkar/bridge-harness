@@ -25,6 +25,7 @@ import { friendlyError } from "../errors";
 import { searchRecords } from "../memoryStats";
 import { harnessLabel } from "../utils";
 import { relative } from "./UsageInsights";
+import { MemoryCleanup } from "./MemoryCleanup";
 import { MemoryInsights } from "./MemoryInsights";
 import { DreamRun } from "./MemoryDreams";
 import { TasteRules } from "./TasteRules";
@@ -32,6 +33,7 @@ import { MemorySessions } from "./MemorySessions";
 import type {
   AdapterDescriptor,
   MemoryCapabilities,
+  MemoryCleanupSuggestion,
   MemoryActivityEntry,
   MemoryExtractionSettings,
   MemoryModelSettings,
@@ -160,6 +162,8 @@ export function MemoryDialog({
   // Retired and expired memories a person can restore.
   const [retiredList, setRetiredList] = useState<MemoryList>();
   const [retention, setRetention] = useState<MemoryRetentionSettings>();
+  // Saved memories that may not be worth keeping.
+  const [suggestions, setSuggestions] = useState<MemoryCleanupSuggestion[]>([]);
   // Proposals ticked for one bulk decision. Pruned whenever the queue reloads.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [loadingMore, setLoadingMore] = useState<MemoryStatus | null>(null);
@@ -254,6 +258,7 @@ export function MemoryDialog({
     setProposedList(undefined);
     setRetiredList(undefined);
     setRetention(undefined);
+    setSuggestions([]);
     setSelected(new Set());
     setLoadingMore(null);
     setSettings(undefined);
@@ -289,6 +294,10 @@ export function MemoryDialog({
     const load = () => {
       const generation = ++readGeneration.current;
       const revision = modelRevision.current;
+      // Only a hint to tidy up: a failed read shows no notice, not an error.
+      bridgeApi.memoryCleanupSuggestions()
+        .then(read => { if (active && generation === readGeneration.current) setSuggestions(read.suggestions); })
+        .catch(() => {});
       Promise.all([
         readMemoryPages("active", loadedCount.current.active, lastLoaded.current.active),
         readMemoryPages("proposed", loadedCount.current.proposed, lastLoaded.current.proposed),
@@ -518,6 +527,7 @@ export function MemoryDialog({
       </Alert>}
       {tab === "pins" && <div>
         {composing && composer}
+        <MemoryCleanup found={suggestions} onError={onError} />
         <ScreenHeading title="Saved memories" className="mb-4" action={<>
           <SearchReveal label="Search memory" placeholder="Search memories" value={query} onChange={setQuery} />
           <FilterMenu<string> label="Filter by type" icon={ListFilter} value={filter ?? "all"} onChange={next => setFilter(next === "all" ? null : next)}

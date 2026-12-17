@@ -48,7 +48,7 @@ import { createInvokeQueue } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
-import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
+import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult } from "./types";
 import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
@@ -982,6 +982,16 @@ function memRecord(
     validFrom: at, createdAt: at, updatedAt: at, ...extra,
   };
 }
+const MOCK_AGENT_REPLIES = [
+  "CI is rerunning on the latest commit. The earlier failures were my own test bug, and I've fixed it.",
+  "These are missing node_modules in the fresh worktree, not related to my change. Let's install deps.",
+  "The full suite passed. I'm bringing the branch onto current main and running the final checks there.",
+];
+const mockKeptMemories = new Set<string>();
+/** Core compares a pin with its chat's transcript; the mock knows its own. */
+const mockCleanupSuggestions = (): MemoryCleanupSuggestion[] => mockMemoryRecords
+  .filter(record => record.status === "active" && !mockKeptMemories.has(record.id) && MOCK_AGENT_REPLIES.includes(record.body))
+  .map(record => ({ record: structuredClone(record), reason: "agent_reply" }));
 const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_a1c4", "Styles exclusively with Tailwind v4 utilities — no CSS-in-JS, no inline style a utility can express.", "preference", "active", "user_explicit", { confidenceBps: 9600 }),
   memRecord("mem_a2f7", "Ships every commit as Conventional Commits; never cites issue or PR numbers in the message.", "decision", "active", "user_explicit", { confidenceBps: 8800 }),
@@ -995,6 +1005,8 @@ const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_p1a8", "Read-only workers need an injected GH_TOKEN — the sandbox blocks the keychain.", "fact", "proposed", "model_proposal", { confidenceBps: 7100, rationale: "run 8821 · seen in 3 sessions" }),
   memRecord("mem_p2b5", "Prefers vitest -t filters over whole-file runs while triaging.", "preference", "proposed", "model_proposal", { confidenceBps: 6200, rationale: "run 8813" }),
   memRecord("mem_p3c7", "Check the upstream tracker before deep-diving a security-hunt candidate.", "constraint", "proposed", "agent_proposal", { rationale: "The person said to keep this for every future hunt." }),
+  // Agent replies an old "Remember this" saved whole, which the clean-up finds.
+  ...MOCK_AGENT_REPLIES.map((body, index) => memRecord(`mem_j${index}`, body, "preference", "active", "user_explicit", { createdAt: `2026-08-0${index + 1}T09:00:00Z` })),
   memRecord("mem_d1c9", "Sprint-scoped: land the onboarding picker before Friday.", "constraint", "deleted", "model_proposal", { confidenceBps: 3000, createdAt: "2026-08-05T09:00:00Z", validTo: "2026-08-18T09:00:00Z" }),
   memRecord("mem_r1e4", "Keeps the staging database on Postgres 15 until the upgrade lands.", "fact", "expired", "model_proposal", { confidenceBps: 7800, rationale: "retired after 90 days unused", createdAt: "2026-05-02T09:00:00Z", validTo: "2026-08-20T09:00:00Z" }),
   memRecord("mem_r2b8", "Reviews land on Tuesdays and Thursdays.", "decision", "expired", "model_proposal", { confidenceBps: 8100, createdAt: "2026-04-14T09:00:00Z", validTo: "2026-08-12T09:00:00Z" }),
@@ -1028,7 +1040,7 @@ const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISO
 const mockActivityLog: MemoryActivityEntry[] = [
   { source: "extraction", status: "completed", applied: 2, refused: 0, known: 3, at: daysAgo(0.1) },
   { source: "extraction", status: "cancelled", applied: 0, refused: 0, detail: "nothing_new", at: daysAgo(0.5) },
-  { source: "consolidation", status: "completed", applied: 4, refused: 1, detail: "applied 4 refused 1 invalid 0 kept 9 deferred 0", at: daysAgo(0.3), runId: "dream-mock", spendMicrousd: 41_000, dream: { merged: 1, corrected: 0, expired: 1, grouped: 0, retired: 0, approved: 1, rejected: 1, kept: 9, undone: 0 } },
+  { source: "consolidation", status: "completed", applied: 4, refused: 1, detail: "applied 4 refused 1 invalid 0 kept 9 deferred 0", at: daysAgo(0.3), runId: "dream-mock", spendMicrousd: 41_000, dream: { merged: 1, corrected: 0, expired: 1, grouped: 0, retired: 0, approved: 1, rejected: 1, kept: 9, undone: 0, sorted: 12, topics: 5 } },
   { source: "extraction", status: "failed", applied: 0, refused: 0, detail: "the harness ended before answering", at: daysAgo(3) },
   { source: "extraction", status: "completed", applied: 1, refused: 0, at: daysAgo(6) },
 ];
@@ -4872,6 +4884,26 @@ export const bridgeApi = {
     const open = (mockDreams[runId]?.operations ?? []).filter(operation => !operation.undoneAt).map(operation => operation.index);
     return mockUndo(runId, open);
   },
+  /** Saved memories that may not be worth keeping. No model is called. */
+  memoryCleanupSuggestions: async (): Promise<MemoryCleanupSuggestions> => {
+    if (hasBackend()) return call("memory/get_cleanup_suggestions");
+    return { scopeKey: "account:local", suggestions: mockCleanupSuggestions() };
+  },
+  /** Move suggestions to Retired, or keep them so they are not suggested again. */
+  cleanUpMemory: async (retire: string[], keep: string[]): Promise<MemoryCleanUpResult> => {
+    if (hasBackend()) return call("memory/clean_up", { retire, keep });
+    const suggested = new Set(mockCleanupSuggestions().map(entry => entry.record.id));
+    const result: MemoryCleanUpResult = { retired: [], kept: [], refused: [] };
+    const now = new Date().toISOString();
+    for (const [id, retiring] of [...retire.map(id => [id, true] as const), ...keep.map(id => [id, false] as const)]) {
+      const record = mockMemoryRecords.find(item => item.id === id);
+      if (!record || !suggested.has(id)) { result.refused.push({ id, reason: "This memory changed since, so it was left as it is." }); continue; }
+      if (retiring) { record.status = "expired"; record.validTo = now; record.updatedAt = now; result.retired.push(id); }
+      else { mockKeptMemories.add(id); result.kept.push(id); }
+    }
+    if (result.retired.length || result.kept.length) emitMemoryChanged("account:local");
+    return result;
+  },
   /** How memory cleans itself up: proposal expiry, retiring unused memories, the queue's own cap. */
   getRetentionSettings: async (): Promise<MemoryRetentionSettings> => {
     if (hasBackend()) return call("memory/get_retention_settings");
@@ -4893,6 +4925,7 @@ export const bridgeApi = {
     const now = new Date().toISOString();
     const record: MemoryRecord = { ...structuredClone(old), id: crypto.randomUUID(), status: "active", supersedes: old.id, validFrom: now, validTo: undefined, createdAt: now, updatedAt: now };
     old.status = "superseded";
+    mockKeptMemories.add(record.id);
     mockMemoryRecords.unshift(record);
     emitMemoryChanged(record.scopeKey);
     return structuredClone(record);

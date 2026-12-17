@@ -105,6 +105,18 @@
           "format": "int64",
           "type": "integer"
         },
+        "sorted": {
+          "default": 0,
+          "description": "Memories that had no topic and got one. 0 from a pre-1.112 daemon.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "topics": {
+          "default": 0,
+          "description": "Topics those memories went into.",
+          "format": "int64",
+          "type": "integer"
+        },
         "undone": {
           "format": "int64",
           "type": "integer"

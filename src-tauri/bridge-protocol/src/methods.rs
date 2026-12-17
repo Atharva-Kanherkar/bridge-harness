@@ -232,6 +232,11 @@ methods![
     (GetDreamReport, "memory", "get_dream_report"),
     (UndoDreamOperation, "memory", "undo_dream_operation"),
     (UndoDream, "memory", "undo_dream"),
+    // memories not worth keeping, which only the person clears, and the topics
+    // a dream sorts the rest into
+    (GetCleanupSuggestions, "memory", "get_cleanup_suggestions"),
+    (CleanUp, "memory", "clean_up"),
+    (GetTopics, "memory", "get_topics"),
     // taste — rules learned from what a person keeps, edits and drops; they
     // are memory records, approved and edited through the memory methods
     (ListTasteRules, "taste", "list_taste_rules"),

@@ -165,6 +165,7 @@ pub mod notes;
 pub mod outgoing;
 pub mod outgoing_tools;
 pub mod memory_activity;
+pub mod memory_cleanup;
 pub mod memory_consolidation;
 pub mod memory_consolidation_live;
 pub mod memory_dream;
@@ -176,6 +177,7 @@ pub mod memory_insights;
 pub mod memory_packet;
 pub mod memory_retention;
 pub mod memory_similarity;
+pub mod memory_topics;
 pub mod memory_tools;
 #[cfg(test)]
 mod memory_evals;

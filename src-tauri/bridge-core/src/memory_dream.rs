@@ -494,6 +494,12 @@ pub struct DreamReport {
     pub batches: usize,
     #[serde(default)]
     pub failed_batches: usize,
+    /// What sorting into topics did, when the dream sorted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topics: Option<crate::memory_topics::TopicSort>,
+    /// Why the dream tried to sort into topics and could not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topics_failed: Option<String>,
 }
 
 /// Per-kind counts of what a dream applied, and how much was undone.
@@ -508,6 +514,8 @@ pub struct DreamTally {
     pub rejected: i64,
     pub kept: i64,
     pub undone: i64,
+    pub sorted: i64,
+    pub topics: i64,
 }
 
 impl DreamReport {
@@ -524,7 +532,13 @@ impl DreamReport {
     }
 
     pub fn tally(&self) -> DreamTally {
-        let mut tally = DreamTally { kept: self.kept as i64, ..DreamTally::default() };
+        let topics = self.topics.clone().unwrap_or_default();
+        let mut tally = DreamTally {
+            kept: self.kept as i64,
+            sorted: topics.sorted as i64,
+            topics: topics.topics as i64,
+            ..DreamTally::default()
+        };
         for operation in &self.operations {
             if operation.undone_at.is_some() {
                 tally.undone += 1;
@@ -555,6 +569,9 @@ impl DreamReport {
         );
         if self.failed_batches > 0 {
             detail.push_str(&format!(" · {} of {} batches failed", self.failed_batches, self.batches));
+        }
+        if let Some(reason) = &self.topics_failed {
+            detail.push_str(&format!(" · topics not sorted: {reason}"));
         }
         detail
     }
@@ -624,10 +641,10 @@ impl From<rusqlite::Error> for Refusal {
 
 /// The last fenced block wins, as in consolidation before: a block quoted
 /// from a record body cannot outrank the model's real answer.
-fn fenced_payload(text: &str) -> Option<&str> {
+pub(crate) fn fenced_payload<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let mut search = text;
-    while let Some(start) = search.rfind(FENCE_TAG) {
-        let after = &search[start + FENCE_TAG.len()..];
+    while let Some(start) = search.rfind(tag) {
+        let after = &search[start + tag.len()..];
         if after.starts_with(['\n', '\r']) {
             if let Some(end) = after.find("\n```") {
                 return Some(after[..end].trim());
@@ -709,7 +726,7 @@ impl DreamGate {
         model_text: &str,
         now: DateTime<Utc>,
     ) -> Result<usize, BridgeError> {
-        let payload = fenced_payload(model_text).ok_or_else(|| {
+        let payload = fenced_payload(model_text, FENCE_TAG).ok_or_else(|| {
             BridgeError::Invalid("The model answered without a bridge-memory-operations block.".into())
         })?;
         let elements: Vec<serde_json::Value> = serde_json::from_str(payload)
@@ -1330,7 +1347,7 @@ fn insert_copy(db: &Connection, from: &Snapshot, restores: &str, now: &str) -> R
     Ok(id)
 }
 
-fn hold(db: &Connection, record_id: &str, run_id: &str, now: &str) -> Result<(), BridgeError> {
+pub(crate) fn hold(db: &Connection, record_id: &str, run_id: &str, now: &str) -> Result<(), BridgeError> {
     db.execute(
         "INSERT OR REPLACE INTO memory_dream_holds(record_id, run_id, created_at) VALUES(?1,?2,?3)",
         params![record_id, run_id, now],
@@ -1412,6 +1429,8 @@ impl DreamTally {
             rejected: self.rejected,
             kept: self.kept,
             undone: self.undone,
+            sorted: self.sorted,
+            topics: self.topics,
         }
     }
 }

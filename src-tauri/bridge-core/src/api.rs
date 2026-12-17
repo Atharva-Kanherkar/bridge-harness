@@ -4567,6 +4567,31 @@ pub fn undo_dream(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::MemoryDr
     })
 }
 
+/// Saved memories that may not be worth keeping. A read: only the person
+/// clears them.
+pub fn get_cleanup_suggestions(core: &Arc<BridgeCore>) -> Result<wire::MemoryCleanupSuggestions, BridgeError> {
+    crate::memory_cleanup::wire(&lock_db(core))
+}
+
+pub fn clean_up(
+    core: &Arc<BridgeCore>,
+    retire: &[String],
+    keep: &[String],
+) -> Result<wire::MemoryCleanUpResult, BridgeError> {
+    let result = crate::memory_cleanup::clean_up(&lock_db(core), retire, keep, chrono::Utc::now())?;
+    if !result.retired.is_empty() || !result.kept.is_empty() {
+        core.events.publish(CoreEvent::MemoryChanged {
+            scope_key: memory_ledger::account_memory_scope().to_string(),
+        });
+        crate::cloud_sync::notify_local_change(core);
+    }
+    Ok(result)
+}
+
+pub fn get_topics(core: &Arc<BridgeCore>) -> Result<wire::MemoryTopics, BridgeError> {
+    crate::memory_topics::wire(&lock_db(core))
+}
+
 /// The scope as it stood at one instant. History is a read, never a rewrite:
 /// nothing here reopens a closed interval or resurrects a tombstoned record.
 pub fn list_memory_records_as_of(

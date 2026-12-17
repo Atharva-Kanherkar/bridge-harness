@@ -1262,6 +1262,27 @@
       "resultSchema": "memory-dream-undo-result.json"
     },
     {
+      "command": "get_cleanup_suggestions",
+      "domain": "memory",
+      "method": "memory/get_cleanup_suggestions",
+      "paramsSchema": null,
+      "resultSchema": "memory-cleanup-suggestions.json"
+    },
+    {
+      "command": "clean_up",
+      "domain": "memory",
+      "method": "memory/clean_up",
+      "paramsSchema": "clean-up-params.json",
+      "resultSchema": "memory-clean-up-result.json"
+    },
+    {
+      "command": "get_topics",
+      "domain": "memory",
+      "method": "memory/get_topics",
+      "paramsSchema": null,
+      "resultSchema": "memory-topics.json"
+    },
+    {
       "command": "list_taste_rules",
       "domain": "taste",
       "method": "taste/list_taste_rules",
@@ -3679,7 +3700,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 114
+    "minor": 115
   },
   "reserved": {
     "cancel": "$/cancel",

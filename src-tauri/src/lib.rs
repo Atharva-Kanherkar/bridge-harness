@@ -4349,6 +4349,35 @@ async fn undo_dream(
 }
 
 #[tauri::command]
+async fn get_cleanup_suggestions(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryCleanupSuggestions, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory clean-up suggestions", move || api::get_cleanup_suggestions(&core)).await
+}
+
+#[tauri::command]
+async fn clean_up(
+    retire: Option<Vec<String>>,
+    keep: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryCleanUpResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Clean up memory", move || {
+        api::clean_up(&core, &retire.unwrap_or_default(), &keep.unwrap_or_default())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_topics(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryTopics, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory topics", move || api::get_topics(&core)).await
+}
+
+#[tauri::command]
 async fn get_memory_model(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryModelSettings, BridgeError> {
@@ -5821,6 +5850,9 @@ pub fn run() -> i32 {
             get_dream_report,
             undo_dream_operation,
             undo_dream,
+            get_cleanup_suggestions,
+            clean_up,
+            get_topics,
             interrupt_turn,
             retry_worker_task,
             refresh_account_usage,

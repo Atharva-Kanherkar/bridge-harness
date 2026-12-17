@@ -544,10 +544,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
 /// 1.113 client still pairs and never calls them; a 1.113 daemon refuses a
 /// 1.114 client.
+/// **1.115 cleans up and sorts memory**: `memory/get_cleanup_suggestions`,
+/// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
+/// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
+/// 1.114 daemon refuses a 1.115 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: LIVE_PAGES_MINOR,
+    minor: MEMORY_TOPICS_MINOR,
 };
+
+/// The minor that added memory clean-up suggestions and topics.
+pub const MEMORY_TOPICS_MINOR: u32 = 115;
 
 /// The first minor with live pages and comments.
 pub const LIVE_PAGES_MINOR: u32 = 114;
@@ -1933,7 +1940,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
         let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
         assert_eq!(LIVE_PAGES_MINOR, PHONE_LINK_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, live);
+        assert!(PROTOCOL_VERSION.accepts(live));
         assert!(live.accepts(before), "a 1.113 client never calls the live page or comment methods");
         assert!(!before.accepts(live), "a 1.114 client opens live pages and comments");
         for method in [
@@ -1975,6 +1982,19 @@ mod tests {
         assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.110 client ignores the field");
+    }
+
+    #[test]
+    fn memory_topics_is_additive_over_1_114() {
+        let before = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
+        let topics = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        assert_eq!(MEMORY_TOPICS_MINOR, LIVE_PAGES_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, topics);
+        assert!(topics.accepts(before), "a 1.114 client never calls the clean-up or topic methods");
+        assert!(!before.accepts(topics), "a 1.115 client reads memory/get_cleanup_suggestions");
+        for method in ["memory/get_cleanup_suggestions", "memory/clean_up", "memory/get_topics"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]
