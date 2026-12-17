@@ -2645,6 +2645,11 @@ pub fn prepare_workspace_worktree(
     git::validate_repo(workspace_path).map_err(|_| {
         BridgeError::Invalid("Connect a Git repository before creating an isolated worktree".into())
     })?;
+    if !git::has_commits(workspace_path) {
+        return Err(BridgeError::Invalid(
+            "This repository has no commits yet, so an isolated worktree would have nothing to start from. Make a first commit, or use Work on branch".into(),
+        ));
+    }
     let workspace_slug = {
         let value = git::slug(workspace_title);
         if value.is_empty() {
@@ -3763,6 +3768,18 @@ mod tests {
         );
         assert_eq!(plan.workspace_title, "Payments API");
         assert!(plan.worktree_source.is_none());
+    }
+
+    #[test]
+    fn a_worktree_in_a_repository_with_no_commits_is_refused_in_plain_words() {
+        let scratch = tempfile::tempdir().unwrap();
+        let repo = std::fs::canonicalize(scratch.path()).unwrap().join("new");
+        std::fs::create_dir(&repo).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        let worktrees = scratch.path().join("worktrees");
+        let error = prepare_workspace_worktree(&worktrees, "New", &repo, "session-1", WorkspaceSessionKind::Direct).unwrap_err();
+        assert!(error.to_string().contains("no commits yet"), "{error}");
+        assert!(!worktrees.exists(), "nothing is left behind");
     }
 
     #[test]

@@ -123,6 +123,15 @@ describe("buildProjectTree", () => {
     expect(keys.sort()).toEqual(["group:a", "group:b"]);
   });
 
+  it("keeps a folder where it was while its new project is still unread", () => {
+    const layout: ProjectLayout = { groups: [group("work", null, 0)], places: [place("project", "new", "work", 0), place("project", "api", "work", 1)] };
+    const linked = workspace("notes", "new", "/code/new");
+    const before = buildProjectTree({ layout, projects: [project("api")], workspaces: [linked, workspaces[3]] });
+    expect(shape(before)).toEqual(["group:work", "  workspace:notes", "  project:api", "    workspace:api-main"]);
+    const after = buildProjectTree({ layout, projects: [project("new"), project("api")], workspaces: [linked, workspaces[3]] });
+    expect(shape(after)).toEqual(["group:work", "  project:new", "    workspace:notes", "  project:api", "    workspace:api-main"]);
+  });
+
   it("carries folds from groups and places", () => {
     const layout: ProjectLayout = { groups: [group("work", null, 0, true)], places: [place("project", "api", null, null, true)] };
     const tree = buildProjectTree({ layout, projects, workspaces });

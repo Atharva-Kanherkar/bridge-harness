@@ -212,6 +212,81 @@ pub fn fetch_ref(repo: &Path, remote: &str, source: &str, destination: &str) -> 
     resolve_commit(repo, destination)
 }
 
+// --- a folder that connects to a repository with history ----------------------
+
+/// Whether `HEAD` names a commit. A repository fresh from `git init` has none:
+/// there is no branch to pick and nothing to cut a worktree from.
+pub(crate) fn has_commits(path: &Path) -> bool {
+    run(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_ok()
+}
+
+/// Why a remote's files did not arrive in a folder with no commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteFilesRefusal {
+    /// Files already here have the same names. Nothing was written.
+    WouldReplace(Vec<String>),
+    /// The remote did not answer, or git failed for another reason.
+    Failed(String),
+}
+
+/// Fetch every branch of `remote` and name its default one, as a clone does.
+/// `Ok(None)`: the remote has no commits yet. Touches no branch and no file.
+pub fn fetch_default_branch(worktree: &Path, remote: &str) -> Result<Result<Option<String>, String>, BridgeError> {
+    let branch = match ask_remote_default_branch(worktree, remote)? {
+        Ok(Some(branch)) => branch,
+        Ok(None) => return Ok(Ok(None)),
+        Err(refusal) => {
+            return Ok(Err(match refusal {
+                PushRefusal::AuthFailed(_) => "Git on this Mac is not signed in to that repository, or cannot see it.".into(),
+                PushRefusal::RemoteQueryTimedOut => "The repository did not answer in time.".into(),
+                _ => "The repository could not be reached.".into(),
+            }))
+        }
+    };
+    let refspec = format!("+refs/heads/*:refs/remotes/{remote}/*");
+    let mut command = no_prompt_git(worktree);
+    command.args(["fetch", "--quiet", "--no-write-fetch-head", remote, &refspec]);
+    let Some(output) = command_output_with_input(&mut command, None, git_deadline_or(worktree, FETCH_DEADLINE), MAX_GIT_OUTPUT_BYTES)? else {
+        return Ok(Err("The download took too long.".into()));
+    };
+    if !output.status.success() {
+        return Ok(Err(strip_credentials(&tail_text(&output.stderr, HOOK_OUTPUT_LIMIT))));
+    }
+    Ok(Ok(Some(branch)))
+}
+
+/// Check out a fetched branch in a repository with no commits, beside whatever
+/// files are already in the folder. Git itself refuses when that would replace
+/// one, and `--no-overwrite-ignore` makes it refuse for ignored files too (a
+/// local `.env`, say), so a refusal leaves every file as it was.
+pub fn check_out_beside_local_files(worktree: &Path, remote: &str, branch: &str) -> Result<Result<(), RemoteFilesRefusal>, BridgeError> {
+    let mut command = git_command(worktree);
+    // The refusal is read from git's message, so its language is pinned.
+    command.env("LC_ALL", "C").args([
+        "checkout",
+        "--quiet",
+        "--no-overwrite-ignore",
+        "--track",
+        "-b",
+        branch,
+        &format!("refs/remotes/{remote}/{branch}"),
+    ]);
+    let Some(output) = command_output_with_input(&mut command, None, git_deadline_or(worktree, FETCH_DEADLINE), MAX_GIT_OUTPUT_BYTES)? else {
+        return Ok(Err(RemoteFilesRefusal::Failed("Writing the files took too long.".into())));
+    };
+    if output.status.success() {
+        return Ok(Ok(()));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Git lists the files in the way one to a line, each behind a tab.
+    let blocked: Vec<String> = stderr.lines().filter_map(|line| line.strip_prefix('\t')).map(str::to_owned).collect();
+    Ok(Err(if blocked.is_empty() {
+        RemoteFilesRefusal::Failed(tail_text(stderr.as_bytes(), HOOK_OUTPUT_LIMIT))
+    } else {
+        RemoteFilesRefusal::WouldReplace(blocked)
+    }))
+}
+
 /// How much history a deepening fetch adds to a shallow clone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deepen {
@@ -3573,6 +3648,95 @@ mod tests {
         git(&local, &["checkout", "-q", "main"]);
         git(&local, &["branch", "-q", "-D", "feature"]);
         (root, local, base)
+    }
+
+    /// A bare repository whose default branch, `trunk`, holds `README.md`,
+    /// `.env` and `docs/guide.md`, and an empty repository pointed at it.
+    fn connected_folder() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(root.path()).unwrap();
+        let (remote, source, folder) = (base.join("remote.git"), base.join("source"), base.join("folder"));
+        git(&base, &["init", "-q", "--bare", "-b", "trunk", remote.to_str().unwrap()]);
+        git(&base, &["init", "-q", "-b", "trunk", source.to_str().unwrap()]);
+        git(&source, &["config", "user.email", "t@example.invalid"]);
+        git(&source, &["config", "user.name", "T"]);
+        git(&source, &["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir(source.join("docs")).unwrap();
+        for (file, text) in [("README.md", "theirs\n"), (".env", "theirs\n"), ("docs/guide.md", "theirs\n")] {
+            std::fs::write(source.join(file), text).unwrap();
+        }
+        git(&source, &["add", "-f", "."]);
+        git(&source, &["commit", "-q", "-m", "base"]);
+        git(&source, &["push", "-q", remote.to_str().unwrap(), "trunk"]);
+        git(&base, &["init", "-q", "-b", "main", folder.to_str().unwrap()]);
+        git(&folder, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        (root, folder)
+    }
+
+    #[test]
+    fn a_connected_repositorys_files_arrive_beside_the_ones_already_here() {
+        let (_root, folder) = connected_folder();
+        std::fs::write(folder.join("notes.txt"), "mine\n").unwrap();
+        assert!(!has_commits(&folder));
+        assert_eq!(fetch_default_branch(&folder, "origin").unwrap(), Ok(Some("trunk".into())));
+        assert!(!folder.join("README.md").exists(), "fetching writes no file");
+        assert_eq!(check_out_beside_local_files(&folder, "origin", "trunk").unwrap(), Ok(()));
+        assert!(has_commits(&folder));
+        assert_eq!(current_branch(&folder).as_deref(), Some("trunk"));
+        assert_eq!(git(&folder, &["rev-parse", "--abbrev-ref", "@{u}"]), "origin/trunk", "the first push has an upstream");
+        assert_eq!(std::fs::read_to_string(folder.join("docs/guide.md")).unwrap(), "theirs\n");
+        assert_eq!(std::fs::read_to_string(folder.join("notes.txt")).unwrap(), "mine\n");
+        assert_eq!(git(&folder, &["status", "--porcelain"]), "?? notes.txt");
+    }
+
+    #[test]
+    fn a_connected_repository_never_replaces_a_file_already_here() {
+        // What is in the way, and whether it was staged first.
+        type Put = fn(&Path);
+        let cases: [(&str, Put, &str); 5] = [
+            ("the same name", |folder| std::fs::write(folder.join("README.md"), "mine\n").unwrap(), "README.md"),
+            ("an ignored file", |folder| {
+                std::fs::write(folder.join(".gitignore"), ".env\n").unwrap();
+                std::fs::write(folder.join(".env"), "mine\n").unwrap();
+            }, ".env"),
+            ("a staged file", |folder| {
+                std::fs::write(folder.join("README.md"), "mine\n").unwrap();
+                git(folder, &["add", "README.md"]);
+            }, "README.md"),
+            ("a file where a folder goes", |folder| std::fs::write(folder.join("docs"), "mine\n").unwrap(), "docs"),
+            ("a folder where a file goes", |folder| {
+                std::fs::create_dir(folder.join("README.md")).unwrap();
+                std::fs::write(folder.join("README.md/x"), "mine\n").unwrap();
+            }, "README.md"),
+        ];
+        for (name, put, blocked) in cases {
+            let (_root, folder) = connected_folder();
+            put(&folder);
+            let before = git(&folder, &["status", "--porcelain", "--ignored"]);
+            fetch_default_branch(&folder, "origin").unwrap().unwrap();
+            assert_eq!(
+                check_out_beside_local_files(&folder, "origin", "trunk").unwrap(),
+                Err(RemoteFilesRefusal::WouldReplace(vec![blocked.into()])),
+                "{name}"
+            );
+            assert_eq!(git(&folder, &["status", "--porcelain", "--ignored"]), before, "{name}: nothing moved");
+            assert!(!has_commits(&folder), "{name}: no branch was made");
+        }
+    }
+
+    #[test]
+    fn a_remote_with_nothing_to_bring_down_is_an_answer_not_an_error() {
+        let (_root, folder) = connected_folder();
+        let empty = folder.parent().unwrap().join("empty.git");
+        git(&folder, &["init", "-q", "--bare", empty.to_str().unwrap()]);
+        git(&folder, &["remote", "set-url", "origin", empty.to_str().unwrap()]);
+        assert_eq!(fetch_default_branch(&folder, "origin").unwrap(), Ok(None));
+        git(&folder, &["remote", "set-url", "origin", folder.parent().unwrap().join("gone.git").to_str().unwrap()]);
+        assert_eq!(fetch_default_branch(&folder, "origin").unwrap(), Err("The repository could not be reached.".into()));
+        assert!(matches!(
+            check_out_beside_local_files(&folder, "origin", "trunk").unwrap(),
+            Err(RemoteFilesRefusal::Failed(message)) if !message.is_empty()
+        ));
     }
 
     #[test]

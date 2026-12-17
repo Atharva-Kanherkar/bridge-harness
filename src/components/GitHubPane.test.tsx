@@ -1514,6 +1514,52 @@ describe("GitHubPane", () => {
     expect(host!.textContent).toContain("Safe GitHub surface");
   });
 
+  it("names the files in the way, then brings the repository down on a second try", async () => {
+    const statusRead = vi.spyOn(bridgeApi, "githubStatus").mockResolvedValue({ availability: { status: "available" }, repository: null });
+    vi.spyOn(bridgeApi, "githubPullRequests").mockResolvedValue({ pullRequests: [summary] });
+    vi.spyOn(bridgeApi, "githubIssues").mockResolvedValue({ issues: [] });
+    const repository = { host: "github.com", owner: "bridge", name: "harness" };
+    const blockedPaths = Array.from({ length: 20 }, (_, index) => `page-${index}.html`);
+    const connect = vi.spyOn(bridgeApi, "githubConnect").mockResolvedValue({
+      repository, initialized: true, replacedRemote: false,
+      history: { outcome: "blocked", branch: "main", blockedPaths, blockedTotal: 25, message: null },
+    });
+    await mount();
+    await click(buttonByText("Connect a repository"));
+    await type(document.body.querySelector<HTMLInputElement>('input[aria-label="Repository search or URL"]')!, "https://github.com/bridge/harness");
+    statusRead.mockResolvedValue(status);
+    await click(exactButton("Connect"));
+
+    expect(host!.textContent).toContain("Safe GitHub surface");
+    const dialog = () => document.body.querySelector('[aria-label="Repository connected"]');
+    expect(dialog()!.textContent).toContain("Connected to bridge/harness");
+    expect(dialog()!.textContent).toContain("25 of your files have the same names");
+    expect(dialog()!.textContent).toContain("page-5.html");
+    expect(dialog()!.textContent).not.toContain("page-6.html");
+    expect(dialog()!.textContent).toContain("and 19 more");
+
+    connect.mockResolvedValue({ repository, initialized: false, replacedRemote: true, history: { outcome: "checked_out", branch: "main", blockedPaths: [], blockedTotal: 0, message: null } });
+    await click(exactButton("Try again"));
+    expect(connect).toHaveBeenLastCalledWith("w", "https://github.com/bridge/harness");
+    expect(dialog()).toBeNull();
+  });
+
+  it("says why the files did not arrive, and still counts the folder as connected", async () => {
+    vi.spyOn(bridgeApi, "githubStatus").mockResolvedValue({ availability: { status: "available" }, repository: null });
+    vi.spyOn(bridgeApi, "githubConnect").mockResolvedValue({
+      repository: { host: "github.com", owner: "bridge", name: "harness" }, initialized: true, replacedRemote: false,
+      history: { outcome: "failed", branch: null, blockedPaths: [], blockedTotal: 0, message: "The repository did not answer in time." },
+    });
+    await mount();
+    await click(buttonByText("Connect a repository"));
+    await type(document.body.querySelector<HTMLInputElement>('input[aria-label="Repository search or URL"]')!, "https://github.com/bridge/harness");
+    await click(exactButton("Connect"));
+    const dialog = document.body.querySelector('[aria-label="Repository connected"]')!;
+    expect(dialog.textContent).toContain("The repository did not answer in time.");
+    await click(exactButton("Done"));
+    expect(document.body.querySelector('[aria-label="Repository connected"]')).toBeNull();
+  });
+
   it("reports a failed repository search instead of claiming no matches", async () => {
     vi.useFakeTimers();
     vi.spyOn(bridgeApi, "githubStatus").mockResolvedValue({ availability: { status: "available" }, repository: null });

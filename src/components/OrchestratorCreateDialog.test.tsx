@@ -38,7 +38,7 @@ describe("OrchestratorCreateDialog", () => {
       <OrchestratorCreateDialog open workspaceTitle="Scratch" canCreateWorktree={false} onCreateWorktree={vi.fn()} onUseCurrentFolder={vi.fn()} onClose={onClose} />,
     ));
 
-    expect(container.textContent).toContain("Connect a Git repository");
+    expect(container.textContent).toContain("needs a Git repository with at least one commit");
     expect([...container.querySelectorAll("button")].find(button => button.textContent?.includes("Create worktree"))?.disabled).toBe(true);
     const close = container.querySelector<HTMLButtonElement>('button[aria-label="Cancel new orchestrator"]')!;
     await act(async () => close.click());

@@ -236,6 +236,7 @@ import { NotesScreenSkeleton } from "./components/notes/NotesSkeleton";
 import { Skeleton, SkeletonPanel, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { NoteChatRequest, NotesCopilotHost } from "./components/NotesScreen";
 import { useLatest } from "./useLatest";
+import { plainFolderId, usePlainFolderWatch } from "./usePlainFolderWatch";
 /** Longest rest between two state reads triggered by `state-changed`. Ten
  *  running chats send one on every turn start and usage update, and slow
  *  reads used to run end to end for as long as the chats did. */
@@ -2338,6 +2339,17 @@ function AppContent() {
     const next = await bridgeApi.refreshWorkspaceStats(workspaceId).catch(() => undefined);
     if (next) setState(current => withWorkspace(current, next));
   }, []);
+
+  // A plain folder can become a repository at any time, from a chat, a
+  // terminal or another app. The open chat's poll above notices; these are the
+  // two screens that offer a branch or a worktree with no chat open.
+  const worktreeChoiceWorkspaceId = modal === "orchestrator" ? pendingWorkspaceId
+    : !session && view === "workspace" && paradigm === "single" ? resolvedWelcomeWorkspaceId
+    : undefined;
+  usePlainFolderWatch(
+    backendMode() === "mock" ? undefined : plainFolderId(state.workspaces.find(item => item.id === worktreeChoiceWorkspaceId)),
+    refreshWorkspaceStats,
+  );
 
   // Poll real subscription usage for every provider, independent of the chat on screen.
   useEffect(() => {
