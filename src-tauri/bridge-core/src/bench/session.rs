@@ -67,9 +67,10 @@ impl Harnesses for RegistryHarnesses {
         if !ISOLATED.contains(&harness) || !start.sandbox.is_replay() {
             return Err(format!("{harness} cannot run isolated"));
         }
-        // The person's connectors could reach the finished work. Claude and
-        // OpenCode start with none in a sandbox; Codex has to be told.
-        let no_connectors = (harness == "codex").then(|| ToolLaunch::connectors_off(harness));
+        // The person's connectors could reach the finished work, or act on
+        // something real with nobody watching. OpenCode has none in a replay's
+        // own config home.
+        let no_connectors = (harness != "opencode").then(|| ToolLaunch::connectors_off(harness));
         let cwd = start.cwd.to_string_lossy();
         let request = StartRequest {
             session_id: None,

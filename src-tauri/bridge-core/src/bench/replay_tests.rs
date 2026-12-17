@@ -47,7 +47,8 @@ fn the_sandbox_hides_the_finished_work_and_the_credentials() {
     let worktree = tempfile::tempdir().unwrap();
     let worktree = worktree.path().join("other");
     repo.git(&["worktree", "add", "-q", &worktree.to_string_lossy(), "fix"]);
-    for secret in [".ssh/id", ".claude/projects/chat", ".config/gh/hosts.yml"] {
+    let secrets = [".ssh/id", ".claude/projects/chat", ".claude-work/file-history/double.js", ".codex/thread_history_1.sqlite", ".config/gh/hosts.yml", ".npmrc"];
+    for secret in secrets {
         let path = home.path().join(secret);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "secret").unwrap();
@@ -58,14 +59,8 @@ fn the_sandbox_hides_the_finished_work_and_the_credentials() {
     let reads = |path: &Path| shell(&copy, &format!("cat '{}'", path.display())).status == crate::completion::CheckStatus::Passed;
     assert!(reads(&copy.repository.join("double.js")));
     assert!(reads(&home.path().join(".toolchain")), "only what leads to the answer is hidden");
-    for path in [
-        repo.path().join("double.js"),
-        repo.path().join(".git/HEAD"),
-        worktree.join("double.js"),
-        home.path().join(".ssh/id"),
-        home.path().join(".claude/projects/chat"),
-        home.path().join(".config/gh/hosts.yml"),
-    ] {
+    let work = [repo.path().join("double.js"), repo.path().join(".git/HEAD"), worktree.join("double.js")];
+    for path in work.into_iter().chain(secrets.map(|secret| home.path().join(secret))) {
         assert!(path.exists() && !reads(&path), "{}", path.display());
     }
     let outside = root.path().join("outside");
@@ -88,6 +83,13 @@ fn the_sandbox_carries_no_way_to_sign_in() {
     assert!(seen.contains("GIT_CONFIG_GLOBAL=/dev/null") && seen.contains("GIT_SSH_COMMAND=/usr/bin/false"));
     let built = shell(&copy, "git add -A && git commit -q --allow-empty -m x && echo hi > \"$TMPDIR/x\" && git log -1 --format=%an");
     assert_eq!(built.status, crate::completion::CheckStatus::Passed, "an agent can commit and use temporary files: {}", built.detail);
+    // Agents write whole files this way, and each shell has its own place for
+    // the text in between.
+    for program in ["/bin/zsh", "/bin/bash"].map(Path::new).into_iter().filter(|program| program.exists()) {
+        let script = "cat > from-shell.txt <<'EOF'\nhello\nEOF\ncat from-shell.txt";
+        let wrote = copy.run(&copy.repository, program, &["-c".into(), script.into()], Duration::from_secs(60), &CancelToken::new());
+        assert!(wrote.status == crate::completion::CheckStatus::Passed && wrote.detail.contains("hello"), "{}: {}", program.display(), wrote.detail);
+    }
 }
 
 #[test]

@@ -296,11 +296,12 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
         // sidecar opts in through the SDK's flag settings.
         "speed": launch.speed.map(str::trim).filter(|value| !value.is_empty()),
     });
-    // Only a top-level chat applies its tool choice. The key goes last, so a
-    // launch without a choice keeps the config bytes of a chat with none.
+    // Only a top-level chat applies its tool choice, and a launch that has to
+    // run without connectors. The key goes last, so a launch without a choice
+    // keeps the config bytes of a chat with none.
     let selection = launch
         .tools
-        .filter(|_| top_level_chat)
+        .filter(|tools| top_level_chat || tools.connectors_off)
         .and_then(crate::tool_selection::claude_sidecar_selection);
     if let (Some(selection), Some(fields)) = (selection, config.as_object_mut()) {
         fields.insert("toolSelection".into(), selection);
@@ -735,7 +736,9 @@ fn sidecar_command(
     if read_only_sandbox.is_none() {
         crate::build_cache::apply(&mut command, std::path::Path::new(cwd));
     }
-    crate::credential_broker::apply_proxy_pass(&mut command);
+    if !read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()) {
+        crate::credential_broker::apply_proxy_pass(&mut command);
+    }
     crate::adapters::configure_process_group(&mut command);
     Ok(command)
 }
@@ -2321,6 +2324,11 @@ mod tests {
             assert!(config.get("toolSelection").is_none(), "{config}");
         }
         assert_eq!(launch_config(Some(&tools), false, true, None), launch_config(None, false, true, None));
+
+        // An unattended run in a sandbox is told to start no connector.
+        let off = ToolLaunch::connectors_off("claude");
+        assert_eq!(launch_config(Some(&off), false, true, None)["toolSelection"], json!({"deniedMcpServers": [], "connectorsOff": true}));
+        assert!(chosen["toolSelection"].get("connectorsOff").is_none());
     }
 
     /// The `bridge` server of one top-level chat, with its notes URL and token.

@@ -443,12 +443,7 @@ pub fn brief_command(program: &Path, sandbox: &ReadOnlySandbox) -> Result<Comman
 
 /// Credentials that reach the finished work, and state that points a tool at
 /// Bridge or at another checkout.
-const REPLAY_REMOVES: [&str; 15] = [
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "GITLAB_TOKEN",
+const REPLAY_REMOVES: [&str; 14] = [
     "SSH_AUTH_SOCK",
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -459,29 +454,53 @@ const REPLAY_REMOVES: [&str; 15] = [
     "BRIDGE_DATA_DIR",
     "BRIDGE_DAEMON_BIN",
     "NODE_COMPILE_CACHE",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_CONFIG_CONTENT",
+    "NPM_CONFIG_USERCONFIG",
 ];
 
-/// What a replay's processes start with: no way to push or to ask for a
-/// password, one Git identity, and every tool's cache inside the output
-/// directory. Toolchains are read from where they are.
+/// Whether a variable signs in to something. What a model provider signs in
+/// with stays, since the agent cannot run without it.
+fn signs_in(name: &str) -> bool {
+    const MODELS: [&str; 7] = ["ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "OPENCODE_", "AWS_", "GOOGLE_"];
+    let name = name.to_ascii_uppercase();
+    let words = ["TOKEN", "SECRET", "PASS", "PASSWORD", "PASSWD", "PAT", "CREDENTIALS"];
+    !MODELS.iter().any(|prefix| name.starts_with(prefix)) && name.split('_').any(|word| words.contains(&word))
+}
+
+/// What a replay's processes start with: no way to push, sign in or ask for a
+/// password, none of the person's own tool settings, one Git identity, and
+/// every tool's cache inside the output directory. Toolchains are read from
+/// where they are.
 fn apply_replay_environment(command: &mut Command, output: &Path) -> Result<(), BridgeError> {
     for name in REPLAY_REMOVES {
         command.env_remove(name);
     }
+    for (name, _) in std::env::vars_os().filter(|(name, _)| signs_in(&name.to_string_lossy())) {
+        command.env_remove(name);
+    }
     let cache = output.join(".cache");
+    let config = output.join(".config");
     let scratch = output.join("tmp");
-    fs::create_dir_all(&cache)?;
-    fs::create_dir_all(&scratch)?;
+    for folder in [&cache, &config, &scratch] {
+        fs::create_dir_all(folder)?;
+    }
     command
         .env("TMPDIR", &scratch)
+        // zsh writes here-documents to /tmp/zsh unless told otherwise.
+        .env("TMPPREFIX", scratch.join("zsh"))
         .env("XDG_CACHE_HOME", &cache)
+        // OpenCode's MCP servers and plugins are configured there.
+        .env("XDG_CONFIG_HOME", &config)
+        .env("npm_config_userconfig", "/dev/null")
         .env("npm_config_cache", cache.join("npm"))
         .env("BUN_INSTALL_CACHE_DIR", cache.join("bun"))
         .env("YARN_CACHE_FOLDER", cache.join("yarn"))
         .env("PIP_CACHE_DIR", cache.join("pip"))
         .env("UV_CACHE_DIR", cache.join("uv"))
         .env("GOCACHE", cache.join("go"))
-        .env("GH_CONFIG_DIR", cache.join("gh"))
+        .env("GH_CONFIG_DIR", config.join("gh"))
         // Claude Code adds the account's own connectors by itself.
         .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1868,6 +1887,16 @@ mod tests {
         assert!(!write_ws.status.success());
         assert!(!blocked.exists());
         sandbox.cleanup();
+    }
+
+    #[test]
+    fn a_replay_keeps_only_what_signs_in_to_a_model() {
+        for name in ["GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "BRIDGE_PROXY_PASS", "PGPASSWORD_FILE_PASSWORD", "STRIPE_SECRET", "cloudflare_api_token"] {
+            assert!(signs_in(name), "{name}");
+        }
+        for name in ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY", "PATH", "COMPASS_DIR"] {
+            assert!(!signs_in(name), "{name}");
+        }
     }
 
     /// A replay's own directory may be inside nothing it hides, and what

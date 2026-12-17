@@ -71,9 +71,36 @@ fn make_writable(path: &Path) {
     }
 }
 
+/// What an agent keeps of past work, in a home folder of its own: how the
+/// folder's name starts (a person can have `~/.claude` and `~/.claude-work`),
+/// the variable that names another one, and what is in it.
+const PAST_WORK: [(&str, &str, &[&str]); 2] = [
+    (".claude", "CLAUDE_CONFIG_DIR", &["projects", "history.jsonl", "file-history", "plans"]),
+    (".codex", "CODEX_HOME", &["sessions", "archived_sessions", "history.jsonl", "memories"]),
+];
+
+fn entries(folder: &Path) -> impl Iterator<Item = (PathBuf, String)> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| (entry.path(), entry.file_name().to_string_lossy().into_owned()))
+}
+
+fn past_work(home: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for (prefix, variable, records) in PAST_WORK {
+        let homes = entries(home).filter(|(_, name)| name.starts_with(prefix)).map(|(path, _)| path);
+        for folder in homes.chain(std::env::var_os(variable).map(PathBuf::from)) {
+            found.extend(records.iter().map(|record| folder.join(record)));
+            // Codex keeps its threads in databases whose names change.
+            found.extend(entries(&folder).filter(|(_, name)| name.contains(".sqlite")).map(|(path, _)| path));
+        }
+    }
+    found
+}
+
 /// What the agent must not read: every checkout Bridge knows, the source
-/// repository's own worktrees and Git directory, and the folders that hold
-/// projects, transcripts and credentials.
+/// repository's own worktrees and Git directory, the folders that hold
+/// projects and transcripts, and what signs in to Git hosts and to the places
+/// people deploy to. Nobody watches a replay, so it must not be able to do
+/// again what the original chat did outside its folder.
 pub fn hidden_paths(source: &Path, checkouts: &[PathBuf], home: &Path) -> Result<Vec<PathBuf>, BridgeError> {
     let mut hidden: Vec<PathBuf> = vec![source.to_path_buf()];
     hidden.extend(crate::git::list_worktrees(source)?.into_iter().map(|worktree| worktree.path));
@@ -98,13 +125,24 @@ pub fn hidden_paths(source: &Path, checkouts: &[PathBuf], home: &Path) -> Result
             ".netrc",
             ".git-credentials",
             ".cargo/credentials.toml",
-            ".claude/projects",
-            ".codex/sessions",
-            ".codex/archived_sessions",
+            ".npmrc",
+            ".kube",
+            ".railway",
+            ".fly",
+            ".docker/config.json",
+            ".wrangler",
+            ".config/.wrangler",
+            ".config/doctl",
+            ".config/netlify",
+            "Library/Application Support/com.vercel.cli",
+            "Library/Preferences/.wrangler",
+            "Library/Preferences/netlify",
+            ".local/share/com.vercel.cli",
             ".local/share/opencode",
         ]
         .map(|name| home.join(name)),
     );
+    hidden.extend(past_work(home));
     hidden.retain(|path| path.exists());
     hidden.sort_unstable();
     hidden.dedup();
