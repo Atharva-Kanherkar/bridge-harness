@@ -124,7 +124,10 @@ import {
   type PlaybookRow,
   type PlaybookStatus,
 } from "./playbook-store";
-import type { ContextLabel, PlaybookRaw } from "./playbook-context";
+import { PLAYBOOK_CONTEXT_LIMITS, type ContextLabel, type PlaybookRaw, type PlaybookTelemetry } from "./playbook-context";
+
+const PLAYBOOK_FIGURES_TTL_MS = PLAYBOOK_CONTEXT_LIMITS.figuresTtlMs;
+const PLAYBOOK_FIGURES_MAX = PLAYBOOK_CONTEXT_LIMITS.figuresMax;
 import { judgeProposal, type PlaybookProposal, type ProposalVerdict } from "./playbook-proposal";
 import {
   afterDaysFor,
@@ -1769,6 +1772,12 @@ export class OrgTelemetry extends DurableObject<Env> {
   private bodies = new Map<string, Promise<void>>();
   /** The unwrapped data key, with the stored wrapped key it came from, so a deleted or replaced key is never served. */
   private dataKey: { wrapped: string; key: CryptoKey } | null = null;
+  /**
+   * The telemetry half of a playbook context, by target and first day, for
+   * PLAYBOOK_FIGURES_TTL_MS. It scans raw events, so a burst of context fetches
+   * would otherwise hold this object once per fetch. Every deletion clears it.
+   */
+  private playbookFigures = new Map<string, { at: number; scope: string[] | null; telemetry: PlaybookTelemetry }>();
   private channelKey: CryptoKey | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -5572,6 +5581,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     const removed = deletePersonRows(sql, personId);
     // Playbook cards were counted from them too (#1440): computed afresh when next read.
     sql.exec("DELETE FROM playbook_results");
+    this.playbookFigures.clear();
     let renamed = sql.exec("UPDATE seats SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE playbooks SET author_person_id = ?, updated_at = ? WHERE author_person_id = ?", tombstone, at, personId).rowsWritten;
@@ -5692,6 +5702,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         else for (const table of CONTENT_TABLES) next.rollup_rows += sql.exec(`DELETE FROM ${table} WHERE person_id = ?`, next.person_id).rowsWritten;
         // Playbook cards were counted from their sessions too (#1440).
         sql.exec("DELETE FROM playbook_results");
+        this.playbookFigures.clear();
         kv.put(`${STORE_AUDIT_PREFIX}${next.audit_id}`, personDeletionAuditOf(orgId, next, nowMs));
         kv.delete(key);
         return next;
@@ -5734,6 +5745,7 @@ export class OrgTelemetry extends DurableObject<Env> {
   private async eraseNow(orgId: string, cause: EraseCause, nowMs: number): Promise<{ events: number; bodies: number }> {
     const sql = this.ctx.storage.sql;
     const kv = this.ctx.storage.kv;
+    this.playbookFigures.clear();
     const events = this.ctx.storage.transactionSync(() => {
       kv.delete(DATA_KEY);
       const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM events").one().n;
@@ -6392,6 +6404,45 @@ export class OrgTelemetry extends DurableObject<Env> {
   ): Promise<PlaybookRaw | { finding_not_found: true } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
+    const key = `${input.target_owner_id}\u0000${input.from_day}`;
+    let cached = this.playbookFigures.get(key);
+    if (!cached || nowMs - cached.at >= PLAYBOOK_FIGURES_TTL_MS || nowMs < cached.at) {
+      cached = { at: nowMs, ...this.playbookTelemetry(input) };
+      this.playbookFigures.delete(key);
+      if (this.playbookFigures.size >= PLAYBOOK_FIGURES_MAX) this.playbookFigures.delete(this.playbookFigures.keys().next().value as string);
+      this.playbookFigures.set(key, cached);
+    }
+    const people = cached.scope;
+
+    const lastRun = this.ctx.storage.kv.get<string>(FINDINGS_LAST_RUN_KEY);
+    const open = listFindings(sql, { people, detectors: input.detectors, openOnly: true }, lastRun).filter((item) => item.firing || item.finding_id === input.finding_id);
+    if (input.finding_id !== null && !open.some((item) => item.finding_id === input.finding_id)) return { finding_not_found: true };
+    const findings = open.map((item) => ({ finding_id: item.finding_id, severity: item.severity, title: digestText(item, null, nowMs).title, asked: item.finding_id === input.finding_id }));
+
+    const live = sql
+      .exec<{ playbook_id: string; title: string; text: string; rule_kind: PlaybookRow["rule_kind"]; path_globs: string }>(
+        `SELECT playbook_id, title, text, rule_kind, path_globs FROM playbooks
+         WHERE target_owner_id = ? AND kind = 'rule' AND status IN ('active', 'flagged') ORDER BY published_at, playbook_id LIMIT 20`,
+        input.target_owner_id,
+      )
+      .toArray()
+      .map((row) => ({ ...row, path_globs: JSON.parse(row.path_globs) as string[] }));
+    const declined = sql
+      .exec<{ title: string; comment: string | null }>(
+        "SELECT title, comment FROM playbooks WHERE target_owner_id = ? AND status = 'dismissed' ORDER BY decided_at DESC, playbook_id LIMIT 10",
+        input.target_owner_id,
+      )
+      .toArray();
+
+    return { ...cached.telemetry, findings, live, declined };
+  }
+
+  /** The people in scope, and the sessions, tool failures, failed turns, outcomes and samples of a playbook context. */
+  private playbookTelemetry(input: { target_owner_id: string; target_kind: "team" | "org"; from_day: string }): {
+    scope: string[] | null;
+    telemetry: PlaybookTelemetry;
+  } {
+    const sql = this.ctx.storage.sql;
     const from = input.from_day;
     const people =
       input.target_kind === "org"
@@ -6509,27 +6560,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       }
     }
 
-    const lastRun = this.ctx.storage.kv.get<string>(FINDINGS_LAST_RUN_KEY);
-    const open = listFindings(sql, { people, detectors: input.detectors, openOnly: true }, lastRun).filter((item) => item.firing || item.finding_id === input.finding_id);
-    if (input.finding_id !== null && !open.some((item) => item.finding_id === input.finding_id)) return { finding_not_found: true };
-    const findings = open.map((item) => ({ finding_id: item.finding_id, severity: item.severity, title: digestText(item, null, nowMs).title, asked: item.finding_id === input.finding_id }));
-
-    const live = sql
-      .exec<{ playbook_id: string; title: string; text: string; rule_kind: PlaybookRow["rule_kind"]; path_globs: string }>(
-        `SELECT playbook_id, title, text, rule_kind, path_globs FROM playbooks
-         WHERE target_owner_id = ? AND kind = 'rule' AND status IN ('active', 'flagged') ORDER BY published_at, playbook_id LIMIT 20`,
-        input.target_owner_id,
-      )
-      .toArray()
-      .map((row) => ({ ...row, path_globs: JSON.parse(row.path_globs) as string[] }));
-    const declined = sql
-      .exec<{ title: string; comment: string | null }>(
-        "SELECT title, comment FROM playbooks WHERE target_owner_id = ? AND status = 'dismissed' ORDER BY decided_at DESC, playbook_id LIMIT 10",
-        input.target_owner_id,
-      )
-      .toArray();
-
-    return { sessions: activity.sessions, people: activity.people, tools, turn_failures: turnFailures, repos, samples, findings, live, declined };
+    return { scope: people, telemetry: { sessions: activity.sessions, people: activity.people, tools, turn_failures: turnFailures, repos, samples } };
   }
 
   /** Keep a playbook context for its fetcher, for `ttlMs`. Expired contexts go first. */

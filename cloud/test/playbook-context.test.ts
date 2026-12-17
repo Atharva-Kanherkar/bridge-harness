@@ -304,6 +304,33 @@ describe("the playbook context route", () => {
     expect(off.status).toBe(409);
     expect(off.body.error).toBe("playbook_telemetry_off");
   });
+
+  it("reuses a target's telemetry for ten minutes, reads rules fresh, and forgets the figures with telemetry", async () => {
+    const { org } = await world();
+    const activity = async () => (await context(org, org.owner, org.teamA)).body.digest.split("\n").find((line) => line.startsWith("Activity:"));
+    expect(await activity()).toBe("Activity: 12 sessions by 2 people.");
+    await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
+      const at = new Date(Date.now() - DAY).toISOString();
+      state.storage.sql.exec(
+        "INSERT INTO sessions (person_id, session_id, harness, repo, started_at, first_at, turns, tool_calls, tool_failures) VALUES (?, 's_new', 'claude', 'acme/payments', ?, ?, 1, 0, 0)",
+        org.member.sub,
+        at,
+        at,
+      );
+    });
+    // Within ten minutes the telemetry is reused; a rule published meanwhile shows at once.
+    expect(await activity()).toBe("Activity: 12 sessions by 2 people.");
+    await publishRule(org, org.teamA, "Read the error before retrying a tool call.");
+    expect((await context(org, org.owner, org.teamA)).body.live).toEqual(["L1"]);
+    await runInDurableObject(storeOf(org.id), (store: OrgTelemetry) => {
+      const cache = (store as unknown as { playbookFigures: Map<string, { at: number }> }).playbookFigures;
+      expect(cache.size).toBe(1);
+      for (const entry of cache.values()) entry.at -= 10 * 60 * 1000;
+    });
+    expect(await activity()).toBe("Activity: 13 sessions by 2 people.");
+    await storeOf(org.id).eraseTelemetry(org.id, { personId: org.owner.sub, deviceId: "device_owner" }, Date.now());
+    expect(await activity()).toBe("Activity: no sessions in these 28 days.");
+  });
 });
 
 describe("posting a draft", () => {

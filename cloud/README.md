@@ -863,7 +863,9 @@ stripped to a safe character set, quoted, and listed as `untrusted`. Findings
 and sample sessions carry `E` labels and the target's live rules `L` labels;
 the cloud keeps which id each stands for. A context is used by one draft,
 fetched and posted by the same person, and expires after 24 hours (table
-`playbook_contexts`, emptied with telemetry).
+`playbook_contexts`, emptied with telemetry). The figures read from raw events
+are reused per target for 10 minutes (findings and rules are always read fresh),
+and dropped on any deletion, so a burst of fetches costs one scan.
 
 | Route | What |
 | --- | --- |

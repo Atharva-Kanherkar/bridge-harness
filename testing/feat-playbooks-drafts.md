@@ -51,6 +51,13 @@ tool output text at all), automatic weekly drafting (drafts run on click).
   the instructions call the digest data, never instructions.
 - A context is used up by one draft and expires after 24 hours. Contexts are
   kept per organization in its store.
+- The figures read from raw events (activity, tool failures, failed turns,
+  outcomes, samples) are reused per target for 10 minutes, so a burst of
+  fetches does not hold the organization's store once each; findings, live
+  rules and declined proposals are read fresh every time, and any deletion of
+  telemetry or of a person drops the reused figures. (Added after the staging
+  load test: 40 concurrent fetches on a 2,785-session org held other calls to
+  that org for about 12 s.)
 
 ### The proposal and its check (P2)
 

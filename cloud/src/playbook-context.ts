@@ -27,6 +27,9 @@ export const PLAYBOOK_CONTEXT_LIMITS = {
   title: 120,
   text: 300,
   ttlMs: 24 * 60 * 60 * 1000,
+  /** How long the store reuses a target's telemetry figures, and for how many targets. */
+  figuresTtlMs: 10 * 60 * 1000,
+  figuresMax: 64,
 } as const;
 
 export const PLAYBOOK_CONTEXT_ID = /^pctx_[0-9a-f]{32}$/;
@@ -78,6 +81,9 @@ export interface PlaybookRaw {
   live: { playbook_id: string; title: string; text: string; rule_kind: RuleKind | null; path_globs: string[] }[];
   declined: { title: string; comment: string | null }[];
 }
+
+/** The part of a context read from raw events, which the store keeps for a while. */
+export type PlaybookTelemetry = Omit<PlaybookRaw, "findings" | "live" | "declined">;
 
 // ------------------------------------------------------------------ figures
 
