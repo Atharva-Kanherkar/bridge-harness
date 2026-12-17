@@ -96,7 +96,9 @@ error.
   `N more team rules were left out for space.`
 - Personal rule behavior is unchanged (code rules only, at most 8).
 - The retrieval audit records each team rule with reason `your team's rule`
-  and its `owner_id`.
+  and its `owner_id`, and keeps `[{owner_id, record_id}]` in a new
+  `team_rules` column (migration 138). A newer packet for the same chat
+  compacts `selected_ids` to bare ids, so telemetry reads `team_rules`.
 - A new telemetry event `rule.delivered` (capture level 2) carries
   `rules: [{owner_id, record_id}]` (at most 32) for each packet that had team
   rules, with the session, harness and repository like other events. Below
@@ -120,18 +122,22 @@ Rust (`bridge-core`):
   - `rule_delivered_carries_at_most_32_rules`
 
 Cloud (`cloud/test`, vitest in workerd):
-- `playbook-store.test.ts`: create, propose, publish, dismiss, withdraw,
-  retire transitions; duplicate detection; five-open limit; closed
-  playbooks refuse every transition with 409 `playbook_closed`.
-- `playbook-routes.test.ts`: the permission table above, row by row, for org
-  owner, org admin, team admin (own team and other team), member of the team,
-  member outside the team, outsider of the organization.
-- `playbook-publish.test.ts`: a published rule is a `taste_rule` record on the
-  target owner with the payload above; required locks it; a member's push over
-  it is refused `locked`; retire tombstones it; policy refusal.
-- `telemetry-ingest` additions: `rule.delivered` accepted with valid `rules`,
-  refused (event dropped as invalid) with a bad owner or record id, stored in
-  `events.rules`, deleted with the person.
+- `playbook-routes.test.ts` (the store, the routes and publishing are tested
+  through the Worker in one file, as `decision-routes` is):
+  - create, propose, publish, dismiss, withdraw, retire transitions;
+    duplicate detection; five-open limit; closed playbooks refuse every
+    transition with 409 `playbook_closed`.
+  - the permission table above for org owner, org admin, team admin (own team
+    and other team), member of the team, member outside the team, outsider of
+    the organization.
+  - a published rule is a `taste_rule` record on the target owner with the
+    payload above; required locks it; a team admin's push over it is refused
+    `locked`; retire tombstones it; policy refusal.
+- `telemetry-ingest` additions: `rule.delivered` accepted with 1 to 32 valid
+  `rules`; a bad owner or record id, an empty list, 33 rules or an extra key
+  is a 400 naming the field (the device halves the batch until only that
+  event is left out); stored in `events.rules` at level 2, without rules at
+  level 1. Person deletion and retention delete event rows, rules with them.
 - `policy-audit.test.ts` passes with the new `playbook.*` actions listed.
 
 ## Integration / Functional Tests
