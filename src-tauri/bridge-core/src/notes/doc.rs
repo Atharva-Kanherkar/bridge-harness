@@ -24,9 +24,12 @@
 //! property's entry: two people changing the same property at once are
 //! last-writer-wins, and the later update is the one a replay ends with.
 
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use similar::{ChangeTag, TextDiff};
+use similar::{DiffTag, TextDiff};
 use yrs::updates::decoder::Decode;
 use yrs::{Any, Doc, GetString, In, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
 
@@ -55,6 +58,9 @@ pub const LOCAL: &str = "local";
 pub const LOCAL_KEYS: [&str; 2] = [key::WORKSPACE, key::SESSIONS];
 /// Updates between snapshots of one page.
 pub const SNAPSHOT_EVERY: i64 = 500;
+/// A replay that reads more than this many bytes of updates is checked for a
+/// snapshot that would make the next one cheaper.
+pub const HEAVY_REPLAY_BYTES: usize = 128 * 1024;
 
 /// Which of a page's two documents a logged change belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,7 +578,7 @@ impl PageDoc {
         Ok((!empty).then_some(bytes))
     }
 
-    /// Replace the body with `next`, as the smallest set of character edits.
+    /// Replace the body with `next`, as the edits that turn one into the other.
     pub fn set_body(&self, next: &str) -> Result<Option<Vec<u8>>, BridgeError> {
         let current = self.body();
         if current == next {
@@ -786,22 +792,128 @@ fn apply_props(txn: &mut TransactionMut, map: &yrs::MapRef, patch: &PropsPatch) 
     }
 }
 
-/// Apply the character-level difference between `old` (the text's current
-/// content) and `new`. Offsets are UTF-8 bytes, the doc's offset kind.
+/// Apply the difference between `old` (the text's current content) and `new`.
+///
+/// Each changed run is one operation. One operation per character would make
+/// one Yjs item per character: quadratic to build, quadratic to replay, and
+/// many times the size of the text in the log. The last edit goes first, so
+/// the offsets of the ones before it still hold.
 fn apply_text_diff(txn: &mut TransactionMut, text: &yrs::TextRef, old: &str, new: &str) {
-    let diff = TextDiff::from_chars(old, new);
-    let mut cursor = 0u32; // byte position in the text as edited so far
-    for change in diff.iter_all_changes() {
-        let len = change.value().len() as u32;
-        match change.tag() {
-            ChangeTag::Equal => cursor += len,
-            ChangeTag::Delete => text.remove_range(txn, cursor, len),
-            ChangeTag::Insert => {
-                text.insert(txn, cursor, change.value());
-                cursor += len;
-            }
+    for edit in text_edits(old, new, DIFF_BUDGET).iter().rev() {
+        let at = edit.old.start as u32;
+        if !edit.old.is_empty() {
+            text.remove_range(txn, at, edit.old.len() as u32);
+        }
+        if !edit.new.is_empty() {
+            text.insert(txn, at, &new[edit.new.clone()]);
         }
     }
+}
+
+/// `old` bytes replaced by `new` bytes. Either side may be empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextEdit {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+/// How long one save may spend looking for a finer difference. Past it the
+/// rest of the text is compared more coarsely: still the right text, in
+/// larger pieces.
+const DIFF_BUDGET: Duration = Duration::from_millis(150);
+/// Changed text up to this many bytes, old and new together, is compared by
+/// character. More than that is compared by word.
+const CHAR_DIFF_BYTES: usize = 16 * 1024;
+/// A changed run of lines split into more pieces than this is a rewrite, and
+/// is kept in pieces only while that is the smaller update.
+const MAX_PIECES: usize = 64;
+/// Roughly what one more inserted piece adds to an update besides its text.
+const PIECE_BYTES: usize = 24;
+
+/// The edits that turn `old` into `new`, in order and not overlapping, on
+/// character boundaries of both. Lines are compared first, then the words or
+/// characters of the lines that changed, so a small fix stays a small edit
+/// and merges with someone else's on the same line.
+fn text_edits(old: &str, new: &str, budget: Duration) -> Vec<TextEdit> {
+    let prefix = common_prefix(old, new);
+    let suffix = common_suffix(&old[prefix..], &new[prefix..]);
+    let whole = TextEdit { old: prefix..old.len() - suffix, new: prefix..new.len() - suffix };
+    if whole.old.is_empty() && whole.new.is_empty() {
+        return Vec::new();
+    }
+    if whole.old.is_empty() || whole.new.is_empty() {
+        return vec![whole];
+    }
+    let deadline = Instant::now() + budget;
+    let (old_text, new_text) = (&old[whole.old.clone()], &new[whole.new.clone()]);
+    let lines = changed_runs(&TextDiff::configure().deadline(deadline).diff_lines(old_text, new_text), &whole);
+    let mut edits = Vec::with_capacity(lines.len());
+    for run in lines {
+        if run.old.is_empty() || run.new.is_empty() {
+            edits.push(run);
+            continue;
+        }
+        let (old_text, new_text) = (&old[run.old.clone()], &new[run.new.clone()]);
+        let mut config = TextDiff::configure();
+        config.deadline(deadline);
+        let pieces = if old_text.len() + new_text.len() <= CHAR_DIFF_BYTES {
+            changed_runs(&config.diff_chars(old_text, new_text), &run)
+        } else {
+            changed_runs(&config.diff_words(old_text, new_text), &run)
+        };
+        let size = pieces.iter().map(|piece| piece.new.len() + PIECE_BYTES).sum::<usize>();
+        if pieces.len() > MAX_PIECES && size > run.new.len() + PIECE_BYTES {
+            edits.push(run);
+        } else {
+            edits.extend(pieces);
+        }
+    }
+    edits
+}
+
+/// The changed runs of a diff of `within`, as byte ranges of the full texts.
+fn changed_runs(diff: &TextDiff<'_, '_, '_, str>, within: &TextEdit) -> Vec<TextEdit> {
+    let offsets = |start: usize, tokens: &[&str]| -> Vec<usize> {
+        std::iter::once(start)
+            .chain(tokens.iter().scan(start, |at, token| {
+                *at += token.len();
+                Some(*at)
+            }))
+            .collect()
+    };
+    let old = offsets(within.old.start, diff.old_slices());
+    let new = offsets(within.new.start, diff.new_slices());
+    let mut runs: Vec<TextEdit> = Vec::new();
+    // Positions are counted here, not read from the ops: once `similar` has
+    // shifted a delete or an insert, the index it gives for the side with
+    // nothing on it can be off.
+    let (mut from, mut to) = (0, 0);
+    for op in diff.ops() {
+        let (next_from, next_to) = (from + op.old_range().len(), to + op.new_range().len());
+        if op.tag() != DiffTag::Equal {
+            let run = TextEdit { old: old[from]..old[next_from], new: new[to]..new[next_to] };
+            match runs.last_mut() {
+                // A delete and an insert at the same place are one edit.
+                Some(last) if last.old.end == run.old.start && last.new.end == run.new.start => {
+                    last.old.end = run.old.end;
+                    last.new.end = run.new.end;
+                }
+                _ => runs.push(run),
+            }
+        }
+        (from, to) = (next_from, next_to);
+    }
+    runs
+}
+
+/// Bytes both texts start with, ending on a character boundary.
+fn common_prefix(a: &str, b: &str) -> usize {
+    a.chars().zip(b.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
+}
+
+/// Bytes both texts end with, starting on a character boundary.
+fn common_suffix(a: &str, b: &str) -> usize {
+    a.chars().rev().zip(b.chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum()
 }
 
 /// One row of the change log.
@@ -861,6 +973,11 @@ pub fn page_space(db: &Connection, page_id: &str) -> Result<Option<String>, Brid
 }
 
 /// Rebuild a page as of `upto` (inclusive; `None` = the latest).
+///
+/// A page whose log is much larger than the page itself, which is what builds
+/// that logged one item per character left behind, gets a snapshot here, so
+/// only the first load pays for it. The log rows stay as they are: their
+/// bytes are their identity on every other install.
 pub fn load_page(db: &Connection, page_id: &str, upto: Option<i64>) -> Result<(PageDoc, i64), BridgeError> {
     let limit = upto.unwrap_or(i64::MAX);
     let snapshot: Option<(i64, Vec<u8>, Option<Vec<u8>>)> = db
@@ -890,7 +1007,33 @@ pub fn load_page(db: &Connection, page_id: &str, upto: Option<i64>) -> Result<(P
     for update in &updates {
         page.apply_scoped(update.scope, &update.bytes)?;
     }
+    let replayed: usize = updates.iter().map(|update| update.bytes.len()).sum();
+    if replayed > HEAVY_REPLAY_BYTES {
+        // The page is loaded either way; a failure here costs only time.
+        if let Err(error) = snapshot_if_smaller(db, page_id, last, &page, replayed) {
+            eprintln!("[notes] could not store a snapshot of {page_id}: {error}");
+        }
+    }
     Ok((page, last))
+}
+
+/// Snapshot a page at `seq` when its state is at most half the `replayed`
+/// bytes of updates it took to rebuild it.
+fn snapshot_if_smaller(db: &Connection, page_id: &str, seq: i64, page: &PageDoc, replayed: usize) -> Result<bool, BridgeError> {
+    let (state, local) = (page.encode_state(), page.encode_local_state());
+    if (state.len() + local.len()) * 2 > replayed {
+        return Ok(false);
+    }
+    write_snapshot(db, page_id, seq, &state, &local)?;
+    Ok(true)
+}
+
+fn write_snapshot(db: &Connection, page_id: &str, seq: i64, state: &[u8], local: &[u8]) -> Result<(), BridgeError> {
+    db.execute(
+        "INSERT OR REPLACE INTO page_snapshots(page_id, seq, state, local_state) VALUES(?1,?2,?3,?4)",
+        params![page_id, seq, state, local],
+    )?;
+    Ok(())
 }
 
 /// Write a snapshot when `seq` crosses a [`SNAPSHOT_EVERY`] boundary.
@@ -898,10 +1041,7 @@ pub fn maybe_snapshot(db: &Connection, page_id: &str, seq: i64, page: &PageDoc) 
     if seq % SNAPSHOT_EVERY != 0 {
         return Ok(false);
     }
-    db.execute(
-        "INSERT OR REPLACE INTO page_snapshots(page_id, seq, state, local_state) VALUES(?1,?2,?3,?4)",
-        params![page_id, seq, page.encode_state(), page.encode_local_state()],
-    )?;
+    write_snapshot(db, page_id, seq, &page.encode_state(), &page.encode_local_state())?;
     Ok(true)
 }
 
@@ -1052,6 +1192,186 @@ mod tests {
         for page in [&live, &replayed] {
             assert_eq!(page.body(), "Plan for Q4\n- research sync libs\n- agent: compare yrs and automerge\n");
         }
+    }
+
+    /// A long page with prose, lists and characters of every UTF-8 width.
+    fn long_body(bytes: usize) -> String {
+        let mut body = String::new();
+        let mut line = 0;
+        while body.len() < bytes {
+            line += 1;
+            body.push_str(&format!("## Part {line}\n\nThe café plan, step {line}: 漢字 and 😀 stay whole.\n- [ ] check item {}\n\n", line * 7));
+        }
+        body
+    }
+
+    /// What earlier builds logged for one save: an item for every character.
+    fn one_item_per_character(body: &str) -> Vec<u8> {
+        let page = PageDoc::new();
+        let mut at = 0;
+        let updates: Vec<Vec<u8>> = body
+            .chars()
+            .map(|character| {
+                let update = page.insert_body(at, character.encode_utf8(&mut [0; 4])).unwrap().unwrap();
+                at += character.len_utf8();
+                update
+            })
+            .collect();
+        yrs::merge_updates_v1(updates.iter().map(Vec::as_slice)).unwrap()
+    }
+
+    fn snapshot_seqs(db: &Connection) -> Vec<i64> {
+        let mut statement = db.prepare("SELECT seq FROM page_snapshots ORDER BY seq").unwrap();
+        let seqs = statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        seqs
+    }
+
+    #[test]
+    fn a_long_body_is_logged_at_about_its_own_size() {
+        let (_dir, db) = db();
+        for (id, size) in [("p1", 64 * 1024), ("p2", 100 * 1024)] {
+            let body = long_body(size);
+            let started = Instant::now();
+            let update = PageDoc::new().set_body(&body).unwrap().unwrap();
+            assert!(update.len() < body.len() + body.len() / 20, "{} bytes logged for {}", update.len(), body.len());
+            log(&db, id, Some(update));
+            assert_eq!(load_page(&db, id, None).unwrap().0.body(), body);
+            // One item per character took minutes here in a debug build.
+            assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        }
+        assert!(snapshot_seqs(&db).is_empty(), "a compact log needs no snapshot");
+    }
+
+    #[test]
+    fn edits_to_a_long_page_stay_small_and_quick() {
+        let old = long_body(100 * 1024);
+        let typo = old.replacen("step 40:", "stage 40:", 1);
+        let everywhere = old.replace("check item", "verify item");
+        let rewritten: String = old.lines().map(|line| format!("{}\n", line.chars().rev().collect::<String>())).collect();
+        for (name, new, most) in [("one word", &typo, 200), ("a word on every item", &everywhere, 125 * 1024), ("every line", &rewritten, 125 * 1024), ("cleared", &String::new(), 100)] {
+            let page = PageDoc::new();
+            page.set_body(&old).unwrap();
+            let started = Instant::now();
+            let update = page.set_body(new).unwrap().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5), "{name}: {:?}", started.elapsed());
+            assert_eq!(&page.body(), new, "{name}");
+            assert!(update.len() <= most, "{name}: {} bytes", update.len());
+        }
+    }
+
+    #[test]
+    fn edits_name_only_what_changed() {
+        let edits = |old: &str, new: &str| -> Vec<(String, String)> {
+            text_edits(old, new, DIFF_BUDGET).into_iter().map(|edit| (old[edit.old].to_owned(), new[edit.new].to_owned())).collect()
+        };
+        let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+        assert!(edits("same", "same").is_empty() && edits("", "").is_empty());
+        assert_eq!(edits("", "all new"), [pair("", "all new")]);
+        assert_eq!(edits("all gone", ""), [pair("all gone", "")]);
+        assert_eq!(edits("one\ntwo\nthree\n", "one\nthree\n").iter().map(|(old, new)| (old.len(), new.len())).collect::<Vec<_>>(), [(4, 0)]);
+        assert_eq!(edits("a b c\nkeep\nd e f\n", "a X c\nkeep\nd Y f\n"), [pair("b", "X"), pair("e", "Y")]);
+        // These share their first three bytes, which are not a character.
+        assert_eq!(edits("a 😀 b", "a 😁 b"), [pair("😀", "😁")]);
+        // A combining accent is added to the letter already there.
+        assert_eq!(edits("cafe", "cafe\u{301}"), [pair("", "\u{301}")]);
+    }
+
+    #[test]
+    fn a_shifted_delete_lands_where_it_belongs() {
+        // `similar` reports a wrong index for a delete in this pair.
+        let old = "é字\na\n字漢\n\u{301}\n字\r漢字漢漢 漢\r 漢漢\u{301}\n 漢漢 😀a\na \u{301}字ß 字漢😁a\n\n漢é\né";
+        let new = "\u{301}ßééé  漢漢\u{301}ß字é\néa\n漢漢 \n😀字😀";
+        let page = PageDoc::new();
+        page.set_body(old).unwrap();
+        page.set_body(new).unwrap();
+        assert_eq!(page.body(), new);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400))]
+        #[test]
+        fn any_edit_gives_the_new_text_and_replays(
+            old in "[ab \\n\\réß漢字😀😁\u{301}]{0,60}",
+            new in "[ab \\n\\réß漢字😀😁\u{301}]{0,60}",
+        ) {
+            // With time to spare, and with none at all.
+            for budget in [DIFF_BUDGET, Duration::ZERO] {
+                let mut end = (0, 0);
+                for edit in text_edits(&old, &new, budget) {
+                    proptest::prop_assert!(edit.old.start >= end.0 && edit.new.start >= end.1, "edits are in order");
+                    proptest::prop_assert_eq!(&old[end.0..edit.old.start], &new[end.1..edit.new.start], "what is between them is shared");
+                    end = (edit.old.end, edit.new.end);
+                }
+                proptest::prop_assert_eq!(&old[end.0..], &new[end.1..], "and what follows them");
+            }
+            let page = PageDoc::new();
+            let base = page.set_body(&old).unwrap();
+            let update = page.set_body(&new).unwrap();
+            proptest::prop_assert_eq!(&page.body(), &new);
+            let replayed = PageDoc::load(None, [base.as_deref(), update.as_deref()].into_iter().flatten()).unwrap();
+            proptest::prop_assert_eq!(&replayed.body(), &new);
+        }
+    }
+
+    #[test]
+    fn two_people_fixing_one_line_of_a_long_page_both_keep_their_fix() {
+        let (_dir, db) = db();
+        let live = PageDoc::new();
+        let body = long_body(64 * 1024);
+        let base_seq = log(&db, "p1", live.set_body(&body).unwrap());
+        let theirs = live.set_body(&body.replacen("step 90: 漢字", "step 90: 漢字!", 1)).unwrap();
+        log(&db, "p1", theirs);
+        let mine = merge_save(&db, "p1", base_seq, &body.replacen("café plan, step 90:", "cafe plan, step 90:", 1)).unwrap().unwrap();
+        live.apply(&mine).unwrap();
+        log(&db, "p1", Some(mine));
+        let both = body.replacen("café plan, step 90: 漢字", "cafe plan, step 90: 漢字!", 1);
+        assert_ne!(both, body);
+        assert_eq!(live.body(), both);
+        assert_eq!(load_page(&db, "p1", None).unwrap().0.body(), both);
+    }
+
+    #[test]
+    fn a_page_logged_one_character_at_a_time_heals_on_its_first_load() {
+        let (_dir, db) = db();
+        let body = long_body(12 * 1024);
+        let bloated = one_item_per_character(&body);
+        assert!(bloated.len() > HEAVY_REPLAY_BYTES, "{}", bloated.len());
+        let first = log(&db, "p1", Some(bloated.clone()));
+        let before = load_page(&db, "p1", None).unwrap().0;
+        assert_eq!(before.body(), body);
+        assert_eq!(snapshot_seqs(&db), [first]);
+        let stored: i64 = db.query_row("SELECT length(state) FROM page_snapshots", [], |row| row.get(0)).unwrap();
+        assert!((stored as usize) < body.len() + body.len() / 20, "{stored} bytes for {}", body.len());
+        // What another install has, or will be sent, is as it was.
+        let (bytes, id): (Vec<u8>, String) = db.query_row("SELECT update_bytes, update_id FROM page_updates", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!((&bytes, id), (&bloated, update_id(&bloated)));
+
+        // The next load starts from the snapshot: the row is not read again.
+        db.execute("UPDATE page_updates SET update_bytes=x'00'", []).unwrap();
+        let (healed, seq) = load_page(&db, "p1", None).unwrap();
+        assert_eq!((seq, healed.body()), (first, body.clone()));
+        // A change made on the healed page fits a copy that never healed, and
+        // one made there fits the healed page.
+        let other = PageDoc::load(None, [bloated.as_slice()]).unwrap();
+        let here = healed.set_body(&format!("Top\n{body}")).unwrap().unwrap();
+        let there = other.set_body(&format!("{body}End\n")).unwrap().unwrap();
+        healed.apply(&there).unwrap();
+        other.apply(&here).unwrap();
+        assert_eq!(healed.body(), format!("Top\n{body}End\n"));
+        assert_eq!(other.body(), healed.body());
+        // A small change after it does not store another.
+        log(&db, "p1", Some(here));
+        load_page(&db, "p1", None).unwrap();
+        assert_eq!(snapshot_seqs(&db), [first]);
+    }
+
+    #[test]
+    fn a_long_page_that_is_already_compact_stores_no_snapshot() {
+        let (_dir, db) = db();
+        let body = long_body(HEAVY_REPLAY_BYTES + 1024);
+        log(&db, "p1", PageDoc::new().set_body(&body).unwrap());
+        assert_eq!(load_page(&db, "p1", None).unwrap().0.body(), body);
+        assert!(snapshot_seqs(&db).is_empty());
     }
 
     #[test]
