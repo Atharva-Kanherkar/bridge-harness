@@ -116,7 +116,7 @@ function ImageView({ node, updateAttributes, selected }: ReactNodeViewProps) {
     window.addEventListener("pointercancel", cancel);
   };
   const handle = clsx("absolute top-1/2 z-10 h-12 w-1.5 -translate-y-1/2 cursor-col-resize rounded-full bg-foreground/40 opacity-0 transition-opacity", selected ? "opacity-100" : "group-hover:opacity-100");
-  return <NodeViewWrapper as="figure" ref={figure} data-drag-handle="" data-note-image="" className="group relative mx-auto my-3 w-fit max-w-full">
+  return <NodeViewWrapper as="figure" ref={figure} data-drag-handle="" data-note-image="" className="group relative mx-auto w-fit max-w-full font-sans">
     <span className="relative block w-fit max-w-full">
       {failed
         ? <div className="rounded-lg bg-muted px-3 py-6 text-center text-meta text-muted-foreground">Couldn't load {src}</div>
@@ -171,7 +171,7 @@ function PageLinkView({ node, selected }: ReactNodeViewProps) {
   const pages = useContext(EditorPagesContext);
   const id = String(node.attrs.id ?? "");
   const title = pages.title(id) ?? (String(node.attrs.title ?? "") || "Untitled");
-  return <NodeViewWrapper data-drag-handle="" className="my-0.5">
+  return <NodeViewWrapper data-drag-handle="" className="font-sans">
     <RowButton
       size="sm"
       tone="selection"
@@ -195,7 +195,7 @@ function DatabaseEmbedView({ node, selected }: ReactNodeViewProps) {
   const id = String(node.attrs.id ?? "");
   const view = node.attrs.view == null ? null : String(node.attrs.view);
   const title = pages.title(id) ?? String(node.attrs.title ?? "");
-  return <NodeViewWrapper data-drag-handle="" className={clsx("my-3 rounded-lg", selected && "ring-2 ring-ring ring-offset-2 ring-offset-background")}>
+  return <NodeViewWrapper data-drag-handle="" className={clsx("rounded-lg font-sans text-base", selected && "ring-2 ring-ring ring-offset-2 ring-offset-background")}>
     <div contentEditable={false} className="mb-1.5 flex items-center gap-2">
       <Table2 size={15} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate text-message font-semibold text-foreground">{title || "Untitled database"}</span>
@@ -230,7 +230,8 @@ function WikiLinkView({ node }: ReactNodeViewProps) {
       onClick={() => { if (target) pages.openByTitle?.(target); }}
     >
       <FileText size={13} strokeWidth={1.75} aria-hidden="true" className="relative top-[1px] shrink-0 text-muted-foreground" />
-      <span className="min-w-0 truncate">{alias ?? target}</span>
+      {/* On the sentence's baseline, not the icon's. */}
+      <span className="min-w-0 self-baseline truncate">{alias ?? target}</span>
     </Button></Tip>
   </NodeViewWrapper>;
 }
@@ -251,7 +252,7 @@ function CalloutView({ node, updateAttributes }: ReactNodeViewProps) {
   const kind = (CALLOUT_KINDS.includes(node.attrs.kind) ? node.attrs.kind : "NOTE") as CalloutKind;
   const look = CALLOUT_LOOK[kind];
   const next = CALLOUT_KINDS[(CALLOUT_KINDS.indexOf(kind) + 1) % CALLOUT_KINDS.length];
-  return <NodeViewWrapper as="aside" data-callout="" data-kind={kind} className={clsx("my-2 flex gap-2.5 rounded-lg px-3 py-2.5", look.tone)}>
+  return <NodeViewWrapper as="aside" data-callout="" data-kind={kind} className={clsx("flex gap-2.5 rounded-lg px-4 py-3.5", look.tone)}>
     <Button
       variant="ghost"
       size="icon-compact"
@@ -259,7 +260,7 @@ function CalloutView({ node, updateAttributes }: ReactNodeViewProps) {
       aria-label={`${look.label} callout. Change to ${CALLOUT_LOOK[next].label}`}
       tooltip={`${look.label} · click to change`}
       onClick={() => updateAttributes({ kind: next })}
-      className="mt-[0.3rem]"
+      className="mt-1"
     >
       <look.icon size={15} strokeWidth={1.9} aria-hidden="true" className={kind === "WARNING" ? "size-3.5 text-warning" : kind === "CAUTION" ? "size-3.5 text-destructive" : "size-3.5"} />
     </Button>
@@ -320,7 +321,7 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   };
   return <NodeViewWrapper data-language={lang || undefined}>
     {drawing && <DrawingBlock body={body} onSave={save} />}
-    {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text">
+    {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
       <RichFence lang={lang} body={body} />
     </div>}
     <pre hidden={figure}><NodeViewContent<"code"> as="code" className={lang ? `language-${lang}` : undefined} /></pre>

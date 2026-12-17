@@ -36,12 +36,12 @@ const forest: SessionEntry[] = [
   stored("e3", "e2", "tool.started", 3, { itemId: "toolu_q", title: "AskUserQuestion", status: "inProgress", data: toolUse }),
 ];
 
-async function mount(forestEntries: SessionEntry[] | undefined) {
+async function mount(forestEntries: SessionEntry[] | undefined, stream = events) {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
   await act(async () => root.render(
-    <AgentConversation session={session} events={events} forestEntries={forestEntries} activeLeafId={forestEntries ? "e3" : undefined} onResolve={async () => {}} onAnswerQuestion={async () => {}} />,
+    <AgentConversation session={session} events={stream} forestEntries={forestEntries} activeLeafId={forestEntries?.at(-1)?.id} onResolve={async () => {}} onAnswerQuestion={async () => {}} />,
   ));
   return { container, cleanup: () => act(async () => root.unmount()) };
 }
@@ -56,4 +56,18 @@ describe("AgentConversation question card", () => {
     expect(container.textContent).not.toContain("AskUserQuestion");
     await cleanup();
   });
+});
+
+it.each([false, true])("shows one quoted answer after resolution (stored=%s)", async storedMode => {
+  const result = { itemId: "toolu_q", status: "answered", data: { requestEventId: 2, decision: "answer", resolvedBy: "human", submittedAnswers: { 0: ["Remove them"] } } };
+  const { container, cleanup } = await mount(
+    storedMode ? [...forest, stored("e4", "e3", "question.resolved", 4, result)] : undefined,
+    [...events, live(4, "question.resolved", result)],
+  );
+  try {
+    expect(container.querySelectorAll('section[aria-label="Question from the agent"] dd')).toHaveLength(1);
+    expect(container.querySelector("dd")?.textContent).toBe("Remove them");
+    expect(container.querySelector('[role="status"].sr-only')?.textContent).toContain("Answered");
+    expect(container.textContent).not.toContain("AskUserQuestion");
+  } finally { await cleanup(); }
 });

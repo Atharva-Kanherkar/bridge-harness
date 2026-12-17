@@ -39,11 +39,11 @@ export function NoteTabsSkeleton({ className }: { className?: string }) {
  * controls, then the prose.
  */
 export function NotePageSkeleton({ title }: { title?: string | null }) {
-  return <SkeletonRegion label={title ? `Opening ${title}` : "Opening the page"} className="mx-auto w-full max-w-[46rem] flex-1">
-    <div className="px-4 pb-24 pt-7 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
+  return <SkeletonRegion label={title ? `Opening ${title}` : "Opening the page"} className="flex-1">
+    <div className="mx-auto w-full max-w-note px-4 pb-24 pt-7 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
       <span className="mb-3 flex h-5 items-center"><Skeleton className="h-2.5 w-40" /></span>
       {title
-        ? <p aria-hidden="true" className="m-0 break-words font-display text-title font-semibold tracking-tight text-foreground">{title}</p>
+        ? <p aria-hidden="true" className="m-0 break-words font-reading text-note-title font-semibold text-foreground">{title}</p>
         : <span className="flex h-8 items-center"><Skeleton className="h-6 w-3/5" /></span>}
       <div className="mt-3 flex h-control items-center gap-5">{["w-20", "w-16"].map(width => <span key={width} className={clsx("block", width)}><Skeleton index={1} className="h-2.5 w-full" /></span>)}</div>
       {[["w-full", "w-11/12", "w-full", "w-2/5"], ["w-10/12", "w-full", "w-3/5"]].map((lines, block) => <div key={block} className="mt-8 flex flex-col gap-3.5">

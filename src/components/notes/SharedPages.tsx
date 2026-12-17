@@ -23,6 +23,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { Markdown, useDarkTheme } from "../Markdown";
 import { parseScene } from "./editor/drawingScene";
+import { NoteOutline } from "./NoteOutline";
 import { Pill, PrimaryButton } from "./NotesUi";
 
 const DrawingPreview = lazy(() => import("./editor/drawingCanvas").then(module => ({ default: module.DrawingPreview })));
@@ -230,6 +231,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const [state, setState] = useState<ReaderState>({ kind: "loading" });
   const stateKind = useLatest(state.kind);
   const [copying, setCopying] = useState(false);
+  const sheet = useRef<HTMLDivElement>(null);
   const ticket = useRef(0);
   const lastRead = useRef(0);
   const seenRevalidate = useRef(revalidateToken);
@@ -313,7 +315,7 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   }
   if (state.kind === "failed") return <ReaderNotice title="This page didn't open" detail={friendlyError(state.detail, "Bridge couldn't read it.")} onRetry={() => { setState({ kind: "loading" }); void load(false); }} onBack={onBack} />;
   if (state.kind === "loading") {
-    return <div className="mx-auto w-full max-w-[46rem] px-4 pt-10 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
+    return <div className="mx-auto w-full max-w-note px-4 pt-10 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
       <SkeletonRegion label="Opening the shared page" className="space-y-4"><Skeleton className="h-7 w-64" /><SkeletonText lines={6} /></SkeletonRegion>
     </div>;
   }
@@ -321,37 +323,40 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const artifact = reading.artifact;
   const browserUrl = webUrl ?? artifact.links.webUrl;
   const parts = readingParts(reading.markdown);
-  return <article aria-label={reading.title || "Shared page"} className="mx-auto w-full max-w-[46rem] flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
-    <header>
-      <div className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
-        <Lock size={12} aria-hidden="true" />
-        <span>Read only</span>
-        <span aria-hidden="true">·</span>
-        <span>{OWNER_LABEL[artifact.ownerKind]}</span>
-        <RoleChip role={artifact.viewerRole} publicLink={publicLink} />
-        {artifact.lastPublishedAt && <><span aria-hidden="true">·</span><span>Published {relativeTime(artifact.lastPublishedAt)}</span></>}
+  return <div ref={sheet} className="relative">
+    <NoteOutline area={sheet} />
+    <article aria-label={reading.title || "Shared page"} className="mx-auto w-full max-w-note flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
+      <header>
+        <div className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
+          <Lock size={12} aria-hidden="true" />
+          <span>Read only</span>
+          <span aria-hidden="true">·</span>
+          <span>{OWNER_LABEL[artifact.ownerKind]}</span>
+          <RoleChip role={artifact.viewerRole} publicLink={publicLink} />
+          {artifact.lastPublishedAt && <><span aria-hidden="true">·</span><span>Published {relativeTime(artifact.lastPublishedAt)}</span></>}
+        </div>
+        <h1 className="m-0 mt-2 font-reading text-note-title font-semibold text-foreground">{reading.title.trim() || "Untitled"}</h1>
+        <div className="mt-3 flex flex-wrap items-center gap-1">
+          <PrimaryButton busy={copying} onClick={() => void duplicate()}><Copy aria-hidden="true" />Duplicate to my space</PrimaryButton>
+          <Pill onClick={() => void openInSystemBrowser(browserUrl)}><ExternalLink aria-hidden="true" />Open in browser</Pill>
+        </div>
+      </header>
+      <div
+        className="note-md mt-6"
+        onClick={onOpenArtifact ? event => {
+          if (event.defaultPrevented || event.button !== 0) return;
+          const anchor = (event.target as HTMLElement | null)?.closest?.("a[href]");
+          const href = anchor?.getAttribute("href");
+          if (href && isAppArtifactLink(href)) {
+            event.preventDefault();
+            onOpenArtifact(href);
+          }
+        } : undefined}
+      >
+        <ReadingBody pieces={parts} reading={reading} />
       </div>
-      <h1 className="m-0 mt-2 font-display text-title font-semibold tracking-tight text-foreground">{reading.title.trim() || "Untitled"}</h1>
-      <div className="mt-3 flex flex-wrap items-center gap-1">
-        <PrimaryButton busy={copying} onClick={() => void duplicate()}><Copy aria-hidden="true" />Duplicate to my space</PrimaryButton>
-        <Pill onClick={() => void openInSystemBrowser(browserUrl)}><ExternalLink aria-hidden="true" />Open in browser</Pill>
-      </div>
-    </header>
-    <div
-      className="note-md mt-6"
-      onClick={onOpenArtifact ? event => {
-        if (event.defaultPrevented || event.button !== 0) return;
-        const anchor = (event.target as HTMLElement | null)?.closest?.("a[href]");
-        const href = anchor?.getAttribute("href");
-        if (href && isAppArtifactLink(href)) {
-          event.preventDefault();
-          onOpenArtifact(href);
-        }
-      } : undefined}
-    >
-      <ReadingBody pieces={parts} reading={reading} />
-    </div>
-  </article>;
+    </article>
+  </div>;
 }
 
 function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: ArtifactReading }) {
@@ -366,18 +371,18 @@ function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: Arti
         case "drawing":
           return <SharedDrawing key={key} body={piece.body} />;
         case "page":
-          return <div key={key} className="my-1.5">
+          return <div key={key} className="font-sans">
             <Button variant="outline" className="max-w-full no-underline" render={<a href={`bridge://a/${piece.artifactId}`} data-note-link="" />}>
               <FileText aria-hidden="true" /><span className="min-w-0 truncate">{piece.title || "Untitled"}</span>
             </Button>
           </div>;
         case "toggle":
-          return <details key={key} className="group/toggle my-3">
-            <summary className="flex cursor-default list-none items-center gap-1.5 text-ui font-medium text-foreground marker:hidden">
+          return <details key={key} className="group/toggle">
+            <summary className="flex cursor-default list-none items-center gap-1.5 font-semibold text-foreground marker:hidden">
               <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-muted-foreground transition-transform group-open/toggle:rotate-90" />
               {piece.summary || "Toggle"}
             </summary>
-            <div className="mt-2 pl-5">
+            <div className="note-md mt-3 pl-5">
               <ReadingBody pieces={piece.pieces} reading={reading} />
             </div>
           </details>;
@@ -394,7 +399,7 @@ function SharedDrawing({ body }: { body: string }) {
   const scene = useMemo(() => parseScene(body), [body]);
   const dark = useDarkTheme();
   if (!scene) return <Markdown text={`\`\`\`\n${body}\n\`\`\``} />;
-  return <figure data-drawing="" className="my-3 overflow-hidden rounded-card border border-border bg-card">
+  return <figure data-drawing="" className="m-0 font-sans">
     <Suspense fallback={<SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full" /></SkeletonRegion>}>
       <DrawingPreview scene={scene} dark={dark} />
     </Suspense>
@@ -413,9 +418,9 @@ function SharedImage({ artifactId, alt, sha256 }: { artifactId: string; alt: str
     );
     return () => { live = false; };
   }, [artifactId, sha256]);
-  if (failed) return <p className="my-3 text-meta text-muted-foreground">[Image unavailable{alt ? `: ${alt}` : ""}]</p>;
-  if (!source) return <Skeleton className="my-3 h-32 w-full" />;
-  return <img src={source} alt={alt} className="my-3 max-w-full rounded-card" />;
+  if (failed) return <p className="m-0 font-sans text-meta text-muted-foreground">[Image unavailable{alt ? `: ${alt}` : ""}]</p>;
+  if (!source) return <Skeleton className="h-32 w-full" />;
+  return <img src={source} alt={alt} className="max-w-full rounded-card" />;
 }
 
 function ReaderNotice({ title, detail, onRetry, onOpenInBrowser, onBack }: { title: string; detail: string; onRetry?: () => void; onOpenInBrowser?: () => void; onBack: () => void }) {
@@ -437,7 +442,7 @@ export function SharedCopyBar({ shared, ownerKind, pinning = false, notice, onPi
   notice?: string | null;
   onPin: (pinned: boolean) => void;
 }) {
-  return <div role="region" aria-label="Shared page" className="mx-auto flex w-full max-w-[46rem] flex-wrap items-center gap-1.5 px-4 pt-3 text-meta text-muted-foreground @min-[540px]/main:px-6 @min-[760px]/main:px-8">
+  return <div role="region" aria-label="Shared page" className="mx-auto flex w-full max-w-note flex-wrap items-center gap-1.5 px-4 pt-3 text-meta text-muted-foreground @min-[540px]/main:px-6 @min-[760px]/main:px-8">
     <Badge variant="muted" size="sm" className="shrink-0">Shared</Badge>
     <RoleChip role={shared.role} />
     {ownerKind && <span>{OWNER_LABEL[ownerKind]}</span>}
@@ -471,14 +476,14 @@ export function SharedCopyLocked({ page, ownerKind, busy, onCopy, onRemove, onBa
     for (const match of page.markdown.matchAll(/assets\/([0-9a-f]{16})\.(png|jpg|gif|webp|svg)/g)) found.set(match[1] ?? "", match[0]);
     return found;
   }, [page.markdown]);
-  return <article aria-label={page.note.title || "Shared page"} className="mx-auto w-full max-w-[46rem] flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
+  return <article aria-label={page.note.title || "Shared page"} className="mx-auto w-full max-w-note flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
     <header>
       <div className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
         <Lock size={12} aria-hidden="true" />
         <span>Read only</span>
         {ownerKind && <><span aria-hidden="true">·</span><span>{OWNER_LABEL[ownerKind]}</span></>}
       </div>
-      <h1 className="m-0 mt-2 font-display text-title font-semibold tracking-tight text-foreground">{page.note.title?.trim() || "Untitled"}</h1>
+      <h1 className="m-0 mt-2 font-reading text-note-title font-semibold text-foreground">{page.note.title?.trim() || "Untitled"}</h1>
       <div role="alert" className="mt-4 rounded-app bg-foreground/6 px-4 py-3">
         <p className="m-0 text-ui font-medium text-foreground">Your access to this page ended.</p>
         <p className="m-0 mt-1 text-meta text-muted-foreground">Save a personal copy to keep it, edits made here included, or remove it from this Mac.</p>
@@ -515,7 +520,7 @@ function LocalImage({ path, alt }: { path?: string; alt: string }) {
     );
     return () => { live = false; };
   }, [path]);
-  if (failed) return <p className="my-3 text-meta text-muted-foreground">[Image unavailable{alt ? `: ${alt}` : ""}]</p>;
-  if (!source) return <Skeleton className="my-3 h-32 w-full" />;
-  return <img src={source} alt={alt} className="my-3 max-w-full rounded-card" />;
+  if (failed) return <p className="m-0 font-sans text-meta text-muted-foreground">[Image unavailable{alt ? `: ${alt}` : ""}]</p>;
+  if (!source) return <Skeleton className="h-32 w-full" />;
+  return <img src={source} alt={alt} className="max-w-full rounded-card" />;
 }

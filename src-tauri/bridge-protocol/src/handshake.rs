@@ -525,20 +525,26 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// tool work a chat draws. Additive: a 1.109 client still pairs and ignores it;
 /// a 1.109 daemon refuses a 1.110 client, which would save a field it does not
 /// know.
-/// **1.111 makes synced pages live and commentable** (artifacts A7, A8):
+/// **1.111 adds `history` to the GitHub connect result**: whether the
+/// repository's files arrived in a folder that had no commits. Additive: an
+/// older client ignores it.
+/// **1.112 makes synced pages live and commentable** (artifacts A7, A8):
 /// `notes/set_active_page`, `notes/list_page_comments`,
 /// `notes/add_page_comment`, `notes/resolve_page_comment`,
 /// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
 /// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
-/// 1.110 client still pairs and never calls them; a 1.110 daemon refuses a
-/// 1.111 client.
+/// 1.111 client still pairs and never calls them; a 1.111 daemon refuses a
+/// 1.112 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: LIVE_PAGES_MINOR,
 };
 
 /// The first minor with live pages and comments.
-pub const LIVE_PAGES_MINOR: u32 = 111;
+pub const LIVE_PAGES_MINOR: u32 = 112;
+
+/// The first minor where connecting a repository reports on its files.
+pub const CONNECT_HISTORY_MINOR: u32 = 111;
 
 /// The first minor with the tool calls display preference.
 pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
@@ -1887,13 +1893,13 @@ mod tests {
     }
 
     #[test]
-    fn live_pages_are_additive_over_1_110() {
-        let before = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
+    fn live_pages_are_additive_over_1_111() {
+        let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
-        assert_eq!(LIVE_PAGES_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
+        assert_eq!(LIVE_PAGES_MINOR, CONNECT_HISTORY_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, live);
-        assert!(live.accepts(before), "a 1.110 client never calls the live page or comment methods");
-        assert!(!before.accepts(live), "a 1.111 client opens live pages and comments");
+        assert!(live.accepts(before), "a 1.111 client never calls the live page or comment methods");
+        assert!(!before.accepts(live), "a 1.112 client opens live pages and comments");
         for method in [
             "notes/set_active_page",
             "notes/list_page_comments",
@@ -1914,6 +1920,15 @@ mod tests {
         assert!(PROTOCOL_VERSION.accepts(preference));
         assert!(preference.accepts(before), "a 1.109 client still pairs with a 1.110 daemon");
         assert!(!before.accepts(preference), "a 1.110 client saves a field a 1.109 daemon refuses");
+    }
+
+    #[test]
+    fn connect_history_is_additive_over_1_110() {
+        let before = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
+        let history = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
+        assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(history));
+        assert!(history.accepts(before), "a 1.110 client ignores the field");
     }
 
     #[test]

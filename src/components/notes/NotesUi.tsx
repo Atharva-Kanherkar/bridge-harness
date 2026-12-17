@@ -105,9 +105,28 @@ export function StatusGlyph({ state, size = 14 }: { state: string; size?: number
 /** A textarea that grows with its text instead of scrolling inside itself. */
 export function useAutoGrow(ref: RefObject<HTMLTextAreaElement>, value: string, active = true) {
   useLayoutEffect(() => {
+    if (ref.current && active) fitHeight(ref.current);
+  }, [ref, value, active]);
+  // The same words wrap differently in a new width, and once their font has
+  // loaded, so both measure again.
+  useEffect(() => {
     const box = ref.current;
     if (!box || !active) return;
-    box.style.height = "auto";
-    box.style.height = `${box.scrollHeight}px`;
-  }, [ref, value, active]);
+    const refit = () => fitHeight(box);
+    let width = box.clientWidth;
+    const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+      if (box.clientWidth === width) return;
+      width = box.clientWidth;
+      refit();
+    });
+    resized?.observe(box);
+    const fonts = (document as Partial<Pick<Document, "fonts">>).fonts;
+    fonts?.addEventListener("loadingdone", refit);
+    return () => { resized?.disconnect(); fonts?.removeEventListener("loadingdone", refit); };
+  }, [ref, active]);
+}
+
+function fitHeight(box: HTMLTextAreaElement) {
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight}px`;
 }

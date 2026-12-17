@@ -94,6 +94,7 @@ import type {
   GithubLabel,
   GithubMergeConfigResult,
   GithubPullRequestResult,
+  GithubConnectHistory,
   GithubRepoCandidate,
   GithubRepository,
   GithubRepositoryResult,
@@ -833,7 +834,8 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
     {connectOpen && <ConnectRepositoryDialog
       workspaceId={workspaceId}
       onCancel={() => setConnectOpen(false)}
-      onConnected={() => { setConnectOpen(false); void loadSurface(true); }}
+      onConnected={() => void loadSurface(true)}
+      onDone={() => setConnectOpen(false)}
     />}
     {tabErrors[surfaceTab] && ((surfaceTab === "pulls" && prs) || (surfaceTab === "issues" && issues) || (surfaceTab === "repository" && repositoryOverview)) && <p role="alert" className="border-b border-border bg-warning/10 px-4 py-2 text-caption text-warning">Refresh failed. {friendlyError(tabErrors[surfaceTab], "Showing what loaded last.")}</p>}
     {sideList
@@ -2128,6 +2130,9 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
   </div>;
 }
 
+/** Files named when a repository's files could not join the folder. */
+const BLOCKED_PATHS_SHOWN = 6;
+
 /** Connect a workspace folder to a GitHub repository.
  *
  * The pane reaches this when `gh` is healthy but the folder resolves to no
@@ -2135,10 +2140,12 @@ function IssueDetail({ workspaceId, repository, repositoryUrl, number, detail, e
  * than an error notice. Search covers the common case (a repository the user
  * already owns); the URL field covers the rest, and is the same validation the
  * clone flow uses. */
-function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected }: {
+function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected, onDone }: {
   workspaceId: string;
   onCancel: () => void;
+  /** The folder is connected. The dialog may stay to say what is left to do. */
   onConnected: () => void;
+  onDone: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<GithubRepoCandidate[]>();
@@ -2146,6 +2153,8 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected }: {
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  /** Connected, but the repository's files are not in the folder. */
+  const [unfinished, setUnfinished] = useState<{ remoteUrl: string; name: string; history: GithubConnectHistory }>();
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
@@ -2181,8 +2190,11 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected }: {
     setBusy(true);
     setError(undefined);
     try {
-      await bridgeApi.githubConnect(workspaceId, remoteUrl);
-      if (alive.current) onConnected();
+      const { repository, history } = await bridgeApi.githubConnect(workspaceId, remoteUrl);
+      if (!alive.current) return;
+      onConnected();
+      if (history?.outcome === "blocked" || history?.outcome === "failed") setUnfinished({ remoteUrl, name: `${repository.owner}/${repository.name}`, history });
+      else onDone();
     } catch (value) {
       if (alive.current) setError(friendlyError(value, "Couldn't connect this folder to that repository."));
     } finally {
@@ -2190,11 +2202,40 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected }: {
     }
   }
 
+  if (unfinished) {
+    const { remoteUrl, name, history } = unfinished;
+    const shown = history.blockedPaths.slice(0, BLOCKED_PATHS_SHOWN);
+    const more = history.blockedTotal - shown.length;
+    return <Dialog open onOpenChange={next => { if (!next && !busy) onDone(); }}>
+      <DialogPopup showCloseButton={false} aria-label="Repository connected" className="max-w-md">
+        <div className="p-5">
+          <h2 className="font-display text-body font-semibold text-foreground">Connected to {name}</h2>
+          {history.outcome === "blocked"
+            ? <>
+              <p className="mt-1 text-meta leading-relaxed text-muted-foreground">
+                The repository&apos;s files are not here yet. {history.blockedTotal === 1 ? "One of your files has the same name as one of them" : `${history.blockedTotal} of your files have the same names as some of them`}, so Bridge left the folder as it was. Move or rename {history.blockedTotal === 1 ? "yours" : "them"} and try again, or ask the agent to combine the two.
+              </p>
+              <ul aria-label="Files with the same name" className="mt-3 max-h-40 overflow-y-auto rounded-lg border border-border px-3 py-2 font-mono text-meta text-foreground">
+                {shown.map(path => <li key={path} className="truncate">{path}</li>)}
+                {more > 0 && <li className="font-sans text-muted-foreground">and {more} more</li>}
+              </ul>
+            </>
+            : <p className="mt-1 text-meta leading-relaxed text-muted-foreground">Bridge could not bring down the repository&apos;s files. {history.message}</p>}
+          {error && <p role="alert" className="mt-3 text-meta text-destructive">{error}</p>}
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={onDone} disabled={busy}>Done</Button>
+            <Button size="sm" onClick={() => void connect(remoteUrl)} loading={busy} disabled={busy}>Try again</Button>
+          </div>
+        </div>
+      </DialogPopup>
+    </Dialog>;
+  }
+
   return <Dialog open onOpenChange={next => { if (!next && !busy) onCancel(); }}>
     <DialogPopup showCloseButton={false} aria-label="Connect a repository" className="max-w-md">
       <div className="p-5">
       <h2 className="font-display text-body font-semibold text-foreground">Connect a repository</h2>
-      <p className="mt-1 text-meta leading-relaxed text-muted-foreground">Search your GitHub repositories, or paste a repository URL. Bridge points this folder&apos;s <code className="font-mono text-foreground/90">origin</code> at it.</p>
+      <p className="mt-1 text-meta leading-relaxed text-muted-foreground">Search your GitHub repositories, or paste a repository URL. Bridge points this folder&apos;s <code className="font-mono text-foreground/90">origin</code> at it. A folder with no commits also gets the repository&apos;s files, beside yours.</p>
       <Input
         autoFocus
         size="lg"
@@ -2223,7 +2264,7 @@ function ConnectRepositoryDialog({ workspaceId, onCancel, onConnected }: {
       {error && <p role="alert" className="mt-3 text-meta text-destructive">{error}</p>}
       <div className="mt-4 flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>Cancel</Button>
-        <Button size="sm" onClick={() => pastedUrl && void connect(pastedUrl)} disabled={busy || !pastedUrl}>Connect</Button>
+        <Button size="sm" onClick={() => pastedUrl && void connect(pastedUrl)} loading={busy} disabled={busy || !pastedUrl}>Connect</Button>
       </div>
       </div>
     </DialogPopup>

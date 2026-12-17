@@ -135,6 +135,31 @@ fn a_folder_that_joins_a_project_reports_no_group() {
 }
 
 #[test]
+fn a_folder_that_becomes_a_repository_hands_its_place_to_the_project() {
+    let db = database();
+    let work = new_group(&db, "Work", None);
+    arrange(&db, &in_group(&work), &[workspace("f2"), workspace("f1"), project("p1")], "now").unwrap();
+    set_collapsed(&db, &workspace("f1"), true).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects(id,name,path,created_at) VALUES('p3','scratch','/f/scratch','t');
+         UPDATE workspaces SET project_id='p3' WHERE id='f1';",
+    )
+    .unwrap();
+    assert!(hand_place_to_project(&db, "f1", "p3").unwrap());
+    assert_eq!(order(&db, Holder::Group(work.clone())), vec!["w:f2", "p:p3", "p:p1"], "the same spot, in the same group");
+    assert!(layout_place(&db, &project("p3")).collapsed);
+    assert!(layout(&db).unwrap().places.iter().all(|place| place.item != workspace("f1")), "the checkout starts unarranged in its project");
+
+    // A folder nobody arranged has nothing to hand over.
+    assert!(!hand_place_to_project(&db, "w2", "p2").unwrap());
+
+    // A project with a place of its own keeps it.
+    db.execute("UPDATE workspaces SET project_id='p1' WHERE id='f2'", []).unwrap();
+    assert!(hand_place_to_project(&db, "f2", "p1").unwrap());
+    assert_eq!(order(&db, Holder::Group(work)), vec!["p:p3", "p:p1"]);
+}
+
+#[test]
 fn update_renames_and_recolours_and_reports_no_change_when_nothing_moved() {
     let db = database();
     let id = new_group(&db, "Work", None);

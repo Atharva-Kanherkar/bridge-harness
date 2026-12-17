@@ -29,6 +29,7 @@ import { PublishPanel } from "./PublishPanel";
 import { NoteTasks } from "./NoteTasks";
 import { AskAi, Option, OptionList, Pill, Popover, StatusGlyph, useAutoGrow } from "./NotesUi";
 import { NoteEditor, type NoteEditorHandle } from "./editor/NoteEditor";
+import { NoteOutline } from "./NoteOutline";
 import { useNoteDraft, type DraftStatus } from "./useNoteDraft";
 import { useLivePage } from "./useLivePage";
 import { usePageComments } from "./usePageComments";
@@ -138,6 +139,7 @@ export function NotePageView(props: NotePageViewProps) {
     !thread.resolved && thread.placement === "anchored" && thread.startUtf16 != null && thread.endUtf16 != null
       ? [{ threadId: thread.threadId, startUtf16: thread.startUtf16, endUtf16: thread.endUtf16 }]
       : []), [comments.comments]);
+  const sheet = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<"words" | "structured">("words");
   const [notice, setNotice] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -222,7 +224,9 @@ export function NotePageView(props: NotePageViewProps) {
   const [propertiesOpen, setPropertiesOpen] = useState(() => readPropertiesOpen(note.kind === "task" || !!page.databaseId));
   const toggleProperties = () => setPropertiesOpen(current => { writePropertiesOpen(!current); return !current; });
 
-  return <div className="flex min-h-full flex-col">
+  return <div ref={sheet} className="relative flex min-h-full flex-col">
+    {/* The open comment rail pushes the page into the margin the outline uses. */}
+    {!commentsOpen && <NoteOutline area={sheet} />}
     {/* The screen's toolbar holds the page's actions; the page keeps them,
         because publishing and moving store what was typed first. */}
     {toolbar && createPortal(<>
@@ -247,7 +251,7 @@ export function NotePageView(props: NotePageViewProps) {
     <NoteHistoryDialog page={page} open={historyOpen} chatTitle={chatTitle} onClose={() => setHistoryOpen(false)} onRestore={restore} />
 
     <div className="flex flex-1 flex-col @min-[1100px]/main:flex-row @min-[1100px]/main:items-start">
-    <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-[46rem] flex-1 px-4 pb-24 pt-7 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
+    <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-note flex-1 px-4 pb-24 pt-7 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
       <MetaLine className="mb-3">
         {project && <><FolderOpen aria-hidden="true" /><span>{project.title}</span><span aria-hidden="true">·</span></>}
         <span role="status" aria-label="Save status">{draft.status === "saved" ? editedLabel(note.updatedAt) : STATUS_COPY[draft.status]}</span>
@@ -314,7 +318,7 @@ export function NotePageView(props: NotePageViewProps) {
       {/* A database's words are its description: one line until there are some. */}
       {page.database && !describing && !draft.text.trim() && view === "words" && <Button variant="ghost" onClick={() => setDescribing(true)} className="-ml-2.5 mt-4">Add a description</Button>}
       {/* Hidden rather than unmounted, so the editor keeps its place and undo. */}
-      <div hidden={view !== "words" || (!!page.database && !describing && !draft.text.trim())} className="mt-6">
+      <div hidden={view !== "words" || (!!page.database && !describing && !draft.text.trim())} className="mt-8">
         {draft.changedUnderneath && <p role="status" className="m-0 mb-4 rounded-app bg-foreground/6 px-3 py-2 text-ui text-foreground">This page changed while you were typing. Your typing is kept and merges when it saves.</p>}
         <NoteEditor
           ref={editor}
@@ -435,7 +439,7 @@ function TitleField({ note, onCommit, onEnter }: { note: Note; onCommit: (title:
     onChange={event => setTitle(event.target.value.replace(/\n/g, " "))}
     onBlur={() => { setEditing(false); if (title.trim() !== (note.title ?? "")) onCommit(title); }}
     onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); onEnter(); } }}
-    className="block w-full resize-none overflow-hidden bg-transparent font-display text-title font-semibold tracking-tight text-foreground outline-none placeholder:text-foreground/25"
+    className="block w-full resize-none overflow-hidden bg-transparent font-reading text-note-title font-semibold text-foreground outline-none placeholder:text-foreground/25"
   />;
 }
 

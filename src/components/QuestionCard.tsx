@@ -1,6 +1,6 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { motion } from "framer-motion";
-import { Check, MessageCircleQuestion, X } from "lucide-react";
+import { Check, MessageCircleQuestion, Reply, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { modKey } from "@/lib/platform";
 import type { ConversationItem } from "../conversation";
@@ -11,6 +11,7 @@ import { answerSummary, canSubmit, cleanAnswers, fieldAnswered, initialAnswers, 
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Textarea } from "@/components/ui/textarea";
+import { ClampedText } from "./ClampedText";
 import { Input } from "@/components/ui/input";
 
 export type ResolveQuestion = (eventId: number, action: QuestionAction, answers: Record<string, string[]>) => Promise<InteractionResolutionResult | void> | void;
@@ -100,11 +101,39 @@ export function QuestionCard({ item, onResolve, resolvedCopy }: { item: Conversa
   const settled = sent ?? (item.data.submittedAnswers && typeof item.data.submittedAnswers === "object" ? item.data.submittedAnswers as Record<string, string[]> : null);
   const failed = item.status === "failed" || typeof item.data.failure === "string";
 
+  const pairs = settled ? fields.flatMap(field => {
+    const summary = answerSummary(field, settled[field.id]);
+    return summary ? [{ field, summary }] : [];
+  }) : [];
+  const actor = item.data.resolvedBy;
+  const confirming = sent && item.status === "pending";
+  const human = actor === "human" || (!actor && sent);
+  if (!failed && pairs.length && human && (confirming || item.status === "answered")) {
+    return <section aria-label="Question from the agent" className="ml-auto w-fit min-w-0 max-w-[95%] select-text rounded-bubble border border-border bg-bubble px-4 py-3 text-foreground [overflow-wrap:anywhere] sm:max-w-[85%]">
+      {intro && !fields.some(field => field.prompt === intro) && <p className="mb-2 text-ui text-body">{intro}</p>}
+      <dl className="space-y-4">
+        {pairs.map(({ field, summary }) => <div key={field.id}>
+          <dt className="mb-2 rounded-lg bg-foreground/5 px-2.5 py-2 text-ui leading-relaxed text-body">
+            <span className="mb-0.5 flex items-center gap-1.5 text-meta font-medium text-foreground/85">
+              <Reply size={13} className="shrink-0" aria-hidden="true" />
+              {field.header || (fields.length === 1 && item.title !== field.prompt && item.title) || "Question"}
+            </span>
+            {field.prompt}
+          </dt>
+          <dd className="whitespace-pre-wrap text-message leading-relaxed"><ClampedText>{summary}</ClampedText></dd>
+        </div>)}
+      </dl>
+      <p role="status" className={confirming || item.data.reason ? "mt-2 text-meta text-muted-foreground" : "sr-only"}>
+        {confirming ? "Answer sent" : resolvedCopy}
+      </p>
+    </section>;
+  }
+
   return <section aria-label="Question from the agent" onKeyDown={onKeyDown} className={PANEL}>
     <header className="flex items-center gap-2 px-3.5 pt-3 sm:px-4">
-      <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-info/15 text-info"><MessageCircleQuestion size={13} /></span>
+      <span aria-hidden="true" className="shrink-0 text-muted-foreground"><MessageCircleQuestion size={15} /></span>
       <b className="min-w-0 truncate text-ui font-semibold text-foreground">{fields.length > 1 ? `${fields.length} questions` : fields[0]?.header ?? (item.title || "Question")}</b>
-      {pending && <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-caption text-info"><span aria-hidden="true" className="size-1.5 rounded-full bg-info" />waiting for your answer</span>}
+      {pending && <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground"><span aria-hidden="true" className="size-1.5 rounded-full bg-info" />Awaiting answer</span>}
     </header>
     {intro && <p className="mt-1.5 px-3.5 text-ui leading-relaxed text-muted-foreground sm:px-4">{intro}</p>}
 
@@ -127,27 +156,23 @@ export function QuestionCard({ item, onResolve, resolvedCopy }: { item: Conversa
                   />)}
                 </div>
               : <p className="px-3.5 py-3 text-meta text-muted-foreground sm:px-4">This agent asked in a shape Bridge cannot answer here. Skip it, then reply in the chat.</p>}
-            <footer className="flex flex-wrap items-center gap-2 border-t border-border/60 px-3.5 py-2.5 sm:px-4">
-              <span className="mr-auto inline-flex items-center gap-1.5 text-caption text-muted-foreground">
-                {fields.length > 1 && <span className="tabular-nums">{answeredCount} of {fields.length} answered</span>}
-                {fields.length > 1 && <span aria-hidden="true">·</span>}
-                <kbd className="rounded border border-border px-1 font-sans text-micro">{modKey("↵")}</kbd> to send
-              </span>
-              <Button variant="outline" size="sm" disabled={!!busy} loading={busy === "decline"} onClick={() => void act("decline")}><X size={12} aria-hidden="true" />Skip</Button>
-              <Button variant="default" size="sm" disabled={!!busy || !ready} loading={busy === "answer"} onClick={() => void act("answer")}><Check size={12} aria-hidden="true" />{fields.length > 1 ? "Send answers" : "Send answer"}</Button>
+            <footer className="flex flex-wrap items-center justify-end gap-2 px-3.5 py-2.5 sm:px-4">
+              {fields.length > 1 && <span className="mr-auto text-caption tabular-nums text-muted-foreground">{answeredCount} of {fields.length} answered</span>}
+              <Button variant="ghost" size="sm" disabled={!!busy} loading={busy === "decline"} onClick={() => void act("decline")}>Skip</Button>
+              <Button variant="default" size="sm" disabled={!!busy || !ready} loading={busy === "answer"} onClick={() => void act("answer")}>
+                {fields.length > 1 ? "Send answers" : "Send answer"}
+                <kbd aria-hidden="true" className="font-sans text-meta opacity-75">{modKey("↵")}</kbd>
+              </Button>
             </footer>
           </div>
         // The settled card fades in where the form was, so it reads as the
         // question closing rather than one block replacing another.
         : <motion.div key="settled" className="px-3.5 pb-3 pt-2 sm:px-4" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={transition}>
             {settled && <dl className="mb-2 space-y-1.5">
-              {fields.map(field => {
-                const summary = answerSummary(field, settled[field.id]);
-                return summary ? <div key={field.id} className="min-w-0">
-                  <dt className="text-meta leading-snug text-muted-foreground">{field.prompt}</dt>
-                  <dd className="mt-0.5 text-ui font-medium leading-snug text-foreground">{summary}</dd>
-                </div> : null;
-              })}
+              {pairs.map(({ field, summary }) => <div key={field.id} className="min-w-0">
+                <dt className="text-meta leading-snug text-muted-foreground">{field.prompt}</dt>
+                <dd className="mt-0.5 text-ui font-medium leading-snug text-foreground">{summary}</dd>
+              </div>)}
             </dl>}
             <p className={cn("flex items-center gap-1.5 text-meta", failed ? "text-destructive" : "text-muted-foreground")}>
               {failed ? <X size={12} aria-hidden="true" /> : item.status === "answered" || sent ? <Check size={12} aria-hidden="true" /> : <X size={12} aria-hidden="true" />}
@@ -187,16 +212,16 @@ function FieldView({ field, position, values, other, disabled, shortcuts, onPick
   const previewOption = field.options.find(option => option.value === previewing) ?? field.options.find(option => values.includes(option.value) && option.preview);
   const hasPreviews = field.options.some(option => option.preview);
   return <div role="group" aria-labelledby={promptId} className="px-3.5 py-3 sm:px-4">
-    {(position || field.header || field.multiple) && <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+    {(position || field.multiple) && <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
       {position && <span className="text-caption tabular-nums text-muted-foreground">{position}</span>}
-      {field.header && <span className="rounded-md border border-border bg-muted px-1.5 py-px text-caption font-medium text-muted-foreground">{field.header}</span>}
+      {position && field.header && <span className="rounded-md border border-border bg-muted px-1.5 py-px text-caption font-medium text-muted-foreground">{field.header}</span>}
       {field.multiple && choice && <span className="text-caption text-muted-foreground">Choose any</span>}
     </div>}
-    <p id={promptId} className="text-body font-medium leading-snug text-foreground">{field.prompt}</p>
+    <p id={promptId} className="text-message font-medium leading-snug text-foreground">{field.prompt}</p>
     {field.hint && <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">{field.hint}</p>}
 
     {choice
-      ? <div role={field.multiple ? "group" : "radiogroup"} aria-labelledby={promptId} className="mt-2.5 grid gap-1.5">
+      ? <div role={field.multiple ? "group" : "radiogroup"} aria-labelledby={promptId} className="mt-2.5 divide-y divide-border rounded-md border border-border">
           {field.options.map((option, index) => <OptionRow
             key={option.value}
             option={option}
@@ -210,8 +235,8 @@ function FieldView({ field, position, values, other, disabled, shortcuts, onPick
           {field.allowOther && <div
             onClick={event => { if (event.target === event.currentTarget) otherInput.current?.focus(); }}
             className={cn(
-              "flex w-full cursor-text items-center gap-3 rounded-lg border px-3 py-1.5 transition-colors",
-              other.on ? "border-info/60 bg-info/10" : "border-dashed border-border hover:border-foreground/25",
+              "flex w-full cursor-text items-center gap-3 px-3 py-1.5 transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring",
+              other.on && "bg-selection",
             )}
           >
             <Button variant="text" size="icon-2xs"
@@ -232,7 +257,7 @@ function FieldView({ field, position, values, other, disabled, shortcuts, onPick
               placeholder="Something else…"
             />
           </div>}
-          {previewOption?.preview && <div className="mt-1">
+          {previewOption?.preview && <div className="p-2">
             <small className="mb-1 block text-caption font-medium text-muted-foreground">Preview · {previewOption.label}</small>
             <pre className={WELL}>{previewOption.preview}</pre>
           </div>}
@@ -276,8 +301,9 @@ function OptionRow({ option, multiple, selected, disabled, shortcut, onSelect, o
 }) {
   return <RowButton
     size="bare"
-    tone="choice"
-    shape="card"
+    tone="selection"
+    active={selected}
+    shape="flush"
     role={multiple ? "checkbox" : "radio"}
     aria-checked={selected}
     disabled={disabled}
@@ -286,9 +312,9 @@ function OptionRow({ option, multiple, selected, disabled, shortcut, onSelect, o
     onFocus={onPreview}
   ><span className="flex w-full items-start gap-3 px-3 py-2">
     <span className="mt-0.5"><Indicator multiple={multiple} selected={selected} /></span>
-    <span className="min-w-0 flex-1">
+    <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 [overflow-wrap:anywhere]">
       <span className="block text-ui font-medium leading-snug text-foreground">{option.label}</span>
-      {option.description && <span className="mt-0.5 block text-meta leading-relaxed text-muted-foreground">{option.description}</span>}
+      {option.description && <span className="block text-meta leading-relaxed text-foreground/65">{option.description}</span>}
     </span>
     {shortcut && <kbd aria-hidden="true" className="mt-0.5 shrink-0 rounded border border-border px-1.5 font-mono text-micro text-muted-foreground">{shortcut}</kbd>}
   </span></RowButton>;
@@ -298,6 +324,6 @@ function Indicator({ multiple, selected }: { multiple: boolean; selected: boolea
   return <span aria-hidden="true" className={cn(
     "grid size-4 shrink-0 place-items-center border transition-colors",
     multiple ? "rounded-sm" : "rounded-full",
-    selected ? "border-info bg-info text-background" : "border-input bg-background",
+    selected ? "border-foreground bg-foreground text-background" : "border-foreground/35 bg-background",
   )}>{selected && (multiple ? <Check size={10} strokeWidth={3} /> : <span className="size-1.5 rounded-full bg-background" />)}</span>;
 }

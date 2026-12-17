@@ -129,7 +129,7 @@ export function ComposerContextStrip({
         {locked || !branchAvailable ? <>
           <MenuItem label={displayedBranch} role="menuitemradio" checked disabled onClick={() => {}} leading={<GitBranch size={13} aria-hidden="true" />} />
           <ContextHelp
-            text={locked ? "This chat keeps its current checkout. Branch switching requires the chats and terminal using that checkout to be stopped." : worktree ? "This chat uses its own isolated worktree. The project checkout is unchanged." : "Connect a Git repository to choose a branch."}
+            text={locked ? "This chat keeps its current checkout. Branch switching requires the chats and terminal using that checkout to be stopped." : worktree ? "This chat uses its own isolated worktree. The project checkout is unchanged." : "Choosing a branch needs a Git repository with at least one commit."}
             onNewChat={locked && onNewChat ? () => { branchMenu.close(); onNewChat(); } : undefined}
           />
         </> : <>
@@ -182,7 +182,7 @@ export function ComposerContextStrip({
           }}
         />)}
         <ContextHelp
-          text={locked ? lockReason : !worktreeAvailable ? "Connect a Git repository to create an isolated worktree." : "Use the project checkout, or give this chat an isolated copy in its own worktree."}
+          text={locked ? lockReason : !worktreeAvailable ? "An isolated worktree needs a Git repository with at least one commit." : "Use the project checkout, or give this chat an isolated copy in its own worktree."}
           onNewChat={locked && onNewChat ? () => { worktreeMenu.close(); onNewChat(); } : undefined}
         />
       </MenuPanel>

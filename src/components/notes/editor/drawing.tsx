@@ -5,6 +5,7 @@
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { PenLine } from "lucide-react";
+import { clsx } from "clsx";
 import { useDarkTheme } from "../../Markdown";
 import { DRAWING_FENCE, parseScene } from "./drawingScene";
 import { RowButton } from "@/components/ui/row";
@@ -28,7 +29,7 @@ export function DrawingBlock({ body, title, onSave }: { body: string; title?: st
     event.stopPropagation();
     setEditing(true);
   };
-  return <figure contentEditable={false} data-drawing="" className="group/drawing relative m-0 overflow-hidden rounded-lg border border-border bg-card">
+  return <figure contentEditable={false} data-drawing="" className={clsx("group/drawing relative m-0 overflow-hidden rounded-lg font-sans", !count && "border border-dashed border-border")}>
     <RowButton size="bare" tone="default" shape="card" aria-label={count ? "Edit the drawing" : "Start drawing"} onMouseDown={open}><span className="block w-full">
       {count
         ? <Suspense fallback={<SkeletonRegion label="Opening the drawing"><Skeleton className="h-40 w-full rounded-none" /></SkeletonRegion>}><DrawingPreview scene={scene} dark={dark} /></Suspense>

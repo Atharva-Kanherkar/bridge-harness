@@ -1,5 +1,5 @@
 //! Live co-editing and comments on synced pages (artifacts A7 and A8,
-//! `docs/artifacts.md`, protocol 1.111).
+//! `docs/artifacts.md`, protocol 1.112).
 //!
 //! A7: the page a person has open (`notes/set_active_page`) gets a live lane
 //! to its room, and the people editing it with them arrive as
