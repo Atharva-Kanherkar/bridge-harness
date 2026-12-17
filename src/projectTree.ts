@@ -116,7 +116,10 @@ export function buildProjectTree({
     addMember(containerKey(place?.groupId), { kind: "project", id: project.id, position: place?.position ?? null, activity: Math.max(...own.map(workspace => activityOf(workspace.id))) });
   }
   for (const folder of folders) {
-    const place = places.get(itemKey({ kind: "workspace", id: folder.id }));
+    // A folder that just became a repository hands its place to its project.
+    // Until the project itself is read, it holds that place.
+    const place = places.get(itemKey({ kind: "workspace", id: folder.id }))
+      ?? (folder.projectId ? places.get(itemKey({ kind: "project", id: folder.projectId })) : undefined);
     addMember(containerKey(place?.groupId), { kind: "folder", id: folder.id, position: place?.position ?? null, activity: activityOf(folder.id) });
   }
   const subgroups = new Map<string | null, ProjectGroup[]>();

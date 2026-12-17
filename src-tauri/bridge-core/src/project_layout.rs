@@ -168,6 +168,21 @@ fn workspace_project(db: &Connection, id: &str) -> Result<Option<Option<String>>
         .optional()?)
 }
 
+/// A plain folder became its project's checkout. The project takes the
+/// folder's place in the tree, so nothing moves on screen; a project that
+/// already has a place keeps its own. Returns whether a place moved.
+pub(crate) fn hand_place_to_project(db: &Connection, workspace_id: &str, project_id: &str) -> Result<bool, BridgeError> {
+    db.execute(
+        "INSERT INTO project_places(project_id, group_id, position, collapsed)
+         SELECT ?1, group_id, position, collapsed FROM project_places WHERE workspace_id=?2
+         ON CONFLICT(project_id) DO NOTHING",
+        params![project_id, workspace_id],
+    )?;
+    // Its position counted among the top-level items or its group's, which
+    // means nothing among the project's checkouts.
+    Ok(db.execute("DELETE FROM project_places WHERE workspace_id=?1", [workspace_id])? > 0)
+}
+
 /// The arranged children of a holder, first to last.
 fn children(db: &Connection, holder: &Holder) -> Result<Vec<ProjectItem>, BridgeError> {
     let mut rows: Vec<(i64, ProjectItem)> = Vec::new();
