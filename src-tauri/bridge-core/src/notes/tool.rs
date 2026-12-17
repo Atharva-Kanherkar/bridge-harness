@@ -757,17 +757,8 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(error.status, json!({"error": error.message})),
         };
     }
-    if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
-        let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
-        return match crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, &args) {
-            Ok(result) => reply(200, result),
-            Err(error) => reply(error.status, error_body(&error)),
-        };
-    }
-    if crate::artifacts_agent::READ_TOOLS.contains(&tool) || crate::artifacts_agent::WRITE_TOOLS.contains(&tool) {
-        let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
-        let caller = crate::artifacts_agent::Caller { session_id, harness, write: access == Access::Write };
-        return match crate::artifacts_agent::run(core, &caller, tool, &args) {
+    if let Some(outcome) = shared_page_call(core, access, session_id, &actor, tool, &args) {
+        return match outcome {
             Ok(result) => reply(200, result),
             Err(error) => reply(error.status, error_body(&error)),
         };
@@ -776,6 +767,20 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
         Ok(result) => reply(200, result),
         Err(error) => reply(error.status, error_body(&error)),
     }
+}
+
+/// A shared page's tools: its comments (A8) and its artifact (A10), run as
+/// the chat's harness. None for any other tool.
+fn shared_page_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
+    let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
+    if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
+        return Some(crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, args));
+    }
+    if crate::artifacts_agent::READ_TOOLS.contains(&tool) || crate::artifacts_agent::WRITE_TOOLS.contains(&tool) {
+        let caller = crate::artifacts_agent::Caller { session_id, harness, write: access == Access::Write };
+        return Some(crate::artifacts_agent::run(core, &caller, tool, args));
+    }
+    None
 }
 
 /// A `bridge-org` request (#1438): its listing or one of its tools, for the
