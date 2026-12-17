@@ -1,7 +1,8 @@
 import type { ClipboardEvent, KeyboardEvent, MutableRefObject, ReactNode } from "react";
 import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ArrowUp, Paperclip, Square, SquareTerminal, X } from "lucide-react";
+import { ArrowUp, Paperclip, Square, X } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
@@ -326,7 +327,7 @@ export function ComposerPill(props: ComposerPillProps) {
           {/* Keep workspace metadata outside the writing surface. */}
           <div className={cn("flex flex-col gap-1", isHero ? "px-4 py-3.5 sm:px-5 sm:py-4" : isInline ? "py-1 pl-2.5 pr-1" : "px-3 py-2")}>
           {shellActive && <div data-shell-mode className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5 text-meta text-muted-foreground">
-            <SquareTerminal aria-hidden="true" className="size-3.5 shrink-0" />
+            <APP_GLYPHS.terminals aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="shrink-0 font-medium text-foreground">Shell</span>
             <span className="min-w-0 truncate">Runs in {shell?.folder ?? "this chat's folder"}. The agent sees the output with your next message.</span>
           </div>}

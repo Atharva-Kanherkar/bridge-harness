@@ -7,7 +7,8 @@
 // core merge it. The list collapses (`toggle-notes-list`) so the page can take the width.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, EyeOff, FileQuestion, FileText, NotebookPen, PanelLeft, PencilLine, Plus, RotateCw, Search, SlidersHorizontal, Table2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, EyeOff, FileQuestion, FileText, PanelLeft, PencilLine, Plus, RotateCw, Search, SlidersHorizontal, Table2 } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { bridgeApi } from "../api";
 import { errorMessage, friendlyError } from "../errors";
 import { taskBrief } from "../notesBrief";
@@ -791,7 +792,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
         onDeleted={() => { select(null); void refreshList(); }}
         onError={onError}
       /> : !selectedId
-          ? <PaneState icon={NotebookPen} title="Your words, kept as typed" action={<>
+          ? <PaneState icon={APP_GLYPHS.notes} title="Your words, kept as typed" action={<>
               <Button onClick={() => void createPage()}><Plus aria-hidden="true" />New page</Button>
               <Button variant="outline" onClick={() => setFocusCapture(value => value + 1)}>Capture<Kbd>{chordLabel("capture-note")}</Kbd></Button>
             </>}>Capture a thought, or open a page to write, plan or ask an agent about it.</PaneState>

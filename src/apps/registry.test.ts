@@ -1,7 +1,9 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { APP_VIEWS } from "../navigationHistory";
-import { AppWindow, Blocks, ChartLine, ChartNoAxesColumn, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints, Workflow } from "lucide-react";
-import { APP_GLYPHS, APPS_GLYPH, appForView, appMatches, appsBadge, appById, badgeText, builtinEntry, BUILTIN_APPS, CARD_APPS, glyphFor, isAppId, NON_APP_VIEWS, personalEntry } from "./registry";
+import { AppWindow, ChartLine, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints } from "lucide-react";
+import { APP_GLYPHS, APPS_GLYPH, appForView, appMatches, appsBadge, appById, badgeText, builtinEntry, BUILTIN_APPS, CARD_APPS, isAppId, NON_APP_VIEWS, personalEntry } from "./registry";
 
 describe("built-in apps", () => {
   // The launcher is the only way into these screens now. A new screen that
@@ -89,17 +91,22 @@ describe("app glyphs", () => {
     expect(Object.keys(APP_GLYPHS).sort()).toEqual(BUILTIN_APPS.map(app => app.id).sort());
   });
 
-  it("leaves each app's own icon for chat", () => {
-    expect(appById("workflows").icon).toBe(Workflow);
-    expect(appById("usage").icon).toBe(ChartNoAxesColumn);
-    expect(builtinEntry(appById("workflows")).icon).toBe(Workflow);
-    expect(Blocks).not.toBe(APPS_GLYPH);
+  it("gives an app the same mark everywhere, and a personal app its own", () => {
+    for (const app of BUILTIN_APPS) {
+      expect(app.icon, app.id).toBe(APP_GLYPHS[app.id]);
+      expect(builtinEntry(app).icon, app.id).toBe(APP_GLYPHS[app.id]);
+    }
+    expect(personalEntry({ id: "dm", name: "Slack DM", intent: "Message a teammate", server: "Slack" }).icon).toBe(AppWindow);
   });
 
-  it("resolves the glyph by id at render time, and a personal app keeps its own", () => {
-    expect(glyphFor(builtinEntry(appById("memory")))).toBe(Layers3);
-    const mine = personalEntry({ id: "dm", name: "Slack DM", intent: "Message a teammate", server: "Slack" });
-    expect(glyphFor(mine)).toBe(AppWindow);
+  // The marks apps wore before #1490. Importing one again means a screen drew
+  // an app's icon by hand instead of reading APP_GLYPHS.
+  it("has no screen still drawing a retired app mark", () => {
+    const retired = /\b(Blocks|NotebookPen|Route|Library|LayoutGrid|TerminalSquare|SquareTerminal|ChartNoAxesColumn|BarChart3|Store)\b/;
+    const offenders = readdirSync("src", { recursive: true, encoding: "utf8" })
+      .filter(path => /\.tsx?$/.test(path) && !path.includes(".test."))
+      .filter(path => [...readFileSync(join("src", path), "utf8").matchAll(/import \{([^}]*)\} from "lucide-react"/g)].some(match => retired.test(match[1])));
+    expect(offenders).toEqual([]);
   });
 });
 

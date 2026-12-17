@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from "react";
-import { AppWindow, ArrowUpRight, Check, LockKeyhole, MessageSquareWarning, Pencil, RotateCcw, Store } from "lucide-react";
+import { AppWindow, ArrowUpRight, Check, LockKeyhole, MessageSquareWarning, Pencil, RotateCcw } from "lucide-react";
 import { Pin, Pinned } from "./pinIcons";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { bridgeApi } from "../api";
@@ -14,7 +14,7 @@ import { useDarkTheme } from "./Markdown";
 import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { editAppRequest, useAppNavigation } from "../apps/navigation";
 import { setPinned } from "../apps/pins";
-import { personalKey } from "../apps/registry";
+import { APP_GLYPHS, personalKey } from "../apps/registry";
 import { usePersonalApps } from "../apps/store";
 import { Button } from "./ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
@@ -134,7 +134,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     <div className="space-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">
       <p>{draft.intent}</p>
       {off
-        ? <div className="flex flex-wrap items-center gap-2 text-foreground"><p className="min-w-0 flex-1">{APP_OFF_PREVIEW}</p>{navigation && <Button size="xs" variant="outline" onClick={() => navigation.openApp("store")}><Store aria-hidden="true" />Open the Store</Button>}</div>
+        ? <div className="flex flex-wrap items-center gap-2 text-foreground"><p className="min-w-0 flex-1">{APP_OFF_PREVIEW}</p>{navigation && <Button size="xs" variant="outline" onClick={() => navigation.openApp("store")}><APP_GLYPHS.store aria-hidden="true" />Open the Store</Button>}</div>
         : readOnly ? <p className="text-foreground">History preview. Live tools and changes are disabled.</p>
         : draft.locked ? <p className="text-foreground">Preview only. This version is locked, and writes on this card are still simulated. Open the app to use it for real.</p>
         : <p className="text-foreground">Preview only. Writes here are simulated: nothing is sent until you lock the app and approve a request in it.</p>}

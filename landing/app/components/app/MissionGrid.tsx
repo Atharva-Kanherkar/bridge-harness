@@ -1,4 +1,4 @@
-import { ArrowUp, GripVertical, LayoutGrid, Maximize2, SquareArrowOutUpRight } from "lucide-react";
+import { ArrowUp, GripVertical, Maximize2, PanelsTopLeft, SquareArrowOutUpRight } from "lucide-react";
 import TranscriptEntry, { entryTicks } from "./Transcript";
 import HarnessMark from "./HarnessMark";
 import { harnessLabel, type Tile, type Tone } from "../../content/appScenes";
@@ -50,7 +50,7 @@ export default function MissionGrid({ tiles, t }: { tiles: Tile[]; t: number }) 
   return (
     <section className="flex min-h-0 min-w-0 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4 sm:px-6">
-        <LayoutGrid size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+        <PanelsTopLeft size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
         <h3 className="text-[13px] font-semibold leading-4 text-foreground">Mission Control</h3>
         <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-foreground">{visible} live</span>
         <span className="ml-auto inline-flex h-7 items-center rounded-md border border-border bg-card px-2 text-[12px] text-muted-foreground">Show all</span>

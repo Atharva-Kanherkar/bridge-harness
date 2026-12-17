@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { Columns2, ExternalLink, GitBranch, GripVertical, History, Keyboard, Maximize2, MessageSquare, Minimize2, Plus, RotateCcw, Rows2, Search, TerminalSquare, Trash2, X } from "lucide-react";
+import { Columns2, ExternalLink, GitBranch, GripVertical, History, Keyboard, Maximize2, MessageSquare, Minimize2, Plus, RotateCcw, Rows2, Search, Trash2, X } from "lucide-react";
 import { bridgeApi } from "../api";
 import { useNow } from "../useNow";
 import { friendlyError } from "../errors";
@@ -99,7 +99,7 @@ function IconButton({ title, onClick, children, className }: { title: string; on
 
 /** A shell's icon, or the agent's own mark. */
 function TerminalIcon({ record }: { record?: TerminalRecord }) {
-  return record?.agentId ? <HarnessMark harness={record.agentId} size={12} className="shrink-0" /> : <TerminalSquare size={12} className="shrink-0" aria-hidden="true" />;
+  return record?.agentId ? <HarnessMark harness={record.agentId} size={12} className="shrink-0" /> : <APP_GLYPHS.terminals size={12} className="shrink-0" aria-hidden="true" />;
 }
 
 /** Freshly mounted inline title editor; avoids stale drafts and Enter/Escape blur races. */
@@ -650,7 +650,7 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
       </div>
     </div>
     <MenuPanel controller={newTabMenu} label="New tab">
-      <MenuItem label="Terminal" leading={<TerminalSquare size={13} aria-hidden="true" />} trailing={<Kbd>{terminalChord("new-tab")}</Kbd>} onClick={() => { void launch(); }} />
+      <MenuItem label="Terminal" leading={<APP_GLYPHS.terminals size={13} aria-hidden="true" />} trailing={<Kbd>{terminalChord("new-tab")}</Kbd>} onClick={() => { void launch(); }} />
       <MenuSeparator />
       <p className="px-2 pt-1 pb-1.5 text-micro text-muted-foreground">Agent CLIs</p>
       {AGENTS.map(agent => <MenuItem key={agent.id} label={agent.label} leading={<HarnessMark harness={agent.id} size={13} />} onClick={() => { void launch(agent.id); }} />)}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { ChevronRight, GitPullRequest, LayoutGrid } from "lucide-react";
+import { ChevronRight, GitPullRequest } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { chatName } from "./sidebarChats";
 import { formatElapsed, runningDetail, type RunningChat } from "../sidebarRunning";
@@ -11,6 +12,8 @@ import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { Tip } from "@/components/ui/tooltip";
 import { RowButton } from "@/components/ui/row";
 import { Button } from "@/components/ui/button";
+
+const MissionControlGlyph = APP_GLYPHS["mission-control"];
 
 /**
  * One clock for the whole group, ticking once a second: every row's timer
@@ -183,7 +186,7 @@ export function SidebarRunning({ rows, reviews = [], activeSessionId, onOpenSess
             aria-current={missionControlActive ? "page" : undefined}
             data-open-mission-control
           >
-            <LayoutGrid size={13} strokeWidth={1.6} aria-hidden="true" />
+            <MissionControlGlyph size={13} strokeWidth={1.6} aria-hidden="true" />
           </Button>
         )}
       </div>

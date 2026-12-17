@@ -1,4 +1,4 @@
-import { ChartNoAxesColumn, ChevronDown, ChevronRight, FolderGit2, LayoutGrid, Pin, Search, Settings2, SquarePen, Store, TerminalSquare } from "lucide-react";
+import { ChartLine, ChevronDown, ChevronRight, Folders, Layers3, Package, PanelsTopLeft, Search, Settings2, SquarePen, Terminal } from "lucide-react";
 import HarnessMark from "./HarnessMark";
 import { directChats, repos, type SidebarSession, type Tone } from "../../content/appScenes";
 
@@ -10,7 +10,7 @@ const dot: Record<Tone, string> = {
   faint: "bg-faint",
 };
 
-function NavRow({ icon: Icon, label, active }: { icon: typeof Store; label: string; active?: boolean }) {
+function NavRow({ icon: Icon, label, active }: { icon: typeof Package; label: string; active?: boolean }) {
   return (
     <span
       className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2 text-[13px] tracking-[-0.008em] ${
@@ -72,12 +72,12 @@ export default function Sidebar({ activeNav }: { activeNav: "chats" | "mission" 
         </div>
 
         <nav className="mb-4 shrink-0 space-y-0.5">
-          <NavRow icon={Store} label="Marketplace" />
-          <NavRow icon={FolderGit2} label="Projects" />
-          <NavRow icon={TerminalSquare} label="Agent Fleet" />
-          <NavRow icon={LayoutGrid} label="Mission Control" active={activeNav === "mission"} />
-          <NavRow icon={Pin} label="Memory" />
-          <NavRow icon={ChartNoAxesColumn} label="Usage" />
+          <NavRow icon={Package} label="Marketplace" />
+          <NavRow icon={Folders} label="Projects" />
+          <NavRow icon={Terminal} label="Agent Fleet" />
+          <NavRow icon={PanelsTopLeft} label="Mission Control" active={activeNav === "mission"} />
+          <NavRow icon={Layers3} label="Memory" />
+          <NavRow icon={ChartLine} label="Usage" />
         </nav>
 
         <div className="min-h-0 flex-1 overflow-hidden">
