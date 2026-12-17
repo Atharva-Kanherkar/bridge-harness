@@ -1,5 +1,6 @@
 //! Shared test data.
 
+#[cfg(test)]
 use bridge_protocol::messages::{self as wire, BenchFamily, BenchModel, BenchOutcomeSource, BenchPhase, BenchTier, BenchVerdict};
 use rusqlite::{params, Connection};
 
@@ -62,5 +63,71 @@ pub fn result(id: &str, verdict: Option<BenchVerdict>, tier: Option<BenchTier>, 
         repository_head: None,
         dirty_digest: None,
         error: None,
+    }
+}
+
+/// A scratch repository with one commit on `main`.
+pub struct Repo {
+    dir: tempfile::TempDir,
+    clock: std::cell::Cell<i64>,
+}
+
+impl Repo {
+    pub fn new() -> Self {
+        let repo = Self { dir: tempfile::tempdir().unwrap(), clock: std::cell::Cell::new(1_790_000_000) };
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.write("README.md", "hello\n");
+        repo.commit("chore: start");
+        repo
+    }
+
+    pub fn path(&self) -> std::path::PathBuf {
+        self.dir.path().canonicalize().unwrap()
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        let path = self.dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Move the commit clock on, in seconds.
+    pub fn wait(&self, seconds: i64) {
+        self.clock.set(self.clock.get() + seconds);
+    }
+
+    pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(self.clock.get(), 0).unwrap()
+    }
+
+    pub fn git(&self, args: &[&str]) -> String {
+        let at = format!("{} +0000", self.clock.get());
+        let output = std::process::Command::new("git")
+            .current_dir(self.dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_DATE", &at)
+            .env("GIT_COMMITTER_DATE", &at)
+            .args(["-c", "user.name=T", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// Commit everything, a minute after the last commit.
+    pub fn commit(&self, subject: &str) -> String {
+        self.wait(60);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "--allow-empty", "-m", subject]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// Squash `branch` onto main the way GitHub does. Returns the commit.
+    pub fn squash(&self, branch: &str, subject: &str) -> String {
+        self.git(&["checkout", "-q", "main"]);
+        self.git(&["merge", "-q", "--squash", branch]);
+        self.commit(subject)
     }
 }

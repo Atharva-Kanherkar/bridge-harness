@@ -1029,32 +1029,26 @@ pub fn fast_forward_to_base_fetching(
 /// upstream first, then the remote's advertised default branch, then a local
 /// conventional default. Only refs that actually exist are returned.
 fn resolve_base_ref(worktree: &Path) -> Option<String> {
-    let exists = |candidate: &str| {
-        run(worktree, ["rev-parse", "--verify", "--quiet", candidate])
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false)
-    };
-    let upstream = run(worktree, ["rev-parse", "--abbrev-ref", "@{upstream}"])
+    run(worktree, ["rev-parse", "--abbrev-ref", "@{upstream}"])
         .ok()
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(upstream) = upstream.filter(|candidate| exists(candidate)) {
-        return Some(upstream);
-    }
-    let remote_head = run(
-        worktree,
-        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    )
-    .ok()
-    .map(|value| value.trim().to_owned())
-    .filter(|value| !value.is_empty());
-    if let Some(remote_head) = remote_head.filter(|candidate| exists(candidate)) {
-        return Some(remote_head);
-    }
-    ["origin/main", "origin/master", "main", "master"]
+        .filter(|value| !value.is_empty() && ref_resolves(worktree, value))
+        .or_else(|| default_branch_ref(worktree))
+}
+
+/// The branch accepted work lands on, whatever is checked out: the remote's
+/// advertised default, then a conventional name. Only a ref that exists.
+pub(crate) fn default_branch_ref(repo: &Path) -> Option<String> {
+    run(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .ok()
+        .map(|value| value.trim().to_owned())
         .into_iter()
-        .find(|candidate| exists(candidate))
-        .map(str::to_owned)
+        .chain(["origin/main", "origin/master", "main", "master"].map(str::to_owned))
+        .find(|candidate| !candidate.is_empty() && ref_resolves(repo, candidate))
+}
+
+fn ref_resolves(repo: &Path, name: &str) -> bool {
+    run(repo, ["rev-parse", "--verify", "--quiet", name]).is_ok_and(|value| !value.trim().is_empty())
 }
 
 /// What the repository actually shows for a worker's checkout: the revision it
@@ -2243,7 +2237,7 @@ pub fn git_processes_started_on_this_thread() -> u64 {
     GIT_PROCESSES.with(std::cell::Cell::get)
 }
 
-fn run<'a, I>(cwd: &Path, args: I) -> Result<String, BridgeError>
+pub(crate) fn run<'a, I>(cwd: &Path, args: I) -> Result<String, BridgeError>
 where
     I: IntoIterator<Item = &'a str>,
 {
