@@ -23,10 +23,19 @@ pub struct HttpTransport {
 }
 
 impl HttpTransport {
+    fn new(base_url: String, token: String, timeout: std::time::Duration) -> Option<Self> {
+        let client = reqwest::blocking::Client::builder().timeout(timeout).build().ok()?;
+        Some(Self { base_url, token, client })
+    }
+
     fn send(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, (u16, String)> {
-        let response = request.header(AUTH_HEADER, &self.token).send().map_err(|error| (0, format!("Bridge is not reachable: {error}")))?;
+        let response = request.header(AUTH_HEADER, &self.token).send().map_err(|error| (0, send_failure(&error)))?;
         let status = response.status().as_u16();
-        let body: Value = response.json().unwrap_or_else(|_| json!({}));
+        let body: Value = match response.json() {
+            Ok(body) => body,
+            Err(error) if error.is_timeout() => return Err((0, send_failure(&error))),
+            Err(_) => json!({}),
+        };
         if (200..300).contains(&status) {
             Ok(body)
         } else if status == 409 && body.is_object() {
@@ -39,6 +48,19 @@ impl HttpTransport {
     }
 }
 
+/// Why a call got no answer. A timeout is not a failure to reach Bridge: the
+/// core has the request and finishes it, so a caller that retries a write
+/// blindly makes it twice.
+fn send_failure(error: &reqwest::Error) -> String {
+    if error.is_timeout() && !error.is_connect() {
+        "Bridge took too long to answer, but it received this call and may still finish it. If the call changes something, \
+         check whether the change was made before you try again (for a note, look for it with notes_search or read it with notes_read)."
+            .to_owned()
+    } else {
+        format!("Bridge is not reachable: {error}")
+    }
+}
+
 impl NotesTransport for HttpTransport {
     fn get(&self, path: &str) -> Result<Value, (u16, String)> {
         self.send(self.client.get(format!("{}/{path}", self.base_url)))
@@ -48,9 +70,11 @@ impl NotesTransport for HttpTransport {
     }
 }
 
+/// How long a chat tool waits for the core's answer.
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn http_transport(base_url: String, token: String) -> Option<Box<dyn NotesTransport>> {
-    let client = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(60)).build().ok()?;
-    Some(Box::new(HttpTransport { base_url, token, client }))
+    Some(Box::new(HttpTransport::new(base_url, token, CALL_TIMEOUT)?))
 }
 
 /// The chat route this process was launched with, for `bridge-org`.
@@ -501,6 +525,51 @@ pub fn all_definitions() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::{HttpTransport, NotesLink, NotesTransport};
+
+    fn transport(port: u16) -> HttpTransport {
+        HttpTransport::new(format!("http://127.0.0.1:{port}"), "token".into(), std::time::Duration::from_millis(300)).unwrap()
+    }
+
+    #[test]
+    fn a_call_that_times_out_says_it_may_still_have_happened() {
+        // Takes the connection and never answers, like a core busy writing.
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = core.local_addr().unwrap().port();
+        let (status, message) = transport(port).post("notes_create", &serde_json::json!({"title": "Plan"})).unwrap_err();
+        assert_eq!(status, 0);
+        assert!(message.contains("took too long") && message.contains("before you try again"), "{message}");
+        assert!(!message.contains("not reachable"), "{message}");
+        let result = NotesLink::new(Box::new(transport(port))).call("notes_create", &serde_json::json!({"title": "Plan"}));
+        assert_eq!((result["isError"].as_bool(), result["content"][0]["text"].as_str()), (Some(true), Some(message.as_str())));
+    }
+
+    #[test]
+    fn an_answer_cut_off_by_the_timeout_is_not_a_success() {
+        use std::io::{Read, Write};
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = core.local_addr().unwrap().port();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = core.accept().unwrap();
+            assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{").unwrap();
+            assert!(wait.recv().is_err(), "held open until the test is done");
+        });
+        let (_, message) = transport(port).post("notes_create", &serde_json::json!({})).unwrap_err();
+        assert!(message.contains("took too long"), "{message}");
+        drop(done);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refused_connection_is_still_not_reachable() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (status, message) = transport(port).post("notes_create", &serde_json::json!({})).unwrap_err();
+        assert_eq!(status, 0);
+        assert!(message.starts_with("Bridge is not reachable"), "{message}");
+    }
+
     #[test]
     fn apps_open_names_the_locked_apps_bounded() {
         let apps = serde_json::json!([
