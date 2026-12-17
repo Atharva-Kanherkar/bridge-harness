@@ -46,6 +46,12 @@ const PEER_STALE: Duration = Duration::from_secs(60);
 const AWARENESS_EVERY: Duration = Duration::from_millis(120);
 /// Rows sent and not yet acked before the thread waits for acks.
 const MAX_IN_FLIGHT: usize = 32;
+/// While room rows wait to be written, a read waits only this long for the
+/// next one: a burst lands in one write, and a lone row is not held back.
+const GATHER: Duration = Duration::from_millis(2);
+/// Rows wait at most this long, or until this many came, before the write.
+const GATHER_MAX: Duration = Duration::from_millis(30);
+const GATHER_ROWS: usize = 256;
 
 // ---------------------------------------------------------------- frames
 
@@ -123,6 +129,8 @@ pub(crate) trait LiveSocket: Send {
     fn send_text(&mut self, text: &str) -> Result<(), ()>;
     /// One message, or `None` when nothing came within a tick.
     fn recv(&mut self) -> Result<Option<LiveMessage>, ()>;
+    /// How long `recv` waits from now on.
+    fn set_wait(&mut self, _wait: Duration) {}
     fn close(&mut self, code: u16);
 }
 
@@ -350,6 +358,10 @@ struct Session {
     /// Carets need converting again: the text under them moved.
     presence_due: bool,
     last_presence: Instant,
+    /// Room rows in order after `pulled_seq`, not written to the page yet.
+    /// Writing one is a whole page write, so a burst goes in one.
+    pending: Vec<LiveUpdate>,
+    pending_since: Instant,
 }
 
 impl Lane {
@@ -456,6 +468,8 @@ impl Lane {
             want_flush: true,
             presence_due: false,
             last_presence: Instant::now(),
+            pending: Vec::new(),
+            pending_since: Instant::now(),
         };
         if self.step1(&mut session).is_err() {
             return End::Dropped;
@@ -464,6 +478,7 @@ impl Lane {
             loop {
                 match self.inbox.try_recv() {
                     Ok(Command::Stop) | Err(mpsc::TryRecvError::Disconnected) => {
+                        drop(self.write_pending(&mut session));
                         session.socket.close(1000);
                         return End::Stop;
                     }
@@ -482,6 +497,7 @@ impl Lane {
                 }
             }
             if self.lingered_out() {
+                drop(self.write_pending(&mut session));
                 session.socket.close(1000);
                 return End::Stop;
             }
@@ -508,7 +524,9 @@ impl Lane {
                 session.last_presence = Instant::now();
                 self.announce(&session.peers);
             }
-            match session.socket.recv() {
+            let received = session.socket.recv();
+            let idle = matches!(received, Ok(None));
+            match received {
                 Ok(None) => {}
                 Ok(Some(LiveMessage::Binary(bytes))) => {
                     if let Some(frame) = decode_frame(&bytes) {
@@ -523,7 +541,30 @@ impl Lane {
                 }
                 Err(()) => return End::Dropped,
             }
+            let due = idle || session.pending.len() >= GATHER_ROWS || session.pending_since.elapsed() >= GATHER_MAX;
+            if due {
+                if let Some(end) = self.write_pending(&mut session) {
+                    return end;
+                }
+            }
         }
+    }
+
+    /// Write the room rows gathered so far to the page, in one go.
+    fn write_pending(&self, session: &mut Session) -> Option<End> {
+        if session.pending.is_empty() {
+            return None;
+        }
+        session.socket.set_wait(TICK);
+        let updates = std::mem::take(&mut session.pending);
+        if let Err(reason) = live_apply(&self.notes, &self.start.space, &self.page_id, &updates) {
+            eprintln!("[notes live] a page refused a room row: {reason}");
+            return Some(End::Refused);
+        }
+        session.pulled_seq = updates.last().map_or(session.pulled_seq, |update| update.seq);
+        drop(live_progress(&self.notes, &self.page_id, None, Some(session.pulled_seq)));
+        session.presence_due |= !session.peers.is_empty();
+        None
     }
 
     fn step1(&self, session: &mut Session) -> Result<(), ()> {
@@ -648,35 +689,43 @@ impl Lane {
     fn handle(&mut self, session: &mut Session, frame: Frame) -> Option<End> {
         let header = &frame.header;
         match frame.kind {
-            kind::SYNC_STEP2 => return self.on_step2(session, &frame),
+            kind::SYNC_STEP2 => {
+                if let Some(end) = self.write_pending(session) {
+                    return Some(end);
+                }
+                return self.on_step2(session, &frame);
+            }
             kind::SYNC_ACK => self.on_ack(session, header),
             kind::SYNC_BROADCAST => {
                 let seq = seq_of(header, "seq")?;
-                if seq <= session.pulled_seq {
+                let last = session.pending.last().map_or(session.pulled_seq, |update| update.seq);
+                if seq <= last {
                     return None;
                 }
-                if seq != session.pulled_seq + 1 || session.catching_up {
-                    // A gap: ask for the tail again.
-                    if !session.catching_up && self.step1(session).is_err() {
-                        return Some(End::Dropped);
+                if seq != last + 1 || session.catching_up {
+                    // A gap: write what came in order, then ask for the tail again.
+                    if !session.catching_up {
+                        if let Some(end) = self.write_pending(session) {
+                            return Some(end);
+                        }
+                        if self.step1(session).is_err() {
+                            return Some(End::Dropped);
+                        }
                     }
                     return None;
                 }
-                let update = LiveUpdate {
+                if session.pending.is_empty() {
+                    session.pending_since = Instant::now();
+                    session.socket.set_wait(GATHER);
+                }
+                session.pending.push(LiveUpdate {
                     seq,
                     update_id: text_of(header, "updateId").unwrap_or_default().to_owned(),
                     hlc: text_of(header, "hlc").unwrap_or_default().to_owned(),
                     person_id: text_of(header, "personId").map(str::to_owned),
                     actor: text_of(header, "actor").unwrap_or("system").to_owned(),
                     bytes: frame.body,
-                };
-                if let Err(reason) = live_apply(&self.notes, &self.start.space, &self.page_id, std::slice::from_ref(&update)) {
-                    eprintln!("[notes live] a page refused a room row: {reason}");
-                    return Some(End::Refused);
-                }
-                session.pulled_seq = seq;
-                drop(live_progress(&self.notes, &self.page_id, None, Some(seq)));
-                session.presence_due |= !session.peers.is_empty();
+                });
             }
             kind::AWARENESS => {
                 let (Some(client), Some(person)) = (text_of(header, "clientId"), text_of(header, "personId")) else { return None };
@@ -872,6 +921,9 @@ impl LiveSocket for CloudSocket {
     }
     fn send_text(&mut self, text: &str) -> Result<(), ()> {
         self.0.send(tungstenite::Message::Text(text.into())).map_err(|_| ())
+    }
+    fn set_wait(&mut self, wait: Duration) {
+        drop(self.0.get_ref().tcp().set_read_timeout(Some(wait)));
     }
     fn recv(&mut self) -> Result<Option<LiveMessage>, ()> {
         match self.0.read() {

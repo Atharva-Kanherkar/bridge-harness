@@ -363,6 +363,45 @@ fn two_installs_edit_live_and_the_pass_has_nothing_left_to_send() {
 }
 
 #[test]
+fn a_burst_of_room_rows_lands_in_a_few_writes() {
+    let room = Room::default();
+    let (ana, ben, page) = shared_page(&room);
+    let b = ben.open(&room, "ben", &page);
+    eventually("Ben live", || b.state() == wire::LivePageState::Live);
+    // Ana typed forty times while away; the room hands them all to Ben at once.
+    let from = sync_row(&ana.notes, &page).0;
+    let mut text = String::from("alpha");
+    for word in 0..40 {
+        text.push_str(&format!(" w{word}"));
+        edit(&ana.notes, &page, &text);
+    }
+    let rows = live_rows(&ana.notes, &page, from).unwrap();
+    assert!(rows.len() >= 40);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let counted = writes.clone();
+    ben.notes.set_listener(Arc::new(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
+    {
+        let mut state = room.state();
+        for row in &rows {
+            let seq = state.rows.len() as u64 + 1;
+            state.rows.push((seq, row.update_id.clone(), row.hlc.clone(), "ana".into(), row.actor.clone(), row.bytes.clone()));
+            let header = json!({ "seq": seq, "updateId": row.update_id, "hlc": row.hlc, "personId": "ana", "actor": row.actor });
+            Room::send(&state, |_| true, &encode_frame(kind::SYNC_BROADCAST, &header, &row.bytes));
+        }
+    }
+    eventually("the burst on Ben's Mac", || body(&ben.notes, &page) == text);
+    let head = room.state().rows.len() as i64;
+    eventually("pulled recorded", || sync_row(&ben.notes, &page).1 == head);
+    // Each write loads, indexes and rewrites the whole page: one per row
+    // fell behind a room of people typing.
+    let writes = writes.load(Ordering::SeqCst);
+    assert!(writes <= 4, "{writes} page writes for {} rows", rows.len());
+    b.commands.send(Command::Stop).unwrap();
+}
+
+#[test]
 fn both_type_through_a_dropped_connection_and_converge_when_it_returns() {
     let room = Room::default();
     let (ana, ben, page) = shared_page(&room);
