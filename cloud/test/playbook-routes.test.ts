@@ -264,6 +264,20 @@ describe("member proposals", () => {
     expect(theirs).toMatchObject({ status: "dismissed", comment: "We use npm on purpose" });
   });
 
+  it("refuses every transition once a playbook is closed", async () => {
+    const { org, tess } = await world();
+    const dismissed = (await propose(org, tess, rule(org.teamA))).body.playbook.playbook_id;
+    expect((await act(org, org.admin, dismissed, "dismiss")).status).toBe(200);
+    const retired = (await write(org, org.admin, { ...rule(org.teamA, { title: "Other", text: "Run lint before push." }), publish: true })).body.playbook.playbook_id;
+    expect((await act(org, org.admin, retired, "retire")).status).toBe(200);
+    for (const [id, author] of [[dismissed, tess], [retired, org.admin]] as const) {
+      for (const [who, verb] of [[org.admin, "publish"], [org.admin, "dismiss"], [author, "withdraw"], [org.admin, "retire"]] as const) {
+        const answer = await act(org, who, id, verb);
+        expect([answer.status, answer.body.error], `${verb} ${id}`).toEqual([409, "playbook_closed"]);
+      }
+    }
+  });
+
   it("takes only the proposer's own sessions as evidence", async () => {
     const { org, tess } = await world();
     const refused = await propose(org, tess, rule(org.teamA, { evidence: [{ kind: "session", id: "someone-elses" }] }));

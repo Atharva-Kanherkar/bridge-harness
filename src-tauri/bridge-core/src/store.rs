@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 140;
+const LATEST_SCHEMA_VERSION: i64 = 141;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1073,6 +1073,10 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Topics the nightly dream sorts memories into, and which topic
             // each memory is in. See `memory_topics`.
             140 => crate::memory_topics::install_store(&transaction)?,
+            // The team and organization rules each memory packet carried, kept
+            // apart from `selected_ids`, which a newer packet compacts to ids.
+            // See `memory_packet::install_team_rules`.
+            141 => crate::memory_packet::install_team_rules(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

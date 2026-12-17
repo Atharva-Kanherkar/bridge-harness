@@ -180,7 +180,7 @@ function sessionFor(access: TelemetryAccess, session: SessionView) {
 /** The kinds a timeline shows at `level`; text kinds only to a caller who may read them. */
 function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
   const kinds: EventKind[] = ["session.started", "session.ended", "turn.usage"];
-  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed");
+  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed", "rule.delivered");
   if (content) {
     for (const [kind, needs] of Object.entries(TEXT_LEVEL)) if (needs <= level) kinds.push(kind as EventKind);
   }
@@ -189,10 +189,10 @@ function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
 
 /** A timeline row as the caller may see it: Activity details only from level 2, `has_text` only on text kinds. */
 function eventFor(level: TelemetryLevel, event: TimelineEvent) {
-  const { tool, approval, pr, failure, has_text: hasText, ...rest } = event;
+  const { tool, approval, pr, failure, rules, has_text: hasText, ...rest } = event;
   return {
     ...rest,
-    ...(level >= 2 ? { tool, approval, pr, failure } : {}),
+    ...(level >= 2 ? { tool, approval, pr, failure, rules } : {}),
     ...(TEXT_LEVEL[event.kind] === undefined ? {} : { has_text: hasText }),
   };
 }

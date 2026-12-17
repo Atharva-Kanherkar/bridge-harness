@@ -39,6 +39,7 @@ function full(kind: EventKind, id = crypto.randomUUID()): Record<string, unknown
     approval: { decision: "deny", tool: "Bash" },
     pr: { repo: "acme/api", number: 7, state: "open" },
     failure: { reason: "auth" },
+    rules: [{ owner_id: "own_team_a", record_id: "pbk_0123" }],
     text: "hello",
   };
 }
@@ -60,7 +61,7 @@ const batch = (events: unknown[], extra: Record<string, unknown> = {}) =>
 const parsed = (kind: EventKind, repo = "acme/api"): TelemetryEvent =>
   parseEvent({ ...full(kind), repo }, "e", DEVICE, NOW).event;
 const kept = (event: TelemetryEvent) =>
-  (["tool", "approval", "pr", "failure", "text"] as const).filter((key) => event[key] !== undefined);
+  (["tool", "approval", "pr", "failure", "rules", "text"] as const).filter((key) => event[key] !== undefined);
 
 describe("an event", () => {
   it("is accepted with every field, for each kind, normalized", () => {
@@ -201,6 +202,25 @@ describe("an event", () => {
   });
 });
 
+const deliveredRule = (n: number) => ({ owner_id: "own_team_a", record_id: `pbk_${n}` });
+
+describe("rule.delivered (#1440)", () => {
+  const base = { event_id: crypto.randomUUID(), kind: "rule.delivered", at: "2026-12-09T10:00:00.000Z" };
+  const rule = deliveredRule;
+
+  it("carries 1 to 32 rules, each an owner id and a record id", () => {
+    expect(one({ ...base, rules: [rule(1)] })).toBe("accepted");
+    expect(one({ ...base, rules: Array.from({ length: 32 }, (_, n) => rule(n)) })).toBe("accepted");
+    expect(one({ ...base, rules: [] })).toBe("400 e.rules: 1 to 32 rules");
+    expect(one({ ...base, rules: Array.from({ length: 33 }, (_, n) => rule(n)) })).toBe("400 e.rules: 1 to 32 rules");
+    expect(one({ ...base, rules: { owner_id: "own_team_a", record_id: "pbk_1" } })).toBe("400 e.rules: 1 to 32 rules");
+    expect(one({ ...base, rules: [{ owner_id: "own team", record_id: "pbk_1" }] })).toMatch(/^400 e\.rules\[0\]\.owner_id: /);
+    expect(one({ ...base, rules: [{ owner_id: "own_team_a", record_id: ".." }] })).toMatch(/^400 e\.rules\[0\]\.record_id: /);
+    expect(one({ ...base, rules: [{ owner_id: "own_team_a" }] })).toMatch(/^400 e\.rules\[0\]\.record_id: /);
+    expect(one({ ...base, rules: [{ ...rule(1), body: "Never log secrets" }] })).toBe("400 e.rules[0]: an object with only owner_id, record_id");
+  });
+});
+
 describe("a batch", () => {
   it("holds 1 to 500 events under schema 1 and nothing else", () => {
     expect(batch([full("prompt")])).toBe("accepted");
@@ -227,18 +247,20 @@ describe("a batch", () => {
 describe("the level filter", () => {
   it("keeps Usage fields at every level and adds each level's own", () => {
     const cases: [EventKind, 1 | 2 | 3 | 4, string[], number][] = [
-      ["prompt", 1, [], 5],
-      ["tool.completed", 1, [], 5],
-      ["turn.failed", 1, [], 5],
-      ["turn.failed", 2, ["tool", "approval", "pr", "failure"], 1],
-      ["tool.completed", 2, ["tool", "approval", "pr", "failure"], 1],
-      ["prompt", 2, ["tool", "approval", "pr", "failure"], 1],
-      ["prompt", 3, ["tool", "approval", "pr", "failure", "text"], 0],
-      ["reply", 3, ["tool", "approval", "pr", "failure"], 1],
-      ["tool.io", 3, ["tool", "approval", "pr", "failure"], 1],
-      ["reply", 4, ["tool", "approval", "pr", "failure", "text"], 0],
-      ["tool.io", 4, ["tool", "approval", "pr", "failure", "text"], 0],
-      ["turn.usage", 4, ["tool", "approval", "pr", "failure"], 1],
+      ["prompt", 1, [], 6],
+      ["tool.completed", 1, [], 6],
+      ["turn.failed", 1, [], 6],
+      ["rule.delivered", 1, [], 6],
+      ["rule.delivered", 2, ["tool", "approval", "pr", "failure", "rules"], 1],
+      ["turn.failed", 2, ["tool", "approval", "pr", "failure", "rules"], 1],
+      ["tool.completed", 2, ["tool", "approval", "pr", "failure", "rules"], 1],
+      ["prompt", 2, ["tool", "approval", "pr", "failure", "rules"], 1],
+      ["prompt", 3, ["tool", "approval", "pr", "failure", "rules", "text"], 0],
+      ["reply", 3, ["tool", "approval", "pr", "failure", "rules"], 1],
+      ["tool.io", 3, ["tool", "approval", "pr", "failure", "rules"], 1],
+      ["reply", 4, ["tool", "approval", "pr", "failure", "rules", "text"], 0],
+      ["tool.io", 4, ["tool", "approval", "pr", "failure", "rules", "text"], 0],
+      ["turn.usage", 4, ["tool", "approval", "pr", "failure", "rules"], 1],
     ];
     for (const [kind, level, fields, dropped] of cases) {
       const result = filterEvent(parsed(kind), level, null);
@@ -250,12 +272,12 @@ describe("the level filter", () => {
 
   it("keeps only Usage outside the repository scope, and when the repository is unknown", () => {
     expect(kept(filterEvent(parsed("reply", "acme/web"), 4, ["acme/api"]).event)).toEqual([]);
-    expect(kept(filterEvent(parsed("reply", "acme/api"), 4, ["acme/*"]).event)).toEqual(["tool", "approval", "pr", "failure", "text"]);
+    expect(kept(filterEvent(parsed("reply", "acme/api"), 4, ["acme/*"]).event)).toEqual(["tool", "approval", "pr", "failure", "rules", "text"]);
     const { repo: _repo, ...noRepo } = parsed("reply");
     const result = filterEvent(noRepo, 4, ["acme/*"]);
     expect(kept(result.event)).toEqual([]);
-    expect(result.dropped).toBe(5);
-    expect(kept(filterEvent(noRepo, 4, null).event)).toEqual(["tool", "approval", "pr", "failure", "text"]);
+    expect(result.dropped).toBe(6);
+    expect(kept(filterEvent(noRepo, 4, null).event)).toEqual(["tool", "approval", "pr", "failure", "rules", "text"]);
     expect(kept(filterEvent(parsed("reply", "acme/web"), 4, []).event)).toEqual([]);
   });
 });
@@ -408,6 +430,21 @@ describe("POST /v1/telemetry:ingest", () => {
     expect(stored).toEqual([{ tool_calls: 0, tool_failures: 0, has_text: 0 }]);
   });
 
+  it("stores the rules of a rule.delivered at level 2, and none at level 1 (#1440)", async () => {
+    const org = await organization();
+    await setLevel(org, 2);
+    await manage(org.member, org.id);
+    const rules = [{ owner_id: "own_team_a", record_id: "pbk_0123" }];
+    expect((await ingest(org.member, [fresh("rule.delivered", { rules })])).body).toMatchObject({ accepted: 1, dropped_fields: 0 });
+    await setLevel(org, 1);
+    expect((await ingest(org.member, [fresh("rule.delivered", { rules })])).body).toMatchObject({ accepted: 1, dropped_fields: 1 });
+    const stored = (await rows(org.id, "SELECT kind, rules, level FROM events ORDER BY level DESC")) as { kind: string; rules: string | null; level: number }[];
+    expect(stored).toEqual([
+      { kind: "rule.delivered", rules: JSON.stringify(rules), level: 2 },
+      { kind: "rule.delivered", rules: null, level: 1 },
+    ]);
+  });
+
   it("counts tools only where the scope keeps them, and text only when there is some", async () => {
     const org = await organization();
     await setLevel(org, 4, { telemetry_scope: { repositories: ["acme/*"] } });
@@ -515,7 +552,7 @@ describe("POST /v1/telemetry:ingest", () => {
     expect((await ingest(org.member, huge)).status).toBe(413);
     expect(await ingest(org.member, [fresh("reply", { kind: "nope" })])).toEqual({
       status: 400,
-      body: { error: "bad_request", detail: "body.events[0].kind: one of session.started, session.ended, turn.usage, quota.reading, presence.minute, tool.completed, approval.decided, pr.linked, turn.failed, prompt, reply, tool.io" },
+      body: { error: "bad_request", detail: "body.events[0].kind: one of session.started, session.ended, turn.usage, quota.reading, presence.minute, tool.completed, approval.decided, pr.linked, turn.failed, prompt, reply, tool.io, rule.delivered" },
     });
   });
 });

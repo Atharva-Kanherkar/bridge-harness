@@ -369,8 +369,9 @@ fn effective_rules_inject_into_chat_review_and_memory_packet() {
     let db = install.core.db.lock().unwrap();
     seed_org_hierarchy_and_records(&db);
 
-    // 1. Chat rules resolve org locked + child team winner.
-    let chat_rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();
+    // 1. Chat rules resolve org locked + child team winner, in the team section.
+    let chat_rules = crate::taste::chat_rules::team_for_chat(&db, "nonexistent_session").unwrap();
+    assert!(crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap().is_empty(), "never twice, as personal rules");
     let chat_bodies: Vec<&str> = chat_rules.iter().map(|r| r.body.as_str()).collect();
     assert!(chat_bodies.contains(&"Org locked: never log secrets"));
     assert!(chat_bodies.contains(&"Child platform style"));
@@ -403,7 +404,7 @@ fn a_child_keeps_its_priority_without_membership_in_its_parent() {
         "UPDATE sync_owners SET parent_owner_id = 'own_other_parent' WHERE owner_id = 'own_child'",
         [],
     ).unwrap();
-    let rules = crate::taste::chat_rules::for_chat(&db, "nonexistent_session").unwrap();
+    let rules = crate::taste::chat_rules::team_for_chat(&db, "nonexistent_session").unwrap();
     assert_eq!(rules.iter().find(|rule| rule.id == "tr_nested").unwrap().body, "Child platform style");
 }
 

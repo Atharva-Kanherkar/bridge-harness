@@ -97,7 +97,7 @@ error.
 - Personal rule behavior is unchanged (code rules only, at most 8).
 - The retrieval audit records each team rule with reason `your team's rule`
   and its `owner_id`, and keeps `[{owner_id, record_id}]` in a new
-  `team_rules` column (migration 138). A newer packet for the same chat
+  `team_rules` column (migration 141). A newer packet for the same chat
   compacts `selected_ids` to bare ids, so telemetry reads `team_rules`.
 - A new telemetry event `rule.delivered` (capture level 2) carries
   `rules: [{owner_id, record_id}]` (at most 32) for each packet that had team

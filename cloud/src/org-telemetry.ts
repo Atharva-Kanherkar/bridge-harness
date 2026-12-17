@@ -157,6 +157,7 @@ export const EVENT_KINDS = [
   "prompt",
   "reply",
   "tool.io",
+  "rule.delivered",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -215,6 +216,15 @@ export interface TurnFailure {
   reason: FailureReason;
 }
 
+/** A team or organization rule a chat's packet carried (playbooks, #1440): ids only. */
+export interface DeliveredRule {
+  owner_id: string;
+  record_id: string;
+}
+
+/** The most rules one `rule.delivered` event carries. */
+export const MAX_DELIVERED_RULES = 32;
+
 export interface PullRequest {
   repo?: string;
   number?: number;
@@ -253,6 +263,7 @@ export interface TelemetryEvent {
   approval?: Approval;
   pr?: PullRequest;
   failure?: TurnFailure;
+  rules?: DeliveredRule[];
   text?: string;
 }
 
@@ -547,6 +558,7 @@ export interface TimelineEvent {
   approval?: Approval;
   pr?: PullRequest;
   failure?: TurnFailure;
+  rules?: DeliveredRule[];
   has_text: boolean;
 }
 
@@ -1057,6 +1069,7 @@ export interface ExportedEvent {
   approval: unknown;
   pr: unknown;
   failure: unknown;
+  rules: unknown;
   level: number;
   /** With text asked for: the event's text, or null when its body no longer opens. */
   text?: string | null;
@@ -1690,6 +1703,8 @@ const COST_FILLED = "rollup_cost_v1";
 const OUTSIDE_FILLED = "rollup_outside_v1";
 /** Set once `events.failure` is there (#1439). */
 const FAILURE_COLUMN = "events_failure_v1";
+/** Set once `events.rules` is there (#1440). */
+const RULES_COLUMN = "events_rules_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -1719,6 +1734,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillRollupCost();
     this.fillOutside();
     this.addFailureColumn();
+    this.addRulesColumn();
     this.mapFtsRows();
     void ctx.blockConcurrencyWhile(async () => {
       const now = Date.now();
@@ -1807,6 +1823,18 @@ export class OrgTelemetry extends DurableObject<Env> {
       const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map((row) => row.name));
       if (!existing.has("failure")) sql.exec("ALTER TABLE events ADD COLUMN failure TEXT");
       kv.put(FAILURE_COLUMN, 1);
+    });
+  }
+
+  /** Add `events.rules` (#1440), the team rules a `rule.delivered` names, to a store that predates it. */
+  private addRulesColumn(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(RULES_COLUMN) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map((row) => row.name));
+      if (!existing.has("rules")) sql.exec("ALTER TABLE events ADD COLUMN rules TEXT");
+      kv.put(RULES_COLUMN, 1);
     });
   }
 
@@ -2195,8 +2223,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     const cursor = this.ctx.storage.sql.exec(
       `INSERT INTO events (event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin,
          harness, harness_version, account_id, account_label, account_email, model, serving_model, billing_mode, repo, tokens, cost, quota, tool,
-         approval, pr, failure, text_inline, text_ref, level)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         approval, pr, failure, rules, text_inline, text_ref, level)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (event_id) DO NOTHING`,
       event.event_id,
       event.kind,
@@ -2223,6 +2251,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       json(event.approval),
       json(event.pr),
       json(event.failure),
+      json(event.rules),
       textRef === null ? (event.text ?? null) : null,
       textRef,
       source.level,
@@ -3192,9 +3221,10 @@ export class OrgTelemetry extends DurableObject<Env> {
         approval: string | null;
         pr: string | null;
         failure: string | null;
+        rules: string | null;
         has_text: number;
       }>(
-        `SELECT event_id, kind, at, turn_id, model, serving_model, billing_mode, tokens, cost, tool, approval, pr, failure,
+        `SELECT event_id, kind, at, turn_id, model, serving_model, billing_mode, tokens, cost, tool, approval, pr, failure, rules,
            (COALESCE(text_inline, '') <> '' OR text_ref IS NOT NULL) AS has_text
          FROM events WHERE ${where} ORDER BY at, event_id LIMIT ?`,
         ...binds,
@@ -3207,7 +3237,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         const value = row[field];
         if (value !== null) Object.assign(event, { [field]: value });
       }
-      for (const field of ["tokens", "cost", "tool", "approval", "pr", "failure"] as const) {
+      for (const field of ["tokens", "cost", "tool", "approval", "pr", "failure", "rules"] as const) {
         const value = row[field];
         if (value !== null) Object.assign(event, { [field]: JSON.parse(value) as unknown });
       }
@@ -5273,13 +5303,13 @@ export class OrgTelemetry extends DurableObject<Env> {
     const kinds = query.kinds === null ? null : JSON.stringify(query.kinds);
     const withText = query.textKinds.length > 0;
     const limit = withText ? EXPORT_LIMITS.textPage : EXPORT_LIMITS.eventPage;
-    type Row = Omit<ExportedEvent, "team_ids" | "tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "text" | "text_unavailable"> &
+    type Row = Omit<ExportedEvent, "team_ids" | "tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "rules" | "text" | "text_unavailable"> &
       Record<"team_ids", string> &
-      Record<"tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "text_inline" | "text_ref", string | null>;
+      Record<"tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "rules" | "text_inline" | "text_ref", string | null>;
     const rows = this.ctx.storage.sql
       .exec<Row>(
         `SELECT event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin, harness, harness_version,
-           model, serving_model, billing_mode, repo, tokens, cost, quota, tool, approval, pr, failure, level,
+           model, serving_model, billing_mode, repo, tokens, cost, quota, tool, approval, pr, failure, rules, level,
            text_inline, text_ref
          FROM events
          WHERE at >= ? AND at <= ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))
@@ -5306,7 +5336,7 @@ export class OrgTelemetry extends DurableObject<Env> {
           query.textKinds.includes(row.kind) && (row.text_inline !== null || row.text_ref !== null) ? this.textOf(orgId, row) : undefined,
         ),
       );
-      for (const [at, { text_inline: _inline, text_ref: _ref, team_ids, tokens, cost, quota, tool, approval, pr, failure, ...row }] of chunk.entries()) {
+      for (const [at, { text_inline: _inline, text_ref: _ref, team_ids, tokens, cost, quota, tool, approval, pr, failure, rules, ...row }] of chunk.entries()) {
         const event: ExportedEvent = {
           ...row,
           team_ids: JSON.parse(team_ids) as string[],
@@ -5317,6 +5347,7 @@ export class OrgTelemetry extends DurableObject<Env> {
           approval: parsedColumn(approval),
           pr: parsedColumn(pr),
           failure: parsedColumn(failure),
+          rules: parsedColumn(rules),
         };
         const text = texts[at];
         if (text !== undefined) {
