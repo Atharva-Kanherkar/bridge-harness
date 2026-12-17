@@ -75,6 +75,8 @@ struct RoomState {
     sockets: Vec<(usize, String, Option<String>, Sender<LiveMessage>)>,
     next: usize,
     refused: HashSet<String>,
+    /// The network is down: every connect fails as unreachable.
+    offline: bool,
     connects: usize,
     frames: Vec<u8>,
 }
@@ -160,6 +162,20 @@ impl Room {
         }
     }
 
+    /// The network drops: every socket ends without a close code, and no new
+    /// one opens until `online`.
+    fn drop_all(&self) {
+        let mut state = self.state();
+        state.offline = true;
+        for (_, _, _, outbox) in &state.sockets {
+            drop(outbox.send(LiveMessage::Close(None)));
+        }
+    }
+
+    fn online(&self) {
+        self.state().offline = false;
+    }
+
     fn update_ids(&self) -> Vec<String> {
         self.state().rows.iter().map(|row| row.1.clone()).collect()
     }
@@ -176,6 +192,9 @@ impl Connector for FakeConnector {
         state.connects += 1;
         if state.refused.contains(&self.person) {
             return Err(ConnectError::Refused);
+        }
+        if state.offline {
+            return Err(ConnectError::Unreachable);
         }
         let (outbox, inbox) = mpsc::channel();
         state.next += 1;
@@ -341,6 +360,45 @@ fn two_installs_edit_live_and_the_pass_has_nothing_left_to_send() {
     a.commands.send(Command::Stop).unwrap();
     b.commands.send(Command::Stop).unwrap();
     eventually("closed", || a.state() == wire::LivePageState::Off && b.state() == wire::LivePageState::Off);
+}
+
+#[test]
+fn both_type_through_a_dropped_connection_and_converge_when_it_returns() {
+    let room = Room::default();
+    let (ana, ben, page) = shared_page(&room);
+    let a = ana.open(&room, "ana", &page);
+    let b = ben.open(&room, "ben", &page);
+    eventually("both live", || a.state() == wire::LivePageState::Live && b.state() == wire::LivePageState::Live);
+
+    room.drop_all();
+    eventually("both sockets gone", || room.state().sockets.is_empty());
+    // Each types while the network is down; nothing reaches the room.
+    edit(&ana.notes, &page, "from ana\n\nalpha");
+    a.commands.send(Command::Local).unwrap();
+    edit(&ben.notes, &page, "alpha\n\nfrom ben");
+    b.commands.send(Command::Local).unwrap();
+    let before = room.update_ids().len();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(room.update_ids().len(), before, "nothing is sent while offline");
+
+    room.online();
+    let merged = |notes: &NotesService| {
+        let text = body(notes, &page);
+        text.contains("from ana") && text.contains("from ben") && text.contains("alpha")
+    };
+    eventually("both edits on both Macs", || merged(&ana.notes) && merged(&ben.notes));
+    assert_eq!(body(&ana.notes, &page), body(&ben.notes, &page));
+    assert!(room.state().connects >= 4, "each reconnected");
+    let ids = room.update_ids();
+    assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len(), "every row went once");
+    for install in [&ana, &ben] {
+        eventually("acks recorded after the reconnect", || {
+            let (pushed_n, pulled_seq) = sync_row(&install.notes, &page);
+            live_rows(&install.notes, &page, pushed_n).unwrap().is_empty() && pulled_seq == ids.len() as i64
+        });
+    }
+    a.commands.send(Command::Stop).unwrap();
+    b.commands.send(Command::Stop).unwrap();
 }
 
 #[test]
