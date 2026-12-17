@@ -26,17 +26,21 @@ tool output text at all), automatic weekly drafting (drafts run on click).
   - Only someone who may write for the target (org owner or admin; a team
     admin for their own team) gets one; anyone else gets 404. Level 0 gives
     409 `playbook_telemetry_off`.
-  - Answers `{ context_id, target_owner_id, target_kind, target_name, digest,
-    evidence: [label], live: [playbook_id] }`, `Cache-Control: no-store`.
-- The digest covers the target's people over the last 28 days and holds:
+  - Answers `{ context_id, target_owner_id, target_kind, target_name, period,
+    digest, evidence: [label], live: [label], untrusted: [string] }`,
+    `Cache-Control: no-store`. (Amended: `live` lists `L` labels, not ids, and
+    `untrusted` is returned so the Mac runs the same judge before posting.)
+  - An unknown or closed `finding` is 404.
+- The digest covers the target's people over the last 28 days (a team's
+  people: those whose events named the team in the period) and holds:
   - sessions and people counted;
   - tool failures by tool, harness and error class, top 8 by failures;
   - why turns failed (the Mac's failure reasons), with counts;
   - contrast by repository: sessions whose pull request merged against
     sessions whose pull request closed unmerged, with average turns and tool
     failures for each, repositories with at least one of each, top 5;
-  - open findings in the organization (title and severity), the named
-    `finding` first;
+  - open findings (title and severity), the named `finding` first; for a
+    team, only findings about the team's people, as a team admin sees them;
   - the target's live rules (`L1`..), with their text, and the last 10
     declined proposals with the admin's reason, so they are not repeated;
   - evidence labels `E1`..`E20` for findings and sample sessions, each with a

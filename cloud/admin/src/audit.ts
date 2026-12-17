@@ -82,6 +82,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "playbook.withdraw": "Withdrew a playbook proposal",
   "playbook.retire": "Retired a playbook",
   "playbook.keep": "Kept a flagged playbook",
+  "playbook.draft": "Drafted a playbook with an agent",
   "playbook.flag": "The daily check flagged a playbook",
   "telemetry.content_viewed": "Opened agent text",
   "telemetry.content_searched": "Searched prompts",

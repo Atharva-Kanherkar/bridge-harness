@@ -169,8 +169,8 @@ function hasPhrase(value: string, phrase: string, anywhere = false): boolean {
   for (;;) {
     const at = value.indexOf(phrase, from);
     if (at < 0) return false;
-    const before = at === 0 ? " " : value[at - 1];
-    const after = at + phrase.length >= value.length ? " " : value[at + phrase.length];
+    const before = at === 0 ? " " : (value[at - 1] ?? " ");
+    const after = value[at + phrase.length] ?? " ";
     if ((anywhere || !(WORD.test(before) || before === "-")) && !WORD.test(after)) return true;
     from = at + 1;
   }

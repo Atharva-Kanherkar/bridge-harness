@@ -20,6 +20,9 @@ import {
   type PrimaryMetric,
   type RuleKind,
 } from "./playbook-store";
+import { detectorsAt } from "./detectors";
+import { contextPeriod, PLAYBOOK_CONTEXT_ID, PLAYBOOK_CONTEXT_LIMITS, playbookFigures, renderPlaybookDigest } from "./playbook-context";
+import { checkProposal } from "./playbook-proposal";
 import { policyRefusal } from "./policy";
 import type { Context } from "./routes";
 import { telemetryAccess } from "./telemetry-access";
@@ -51,7 +54,7 @@ export const RULE_COLLECTION = "taste_rule";
 export const RULE_PROVENANCE = "team_playbook";
 const RULE_SCOPE = "account";
 
-type PlaybookAction = "playbook.create" | "playbook.propose" | "playbook.publish" | "playbook.dismiss" | "playbook.withdraw" | "playbook.retire" | "playbook.keep";
+type PlaybookAction = "playbook.create" | "playbook.propose" | "playbook.draft" | "playbook.publish" | "playbook.dismiss" | "playbook.withdraw" | "playbook.retire" | "playbook.keep";
 
 const nowIso = (ctx: Context) => new Date(ctx.now).toISOString();
 const storeFor = (ctx: Context, orgId: string) => ctx.env.ORG_TELEMETRY.get(ctx.env.ORG_TELEMETRY.idFromName(orgId));
@@ -680,4 +683,98 @@ export async function retirePlaybookHandler(ctx: Context): Promise<Response> {
   if ("refusal" in result) refused(result.refusal);
   await audit(ctx, org, "playbook.retire", result, { via: from });
   return json(200, { playbook: result });
+}
+
+// ---------------------------------------------------------------- agent drafts (#1440 P1, P2)
+
+const NO_STORE = { "cache-control": "no-store" };
+const FINDING_ID = /^fnd_[0-9a-f]{32}$/;
+const HARNESS_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
+const MAX_DRAFT_BYTES = 16 * 1024;
+
+const telemetryOff = () => new HttpError(409, "playbook_telemetry_off", "Agent telemetry is off for this organization.");
+const contextGone = () => new HttpError(404, "playbook_context_not_found", "Fetch a new context and draft again.");
+
+/**
+ * GET /v1/organizations/:org_id/playbooks/context?target=&finding=: what a
+ * model reads to draft a playbook for a target the caller may write for. Kept
+ * 24 hours for one draft by the same person.
+ */
+export async function playbookContextHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["target", "finding"]);
+  const org = await memberOf(ctx);
+  const access = await targetAccess(ctx, org.org.id, query.get("target") ?? "");
+  if (!access.canWrite) throw notFound();
+  const level = access.policy?.telemetry_level ?? 0;
+  if (level === 0) throw telemetryOff();
+  const finding = query.get("finding") ?? null;
+  if (finding !== null && !FINDING_ID.test(finding)) throw notFound();
+  const store = storeFor(ctx, org.org.id);
+  const period = contextPeriod(ctx.now);
+  const targetKind = access.owner.kind === "org" ? "org" : "team";
+  const raw = await answered<"playbookRaw">(
+    store.playbookRaw(org.org.id, { target_owner_id: access.owner.id, target_kind: targetKind, from_day: period.from, detectors: detectorsAt(level), finding_id: finding }, ctx.now),
+  );
+  if ("finding_not_found" in raw) throw notFound();
+  const { figures, labels } = playbookFigures(raw, { kind: targetKind, name: access.owner.name }, period);
+  const { digest, untrusted } = renderPlaybookDigest(figures);
+  const saved = await answered<"savePlaybookContext">(
+    store.savePlaybookContext(
+      org.org.id,
+      { target_owner_id: access.owner.id, target_kind: targetKind, digest, labels, untrusted, created_by: ctx.caller.personId },
+      ctx.now,
+      PLAYBOOK_CONTEXT_LIMITS.ttlMs,
+    ),
+  );
+  const names = Object.keys(labels);
+  return json(
+    200,
+    {
+      context_id: saved.context_id,
+      target_owner_id: access.owner.id,
+      target_kind: targetKind,
+      target_name: figures.target.name,
+      period,
+      digest,
+      evidence: names.filter((name) => name.startsWith("E")),
+      live: names.filter((name) => name.startsWith("L")),
+      untrusted,
+    },
+    undefined,
+    NO_STORE,
+  );
+}
+
+/**
+ * POST /v1/organizations/:org_id/playbooks/drafts: a model's proposal from
+ * a context the caller fetched, for a target they may still write for. It is
+ * checked again here and kept as an agent's candidate for an admin to decide.
+ */
+export async function draftPlaybookHandler(ctx: Context): Promise<Response> {
+  strictQuery(ctx.url, []);
+  const org = await memberOf(ctx);
+  const body = strictObject(await readJson(ctx.request, MAX_DRAFT_BYTES), ["context_id", "harness", "model", "proposal"], "body");
+  if (typeof body.context_id !== "string" || !PLAYBOOK_CONTEXT_ID.test(body.context_id)) throw contextGone();
+  if (typeof body.harness !== "string" || !HARNESS_NAME.test(body.harness)) throw badRequest("body.harness: a harness name");
+  const model = text(body.model, "model", MAX_NAME, true) ?? "";
+  const store = storeFor(ctx, org.org.id);
+  // The target is the context's; the caller must still write for it now,
+  // before anything about the proposal is answered.
+  const targetId = await answered<"playbookContextTarget">(store.playbookContextTarget(org.org.id, body.context_id, ctx.caller.personId, ctx.now));
+  if (targetId === null) throw contextGone();
+  const access = await ownerAccess(ctx.env.DB, ctx.caller.personId, targetId);
+  if (!access || access.owner.org_id !== org.org.id || !access.canWrite) throw contextGone();
+  if ((access.policy?.telemetry_level ?? 0) === 0) throw telemetryOff();
+  const checked = checkProposal(body.proposal);
+  if ("error" in checked) return json(422, { error: "playbook_unsupported", kind: "shape", reason: checked.error }, undefined, NO_STORE);
+  if ("none" in checked) return json(422, { error: "playbook_unsupported", kind: "none", reason: "A proposal of none is not posted." }, undefined, NO_STORE);
+  const hash = await contentHash("rule", targetId, checked.proposal.text);
+  const made = await answered<"draftPlaybook">(
+    store.draftPlaybook(org.org.id, { context_id: body.context_id, person_id: ctx.caller.personId, harness: body.harness, model, proposal: checked.proposal, hash }, ctx.now),
+  );
+  if (made === "context_not_found") throw contextGone();
+  if ("unsupported" in made) return json(422, { error: "playbook_unsupported", kind: made.unsupported.kind, reason: made.unsupported.reason }, undefined, NO_STORE);
+  if ("refusal" in made) refused(made.refusal, made.playbook_id);
+  await audit(ctx, org, "playbook.draft", made, { via: "chat", harness: made.harness, model: made.model, evidence: made.evidence.length, replaces: made.replaces_suggested });
+  return json(201, { playbook: made });
 }
