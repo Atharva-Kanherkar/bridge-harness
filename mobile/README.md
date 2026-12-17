@@ -23,6 +23,8 @@ In the app choose Paste code and paste the link the mock server printed (the
 Simulator cannot scan). The mock Mac keeps paired phones in `.mock-mac/`, so
 stop and start it to watch the app reconnect. Pass `--host 0.0.0.0` (the
 default) to reach it from a phone on the same Wi-Fi, which can scan the QR.
+It serves a few sample chats: one finished, one waiting on an approval, one on
+a question, one failed and one long enough to page.
 
 Against a real Mac: in Bridge on the Mac, Settings > iPhone, turn on Control
 from your iPhone and choose Pair iPhone.
@@ -43,17 +45,37 @@ bun run bundle:ios  # Metro bundles every module the app ships
 
 | Path | What |
 | --- | --- |
-| `app/` | Screens (Expo Router): Macs, scan, paste, confirm, a Mac, settings, connection log |
+| `app/` | Screens (Expo Router): Macs, scan, paste, confirm, a Mac's chats, a chat, a new chat, settings, connection log |
 | `src/transport/encryption/` | Handshake, key schedule, frames, sign-in. Mirrors `src-tauri/bridge-phone-link` |
 | `src/transport/connection/` | One supervisor per Mac: dial, sign in, `protocol/handshake`, backoff, liveness, version gate |
 | `src/transport/rpc/` | JSON-RPC lines, request ids and timeouts, notification streams |
 | `src/transport/hosts/` | Every paired Mac and its supervisor; the app lifecycle fans out from here |
+| `src/transport/rpc/methods.ts` | Every Mac method the app calls, and the reply fields it reads |
+| `src/session/` | The chat list, one live feed per chat, and `native-chat/`, which draws it |
+| `src/composer/`, `src/drafts/`, `src/approvals/` | Sending, unsent text (kept per chat on the phone), answering the agent |
+| `../src/phoneShared.ts` | The desktop's transcript rules, imported as `@bridge/shared` |
 | `src/pairing/` | Reading a code, pairing with its ticket, the key fingerprint |
 | `src/host-credentials/` | Pairings in the Keychain (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`) |
 | `src/query/` | The query cache; everything about a Mac lives under `['host', hostId]` |
 | `src/diagnostics/` | The connection log: events and addresses, never keys or codes |
 | `src/theme/`, `src/i18n/`, `src/components/` | The desktop's tokens, `t(key, fallback)`, shared views |
 | `src/testing/` | The mock Mac and test fixtures; never bundled |
+
+## What is shared with the desktop
+
+A chat reads the same on both because the rules are the same files:
+`src/phoneShared.ts` at the repository root exports them, and Metro, vitest and
+tsc resolve `@bridge/shared` to it. Those files must stay free of the DOM,
+Tauri and packages other than React; `scripts/shared.test.ts` checks that.
+
+## How a chat stays current
+
+- The Mac's stored history is the truth and the event stream is the fast path.
+  A hole in the sequence, a reconnect or the end of a turn reads again.
+- Transcripts live in memory only. Nothing of a chat but its unsent draft is
+  written to the phone, and forgetting the Mac deletes that too.
+- A message with no answer may have arrived, so it is marked and never sent
+  again by itself.
 
 ## How the connection behaves
 
@@ -63,6 +85,6 @@ bun run bundle:ios  # Metro bundles every module the app ships
   doubling to 30 s. A network change or coming to the foreground tries at
   once; the background closes the socket and dials nothing.
 - A quiet line gets a `health/health` ping after 20 s; no answer in 8 s and
-  it reconnects.
+  it reconnects. While a request is out, its own timeout decides instead.
 - A revoked phone, a Mac whose pairing was reset, or a version gap stops
   retrying and says what to do.

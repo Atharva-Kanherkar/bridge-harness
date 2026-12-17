@@ -9,7 +9,8 @@
     "allowJs": false,
     "types": ["node"],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@bridge/shared": ["./.shared-types/phoneShared.d.ts"]
     }
   },
   "include": ["app", "src", "scripts", ".expo/types/**/*.ts"]

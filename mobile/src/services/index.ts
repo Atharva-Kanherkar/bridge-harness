@@ -1,9 +1,11 @@
 // The app's long-lived pieces, made once: the log, the Keychain store, the
 // registry of Macs with their supervisors, and the query cache.
 
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Application from 'expo-application'
 import * as Device from 'expo-device'
 import { ConnectionLog } from '../diagnostics/connection-log'
+import { DraftStore } from '../drafts/draft-store'
 import { targetFor } from '../host-credentials/credential'
 import { CredentialStore } from '../host-credentials/credential-store'
 import { keychainStorage } from '../host-credentials/secure-storage'
@@ -43,3 +45,5 @@ export const hostRegistry = new HostRegistry(
 )
 
 export const queryClient = createQueryClient()
+
+export const drafts = new DraftStore(AsyncStorage)

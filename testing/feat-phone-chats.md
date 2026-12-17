@@ -10,8 +10,8 @@ foundation (P3). The terminal (P5) and notifications (P7) are not here.
 - The phone draws the desktop's own projection. `src/phoneShared.ts` re-exports
   the pure modules (reducer, grouping, live/stored merge, questions, approvals,
   errors); Metro, vitest and tsc reach it as `@bridge/shared`.
-- What it re-exports, and everything those modules import, uses no DOM, no
-  Tauri and no `import.meta`. A test walks the import graph and fails on one.
+- What it re-exports, and everything those modules import, uses no DOM and no
+  Tauri. A test walks the import graph and fails on one.
 - `react` resolves to the phone's copy, never a second one.
 
 ## The Mac's side

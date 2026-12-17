@@ -1,0 +1,21 @@
+// Types of the desktop modules the app shares (@bridge/shared), checked under
+// the desktop's own compiler options and written out for the app to read.
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "types": [],
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "../src",
+    "outDir": ".shared-types",
+    "paths": { "react": ["./node_modules/@types/react"] }
+  },
+  "files": ["../src/phoneShared.ts"]
+}

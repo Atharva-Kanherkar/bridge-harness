@@ -1,37 +1,35 @@
-// One Mac: how the connection is, where it reached it, and what to do when
-// it cannot. Chats and the terminal arrive here next.
+// One Mac: its chats by project, live.
 
-import { useQueryClient } from '@tanstack/react-query'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { RefreshCw, ScanLine, Trash2 } from 'lucide-react-native'
-import { StyleSheet, View } from 'react-native'
+import { Laptop, SquarePen } from 'lucide-react-native'
+import { useMemo } from 'react'
+import { ActivityIndicator, Platform, Pressable, SectionList, StyleSheet, View } from 'react-native'
 import { AppText } from '../../../src/components/AppText'
 import { Button } from '../../../src/components/Button'
-import { confirmForget, forgetFailed } from '../../../src/components/confirm-forget'
-import { Group } from '../../../src/components/Group'
+import { failureText } from '../../../src/components/failure'
+import { HeaderButton } from '../../../src/components/HeaderButton'
 import { Notice } from '../../../src/components/Notice'
-import { Row } from '../../../src/components/Row'
 import { Screen } from '../../../src/components/Screen'
-import { StatusDot } from '../../../src/components/StatusDot'
-import { blockText, describeConnection } from '../../../src/components/status'
 import { t } from '../../../src/i18n'
-import { forgetHost } from '../../../src/query/forget-host'
-import { hostRegistry } from '../../../src/services'
-import { useConnectionState, useHost, useHostHealth, useNow } from '../../../src/services/hooks'
-import { space } from '../../../src/theme'
-
-function hostOf(endpoint: string): string {
-  return endpoint.replace(/^wss?:\/\//, '').replace(/\/$/, '')
-}
+import { useConnectionState, useHost, useHostState, useNow } from '../../../src/services/hooks'
+import { chatSections, type ChatRow } from '../../../src/session/chat-list'
+import { ChatStatusChip } from '../../../src/session/ChatStatusChip'
+import { ConnectionBar } from '../../../src/session/ConnectionBar'
+import { hostState } from '../../../src/session/host-state'
+import { space, useTheme } from '../../../src/theme'
 
 export default function HostScreen() {
   const router = useRouter()
-  const queryClient = useQueryClient()
+  const { colors } = useTheme()
   const { hostId } = useLocalSearchParams<{ hostId: string }>()
   const host = useHost(hostId)
-  const state = useConnectionState(host?.connection)
-  const now = useNow(state.status === 'waiting')
-  const health = useHostHealth(host, state.status === 'online')
+  const connection = useConnectionState(host?.connection)
+  const { state, error } = useHostState(host?.connection)
+  const now = useNow(true, 60_000)
+  const sections = useMemo(
+    () => (state ? chatSections(state, now).map((section) => ({ ...section, data: section.chats })) : []),
+    [state, now]
+  )
 
   if (!host) {
     return (
@@ -42,57 +40,95 @@ export default function HostScreen() {
     )
   }
 
-  const status = describeConnection(state, now)
-  const forget = (): void =>
-    confirmForget(host.macName, () => {
-      // Back to the home screen already under this one, never a second home on top.
-      forgetHost(hostRegistry, queryClient, host.hostId).then(
-        () => router.dismissTo('/'),
-        () => forgetFailed(host.macName)
-      )
-    })
+  const openConnection = (): void => router.push({ pathname: '/h/[hostId]/connection', params: { hostId } })
+  const newChat = (): void => router.push({ pathname: '/h/[hostId]/new-chat', params: { hostId } })
 
   return (
-    <>
-      <Stack.Screen options={{ title: host.macName }} />
-      <Screen>
-        <Group title={t('host.connection', 'Connection')}>
-          <Row
-            title={state.status === 'blocked' ? t('host.needsYou', 'Needs you') : status.text}
-            leading={<StatusDot tone={status.tone} />}
+    <Screen scroll={false}>
+      <Stack.Screen
+        options={{
+          title: host.macName,
+          headerRight: () => (
+            <View style={styles.header}>
+              <HeaderButton icon={Laptop} label={t('host.connection', 'Connection')} onPress={openConnection} />
+              <HeaderButton icon={SquarePen} label={t('chats.new', 'New chat')} onPress={newChat} />
+            </View>
+          )
+        }}
+      />
+      <ConnectionBar state={connection} onPress={openConnection} />
+      <SectionList
+        sections={sections}
+        keyExtractor={(chat) => chat.id}
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={styles.list}
+        stickySectionHeadersEnabled={false}
+        renderSectionHeader={({ section }) => (
+          <AppText variant="section" tone="muted" style={styles.project} numberOfLines={1}>
+            {section.project ?? t('chats.noProject', 'No project')}
+          </AppText>
+        )}
+        renderItem={({ item }) => (
+          <ChatListRow
+            chat={item}
+            onPress={() => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId, sessionId: item.id } })}
           />
-          {state.status === 'online' ? <Row title={t('host.address', 'Address')} trailing={<AppText tone="muted">{hostOf(state.endpoint)}</AppText>} /> : null}
-          {state.status === 'online' ? (
-            <Row
-              title={t('host.version', 'Bridge on the Mac')}
-              trailing={<AppText tone="muted">{health.data?.version ?? state.mac.serverVersion}</AppText>}
-            />
-          ) : null}
-        </Group>
+        )}
+        ItemSeparatorComponent={() => <View style={[styles.separator, { backgroundColor: colors.border }]} />}
+        ListEmptyComponent={
+          state ? (
+            <View style={styles.empty}>
+              <AppText tone="muted" style={styles.center}>
+                {t('chats.empty', 'No chats on this Mac yet.')}
+              </AppText>
+              <Button icon={SquarePen} label={t('chats.new', 'New chat')} onPress={newChat} />
+            </View>
+          ) : error ? (
+            <View style={styles.empty}>
+              <Notice tone="destructive" text={failureText(error, t('chats.failed', 'Couldn’t load the chats on this Mac.'))} />
+              <Button
+                variant="secondary"
+                label={t('host.tryAgain', 'Try again')}
+                onPress={() => hostState(host.connection).refresh()}
+              />
+            </View>
+          ) : connection.status === 'online' || connection.status === 'connecting' ? (
+            <ActivityIndicator style={styles.empty} accessibilityLabel={t('chats.loading', 'Loading chats')} />
+          ) : undefined
+        }
+      />
+    </Screen>
+  )
+}
 
-        {state.status === 'blocked' ? (
-          <View style={styles.stack}>
-            <Notice tone="destructive" text={blockText(state.reason)} />
-            {state.reason === 'update_mac' || state.reason === 'update_phone' ? (
-              <Button variant="secondary" icon={RefreshCw} label={t('host.tryAgain', 'Try again')} onPress={() => host.connection.reconnect()} />
-            ) : (
-              <Button icon={ScanLine} label={t('host.pairAgain', 'Pair again')} onPress={() => router.push('/pair-scan')} />
-            )}
-          </View>
-        ) : null}
-
-        {state.status === 'waiting' ? (
-          <Button variant="secondary" icon={RefreshCw} label={t('host.tryNow', 'Try now')} onPress={() => host.connection.reconnect()} />
-        ) : null}
-
-        <Notice text={t('host.soon', 'Chats and terminals from this Mac will show here.')} />
-
-        <Button variant="destructive" icon={Trash2} label={t('host.forget', 'Forget this Mac')} onPress={forget} />
-      </Screen>
-    </>
+function ChatListRow(props: { chat: ChatRow; onPress: () => void }) {
+  const { colors } = useTheme()
+  const { chat } = props
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={props.onPress}
+      style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.selection : 'transparent' }]}
+    >
+      <View style={styles.text}>
+        <AppText numberOfLines={1}>{chat.title}</AppText>
+        <AppText variant="caption" tone="muted" numberOfLines={1}>
+          {chat.age ? `${chat.agent} · ${chat.age}` : chat.agent}
+        </AppText>
+      </View>
+      <ChatStatusChip status={chat.status} />
+    </Pressable>
   )
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: space.md }
+  // iOS insets header buttons itself; the web preview does not.
+  header: { flexDirection: 'row', gap: space.md, paddingRight: Platform.OS === 'web' ? space.md : 0 },
+  list: { paddingBottom: space.xxl * 2 },
+  project: { paddingHorizontal: space.lg, paddingTop: space.xl, paddingBottom: space.xs },
+  row: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md },
+  text: { flex: 1, gap: 2 },
+  separator: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
+  empty: { padding: space.xl, gap: space.lg },
+  center: { textAlign: 'center' }
 })
