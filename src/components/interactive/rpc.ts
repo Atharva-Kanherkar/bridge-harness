@@ -163,7 +163,7 @@ export async function answer(message: unknown, hooks: HostHooks): Promise<Reply 
   try {
     return { bridge: 1, id, result: await run(method, args, hooks) };
   } catch (error) {
-    if (error instanceof BlockError) return { bridge: 1, id, error: { ...error.extra, code: error.code, message: error.message } };
+    if (error instanceof BlockError) return { bridge: 1, id, error: { ...error.extra, code: error.code, message: error.message } }; // raw-error: our own fixed text, sent to the block
     return { bridge: 1, id, error: { code: "failed", message: "The page could not do that" } };
   }
 }

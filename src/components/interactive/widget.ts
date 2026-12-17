@@ -19,7 +19,7 @@ const theme=t=>{if(!t||typeof t!=="object")return;const root=document.documentEl
 addEventListener("message",event=>{if(event.source!==parent)return;const m=event.data;if(!m||m.bridge!==1)return;
 if(m.type==="theme"){theme(m.theme);return;}
 const waiting=pending.get(m.id);if(!waiting)return;pending.delete(m.id);
-if(m.error){const error=new Error(typeof m.error.message==="string"?m.error.message:String(m.error.code));Object.assign(error,m.error);waiting.reject(error);}else waiting.resolve(m.result);});
+if(m.error){const error=new Error(typeof m.error.message==="string"?m.error.message:String(m.error.code));Object.assign(error,m.error);waiting.reject(error);}else waiting.resolve(m.result);}); // raw-error: the block's own Error, built inside the frame
 const opts=o=>o&&typeof o==="object"?o:{};
 const storage=Object.freeze({
 get:(scope,key)=>call("storage.get",{scope,key}),

@@ -31,10 +31,10 @@ function storage(): BlockStorage & { [K in keyof BlockStorage]: ReturnType<typeo
   } as never;
 }
 
-function render(options: { frame?: BlockFrame; consent?: SharedConsent | null; store?: BlockStorage; save?: () => Promise<boolean>; html?: string } = {}) {
+function render(options: { frame?: BlockFrame; consent?: SharedConsent | null; store?: BlockStorage; save?: () => Promise<boolean>; html?: string; theme?: "light" | "dark" } = {}) {
   const store = options.store ?? storage();
   act(() => {
-    root.render(<InteractiveBlock html={options.html ?? "<button>+1</button>"} blockId="calc" frame={options.frame ?? "local"} storage={store} consent={options.consent ?? null} theme="dark" save={options.save} />);
+    root.render(<InteractiveBlock html={options.html ?? "<button>+1</button>"} blockId="calc" frame={options.frame ?? "local"} storage={store} consent={options.consent ?? null} theme={options.theme ?? "dark"} save={options.save} />);
   });
   const iframe = container.querySelector("iframe")!;
   const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
@@ -96,11 +96,11 @@ describe("InteractiveBlock frame", () => {
   });
 
   it("stays hidden until the relay has the host's theme", () => {
-    const { iframe, post } = render({ theme: "dark" });
+    const { iframe, post } = render({ theme: "light" });
     expect(iframe.className).toContain("invisible");
-    expect(iframe.className).toContain("[color-scheme:dark]");
+    expect(iframe.className).toContain("[color-scheme:light]");
     ready(iframe.contentWindow);
-    expect(relayPort(post).message).toMatchObject({ type: "bridge-frame-init", theme: "dark" });
+    expect(relayPort(post).message).toMatchObject({ type: "bridge-frame-init", theme: "light" });
     expect(iframe.className).not.toContain("invisible");
   });
 

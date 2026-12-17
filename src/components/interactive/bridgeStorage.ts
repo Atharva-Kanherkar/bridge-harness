@@ -9,7 +9,7 @@ import { BlockError, type BlockStorage } from "./rpc";
 function detailOf(error: unknown): { code: number | null; data: Record<string, unknown> | null; message: string } {
   const value = (error && typeof error === "object" ? error : {}) as Record<string, unknown>;
   const data = value.data && typeof value.data === "object" ? (value.data as Record<string, unknown>) : null;
-  return { code: typeof value.code === "number" ? value.code : null, data, message: typeof value.message === "string" ? value.message : String(error) };
+  return { code: typeof value.code === "number" ? value.code : null, data, message: typeof value.message === "string" ? value.message : String(error) }; // raw-error: goes to the block as a failed call's message, never shown by Bridge
 }
 
 export function blockErrorOf(error: unknown): BlockError {
