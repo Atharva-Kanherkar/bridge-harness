@@ -63,7 +63,10 @@ export const PLAYBOOK_SCHEMA = [
     untrusted TEXT NOT NULL,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    level INTEGER NOT NULL DEFAULT 0,
+    scope TEXT,
+    tools TEXT NOT NULL DEFAULT '[]'
   )`,
 ];
 

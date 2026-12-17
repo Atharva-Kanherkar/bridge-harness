@@ -159,12 +159,15 @@ pub fn check_proposal(raw: &Value) -> Result<Checked, String> {
 
 // ------------------------------------------------------------------ the judge
 
-/// What a proposal is held against: the labels its context listed, and every string a device sent.
+/// What a proposal is held against: the labels its context listed, every
+/// string a device sent, and the tools a `tool_failure_rate` metric may name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct ProposalContext {
     pub evidence: Vec<String>,
     pub live: Vec<String>,
     pub untrusted: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +272,11 @@ pub fn judge_proposal(proposal: &Proposal, context: &ProposalContext) -> Option<
     if let Some(replaces) = proposal.replaces.as_ref().filter(|label| !context.live.contains(label)) {
         return Some((RefusalKind::Label, format!("{replaces} is not one of the live rules in the context.")));
     }
+    // A metric's tool is a name the context listed, never free text.
+    let tool = proposal.primary_metric.as_ref().filter(|metric| metric.kind == "tool_failure_rate").and_then(|metric| metric.tool.as_ref());
+    if tool.is_some_and(|tool| !context.tools.contains(tool)) {
+        return Some((RefusalKind::Label, "The metric's tool is not one of the tools in the context; name one of them, or another metric.".into()));
+    }
     let strings = [&proposal.title, &proposal.text, &proposal.reason].into_iter().chain(&proposal.path_globs);
     for original in strings {
         let value = normalized(original);
@@ -339,7 +347,7 @@ or, when nothing is worth proposing:\n\
 - text: the rule itself, one to three sentences an agent can follow (the limit is {text} characters).\n\
 - rule_kind: \"code_prefer\" for how to write code, \"review_prefer\" or \"review_avoid\" for what a review should look for.\n\
 - path_globs: 0 to {globs} paths the rule applies to, such as \"src/payments/**\"; empty for everywhere.\n\
-- primary_metric: the number the rule should lower: {{\"kind\": \"tool_failure_rate\", \"tool\": \"<tool name>\"}}, \
+- primary_metric: the number the rule should lower: {{\"kind\": \"tool_failure_rate\", \"tool\": \"<a tool named under Tool failures>\"}}, \
 {{\"kind\": \"turn_failure_rate\"}}, {{\"kind\": \"denial_rate\"}}, {{\"kind\": \"cost_per_session\"}}, or null.\n\
 - reason: one sentence on what in the digest calls for it (the limit is {reason} characters).\n\
 - evidence: 1 to {evidence_max} evidence labels from the list above that show the pattern.\n\
@@ -479,7 +487,8 @@ fn context_from(answer: Answer) -> Result<DraftContext, String> {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     match (text("context_id"), text("digest"), strings(&value, "evidence"), strings(&value, "live"), strings(&value, "untrusted")) {
         (Some(context_id), Some(digest), Some(evidence), Some(live), Some(untrusted)) => {
-            Ok(DraftContext { context_id, digest, judge: ProposalContext { evidence, live, untrusted } })
+            let tools = strings(&value, "tools").unwrap_or_default();
+            Ok(DraftContext { context_id, digest, judge: ProposalContext { evidence, live, untrusted, tools } })
         }
         _ => Err("Bridge Cloud answered with a context this version of Bridge cannot read.".into()),
     }

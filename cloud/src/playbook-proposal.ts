@@ -99,14 +99,14 @@ export function checkProposal(raw: unknown): CheckedProposal {
   }
   let metric: ProposalMetric | null = null;
   if (object.primary_metric !== undefined && object.primary_metric !== null) {
-    const raw = object.primary_metric as Record<string, unknown>;
-    const kind = typeof raw === "object" && !Array.isArray(raw) ? raw.kind : undefined;
+    const metricRaw = object.primary_metric as Record<string, unknown>;
+    const kind = typeof metricRaw === "object" && !Array.isArray(metricRaw) ? metricRaw.kind : undefined;
     if (kind === "tool_failure_rate") {
-      const shaped = exactly(raw, ["kind", "tool"], []);
+      const shaped = exactly(metricRaw, ["kind", "tool"], []);
       const tool = shaped ? text(shaped.tool, PROPOSAL_LIMITS.tool) : null;
       if (tool === null) return { error: "primary_metric: tool_failure_rate names the tool." };
       metric = { kind, tool };
-    } else if (typeof kind === "string" && (PROPOSAL_METRIC_KINDS as readonly string[]).includes(kind) && exactly(raw, ["kind"], [])) {
+    } else if (typeof kind === "string" && (PROPOSAL_METRIC_KINDS as readonly string[]).includes(kind) && exactly(metricRaw, ["kind"], [])) {
       metric = { kind: kind as Exclude<ProposalMetric["kind"], "tool_failure_rate"> };
     } else {
       return { error: `primary_metric: one of ${PROPOSAL_METRIC_KINDS.join(", ")}.` };
@@ -137,11 +137,13 @@ export function checkProposal(raw: unknown): CheckedProposal {
   };
 }
 
-/** What a proposal is held against: the labels its context listed, and every string a device sent. */
+/** What a proposal is held against: the labels its context listed, every string a device sent, and the tools it named. */
 export interface ProposalContext {
   evidence: readonly string[];
   live: readonly string[];
   untrusted: readonly string[];
+  /** The tools a `tool_failure_rate` metric may name: those the context listed. */
+  tools: readonly string[];
 }
 
 export type RefusalKind = "label" | "url" | "email" | "person" | "install" | "shell" | "copied" | "secret";
@@ -222,6 +224,9 @@ export function judgeProposal(proposal: PlaybookProposal, context: ProposalConte
   const unknown = proposal.evidence.filter((label) => !context.evidence.includes(label));
   if (unknown.length > 0) return refuse("label", `These evidence labels are not in the context: ${unknown.join(", ")}.`);
   if (proposal.replaces !== null && !context.live.includes(proposal.replaces)) return refuse("label", `${proposal.replaces} is not one of the live rules in the context.`);
+  // A metric's tool is a name the context listed, never free text (#1595 review).
+  const tool = proposal.primary_metric?.kind === "tool_failure_rate" ? proposal.primary_metric.tool : null;
+  if (tool !== null && !context.tools.includes(tool)) return refuse("label", "The metric's tool is not one of the tools in the context; name one of them, or another metric.");
   const strings = [proposal.title, proposal.text, proposal.reason, ...proposal.path_globs];
   for (const original of strings) {
     const value = normalized(original);

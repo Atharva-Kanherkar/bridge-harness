@@ -161,6 +161,7 @@ const contexts = cases.map((item) => {
     evidence: labels,
     live: item.figures.live.map((rule) => rule.label),
     untrusted,
+    tools: item.figures.tools.map((row) => row.tool),
     figures: item.figures,
     digest,
   };

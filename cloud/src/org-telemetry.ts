@@ -128,6 +128,9 @@ import { PLAYBOOK_CONTEXT_LIMITS, type ContextLabel, type PlaybookRaw, type Play
 
 const PLAYBOOK_FIGURES_TTL_MS = PLAYBOOK_CONTEXT_LIMITS.figuresTtlMs;
 const PLAYBOOK_FIGURES_MAX = PLAYBOOK_CONTEXT_LIMITS.figuresMax;
+/** The contexts a person fetched, or whose figures may include them: every organization-wide one and every one that listed them. */
+const CONTEXTS_OF_PERSON = `DELETE FROM playbook_contexts WHERE created_by = ?1 OR scope IS NULL
+  OR EXISTS (SELECT 1 FROM json_each(playbook_contexts.scope) WHERE value = ?1)`;
 import { judgeProposal, type PlaybookProposal, type ProposalVerdict } from "./playbook-proposal";
 import {
   afterDaysFor,
@@ -1755,6 +1758,8 @@ const OUTCOME_UPSERT = `INSERT INTO rollup_outcome_daily (day, person_id, turn_f
   ON CONFLICT (day, person_id) DO UPDATE SET turn_failures = turn_failures + excluded.turn_failures,
     approvals = approvals + excluded.approvals, denials = denials + excluded.denials`;
 const REPLACES_COLUMN = "playbooks_replaces_v1";
+/** Set once `playbook_contexts` has `level`, `scope` and `tools` (#1595 review); contexts from before are dropped. */
+const CONTEXT_SCOPE_COLUMNS = "playbook_contexts_scope_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -1793,6 +1798,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.addRulesColumn();
     this.fillOutcomes();
     this.addReplacesColumn();
+    this.addContextScope();
     this.mapFtsRows();
     void ctx.blockConcurrencyWhile(async () => {
       const now = Date.now();
@@ -1915,6 +1921,27 @@ export class OrgTelemetry extends DurableObject<Env> {
   }
 
   /** Add `playbooks.replaces_suggested` (#1440 P2) to a store that predates it. */
+  /**
+   * Give `playbook_contexts` the level and people it was built for and the
+   * tools it listed. A context from before cannot be checked against today's
+   * permissions, so it goes: contexts live a day and are fetched again.
+   */
+  private addContextScope(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(CONTEXT_SCOPE_COLUMNS) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(playbook_contexts)").toArray().map((row) => row.name));
+      if (!existing.has("level")) {
+        sql.exec("DELETE FROM playbook_contexts");
+        sql.exec("ALTER TABLE playbook_contexts ADD COLUMN level INTEGER NOT NULL DEFAULT 0");
+        sql.exec("ALTER TABLE playbook_contexts ADD COLUMN scope TEXT");
+        sql.exec("ALTER TABLE playbook_contexts ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'");
+      }
+      kv.put(CONTEXT_SCOPE_COLUMNS, 1);
+    });
+  }
+
   private addReplacesColumn(): void {
     const kv = this.ctx.storage.kv;
     if (kv.get(REPLACES_COLUMN) !== undefined) return;
@@ -4314,6 +4341,9 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (playbooks !== undefined) due.push(playbooks);
     const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
     if (sweep !== undefined) due.push(sweep.next_at);
+    // An unused playbook context goes when it expires, not when the next one is saved.
+    const context = sql.exec<{ at: number | null }>("SELECT MIN(expires_at) AS at FROM playbook_contexts").one().at;
+    if (context !== null) due.push(context);
     for (const [, job] of this.ctx.storage.kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX })) due.push(job.next_at);
     if (this.ctx.storage.kv.get<number>(FTS_IDS_DONE) === undefined) due.push(nowMs + RETENTION_AGAIN_MS);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
@@ -4513,6 +4543,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (orgId === undefined) return;
     const now = Date.now();
     this.mapFtsRows();
+    this.ctx.storage.sql.exec("DELETE FROM playbook_contexts WHERE expires_at <= ?", now);
     await this.ensureNightly(now);
     await this.ensureRetention(now);
     await this.ensureFindings(now);
@@ -5586,7 +5617,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE playbooks SET author_person_id = ?, updated_at = ? WHERE author_person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE playbooks SET decided_by = ? WHERE decided_by = ?", tombstone, personId).rowsWritten;
-    sql.exec("DELETE FROM playbook_contexts WHERE created_by = ?", personId);
+    sql.exec(CONTEXTS_OF_PERSON, personId);
     const theirs = JSON.stringify(
       sql
         .exec<{ budget_id: string }>("SELECT budget_id FROM budgets WHERE target_kind = 'person' AND target_id = ?", personId)
@@ -5700,8 +5731,10 @@ export class OrgTelemetry extends DurableObject<Env> {
         forgetFindingAlerts(sql, next.person_id);
         if (next.scope === "all") next.rollup_rows += deletePersonRows(sql, next.person_id);
         else for (const table of CONTENT_TABLES) next.rollup_rows += sql.exec(`DELETE FROM ${table} WHERE person_id = ?`, next.person_id).rowsWritten;
-        // Playbook cards were counted from their sessions too (#1440).
+        // Playbook cards were counted from their sessions too (#1440), and
+        // a context may quote them (#1595 review).
         sql.exec("DELETE FROM playbook_results");
+        sql.exec(CONTEXTS_OF_PERSON, next.person_id);
         this.playbookFigures.clear();
         kv.put(`${STORE_AUDIT_PREFIX}${next.audit_id}`, personDeletionAuditOf(orgId, next, nowMs));
         kv.delete(key);
@@ -6399,12 +6432,23 @@ export class OrgTelemetry extends DurableObject<Env> {
    */
   async playbookRaw(
     orgId: string,
-    input: { target_owner_id: string; target_kind: "team" | "org"; from_day: string; detectors: FindingFilter["detectors"]; finding_id: string | null },
+    input: {
+      target_owner_id: string;
+      target_kind: "team" | "org";
+      from_day: string;
+      detectors: FindingFilter["detectors"];
+      finding_id: string | null;
+      /** Whose activity it reads, by today's directory and the caller's scope; null is everyone. */
+      people: string[] | null;
+      /** The organization's level now: below Activity there are no tools, failures, pull requests or samples. */
+      level: number;
+    },
     nowMs: number,
   ): Promise<PlaybookRaw | { finding_not_found: true } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
     const sql = this.ctx.storage.sql;
-    const key = `${input.target_owner_id}\u0000${input.from_day}`;
+    // The figures are only reused for the same people at the same level.
+    const key = [input.target_owner_id, input.from_day, input.level, input.people === null ? "*" : input.people.join(",")].join("\u0000");
     let cached = this.playbookFigures.get(key);
     if (!cached || nowMs - cached.at >= PLAYBOOK_FIGURES_TTL_MS || nowMs < cached.at) {
       cached = { at: nowMs, ...this.playbookTelemetry(input) };
@@ -6438,19 +6482,13 @@ export class OrgTelemetry extends DurableObject<Env> {
   }
 
   /** The people in scope, and the sessions, tool failures, failed turns, outcomes and samples of a playbook context. */
-  private playbookTelemetry(input: { target_owner_id: string; target_kind: "team" | "org"; from_day: string }): {
+  private playbookTelemetry(input: { from_day: string; people: string[] | null; level: number }): {
     scope: string[] | null;
     telemetry: PlaybookTelemetry;
   } {
     const sql = this.ctx.storage.sql;
     const from = input.from_day;
-    const people =
-      input.target_kind === "org"
-        ? null
-        : sql
-            .exec<{ person_id: string }>("SELECT DISTINCT person_id FROM rollup_team_person_daily WHERE team_id = ? AND day >= ?", input.target_owner_id, from)
-            .toArray()
-            .map((row) => row.person_id);
+    const people = input.people;
     const who = people === null ? null : JSON.stringify(people);
     const among = "(?2 IS NULL OR person_id IN (SELECT value FROM json_each(?2)))";
 
@@ -6461,6 +6499,8 @@ export class OrgTelemetry extends DurableObject<Env> {
         who,
       )
       .one();
+    // Tools, failures, pull requests and the sessions behind them are Activity (#1595 review).
+    if (input.level < 2) return { scope: people, telemetry: { sessions: activity.sessions, people: activity.people, tools: [], turn_failures: [], repos: [], samples: [] } };
 
     const failing = sql
       .exec<{ tool: string | null; harness: string | null; error_class: string | null; failures: number }>(
@@ -6566,7 +6606,17 @@ export class OrgTelemetry extends DurableObject<Env> {
   /** Keep a playbook context for its fetcher, for `ttlMs`. Expired contexts go first. */
   async savePlaybookContext(
     orgId: string,
-    input: { target_owner_id: string; target_kind: "team" | "org"; digest: string; labels: Record<string, ContextLabel>; untrusted: string[]; created_by: string },
+    input: {
+      target_owner_id: string;
+      target_kind: "team" | "org";
+      digest: string;
+      labels: Record<string, ContextLabel>;
+      untrusted: string[];
+      created_by: string;
+      level: number;
+      people: string[] | null;
+      tools: string[];
+    },
     nowMs: number,
     ttlMs: number,
   ): Promise<{ context_id: string } | OtherOrganization> {
@@ -6576,8 +6626,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM playbook_contexts WHERE expires_at <= ?", nowMs);
       sql.exec(
-        `INSERT INTO playbook_contexts (context_id, target_owner_id, target_kind, digest, labels, untrusted, created_by, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO playbook_contexts (context_id, target_owner_id, target_kind, digest, labels, untrusted, created_by, created_at, expires_at, level, scope, tools)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         contextId,
         input.target_owner_id,
         input.target_kind,
@@ -6587,8 +6637,12 @@ export class OrgTelemetry extends DurableObject<Env> {
         input.created_by,
         iso(nowMs),
         nowMs + ttlMs,
+        input.level,
+        input.people === null ? null : JSON.stringify(input.people),
+        JSON.stringify(input.tools),
       );
     });
+    await this.scheduleJobs(nowMs);
     return { context_id: contextId };
   }
 
@@ -6615,7 +6669,17 @@ export class OrgTelemetry extends DurableObject<Env> {
    */
   async draftPlaybook(
     orgId: string,
-    input: { context_id: string; person_id: string; harness: string; model: string; proposal: PlaybookProposal; hash: string },
+    input: {
+      context_id: string;
+      person_id: string;
+      harness: string;
+      model: string;
+      proposal: PlaybookProposal;
+      hash: string;
+      /** The caller's level and people now: a context built for more than that is not drafted from. */
+      level: number;
+      people: string[] | null;
+    },
     nowMs: number,
   ): Promise<Playbook | { unsupported: ProposalVerdict } | { refusal: PlaybookRefusal; playbook_id?: string } | "context_not_found" | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
@@ -6623,20 +6687,46 @@ export class OrgTelemetry extends DurableObject<Env> {
     const playbookId = `pbk_${crypto.randomUUID().replaceAll("-", "")}`;
     const outcome = this.ctx.storage.transactionSync((): { unsupported: ProposalVerdict } | { refusal: PlaybookRefusal; playbook_id?: string } | "context_not_found" | null => {
       const context = sql
-        .exec<{ target_owner_id: string; target_kind: "team" | "org"; labels: string; untrusted: string; created_by: string; expires_at: number }>(
-          "SELECT target_owner_id, target_kind, labels, untrusted, created_by, expires_at FROM playbook_contexts WHERE context_id = ?",
+        .exec<{
+          target_owner_id: string;
+          target_kind: "team" | "org";
+          labels: string;
+          untrusted: string;
+          created_by: string;
+          expires_at: number;
+          level: number;
+          scope: string | null;
+          tools: string;
+        }>(
+          "SELECT target_owner_id, target_kind, labels, untrusted, created_by, expires_at, level, scope, tools FROM playbook_contexts WHERE context_id = ?",
           input.context_id,
         )
         .toArray()[0];
       if (!context || context.created_by !== input.person_id || context.expires_at <= nowMs) return "context_not_found";
+      // A context built at a higher level, or over people the caller no longer sees, is not drafted from.
+      if (context.level > input.level) return "context_not_found";
+      if (input.people !== null) {
+        if (context.scope === null) return "context_not_found";
+        const now = new Set(input.people);
+        if ((JSON.parse(context.scope) as string[]).some((person) => !now.has(person))) return "context_not_found";
+      }
       const labels = JSON.parse(context.labels) as Record<string, ContextLabel>;
       const names = Object.keys(labels);
       const verdict = judgeProposal(input.proposal, {
         evidence: names.filter((name) => name.startsWith("E")),
         live: names.filter((name) => name.startsWith("L")),
         untrusted: JSON.parse(context.untrusted) as string[],
+        tools: JSON.parse(context.tools) as string[],
       });
       if (!verdict.ok) return { unsupported: verdict };
+      // What it cites must still be here: a deleted person's finding or session is not written back.
+      const gone = input.proposal.evidence.some((name) => {
+        const item = labels[name];
+        if (item?.kind === "finding") return sql.exec("SELECT 1 FROM findings WHERE finding_id = ?", item.id).toArray().length === 0;
+        if (item?.kind === "session") return sql.exec("SELECT 1 FROM sessions WHERE session_id = ?", item.id).toArray().length === 0;
+        return false;
+      });
+      if (gone) return "context_not_found";
       const duplicate = duplicateOf(sql, input.hash);
       if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
       const evidence = input.proposal.evidence.flatMap((label) => {

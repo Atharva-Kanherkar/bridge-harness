@@ -23,9 +23,9 @@ import {
 import { detectorsAt } from "./detectors";
 import { contextPeriod, PLAYBOOK_CONTEXT_ID, PLAYBOOK_CONTEXT_LIMITS, playbookFigures, renderPlaybookDigest } from "./playbook-context";
 import { checkProposal } from "./playbook-proposal";
-import { policyRefusal } from "./policy";
+import { policyRefusal, type TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
-import { telemetryAccess } from "./telemetry-access";
+import { teamSubtree, telemetryAccess } from "./telemetry-access";
 import { ORG_ID, OWNER_ID, readJson, strictObject, strictQuery } from "./validate";
 
 /**
@@ -696,6 +696,24 @@ const telemetryOff = () => new HttpError(409, "playbook_telemetry_off", "Agent t
 const contextGone = () => new HttpError(404, "playbook_context_not_found", "Fetch a new context and draft again.");
 
 /**
+ * Whose activity a context for `owner` reads (#1595 review): the target's
+ * people by today's directory, within what the caller may see of telemetry
+ * now, sorted; null is everyone. And the organization's level now.
+ */
+async function contextScope(ctx: Context, orgId: string, owner: { id: string; kind: string }): Promise<{ people: string[] | null; level: TelemetryLevel }> {
+  const access = await telemetryAccess(ctx.env.DB, ctx.caller.personId, orgId);
+  if (!access) throw notFound();
+  let people = access.people;
+  if (owner.kind !== "org") {
+    const subtree = await teamSubtree(ctx.env.DB, orgId, owner.id);
+    if (!subtree) throw notFound();
+    const visible = access.people === null ? null : new Set(access.people);
+    people = visible === null ? subtree.people : subtree.people.filter((person) => visible.has(person));
+  }
+  return { people: people === null ? null : people.toSorted(), level: access.level };
+}
+
+/**
  * GET /v1/organizations/:org_id/playbooks/context?target=&finding=: what a
  * model reads to draft a playbook for a target the caller may write for. Kept
  * 24 hours for one draft by the same person.
@@ -705,15 +723,19 @@ export async function playbookContextHandler(ctx: Context): Promise<Response> {
   const org = await memberOf(ctx);
   const access = await targetAccess(ctx, org.org.id, query.get("target") ?? "");
   if (!access.canWrite) throw notFound();
-  const level = access.policy?.telemetry_level ?? 0;
-  if (level === 0) throw telemetryOff();
   const finding = query.get("finding") ?? null;
   if (finding !== null && !FINDING_ID.test(finding)) throw notFound();
+  const { people, level } = await contextScope(ctx, org.org.id, access.owner);
+  if (level === 0) throw telemetryOff();
   const store = storeFor(ctx, org.org.id);
   const period = contextPeriod(ctx.now);
   const targetKind = access.owner.kind === "org" ? "org" : "team";
   const raw = await answered<"playbookRaw">(
-    store.playbookRaw(org.org.id, { target_owner_id: access.owner.id, target_kind: targetKind, from_day: period.from, detectors: detectorsAt(level), finding_id: finding }, ctx.now),
+    store.playbookRaw(
+      org.org.id,
+      { target_owner_id: access.owner.id, target_kind: targetKind, from_day: period.from, detectors: detectorsAt(level), finding_id: finding, people, level },
+      ctx.now,
+    ),
   );
   if ("finding_not_found" in raw) throw notFound();
   const { figures, labels } = playbookFigures(raw, { kind: targetKind, name: access.owner.name }, period);
@@ -721,7 +743,17 @@ export async function playbookContextHandler(ctx: Context): Promise<Response> {
   const saved = await answered<"savePlaybookContext">(
     store.savePlaybookContext(
       org.org.id,
-      { target_owner_id: access.owner.id, target_kind: targetKind, digest, labels, untrusted, created_by: ctx.caller.personId },
+      {
+        target_owner_id: access.owner.id,
+        target_kind: targetKind,
+        digest,
+        labels,
+        untrusted,
+        created_by: ctx.caller.personId,
+        level,
+        people,
+        tools: figures.tools.map((row) => row.tool),
+      },
       ctx.now,
       PLAYBOOK_CONTEXT_LIMITS.ttlMs,
     ),
@@ -739,6 +771,7 @@ export async function playbookContextHandler(ctx: Context): Promise<Response> {
       evidence: names.filter((name) => name.startsWith("E")),
       live: names.filter((name) => name.startsWith("L")),
       untrusted,
+      tools: figures.tools.map((row) => row.tool),
     },
     undefined,
     NO_STORE,
@@ -764,13 +797,18 @@ export async function draftPlaybookHandler(ctx: Context): Promise<Response> {
   if (targetId === null) throw contextGone();
   const access = await ownerAccess(ctx.env.DB, ctx.caller.personId, targetId);
   if (!access || access.owner.org_id !== org.org.id || !access.canWrite) throw contextGone();
-  if ((access.policy?.telemetry_level ?? 0) === 0) throw telemetryOff();
+  const { people, level } = await contextScope(ctx, org.org.id, access.owner);
+  if (level === 0) throw telemetryOff();
   const checked = checkProposal(body.proposal);
   if ("error" in checked) return json(422, { error: "playbook_unsupported", kind: "shape", reason: checked.error }, undefined, NO_STORE);
   if ("none" in checked) return json(422, { error: "playbook_unsupported", kind: "none", reason: "A proposal of none is not posted." }, undefined, NO_STORE);
   const hash = await contentHash("rule", targetId, checked.proposal.text);
   const made = await answered<"draftPlaybook">(
-    store.draftPlaybook(org.org.id, { context_id: body.context_id, person_id: ctx.caller.personId, harness: body.harness, model, proposal: checked.proposal, hash }, ctx.now),
+    store.draftPlaybook(
+      org.org.id,
+      { context_id: body.context_id, person_id: ctx.caller.personId, harness: body.harness, model, proposal: checked.proposal, hash, level, people },
+      ctx.now,
+    ),
   );
   if (made === "context_not_found") throw contextGone();
   if ("unsupported" in made) return json(422, { error: "playbook_unsupported", kind: made.unsupported.kind, reason: made.unsupported.reason }, undefined, NO_STORE);

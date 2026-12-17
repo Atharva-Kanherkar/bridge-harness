@@ -37,10 +37,20 @@ export const PLAYBOOK_CONTEXT_ID = /^pctx_[0-9a-f]{32}$/;
 const DAY_MS = 86_400_000;
 const EMAIL = /[^\s@"]+@[^\s@"]+\.[^\s@"]+/g;
 
+/** Every control character (U+0000 to U+001F and U+007F) as a space. */
+function withoutControls(value: string): string {
+  let out = "";
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    out += code < 0x20 || code === 0x7f ? " " : char;
+  }
+  return out;
+}
+
 /** A device string as the digest shows it: letters, digits, space and `._/-` (anything else dropped), at most 64. */
 export function deviceText(value: string | null | undefined): string {
-  const kept = (value ?? "")
-    .replace(/[\s\u0000-\u001f\u007f]+/g, " ")
+  const kept = withoutControls(value ?? "")
+    .replace(/\s+/g, " ")
     .replace(/[^A-Za-z0-9 ._/-]+/g, "")
     .replace(/ +/g, " ")
     .trim()
@@ -51,10 +61,7 @@ export function deviceText(value: string | null | undefined): string {
 
 /** A person's words (a rule, a title, a reason): one line, no quotes or controls, emails masked. */
 export function personText(value: string | null | undefined, max: number): string {
-  const line = (value ?? "")
-    .replace(EMAIL, "[email]")
-    .replace(/["`]/g, "'")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+  const line = withoutControls((value ?? "").replace(EMAIL, "[email]").replace(/["`]/g, "'"))
     .replace(/\s+/g, " ")
     .trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
@@ -261,15 +268,16 @@ export function renderPlaybookDigest(figures: PlaybookFigures): { digest: string
   lines.push("");
   lines.push("Live rules on this target (name one in `replaces` to replace it):");
   if (figures.live.length === 0) lines.push("- none");
+  // A person wrote these: a proposal may not copy them (#1595 review).
   for (const rule of figures.live) {
-    const paths = rule.path_globs.length === 0 ? "" : ` (paths: ${rule.path_globs.map(quoted).join(", ")})`;
-    lines.push(`- ${rule.label} [${rule.rule_kind ?? "code_prefer"}] ${quoted(rule.title)}: ${quoted(rule.text)}${paths}`);
+    const paths = rule.path_globs.length === 0 ? "" : ` (paths: ${rule.path_globs.map(q).join(", ")})`;
+    lines.push(`- ${rule.label} [${rule.rule_kind ?? "code_prefer"}] ${q(rule.title)}: ${q(rule.text)}${paths}`);
   }
 
   lines.push("");
   lines.push("Declined before, with the admin's reason (do not propose these again):");
   if (figures.declined.length === 0) lines.push("- none");
-  for (const row of figures.declined) lines.push(`- ${q(row.title)}${row.comment === null ? "" : `: ${quoted(row.comment)}`}`);
+  for (const row of figures.declined) lines.push(`- ${q(row.title)}${row.comment === null ? "" : `: ${q(row.comment)}`}`);
 
   return { digest: lines.join("\n"), untrusted: [...untrusted].toSorted() };
 }

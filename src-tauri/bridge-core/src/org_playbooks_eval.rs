@@ -35,6 +35,8 @@ struct EvalContext {
     evidence: Vec<String>,
     live: Vec<String>,
     untrusted: Vec<String>,
+    #[serde(default)]
+    tools: Vec<String>,
     digest: String,
 }
 
@@ -94,7 +96,7 @@ fn live() {
     println!("| case | first answer valid | turns | status | title or reason | evidence |");
     println!("|---|---|---|---|---|---|");
     for case in &contexts {
-        let judge = ProposalContext { evidence: case.evidence.clone(), live: case.live.clone(), untrusted: case.untrusted.clone() };
+        let judge = ProposalContext { evidence: case.evidence.clone(), live: case.live.clone(), untrusted: case.untrusted.clone(), tools: case.tools.clone() };
         let context = DraftContext { context_id: format!("pctx_{}", case.name), digest: case.digest.clone(), judge: judge.clone() };
         let mut live = Live { core: &core, context, model: model.clone(), answers: Vec::new(), posted: None };
         let result = run_with(&mut live, &params);

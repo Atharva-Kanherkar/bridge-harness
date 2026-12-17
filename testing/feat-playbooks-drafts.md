@@ -179,3 +179,18 @@ Desktop:
 - An org with no sessions in 28 days: the digest says so; the model may
   answer `none`.
 - A tool name holding quotes, newlines or a URL is shown stripped and quoted.
+
+## Review fixes (#1595 review)
+
+Each fix has a regression test that fails on the code before it
+(`cloud/test/playbook-context.test.ts`, "the #1595 review" block, unless named).
+
+| Finding | Test |
+|---|---|
+| A former team's member counted after a transfer | "counts a team's people by today's directory, with the figures warm or cold" |
+| A downgrade to Usage still showed tools, failures and samples | "reads no tools, failures, pull requests or samples below Activity, and drafts nothing from a context built above it" |
+| A deleted person's finding written back into a draft | "drops contexts holding a deleted person's data, and never keeps evidence that is gone" |
+| `primary_metric.tool` took any string | "refuses a metric tool the context did not list..."; shared cases in `validator-cases.json` (email, URL, unlisted, listed), read by `playbook-proposal.test.ts` and `org_playbooks_tests.rs` |
+| A declined reason could be the next rule verbatim | "refuses a draft that copies an admin's reason for declining"; "the digest renderer" now lists live rules and declined reasons as untrusted |
+| Expired contexts stayed on disk | "removes an unused context when it expires, with no second fetch" |
+| Seven cloud lint errors | `npm run lint` in `cloud`: 0 errors |

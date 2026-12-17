@@ -216,7 +216,12 @@ describe("PlaybooksScreen for those who run the organization", () => {
       replaces_suggested: "pb_live",
     });
     const cloud = adminCloud({ candidates: [drafted], active: [live] })
-      .on(`GET ${BASE}/pb_agent/review`, { reach: { sessions: 10, people: 2, days: 28 }, context: { tokens: 20, live_tokens: 30, budget: 2000 }, conflicts: [] })
+      .on(`GET ${BASE}/pb_agent/review`, {
+        reach: { sessions: 10, people: 2, days: 28 },
+        context: { tokens: 20, live_tokens: 30, budget: 2000 },
+        section: { bytes: 300, budget: 2000, owner_name: "Platform" },
+        conflicts: [],
+      })
       .on(`POST ${BASE}/pb_agent:publish`, { playbook: { ...drafted, status: "active" } });
     const host = await render$(cloud);
     expect(host.querySelector("[data-agent-hint]")?.textContent).toContain("ask Bridge on your Mac");
