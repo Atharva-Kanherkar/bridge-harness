@@ -436,14 +436,15 @@ mod tests {
     /// `as_str` writes the database, serde writes the wire. One spelling.
     #[test]
     fn stored_and_wire_spellings_agree() {
+        fn agree<T: Serialize + Copy + PartialEq + std::fmt::Debug>(all: &[T], spell: fn(T) -> &'static str, parse: fn(&str) -> Option<T>) {
+            for value in all {
+                assert_eq!(serde_json::to_value(value).unwrap(), json!(spell(*value)));
+                assert_eq!(parse(spell(*value)), Some(*value));
+            }
+            assert_eq!(parse("nope"), None);
+        }
         macro_rules! agree {
-            ($($name:ident),*) => {$(
-                for value in $name::ALL {
-                    assert_eq!(serde_json::to_value(value).unwrap(), json!(value.as_str()));
-                    assert_eq!($name::parse(value.as_str()), Some(*value));
-                }
-                assert_eq!($name::parse("nope"), None);
-            )*};
+            ($($name:ident),*) => {$( agree($name::ALL, $name::as_str, $name::parse); )*};
         }
         agree!(BenchTier, BenchVerdict, BenchTierStatus, BenchExclusion, BenchOutcomeSource, BenchFamily, BenchRunStatus, BenchPhase, BenchSpeaker);
     }

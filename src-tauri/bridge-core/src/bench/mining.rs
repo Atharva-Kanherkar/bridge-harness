@@ -10,6 +10,7 @@
 //! can name the commit it started from, the request stands on its own, and the
 //! change was accepted. Everything else leaves with one reason.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -124,29 +125,31 @@ pub enum Kept {
     No,
 }
 
-static OUTSIDE_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
+static OUTSIDE_CONTEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r"(?ix) https?:// | (?:^|[\s(\[])\#\d+\b | \[image[^\]]*\]
             | \b(?:issues?|prs?|pull\ requests?|tickets?)\s*\#?\d+\b
-            | \b(?:this|that|these|those)\s+(?:issue|pr|pull\ request|ticket|video|screenshot|image|picture|link|thread|post)s?\b").expect("the pattern compiles")
+            | \b(?:this|that|these|those)\s+(?:issue|pr|pull\ request|ticket|video|screenshot|image|picture|link|thread|post)s?\b").ok()
 });
 
-static LOCAL_ADDRESS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\S*").expect("the pattern compiles"));
+static LOCAL_ADDRESS: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\S*").ok());
 
-static PULL_REQUEST_SUBJECT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\(#(\d+)\)\s*$)|(?:^Merge pull request #(\d+) )").expect("the pattern compiles"));
+static PULL_REQUEST_SUBJECT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?:\(#(\d+)\)\s*$)|(?:^Merge pull request #(\d+) )").ok());
 
-static COMMIT_PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*([A-Za-z]+)(?:\([^)]*\))?!?:").expect("the pattern compiles"));
+static COMMIT_PREFIX: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^\s*([A-Za-z]+)(?:\([^)]*\))?!?:").ok());
 
 /// Whether the replay would be missing something the person had.
 fn needs_outside_context(request: &Message) -> bool {
-    let text = LOCAL_ADDRESS.replace_all(&request.text, "");
-    request.has_attachments || text.trim().chars().count() < MIN_REQUEST_CHARS || OUTSIDE_CONTEXT.is_match(&text)
+    let text = LOCAL_ADDRESS.as_ref().map_or(Cow::Borrowed(request.text.as_str()), |address| address.replace_all(&request.text, ""));
+    request.has_attachments
+        || text.trim().chars().count() < MIN_REQUEST_CHARS
+        || OUTSIDE_CONTEXT.as_ref().is_none_or(|pointer| pointer.is_match(&text))
 }
 
 /// The kind of work, from the prefix its accepted change was titled with.
 pub fn family(title: &str) -> BenchFamily {
-    let prefix = COMMIT_PREFIX.captures(title).map(|found| found[1].to_ascii_lowercase());
+    let prefix = COMMIT_PREFIX.as_ref().and_then(|prefix| prefix.captures(title)).map(|found| found[1].to_ascii_lowercase());
     match prefix.as_deref() {
         Some("feat" | "feature") => BenchFamily::Feature,
         Some("fix" | "bugfix" | "hotfix") => BenchFamily::Fix,
@@ -478,7 +481,7 @@ impl Branch {
         for entry in log(&["--first-parent"], "--format=%H%x1f%P%x1f%cI%x1f%s").split('\0') {
             let fields: Vec<&str> = entry.splitn(4, '\u{1f}').collect();
             let [commit, parents, at, subject] = fields[..] else { continue };
-            let Some(found) = PULL_REQUEST_SUBJECT.captures(subject) else { continue };
+            let Some(found) = PULL_REQUEST_SUBJECT.as_ref().and_then(|pattern| pattern.captures(subject)) else { continue };
             let number = found.get(1).or_else(|| found.get(2)).and_then(|number| number.as_str().parse::<u64>().ok());
             let parents: Vec<&str> = parents.split_whitespace().collect();
             let (Some(number), Some(parent), Some(at)) = (number, parents.first(), parse_time(at)) else { continue };

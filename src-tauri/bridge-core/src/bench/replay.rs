@@ -65,7 +65,8 @@ fn make_writable(path: &Path) {
     if !metadata.is_dir() {
         return;
     }
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    // A folder that stays shut shows up as a copy that could not be deleted.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).ok();
     for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
         make_writable(&entry.path());
     }

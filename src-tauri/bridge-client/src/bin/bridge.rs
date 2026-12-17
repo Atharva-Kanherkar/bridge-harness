@@ -870,8 +870,10 @@ fn bench_run(client: &DaemonClient, flags: &BenchFlags, budget: &Budget) -> Resu
             Ok(detail) => detail,
             Err(message) => {
                 // Nobody is left to read the result, so stop paying for it.
-                let _ = client.call_with_timeout(MethodName::CancelBench, Some(run), Duration::from_secs(10));
-                return Err(message);
+                return Err(match client.call_with_timeout(MethodName::CancelBench, Some(run), Duration::from_secs(10)) {
+                    Ok(_) => message,
+                    Err(cancel) => format!("{message} The benchmark may still be running: {cancel}"),
+                });
             }
         };
         bench_steps(&detail, &mut seen).iter().for_each(emit);
