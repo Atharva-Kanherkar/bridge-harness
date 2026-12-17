@@ -45,9 +45,17 @@ describe("DrawingPreview", () => {
     expect(host.querySelector("[data-drawing-host]")?.classList.contains("hidden")).toBe(true);
 
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("width", "600");
+    svg.setAttribute("height", "900");
     await act(async () => { exported.resolve(svg); });
     expect(host.querySelector('[role="status"]')).toBeNull();
     expect(host.querySelector("[data-drawing-host] svg")).toBe(svg);
     expect(host.querySelector("[data-drawing-host]")?.classList.contains("hidden")).toBe(false);
+    // Drawn at its own size and scaled by width alone: a height cap would
+    // shrink a tall drawing's labels below the words around it.
+    expect(svg.getAttribute("width")).toBe("600");
+    expect(svg.hasAttribute("height")).toBe(false);
+    expect(svg.getAttribute("class")).toContain("max-w-full");
+    expect(svg.getAttribute("class")).not.toMatch(/max-h-/);
   });
 });

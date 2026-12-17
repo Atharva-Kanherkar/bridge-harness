@@ -40,9 +40,10 @@ export function DrawingPreview({ scene, dark }: { scene: SceneFile; dark: boolea
     }).then((svg: SVGSVGElement) => {
       if (!current || !host.current) return;
       // The node itself, never its markup re-parsed: labels are the person's text.
-      svg.removeAttribute("width");
+      // At the size it was drawn, so its labels read like the words around it;
+      // only a drawing wider than the page is scaled down, by width alone.
       svg.removeAttribute("height");
-      svg.setAttribute("class", "block h-auto max-h-[28rem] w-full");
+      svg.setAttribute("class", "mx-auto block h-auto max-w-full");
       svg.setAttribute("role", "img");
       host.current.replaceChildren(svg);
       setDrawn(true);

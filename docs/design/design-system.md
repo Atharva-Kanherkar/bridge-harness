@@ -112,9 +112,15 @@ a new violation is tolerated.
 | Text | Classes |
 |---|---|
 | Page title, 24px | `font-display text-title font-semibold tracking-tight` |
+| A note's title, up to 42px | `font-reading text-note-title font-semibold` |
 | Section, 14px | `text-body font-semibold` |
 | Body and row titles, 13px | `text-ui` (titles add `font-medium`) |
 | Facts, labels, captions, 12.5px | `text-meta` |
+
+A note is the one page that is read rather than operated, so its words use
+`font-reading` (Source Serif 4) at 19px, in a `max-w-note` column. The scale for
+its headings, gaps and quotes is in `src/index.css`, shared by the editor and the
+read-only copies. Controls inside a note stay in Geist: give them `font-sans`.
 
 Ink is `text-foreground` at 100% for titles, 70% for body, 65% for facts, and
 50% for a chevron. Hairlines are `border-foreground/8`. Nothing below 60% carries
