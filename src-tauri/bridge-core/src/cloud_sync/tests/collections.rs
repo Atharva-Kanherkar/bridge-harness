@@ -194,6 +194,8 @@ fn every_settings_key_is_synced_or_kept_local_on_purpose() {
         }
     }
     assert!(undecided.is_empty(), "decide whether these sync, in cloud_sync/settings.rs: {undecided:?}");
+    // Settings kept as configuration entries rather than a table of their own.
+    assert!(local("configuration_entries/phone_link", "enabled"), "the phone listener stays on this Mac");
     // And the registry names only real fields, each once, with ids the cloud takes.
     let app = fields::<AppPreferenceValues>();
     let chat = fields::<ChatDefaults>();
