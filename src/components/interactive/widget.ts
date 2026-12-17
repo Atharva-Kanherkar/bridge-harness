@@ -9,7 +9,9 @@ import { FRAME_POLICY } from "../../../cloud/sandbox/src/frame";
 
 export type FrameTheme = { theme: "light" | "dark"; variables: Record<string, string> };
 
-/** What the block's script can call. Values are strings; a block stores JSON as text. */
+/** What the block's script can call. Values are strings; a block stores JSON as text.
+ *  The height it reports is its content's, not the frame's: `scrollHeight` never
+ *  drops below the frame, so a block could grow but never shrink. */
 export const CLIENT_SCRIPT = `(()=>{"use strict";
 const pending=new Map();let next=1;
 const call=(method,params)=>new Promise((resolve,reject)=>{const id=next++;pending.set(id,{resolve,reject});parent.postMessage({bridge:1,id,method,params},"*");});
@@ -24,7 +26,7 @@ get:(scope,key)=>call("storage.get",{scope,key}),
 set:(scope,key,value,options)=>call("storage.set",{scope,key,value,ifRev:opts(options).ifRev}),
 delete:(scope,key,options)=>call("storage.delete",{scope,key,ifRev:opts(options).ifRev}),
 list:(scope,options)=>{const o=opts(options);return call("storage.list",{scope,prefix:o.prefix,cursor:o.cursor,limit:o.limit});}});
-let sent=0;const size=()=>{const height=Math.ceil(Math.max(document.documentElement.scrollHeight,document.body?document.body.scrollHeight:0));if(height!==sent){sent=height;parent.postMessage({bridge:1,id:0,method:"host.resize",params:{height}},"*");}};
+let sent=0;const size=()=>{const height=Math.ceil(document.documentElement.getBoundingClientRect().height);if(height!==sent){sent=height;parent.postMessage({bridge:1,id:0,method:"host.resize",params:{height}},"*");}};
 Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:(filename,mime,dataBase64)=>call("host.requestDownload",{filename,mime,dataBase64}),resize:size})});
 addEventListener("load",size);new ResizeObserver(size).observe(document.documentElement);
 })();`;
