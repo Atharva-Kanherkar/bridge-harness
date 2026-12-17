@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { Skeleton, SkeletonRows } from "@/components/ui/skeleton";
-import { Check, ChevronDown, RefreshCw, Search, Star } from "lucide-react";
+import { Check, ChevronDown, Gauge, RefreshCw, Search, Star } from "lucide-react";
 import type { AdapterDescriptor, Harness, ModelOption } from "../types";
+import { canBenchmark } from "../bench";
 import { harnessLabel } from "../utils";
 import { friendlyError } from "../errors";
 import { accountLabel, normalizeAccount, type AccountChoice } from "../providerAccounts";
@@ -99,7 +100,14 @@ export type ChatModelControlProps = {
   /** The composer's access mode control, repeated in the picker's footer so
    *  model, thinking, speed and access are all in reach from one place. */
   accessControl?: ReactNode;
+  /** Opens a benchmark of the model on show. Offered only for a harness
+   *  Bridge can isolate, so a surface can pass it unconditionally. */
+  onBenchmark?: (harness: Harness, model: string, effort: string | null) => void;
+  /** What picking a model does to the chat. Null where there is no chat. */
+  switchNote?: string | null;
 };
+
+const SWITCH_NOTE = "Switching restarts the provider session. History stays.";
 
 const NO_ACCOUNTS: readonly AccountChoice[] = [];
 
@@ -115,7 +123,7 @@ const VIEWPORT_MARGIN = 12;
  *  never flashes a spinner. */
 const MODEL_LOADING_DELAY_MS = 600;
 
-export function ChatModelControl({ adapters, harness, model, disabled, disabledReason, onChange, accounts = NO_ACCOUNTS, account, compact, roleLabel = "Chat", maxWidthClassName = "max-w-[220px]", placement = "up", effort, allowedEfforts, onEffortChange, speed, onSpeedChange, onRefresh, loading, knownLabel, accessControl }: ChatModelControlProps) {
+export function ChatModelControl({ adapters, harness, model, disabled, disabledReason, onChange, accounts = NO_ACCOUNTS, account, compact, roleLabel = "Chat", maxWidthClassName = "max-w-[220px]", placement = "up", effort, allowedEfforts, onEffortChange, speed, onSpeedChange, onRefresh, loading, knownLabel, accessControl, onBenchmark, switchNote = SWITCH_NOTE }: ChatModelControlProps) {
   const currentAccount = normalizeAccount(harness, account);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -361,6 +369,10 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   const speedControl = speedTiers.length > 0
     ? <SpeedControl tiers={speedTiers} value={pending ? null : speed} onChange={onSpeedChange} disabled={!!disabled} />
     : null;
+  const benchable = onBenchmark && current?.available && canBenchmark(activeHarness) ? activeModel ?? current.defaultModel : null;
+  const benchmark = benchable
+    ? <Button variant={compact ? "quiet" : "ghost"} size="xs" onClick={() => { closePicker(); onBenchmark!(activeHarness, benchable, showEffort ? effortValue ?? null : null); }}><Gauge strokeWidth={1.7} aria-hidden="true" />Benchmark this model</Button>
+    : null;
   const pickModel = (nextHarness: Harness, nextModel: string | null, nextAccount: string | null) => {
     if (switchInFlight) return;
     setInFlight(true);
@@ -594,7 +606,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
 
   // Picking restarts the provider session; said once, as a caption under the
   // thinking row, or under the list on a surface without one.
-  const switchNote = <p className="shrink-0 px-3.5 pb-3 pt-1 text-caption leading-4 text-faint">Switching restarts the provider session. History stays.</p>;
+  const note = switchNote ? <p className="shrink-0 px-3.5 pb-3 pt-1 text-caption leading-4 text-faint">{switchNote}</p> : <div className="h-2" />;
 
   const renderRow = (adapter: AdapterDescriptor, groupAccount: string | null, option: ModelOption, extra: { favoritesRow?: boolean; accountName?: string | null } = {}) => {
     const selected = adapter.id === activeHarness && groupAccount === activeAccount && (option.id ? option.id === activeModel : !activeModel);
@@ -720,7 +732,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
                     ))}
                   </>}
           </div>
-          {!effortSurface && !tight && <div className="order-4">{switchNote}</div>}
+          {!effortSurface && !tight && <div className="order-4">{note}</div>}
         </div>
         {/* Thinking: a label, what the level means, and one segmented row
             under the list, so a model and its effort are set in one open. */}
@@ -735,12 +747,13 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
               ? <div data-testid="effort-control"><EffortControl {...effortProps} /></div>
               : <p className="px-0.5 text-meta leading-5 text-muted-foreground">No thinking control for this model.</p>}
           </div>
-          {tight ? <div className="h-2" /> : switchNote}
+          {tight ? <div className="h-2" /> : note}
         </div>}
-        {/* Footer: speed where the model has a faster tier, and the access
-            mode. They wrap rather than overlap when both are wide. */}
-        {(speedControl || accessControl) && <div data-picker-zone="footer" className="order-5 flex min-h-11 shrink-0 flex-wrap items-center gap-3 border-t border-border px-3 py-2">
+        {/* Footer: speed where the model has a faster tier, a benchmark of the
+            model, and the access mode. They wrap rather than overlap. */}
+        {(speedControl || accessControl || benchmark) && <div data-picker-zone="footer" className="order-5 flex min-h-11 shrink-0 flex-wrap items-center gap-3 border-t border-border px-3 py-2">
           {speedControl}
+          {benchmark}
           {accessControl && <div className="ml-auto flex shrink-0 items-center">{accessControl}</div>}
         </div>}
       </div>

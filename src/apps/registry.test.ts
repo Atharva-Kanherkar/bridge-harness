@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { APP_VIEWS } from "../navigationHistory";
-import { AppWindow, Blocks, ChartLine, ChartNoAxesColumn, Cpu, FileCheck2, FilePenLine, Folders, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints, Workflow } from "lucide-react";
+import { AppWindow, Blocks, ChartLine, ChartNoAxesColumn, Cpu, FileCheck2, FilePenLine, Folders, Gauge, GitPullRequestArrow, Grid2X2, Layers3, Package, PanelsTopLeft, Spline, Terminal, Waypoints, Workflow } from "lucide-react";
 import { APP_GLYPHS, APPS_GLYPH, appForView, appMatches, appsBadge, appById, badgeText, builtinEntry, BUILTIN_APPS, CARD_APPS, glyphFor, isAppId, NON_APP_VIEWS, personalEntry } from "./registry";
 
 describe("built-in apps", () => {
@@ -81,7 +81,7 @@ describe("the mock and the frontend agree on the apps (core is pinned to both by
 describe("app glyphs", () => {
   it("maps every app id to the line mark issue #1490 names", () => {
     expect(APP_GLYPHS).toEqual({
-      notes: FilePenLine, trails: Spline, pulls: GitPullRequestArrow, reviews: FileCheck2,
+      notes: FilePenLine, trails: Spline, pulls: GitPullRequestArrow, reviews: FileCheck2, bench: Gauge,
       workflows: Waypoints, memory: Layers3, "mission-control": PanelsTopLeft, terminals: Terminal,
       usage: ChartLine, projects: Folders, agents: Cpu, store: Package,
     });

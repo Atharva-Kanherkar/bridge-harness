@@ -127,6 +127,13 @@ export function modelName(adapters: readonly AdapterDescriptor[], model: BenchMo
   return label ?? model.model;
 }
 
+/** The effort a model runs at: the one asked for when it has that level, else
+ *  its own default, the same rule a chat follows when its model changes. */
+export function effortFor(adapters: readonly AdapterDescriptor[], { harness, model }: BenchModel, effort: string | null | undefined): string | null {
+  const levels = adapters.find(adapter => adapter.id === harness)?.models.find(option => option.id === model)?.supportedEffortLevels;
+  return effort && levels?.includes(effort) ? effort : null;
+}
+
 /** What the setup says a run will use. A cost Bridge does not know is said to
  *  be unknown: a blank or a zero would read as free. */
 export function estimateWords(estimate: BenchEstimate, tasks: number): { tokens: string; cost: string; note?: string } {

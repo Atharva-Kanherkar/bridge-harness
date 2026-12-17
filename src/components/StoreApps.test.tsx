@@ -55,7 +55,7 @@ describe("the Store's Apps tab", () => {
     const catalog = vi.spyOn(bridgeApi, "marketplaceCatalog");
     await render(<MarketplaceScreen />);
     const names = [...host.querySelectorAll('[aria-label="Installed apps"] [data-slot="list-row-title"]')].map(node => node.textContent);
-    expect(names).toEqual(["Notes", "Trails", "Pulls", "Reviews", "Workflows", "Memory", "Mission Control", "Terminals", "Usage", "Projects", "Agents", "Outgoing"]);
+    expect(names).toEqual(["Notes", "Trails", "Pulls", "Reviews", "Bench", "Workflows", "Memory", "Mission Control", "Terminals", "Usage", "Projects", "Agents", "Outgoing"]);
     expect(host.querySelector('[aria-label="Store sections"] [aria-selected="true"]')?.textContent).toBe("Apps");
     expect(catalog).not.toHaveBeenCalled();
     expect(await offered("Outgoing"), "a card-only app has nothing to open or pin").toEqual(["Turn Outgoing off"]);
