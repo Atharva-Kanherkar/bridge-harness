@@ -1044,6 +1044,30 @@ pub fn dispatch(
             let p: wire::QueryDatabaseParams = decode(method, params)?;
             reply(api::query_database(core, &p))
         }
+        MethodName::SetActivePage => {
+            let p: wire::SetActivePageParams = decode(method, params)?;
+            reply(api::set_active_page(core, &p))
+        }
+        MethodName::ListPageComments => {
+            let p: wire::ListPageCommentsParams = decode(method, params)?;
+            reply(api::list_page_comments(core, &p))
+        }
+        MethodName::AddPageComment => {
+            let p: wire::AddPageCommentParams = decode(method, params)?;
+            reply(api::add_page_comment(core, &p))
+        }
+        MethodName::ResolvePageComment => {
+            let p: wire::ResolvePageCommentParams = decode(method, params)?;
+            reply(api::resolve_page_comment(core, &p))
+        }
+        MethodName::DispatchCommentToAgent => {
+            let p: wire::DispatchCommentToAgentParams = decode(method, params)?;
+            reply(api::dispatch_comment_to_agent(core, &p))
+        }
+        MethodName::DecideCommentDispatch => {
+            let p: wire::DecideCommentDispatchParams = decode(method, params)?;
+            reply(api::decide_comment_dispatch(core, &p))
+        }
         MethodName::PublishArtifact => {
             let p: wire::PublishArtifactParams = decode(method, params)?;
             reply_artifact(api::publish_artifact(core, &p))
@@ -1221,6 +1245,13 @@ pub fn dispatch(
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
         MethodName::SaveCompanionSettings => { let p:wire::SaveCompanionSettingsParams=decode(method,params)?; reply(api::save_companion_settings(core,&p)) },
         MethodName::SendCompanionTest => reply(api::send_companion_test(core)),
+        MethodName::PhoneLinkStatus => reply(api::phone_link_status(core)),
+        MethodName::SavePhoneLinkSettings => { let p:wire::SavePhoneLinkSettingsParams=decode(method,params)?; reply(api::save_phone_link_settings(core,&p)) },
+        MethodName::CreatePhoneOffer => reply(api::create_phone_offer(core)),
+        MethodName::CancelPhoneOffer => { let p:wire::CancelPhoneOfferParams=decode(method,params)?; reply(api::cancel_phone_offer(core,&p)) },
+        MethodName::RenamePhoneDevice => { let p:wire::RenamePhoneDeviceParams=decode(method,params)?; reply(api::rename_phone_device(core,&p)) },
+        MethodName::RevokePhoneDevice => { let p:wire::RevokePhoneDeviceParams=decode(method,params)?; reply(api::revoke_phone_device(core,&p)) },
+        MethodName::ResetPhoneLink => reply(api::reset_phone_link(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },
@@ -1918,6 +1949,34 @@ pub fn dispatch(
         MethodName::RetryReview => {
             let p: wire::RetryReviewParams = decode(method, params)?;
             reply(api::retry_review(core, &p))
+        }
+        MethodName::BenchCandidates => {
+            let p: wire::BenchCandidatesParams = decode(method, params)?;
+            reply(api::bench_candidates(core, &p))
+        }
+        MethodName::BenchEstimate => {
+            let p: wire::BenchEstimateParams = decode(method, params)?;
+            reply(api::bench_estimate(core, &p))
+        }
+        MethodName::StartBench => {
+            let p: wire::StartBenchParams = decode(method, params)?;
+            reply(api::start_bench(core, &p))
+        }
+        MethodName::CancelBench => {
+            let p: wire::CancelBenchParams = decode(method, params)?;
+            reply(api::cancel_bench(core, &p))
+        }
+        MethodName::BenchRun => {
+            let p: wire::BenchRunParams = decode(method, params)?;
+            reply(api::bench_run(core, &p))
+        }
+        MethodName::BenchResult => {
+            let p: wire::BenchResultParams = decode(method, params)?;
+            reply(api::bench_result(core, &p))
+        }
+        MethodName::ListBenchRuns => {
+            let p: wire::ListBenchRunsParams = decode(method, params)?;
+            reply(api::list_bench_runs(core, &p))
         }
         MethodName::DecideReview => {
             let p: wire::DecideReviewParams = decode(method, params)?;

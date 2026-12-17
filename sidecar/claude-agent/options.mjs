@@ -2,7 +2,7 @@ import { briefingOptions, isBriefing, wireServerName, workflowDeniedServers } fr
 import { readOnlyOptions } from "./read-only.mjs";
 
 /** The `bridge` server's tools that only read or display. */
-export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open"];
+export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__notes_comments_read"];
 /** The `bridge-org` server's read-only tools: scoped by Bridge Cloud to the signed-in person. */
 export const BRIDGE_ORG_READ_TOOLS = ["mcp__bridge-org__org_overview", "mcp__bridge-org__list_people", "mcp__bridge-org__person_usage", "mcp__bridge-org__team_usage", "mcp__bridge-org__repository_usage", "mcp__bridge-org__plan_pressure", "mcp__bridge-org__seats", "mcp__bridge-org__decisions", "mcp__bridge-org__sessions", "mcp__bridge-org__search_prompts", "mcp__bridge-org__sql_select"];
 /** The `bridge` server's tools whose only effect waits for the person's review:
@@ -152,6 +152,8 @@ export function chatToolSelection(value) {
     skills: Array.isArray(value.skills) ? names(value.skills) : null,
     // The Bridge server stays attached, whatever the choice says.
     deniedMcpServers: names(value.deniedMcpServers).filter((name) => !isBridgeServer(name)),
+    // An unattended run in a sandbox: no connector starts at all.
+    connectorsOff: value.connectorsOff === true,
   };
 }
 
@@ -216,6 +218,17 @@ function worktreeWorkflowOptions() {
   };
 }
 
+/** What a run in its own sandbox leaves out: every MCP server, whatever the
+ * person's settings name, and the built-ins that reach other sessions, the
+ * account or the person. Its own subagents stay. */
+function connectorsOffOptions() {
+  return {
+    strictMcpConfig: true,
+    mcpServers: {},
+    disallowedTools: ["mcp__*", ...WORKFLOW_ESCAPE_TOOLS.filter((name) => name !== "Task" && name !== "Agent")],
+  };
+}
+
 export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null) {
   // Only a chat applies its tool choice. A briefing or a workflow keeps the
   // authority that Bridge compiled for it.
@@ -245,6 +258,7 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
           ? { type: "local", path: plugin, skipMcpDiscovery: true }
           : { type: "local", ...plugin }),
         ...permissionOptions(writeMode, networkAllowed, mcpServers, outputDir),
+        ...(selection?.connectorsOff ? connectorsOffOptions() : {}),
       };
   if (!isBriefing({ briefing }) && (mcpServers.bridge || mcpServers["bridge-org"])) {
     const existing = authority.hooks ?? {};

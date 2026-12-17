@@ -1648,6 +1648,37 @@ pub fn save_review_job_settings(
     crate::reviews::save_job_settings(core, &params.settings)
 }
 
+// ── bench ────────────────────────────────────────────────────────────────────
+// The person's own chats replayed against a model and graded. See `bench`.
+
+pub fn bench_candidates(core: &Arc<BridgeCore>, params: &wire::BenchCandidatesParams) -> Result<wire::BenchCandidates, BridgeError> {
+    crate::bench::runner::candidates(core, params)
+}
+
+pub fn bench_estimate(core: &Arc<BridgeCore>, params: &wire::BenchEstimateParams) -> Result<wire::BenchEstimate, BridgeError> {
+    crate::bench::runner::estimate(core, params)
+}
+
+pub fn start_bench(core: &Arc<BridgeCore>, params: &wire::StartBenchParams) -> Result<wire::BenchRunResult, BridgeError> {
+    Ok(wire::BenchRunResult { run: crate::bench::runner::start(core, params)? })
+}
+
+pub fn cancel_bench(core: &Arc<BridgeCore>, params: &wire::CancelBenchParams) -> Result<wire::BenchRunResult, BridgeError> {
+    Ok(wire::BenchRunResult { run: crate::bench::runner::cancel(core, &params.run_id)? })
+}
+
+pub fn bench_run(core: &Arc<BridgeCore>, params: &wire::BenchRunParams) -> Result<wire::BenchRunDetail, BridgeError> {
+    crate::bench::runner::run(core, &params.run_id)
+}
+
+pub fn bench_result(core: &Arc<BridgeCore>, params: &wire::BenchResultParams) -> Result<wire::BenchResultDetail, BridgeError> {
+    crate::bench::runner::result(core, params)
+}
+
+pub fn list_bench_runs(core: &Arc<BridgeCore>, params: &wire::ListBenchRunsParams) -> Result<wire::BenchRunList, BridgeError> {
+    crate::bench::runner::runs(core, params)
+}
+
 fn is_cursor_bugbot(harness: &str) -> bool {
     matches!(
         harness.trim().to_ascii_lowercase().as_str(),
@@ -12200,6 +12231,9 @@ pub fn cancel_account_sign_in(core: &Arc<BridgeCore>) -> Result<wire::AccountSta
 pub fn sign_out_account(core: &Arc<BridgeCore>) -> Result<wire::AccountStatus, BridgeError> {
     // A warm process belongs to the person who is signing out.
     core.chat_prewarm.stop_all(core);
+    // So are the live sockets on shared pages and what the comment worker knows.
+    core.realtime.stop_all();
+    core.comment_runs.clear();
     crate::bridge_account::sign_out(core)
 }
 /// Bridge Cloud sync. See `cloud_sync`; each answers from local state at once
@@ -12267,6 +12301,28 @@ pub fn save_companion_settings(core: &Arc<BridgeCore>, params: &wire::SaveCompan
 }
 pub fn send_companion_test(core: &Arc<BridgeCore>) -> Result<wire::CompanionTestResult, BridgeError> {
     crate::companion::send_test(core)
+}
+/// The phone listener runs in `bridged`; an embedded host reports it off.
+pub fn phone_link_status(core: &Arc<BridgeCore>) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::status(core)
+}
+pub fn save_phone_link_settings(core: &Arc<BridgeCore>, params: &wire::SavePhoneLinkSettingsParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::save_settings(core, &params.settings)
+}
+pub fn create_phone_offer(core: &Arc<BridgeCore>) -> Result<wire::PhoneOffer, BridgeError> {
+    crate::phone_link::create_offer(core)
+}
+pub fn cancel_phone_offer(core: &Arc<BridgeCore>, params: &wire::CancelPhoneOfferParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::cancel_offer(core, &params.device_id)
+}
+pub fn rename_phone_device(core: &Arc<BridgeCore>, params: &wire::RenamePhoneDeviceParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::rename_device(core, &params.device_id, &params.name)
+}
+pub fn revoke_phone_device(core: &Arc<BridgeCore>, params: &wire::RevokePhoneDeviceParams) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::revoke_device(core, &params.device_id)
+}
+pub fn reset_phone_link(core: &Arc<BridgeCore>) -> Result<wire::PhoneLinkStatus, BridgeError> {
+    crate::phone_link::reset(core)
 }
 pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreferences, BridgeError> {
     crate::app_preferences::read(&core.db.lock().unwrap())
@@ -12492,6 +12548,39 @@ pub fn delete_view(core: &Arc<BridgeCore>, params: &wire::DeleteViewParams) -> R
 pub fn query_database(core: &Arc<BridgeCore>, params: &wire::QueryDatabaseParams) -> Result<wire::DatabaseQueryResult, BridgeError> {
     let result = core.notes.query_database(&params.database_id, &crate::notes::wire::query_spec(params))?;
     Ok(crate::notes::wire::query_result(result))
+}
+
+// ---- live pages and comments (artifacts A7, A8) ----
+
+/// `notes/set_active_page`: the page on screen and the caret in it. Opens or
+/// keeps the page's live lane when it is a synced page the person edits.
+pub fn set_active_page(core: &Arc<BridgeCore>, params: &wire::SetActivePageParams) -> Result<wire::ActivePage, BridgeError> {
+    crate::notes::realtime::set_active_page(core, params)
+}
+
+/// `notes/list_page_comments`: a synced page's threads, placed in its text now.
+pub fn list_page_comments(core: &Arc<BridgeCore>, params: &wire::ListPageCommentsParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::list(core, &params.page_id)
+}
+
+/// `notes/add_page_comment`: a new thread or a reply, maybe for the agent.
+pub fn add_page_comment(core: &Arc<BridgeCore>, params: &wire::AddPageCommentParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::add(core, params)
+}
+
+/// `notes/resolve_page_comment`: resolve or reopen a thread.
+pub fn resolve_page_comment(core: &Arc<BridgeCore>, params: &wire::ResolvePageCommentParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::resolve(core, &params.page_id, &params.thread_id, params.resolved)
+}
+
+/// `notes/dispatch_comment_to_agent`: ask the page owner's agent to answer.
+pub fn dispatch_comment_to_agent(core: &Arc<BridgeCore>, params: &wire::DispatchCommentToAgentParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::dispatch(core, &params.page_id, &params.comment_id)
+}
+
+/// `notes/decide_comment_dispatch`: the owner runs or dismisses a request.
+pub fn decide_comment_dispatch(core: &Arc<BridgeCore>, params: &wire::DecideCommentDispatchParams) -> Result<wire::PageComments, BridgeError> {
+    crate::cloud_sync::comments::decide(core, &params.page_id, &params.dispatch_id, params.decision)
 }
 
 // ---- artifacts: shared pages (epic #1455) ----

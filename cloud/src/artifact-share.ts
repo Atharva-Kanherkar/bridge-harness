@@ -15,6 +15,7 @@
  * the stored row, which voids viewer tickets minted before it (A4). Tokens
  * are never logged, audited or stored in the clear.
  */
+import { recheckLive } from "./pages";
 import { ACCESS_REQUEST_ID, INVITE_ID, newArtifactScopedId, newPublicToken } from "./artifact-ids";
 import {
   agentApproved,
@@ -264,6 +265,8 @@ async function commit(plan: Plan): Promise<void> {
     throw error;
   }
   await enqueuePurge(plan.ctx.env, [...plan.purge]);
+  // An editor this change removed or lowered loses the page's live lane now (A7).
+  await recheckLive(plan.ctx.env, artifact.page_id, "share_changed");
 }
 
 async function respond(plan: Plan, status = 200): Promise<Response> {

@@ -47,6 +47,19 @@ pub fn serve_with_remote(
     remote: Option<crate::remote::RemoteListener>,
 ) -> std::io::Result<()> {
     std::thread::scope(|scope| {
+        // Phones on the local network, while the person has that turned on.
+        // Its failures are reported in `phone/phone_link_status`, never fatal.
+        // Marked before the first client can ask, so the status never reads
+        // as an embedded host's.
+        daemon.core.phone_link.mark_supervised();
+        scope.spawn(|| {
+            crate::phone::supervise(
+                daemon.core.clone(),
+                daemon.state.clone(),
+                daemon.events.clone(),
+                crate::phone::advertised(),
+            )
+        });
         let remote_loop = remote.map(|remote| {
             scope.spawn(move || {
                 let result = crate::remote::serve_remote(daemon, remote);
@@ -98,10 +111,14 @@ fn serve_unix(daemon: &Daemon, listener: UnixListener) -> std::io::Result<()> {
 /// loops call this concurrently, so the check and the increment are one atomic
 /// step: two loops at `cap - 1` cannot both succeed.
 pub(crate) fn admit(daemon: &Daemon) -> bool {
-    reserve_slot(&daemon.state.connections, MAX_CONNECTIONS)
+    admit_state(&daemon.state)
 }
 
-fn reserve_slot(connections: &std::sync::atomic::AtomicUsize, cap: usize) -> bool {
+pub(crate) fn admit_state(state: &DaemonState) -> bool {
+    reserve_slot(&state.connections, MAX_CONNECTIONS)
+}
+
+pub(crate) fn reserve_slot(connections: &std::sync::atomic::AtomicUsize, cap: usize) -> bool {
     connections
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| (count < cap).then_some(count + 1))
         .is_ok()
@@ -114,9 +131,17 @@ where
         + Send
         + 'static,
 {
-    let core = daemon.core.clone();
-    let state = daemon.state.clone();
-    let events = daemon.events.clone();
+    spawn_with(daemon.core.clone(), daemon.state.clone(), daemon.events.clone(), run);
+}
+
+/// [`spawn_connection`] for a caller holding the parts rather than the
+/// [`Daemon`]. The slot must already be reserved.
+pub(crate) fn spawn_with<F>(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: crate::EventHub, run: F)
+where
+    F: FnOnce(&Arc<BridgeCore>, &Arc<DaemonState>, &crate::EventHub) -> std::io::Result<()>
+        + Send
+        + 'static,
+{
     std::thread::Builder::new()
         .name("bridged-connection".into())
         .spawn(move || {
@@ -358,7 +383,36 @@ fn handle_unix(
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
     let reader = FrameReader::new(stream.try_clone()?);
     let sink: Arc<dyn FrameSink> = Arc::new(UnixSink::new(stream, state.clone())?);
-    handle_connection(core, state, events, reader, sink)
+    handle_connection(core, state, events, reader, sink, Principal::Token)
+}
+
+/// Who is on the other end of a connection, decided by its transport before
+/// the first JSON-RPC frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Principal {
+    /// The Unix socket and `--listen`: the handshake must carry the token,
+    /// and every method and notification is open to it.
+    Token,
+    /// A phone the phone listener signed in with its device key. It
+    /// handshakes with no token, may call only the phone allowlist, and
+    /// receives only the phone's notifications.
+    Phone,
+}
+
+impl Principal {
+    fn may_call(&self, method: MethodName) -> bool {
+        match self {
+            Principal::Token => true,
+            Principal::Phone => crate::phone::PHONE_METHODS.contains(&method),
+        }
+    }
+
+    fn receives(&self, notification: &str) -> bool {
+        match self {
+            Principal::Token => true,
+            Principal::Phone => crate::phone::PHONE_NOTIFICATIONS.iter().any(|name| name.as_str() == notification),
+        }
+    }
 }
 
 /// The transport-independent connection: handshake gate, event forwarding,
@@ -369,9 +423,10 @@ pub(crate) fn handle_connection(
     events: &crate::EventHub,
     mut reader: impl FrameSource,
     writer: Arc<dyn FrameSink>,
+    principal: Principal,
 ) -> std::io::Result<()> {
     // --- handshake gate --------------------------------------------------
-    let response = match expect_handshake(state, &mut reader) {
+    let response = match expect_handshake(state, &mut reader, &principal) {
         Ok(response) => response,
         Err(response) => {
             let _ = write_frame(&*writer, &response);
@@ -395,6 +450,7 @@ pub(crate) fn handle_connection(
     let closed = Arc::new(AtomicBool::new(false));
     let forward_writer = writer.clone();
     let forward_closed = closed.clone();
+    let forward_principal = principal.clone();
     let forwarder = std::thread::Builder::new()
         .name("bridged-events".into())
         .spawn(move || {
@@ -406,6 +462,9 @@ pub(crate) fn handle_connection(
                     Ok(notification) => {
                         if forward_closed.load(Ordering::SeqCst) {
                             break;
+                        }
+                        if !forward_principal.receives(&notification.method) {
+                            continue;
                         }
                         let Some(wire) = notification.wire() else { break };
                         if forward_writer.send(wire).is_err() {
@@ -426,7 +485,7 @@ pub(crate) fn handle_connection(
     // connection as its owner, and the connection's close stops it.
     let owner = next_connection_owner();
     bridge_core::chat_prewarm::set_thread_owner(Some(owner.clone()));
-    let result = request_loop(core, state, &mut reader, &*writer, &closed);
+    let result = request_loop(core, state, &mut reader, &*writer, &closed, &principal);
     bridge_core::chat_prewarm::set_thread_owner(None);
     core.chat_prewarm.release_owner(core, &owner);
     closed.store(true, Ordering::SeqCst);
@@ -450,6 +509,7 @@ fn next_connection_owner() -> String {
 fn expect_handshake(
     state: &DaemonState,
     reader: &mut impl FrameSource,
+    principal: &Principal,
 ) -> Result<RpcResponse, RpcResponse> {
     let deadline = reader
         .handshake_deadline()
@@ -513,9 +573,10 @@ fn expect_handshake(
             )
         })?;
     // Token first: an unauthenticated peer learns nothing about the server —
-    // not even its protocol version.
+    // not even its protocol version. A phone signed in before its first
+    // frame; its transport is its proof, and it never holds the token.
     let presented = handshake.auth_token.as_deref().unwrap_or_default();
-    if !crate::token_matches(&state.auth_token, presented) {
+    if *principal == Principal::Token && !crate::token_matches(&state.auth_token, presented) {
         return Err(RpcResponse::error(
             id,
             RpcError::new(
@@ -550,6 +611,7 @@ fn request_loop(
     reader: &mut impl FrameSource,
     writer: &dyn FrameSink,
     closed: &AtomicBool,
+    principal: &Principal,
 ) -> std::io::Result<()> {
     loop {
         if closed.load(Ordering::SeqCst) {
@@ -580,7 +642,7 @@ fn request_loop(
             continue;
         }
         let started = Instant::now();
-        if let Some(response) = handle_frame(core, state, &line) {
+        if let Some(response) = handle_frame(core, state, &line, principal) {
             let dispatched = started.elapsed();
             let bytes = serde_json::to_vec(&response)?;
             let serialized = started.elapsed();
@@ -749,6 +811,7 @@ fn handle_frame(
     core: &Arc<BridgeCore>,
     state: &Arc<DaemonState>,
     line: &[u8],
+    principal: &Principal,
 ) -> Option<RpcResponse> {
     let request: RpcRequest = match serde_json::from_slice(line) {
         Ok(request) => request,
@@ -784,7 +847,9 @@ fn handle_frame(
             ),
         ));
     }
-    let Some(method) = MethodName::parse(&request.method) else {
+    // A method a phone may not call reads exactly like one that does not
+    // exist, so a phone cannot map what else the daemon offers.
+    let Some(method) = MethodName::parse(&request.method).filter(|method| principal.may_call(*method)) else {
         return Some(RpcResponse::error(
             id,
             RpcError::new(
@@ -845,6 +910,51 @@ fn invalid_request_response(value: &Value, message: &str) -> RpcResponse {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    /// One handshake line, then EOF.
+    struct OneLine(Option<Vec<u8>>);
+
+    impl FrameSource for OneLine {
+        fn next(&mut self) -> std::io::Result<Frame> {
+            Ok(self.0.take().map_or(Frame::Eof, Frame::Line))
+        }
+    }
+
+    fn handshake(token: Option<&str>) -> OneLine {
+        let mut params = serde_json::json!({
+            "protocolVersion": { "major": bridge_protocol::PROTOCOL_VERSION.major, "minor": bridge_protocol::PROTOCOL_VERSION.minor },
+            "client": { "name": "test", "version": "0" },
+        });
+        if let Some(token) = token {
+            params["authToken"] = token.into();
+        }
+        let line = serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": HANDSHAKE_METHOD, "params": params });
+        OneLine(Some(serde_json::to_vec(&line).unwrap()))
+    }
+
+    #[test]
+    fn only_a_signed_in_phone_handshakes_without_the_token() {
+        let state = DaemonState::for_tests(Duration::from_secs(1));
+        let unauthorized = |response: RpcResponse| match response {
+            RpcResponse::Failure(failure) => failure.error.code == ErrorCode::Unauthorized.code(),
+            RpcResponse::Success(_) => false,
+        };
+        assert!(unauthorized(expect_handshake(&state, &mut handshake(None), &Principal::Token).unwrap_err()));
+        assert!(unauthorized(expect_handshake(&state, &mut handshake(Some("nope")), &Principal::Token).unwrap_err()));
+        assert!(expect_handshake(&state, &mut handshake(Some(&state.auth_token)), &Principal::Token).is_ok());
+        assert!(expect_handshake(&state, &mut handshake(None), &Principal::Phone).is_ok());
+    }
+
+    #[test]
+    fn a_phone_reaches_only_its_methods_and_notifications() {
+        assert!(Principal::Token.may_call(MethodName::ResetPhoneLink));
+        assert!(!Principal::Phone.may_call(MethodName::ResetPhoneLink));
+        assert!(!Principal::Phone.may_call(MethodName::SaveAppPreferences));
+        assert!(Principal::Phone.may_call(MethodName::ListSessions));
+        assert!(Principal::Token.receives("notes/page_changed"));
+        assert!(!Principal::Phone.receives("notes/page_changed"));
+        assert!(Principal::Phone.receives("terminal-frame"));
+    }
 
     #[test]
     fn a_slot_is_reserved_only_below_the_cap() {

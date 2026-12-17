@@ -1,29 +1,113 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatOptionsControl } from "./ChatOptionsControl";
+import { ChatOptionsControl, computeChatOptionsLayout } from "./ChatOptionsControl";
 import type { ResolvedChatSettings } from "../protocol/generated/protocol";
 
 const settings = { activeTurnInput: "queue", projectId: "p1", sources: { model: "application", access: "project" } } as unknown as ResolvedChatSettings;
 
-function mount(props: Partial<Parameters<typeof ChatOptionsControl>[0]> = {}) {
-  const host = document.createElement("div");
-  host.innerHTML = renderToStaticMarkup(<ChatOptionsControl settings={settings} onInputChange={vi.fn()} onContinue={vi.fn()} onOpenDefaults={vi.fn()} {...props} />);
-  return host;
+function rect(partial: Partial<DOMRect>): DOMRect {
+  const left = partial.left ?? 0;
+  const top = partial.top ?? 0;
+  const width = partial.width ?? 32;
+  const height = partial.height ?? 32;
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: partial.right ?? left + width,
+    bottom: partial.bottom ?? top + height,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
 }
 
+describe("computeChatOptionsLayout", () => {
+  it("returns null for a zero-sized trigger", () => {
+    expect(computeChatOptionsLayout(rect({ width: 0, height: 0 }), { width: 1200, height: 800 })).toBeNull();
+  });
+
+  it("opens upward and left-aligned on a normal desktop viewport", () => {
+    const fit = computeChatOptionsLayout(rect({ left: 420, top: 700, width: 32, height: 32 }), { width: 1280, height: 800 }, 220)!;
+    expect(fit).toEqual({ left: 420, width: 320, side: "up", bottom: 108, maxHeight: 684 });
+  });
+
+  it("clamps to the right and left viewport margins", () => {
+    const nearRight = computeChatOptionsLayout(rect({ left: 360, top: 500 }), { width: 400, height: 600 })!;
+    expect(nearRight.left).toBe(72); // 400 - 320 - 8
+    expect(nearRight.width).toBe(320);
+
+    const nearLeft = computeChatOptionsLayout(rect({ left: -20, top: 500 }), { width: 400, height: 600 })!;
+    expect(nearLeft.left).toBe(8);
+  });
+
+  it("shrinks panel width on very narrow viewports and restores full width when widened", () => {
+    const narrow = computeChatOptionsLayout(rect({ left: 160, top: 400 }), { width: 280, height: 500 })!;
+    expect(narrow.width).toBe(264); // 280 - 16
+    expect(narrow.left).toBe(8);
+
+    const widened = computeChatOptionsLayout(rect({ left: 160, top: 400 }), { width: 1000, height: 500 })!;
+    expect(widened.width).toBe(320);
+    expect(widened.left).toBe(160);
+  });
+
+  it("flips downward when near the top edge and room below is greater", () => {
+    const fit = computeChatOptionsLayout(rect({ left: 40, top: 60, width: 32, height: 32 }), { width: 400, height: 600 }, 240)!;
+    expect(fit).toEqual({ left: 40, width: 320, side: "down", top: 100, maxHeight: 492 });
+  });
+
+  it("clamps maxHeight to available vertical space on short viewports", () => {
+    const fit = computeChatOptionsLayout(rect({ left: 100, top: 200, width: 32, height: 32 }), { width: 800, height: 260 }, 240)!;
+    expect(fit.side).toBe("up");
+    expect(fit.maxHeight).toBe(184); // 200 - 8 - 8
+    expect(fit.bottom).toBe(68); // 260 - 200 + 8
+  });
+});
+
 describe("ChatOptionsControl", () => {
-  it("offers both running modes inside the panel and marks the active one", () => {
-    const group = mount().querySelector('[aria-label="Chat input while running"]')!;
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    container = document.createElement("div");
+    container.className = "overflow-hidden";
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  async function openControl(props: Partial<Parameters<typeof ChatOptionsControl>[0]> = {}) {
+    await act(async () => root.render(
+      <ChatOptionsControl settings={settings} onInputChange={vi.fn()} onContinue={vi.fn()} onOpenDefaults={vi.fn()} {...props} />,
+    ));
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Chat settings"]')!;
+    await act(async () => trigger.click());
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Chat settings"]')!;
+    return { trigger, dialog };
+  }
+
+  it("offers both running modes inside the panel and marks the active one", async () => {
+    const { dialog } = await openControl();
+    const group = dialog.querySelector('[aria-label="Chat input while running"]')!;
     const items = [...group.querySelectorAll("button")];
     expect(items.map(item => item.textContent)).toEqual(["Steer", "Queue"]);
     expect(items.map(item => item.getAttribute("aria-pressed"))).toEqual(["false", "true"]);
   });
 
-  it("lays the actions out as full-width, left-aligned rows", () => {
-    const actions = [...mount().querySelectorAll("button")].filter(button => !button.closest('[role="group"]'));
+  it("lays the actions out as full-width, left-aligned rows", async () => {
+    const { dialog } = await openControl();
+    const actions = [...dialog.querySelectorAll("button")].filter(button => !button.closest('[role="group"]'));
     expect(actions.map(button => button.textContent)).toEqual([
       "Change agent or mode in a continuation…",
       "Save as this project's defaults",
@@ -36,48 +120,67 @@ describe("ChatOptionsControl", () => {
     }
   });
 
-  it("shows where the model and access came from on separate lines", () => {
-    const list = mount().querySelector("dl")!;
+  it("shows where the model and access came from on separate lines", async () => {
+    const { dialog } = await openControl();
+    const list = dialog.querySelector("dl")!;
     expect([...list.querySelectorAll("dt")].map(term => term.textContent)).toEqual(["Model", "Access"]);
     expect(list.querySelectorAll("dd")).toHaveLength(2);
   });
 
-  describe("popover positioning", () => {
-    let container: HTMLDivElement;
-    let root: Root;
+  it("portals outside overflow-hidden ancestors, clamps/flips, and recovers width across resizes", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect({ top: 60, left: 40, width: 32, height: 32 }));
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 400 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
 
-    beforeEach(() => {
-      (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-      container = document.createElement("div");
-      document.body.append(container);
-      root = createRoot(container);
-    });
+    const { trigger, dialog } = await openControl();
+    expect(dialog.parentElement).toBe(document.body);
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog.dataset.side).toBe("down");
+    expect(dialog.style.left).toBe("40px");
+    expect(dialog.style.top).toBe("100px");
+    expect(dialog.style.width).toBe("320px");
 
-    afterEach(() => {
-      act(() => root.unmount());
-      container.remove();
-      vi.restoreAllMocks();
-    });
+    // Shrink viewport narrower than 320px -> panel shrinks with 8px margins.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 280 });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(dialog.style.width).toBe("264px");
+    expect(dialog.style.left).toBe("8px");
 
-    it("clamps horizontally and flips downward when near the left and top edges", async () => {
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-        top: 60, bottom: 92, left: 40, right: 72, width: 32, height: 32, x: 40, y: 60, toJSON: () => ({}),
-      } as DOMRect);
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: 400 });
-      Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
-      await act(async () => root.render(<ChatOptionsControl settings={settings} onInputChange={vi.fn()} onContinue={vi.fn()} onOpenDefaults={vi.fn()} />));
-      const details = container.querySelector("details")!;
-      await act(async () => {
-        details.open = true;
-        details.dispatchEvent(new Event("toggle"));
-      });
-      const panel = details.querySelector<HTMLElement>(".u-glass-popover")!;
-      // Panel width 320, trigger right 72 -> unclamped left -248, clamped to margin 8 -> offset 8 - 40 = -32.
-      expect(panel.style.left).toBe("-32px");
-      expect(panel.className).toContain("top-full");
-      // Escape closes the popover.
-      await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-      expect(details.open).toBe(false);
-    });
+    // Widen back out -> full 320px width is restored.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(dialog.style.width).toBe("320px");
+    expect(dialog.style.left).toBe("40px");
+
+    // Inside pointerdown keeps dialog open; outside pointerdown closes it.
+    await act(async () => dialog.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).not.toBeNull();
+
+    // Escape closes the dialog and returns focus to the trigger.
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("closes on outside pointerdown and when navigation actions are clicked", async () => {
+    const onContinue = vi.fn();
+    const onOpenDefaults = vi.fn();
+    const { trigger, dialog } = await openControl({ onContinue, onOpenDefaults });
+
+    await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+
+    await act(async () => trigger.click());
+    const continueBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.includes("continuation"))!;
+    await act(async () => continueBtn.click());
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+
+    await act(async () => trigger.click());
+    const defaultsBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.includes("Edit new chat defaults"))!;
+    await act(async () => defaultsBtn.click());
+    expect(onOpenDefaults).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[role="dialog"][aria-label="Chat settings"]')).toBeNull();
+    expect(dialog).toBeDefined();
   });
 });

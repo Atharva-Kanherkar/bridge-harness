@@ -26,6 +26,7 @@ pub mod markdown;
 pub mod notices;
 pub mod projector;
 pub mod query;
+pub mod realtime;
 pub mod revision;
 pub mod service;
 pub mod store;

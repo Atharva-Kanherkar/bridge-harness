@@ -1291,6 +1291,87 @@ async fn retry_review(
 }
 
 #[tauri::command]
+async fn bench_candidates(
+    workspace_id: Option<String>,
+    session_ids: Option<Vec<String>>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchCandidates, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchCandidatesParams { workspace_id, session_ids };
+    blocking("Bridge Bench", move || api::bench_candidates(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_estimate(
+    task_ids: Vec<String>,
+    harness: String,
+    model: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchEstimate, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchEstimateParams { task_ids, harness, model };
+    blocking("Bridge Bench", move || api::bench_estimate(&core, &params)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn start_bench(
+    task_ids: Vec<String>,
+    harness: String,
+    model: String,
+    effort: Option<String>,
+    budget_cents: u32,
+    tiers: Option<Vec<bridge_protocol::messages::BenchTier>>,
+    judge: Option<bridge_protocol::messages::BenchModel>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::StartBenchParams { task_ids, harness, model, effort, budget_cents, tiers, judge };
+    blocking("Bridge Bench", move || api::start_bench(&core, &params)).await
+}
+
+#[tauri::command]
+async fn cancel_bench(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::CancelBenchParams { run_id };
+    blocking("Bridge Bench", move || api::cancel_bench(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_run(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunDetail, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchRunParams { run_id };
+    blocking("Bridge Bench", move || api::bench_run(&core, &params)).await
+}
+
+#[tauri::command]
+async fn bench_result(
+    run_id: String,
+    task_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchResultDetail, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::BenchResultParams { run_id, task_id };
+    blocking("Bridge Bench", move || api::bench_result(&core, &params)).await
+}
+
+#[tauri::command]
+async fn list_bench_runs(
+    workspace_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::BenchRunList, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ListBenchRunsParams { workspace_id };
+    blocking("Bridge Bench", move || api::list_bench_runs(&core, &params)).await
+}
+
+#[tauri::command]
 async fn decide_review(
     job_id: String,
     decisions: Vec<bridge_protocol::messages::ReviewFindingDecisionInput>,
@@ -1873,6 +1954,41 @@ async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge
     blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
 }
 #[tauri::command]
+async fn phone_link_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the phone link", move || api::phone_link_status(&core)).await
+}
+#[tauri::command]
+async fn save_phone_link_settings(settings: bridge_protocol::messages::PhoneLinkSettings, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save the phone link", move || api::save_phone_link_settings(&core, &bridge_protocol::messages::SavePhoneLinkSettingsParams { settings })).await
+}
+#[tauri::command]
+async fn create_phone_offer(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneOffer, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Pair a phone", move || api::create_phone_offer(&core)).await
+}
+#[tauri::command]
+async fn cancel_phone_offer(device_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Cancel a pairing code", move || api::cancel_phone_offer(&core, &bridge_protocol::messages::CancelPhoneOfferParams { device_id })).await
+}
+#[tauri::command]
+async fn rename_phone_device(device_id: String, name: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Rename a phone", move || api::rename_phone_device(&core, &bridge_protocol::messages::RenamePhoneDeviceParams { device_id, name })).await
+}
+#[tauri::command]
+async fn revoke_phone_device(device_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Remove a phone", move || api::revoke_phone_device(&core, &bridge_protocol::messages::RevokePhoneDeviceParams { device_id })).await
+}
+#[tauri::command]
+async fn reset_phone_link(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reset phone pairing", move || api::reset_phone_link(&core)).await
+}
+#[tauri::command]
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
@@ -2137,6 +2253,44 @@ async fn delete_view(database_id: String, view_id: String, core: State<'_, Arc<B
 async fn query_database(database_id: String, view_id: Option<String>, filter: Option<serde_json::Value>, sorts: Option<Vec<bridge_protocol::messages::NoteSort>>, group_by: Option<bridge_protocol::messages::NoteGroupBy>, group_limit: Option<u32>, query: Option<String>, today: Option<String>, limit: Option<u32>, cursor: Option<String>, notes_only: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DatabaseQueryResult, BridgeError> {
     let core = core.inner().clone();
     blocking("query database", move || api::query_database(&core, &bridge_protocol::messages::QueryDatabaseParams { database_id, view_id, filter, sorts, group_by, group_limit, query, today, limit, cursor, notes_only: notes_only.unwrap_or(false) })).await
+}
+
+// Live pages and comments (artifacts A7, A8). Each may call Bridge Cloud, so
+// all run off the async runtime.
+#[tauri::command]
+async fn set_active_page(page_id: Option<String>, cursor: Option<bridge_protocol::messages::PageCursor>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ActivePage, BridgeError> {
+    let core = core.inner().clone();
+    blocking("set the active page", move || api::set_active_page(&core, &bridge_protocol::messages::SetActivePageParams { page_id, cursor })).await
+}
+
+#[tauri::command]
+async fn list_page_comments(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("list page comments", move || api::list_page_comments(&core, &bridge_protocol::messages::ListPageCommentsParams { page_id })).await
+}
+
+#[tauri::command]
+async fn add_page_comment(page_id: String, thread_id: Option<String>, parent_id: Option<String>, anchor: Option<bridge_protocol::messages::CommentAnchor>, body: String, send_to_agent: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("add a page comment", move || api::add_page_comment(&core, &bridge_protocol::messages::AddPageCommentParams { page_id, thread_id, parent_id, anchor, body, send_to_agent })).await
+}
+
+#[tauri::command]
+async fn resolve_page_comment(page_id: String, thread_id: String, resolved: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("resolve a page comment", move || api::resolve_page_comment(&core, &bridge_protocol::messages::ResolvePageCommentParams { page_id, thread_id, resolved })).await
+}
+
+#[tauri::command]
+async fn dispatch_comment_to_agent(page_id: String, comment_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("send a comment to the agent", move || api::dispatch_comment_to_agent(&core, &bridge_protocol::messages::DispatchCommentToAgentParams { page_id, comment_id })).await
+}
+
+#[tauri::command]
+async fn decide_comment_dispatch(page_id: String, dispatch_id: String, decision: bridge_protocol::messages::CommentDispatchDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PageComments, BridgeError> {
+    let core = core.inner().clone();
+    blocking("decide a comment request", move || api::decide_comment_dispatch(&core, &bridge_protocol::messages::DecideCommentDispatchParams { page_id, dispatch_id, decision })).await
 }
 
 // Artifacts: shared pages. Publishing and versions call Bridge Cloud, so
@@ -5117,6 +5271,7 @@ fn start_embedded(
     bridge_core::memory_consolidation_live::start_consolidation_maintenance(core.clone());
     bridge_core::title_jobs_live::start_title_maintenance(core.clone());
     bridge_core::reviews::start_review_maintenance(core.clone());
+    bridge_core::bench::runner::recover(&core);
     bridge_core::limit_recovery::start_limit_recovery_maintenance(core.clone());
     bridge_core::bridge_account::start_account_refresh(core.clone());
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
@@ -5325,6 +5480,13 @@ pub fn run() -> i32 {
             post_review,
             get_review_job_settings,
             save_review_job_settings,
+            bench_candidates,
+            bench_estimate,
+            start_bench,
+            cancel_bench,
+            bench_run,
+            bench_result,
+            list_bench_runs,
             get_state,
             get_app_state,
             get_app_state_delta,
@@ -5386,6 +5548,13 @@ pub fn run() -> i32 {
             remove_companion,
             save_companion_settings,
             send_companion_test,
+            phone_link_status,
+            save_phone_link_settings,
+            create_phone_offer,
+            cancel_phone_offer,
+            rename_phone_device,
+            revoke_phone_device,
+            reset_phone_link,
             get_app_preferences,
             save_app_preferences,
             resolve_chat_settings,
@@ -5458,6 +5627,12 @@ pub fn run() -> i32 {
             save_view,
             delete_view,
             query_database,
+            set_active_page,
+            list_page_comments,
+            add_page_comment,
+            resolve_page_comment,
+            dispatch_comment_to_agent,
+            decide_comment_dispatch,
             structure_note,
             extract_tasks,
             split_item,

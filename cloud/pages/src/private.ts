@@ -4,7 +4,20 @@ import { INVITE_TOKEN } from "../../src/artifact-tokens";
 import { loadGoverned } from "../../src/artifacts";
 import { ownerAccess, sessionRevoked } from "../../src/directory";
 import { HttpError } from "../../src/http";
-import { atLeast, grantRole, highest, inheritedRole, primary, type PageRole } from "../../src/page-access";
+import { atLeast, getCloudPage, grantRole, highest, inheritedRole, primary, type PageRole } from "../../src/page-access";
+import {
+  addComment,
+  commentFacts,
+  deleteComment,
+  editComment,
+  hashClaimToken,
+  listComments,
+  parseRowId,
+  requestDispatch,
+  resolveThread,
+  type CommentScope,
+} from "../../src/page-comments";
+import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
 import { renderShell, viewerTemplate } from "./html";
@@ -433,12 +446,14 @@ function apiJson(status: number, body: unknown): Response {
  * other site can act with the reader's cookies. A8, A9 and A13 add to it.
  */
 export async function apiRoute(request: Request, env: PagesEnv, url: URL, parts: string[]): Promise<Response> {
-  const [scope, artifactId = "", action, extra] = parts;
+  const [scope, artifactId = "", action, ...rest] = parts;
   const writes = (request.method !== "GET" && request.method !== "HEAD") || request.headers.get("upgrade") !== null;
   if (writes && !sameOrigin(env, request, url)) return apiJson(403, { error: "cross_origin" });
   const session = await readSession(env, request);
   if (!session) return apiJson(401, { error: "signed_out" });
-  if (scope !== "a" || !ARTIFACT_ID.test(artifactId) || extra !== undefined) return apiJson(404, { error: "not_found" });
+  if (scope !== "a" || !ARTIFACT_ID.test(artifactId)) return apiJson(404, { error: "not_found" });
+  if (action === "comments") return commentsRoute(request, env, session, artifactId, rest);
+  if (rest.length > 0) return apiJson(404, { error: "not_found" });
   if (action === "access-requests" && request.method === "POST") {
     let body: unknown;
     try {
@@ -456,3 +471,64 @@ export async function apiRoute(request: Request, env: PagesEnv, url: URL, parts:
   return apiJson(404, { error: "not_found" });
 }
 
+
+// ---------------------------------------------------------------- comments (A8)
+
+/** Fields only a Bridge app sends: its agent's replies. The web posts as the reader. */
+const APP_ONLY_FIELDS = ["actor", "dispatch_id", "claim_token"];
+
+/**
+ * `/api/a/:id/comments*`: the signed-in reader's comments at the role the
+ * gate gives them, through the same rules as `bridge-cloud`
+ * (`page-comments.ts`) and the page's own `PageRoom`.
+ */
+async function commentsRoute(request: Request, env: PagesEnv, session: WebSession, artifactId: string, rest: string[]): Promise<Response> {
+  if (!env.PAGE_ROOM) return apiJson(503, { error: "comments_unavailable" });
+  const verdict = await authorize(env, request, session, artifactId);
+  if (!verdict.ok) return apiJson(verdict.reason === "signed_out" ? 401 : 404, { error: verdict.reason === "signed_out" ? "signed_out" : "not_found" });
+  const answer = (status: number, body: unknown) => {
+    const response = apiJson(status, body);
+    ticketCookies(response.headers, artifactId, verdict.ticket, false);
+    return response;
+  };
+  try {
+    const db = primary(env);
+    const row = await db.prepare("SELECT page_id FROM artifacts WHERE id = ?1 AND deleted_at IS NULL").bind(artifactId).first<{ page_id: string | null }>();
+    const cloudPage = row?.page_id ? await getCloudPage(db, row.page_id) : null;
+    if (!cloudPage) return answer(404, { error: "not_found" });
+    const scope: CommentScope = {
+      db,
+      room: env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(cloudPage.page_id)),
+      page: cloudPage,
+      artifactId,
+      personId: session.personId,
+      role: verdict.role,
+      facts: await commentFacts(db, cloudPage, artifactId),
+    };
+    const [id, verb, ...more] = rest;
+    if (more.length > 0) return answer(404, { error: "not_found" });
+    const method = request.method;
+    if (id === undefined) {
+      if (method === "GET") return answer(200, await listComments(scope));
+      if (method === "POST") {
+        const body = await readJson(request, 64 * 1024);
+        if (typeof body === "object" && body !== null && APP_ONLY_FIELDS.some((field) => field in body)) return answer(400, { error: "bad_request" });
+        const added = await addComment(scope, body, hashClaimToken);
+        return answer(added.status, added.body);
+      }
+      return answer(405, { error: "method_not_allowed" });
+    }
+    const commentId = parseRowId(id);
+    if (verb === undefined && method === "PATCH") return answer(200, await editComment(scope, commentId, await readJson(request, 64 * 1024)));
+    if (verb === undefined && method === "DELETE") return answer(200, await deleteComment(scope, commentId));
+    if (verb === "resolve" && method === "POST") return answer(200, await resolveThread(scope, commentId, await readJson(request, 64 * 1024)));
+    if (verb === "dispatch" && method === "POST") {
+      const asked = await requestDispatch(scope, commentId, {});
+      return answer(asked.status, asked.body);
+    }
+    return answer(404, { error: "not_found" });
+  } catch (error) {
+    if (error instanceof HttpError) return answer(error.status, { error: error.code });
+    throw error;
+  }
+}

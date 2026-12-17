@@ -2095,6 +2095,48 @@
       "resultSchema": "database-query-result.json"
     },
     {
+      "command": "set_active_page",
+      "domain": "notes",
+      "method": "notes/set_active_page",
+      "paramsSchema": "set-active-page-params.json",
+      "resultSchema": "active-page.json"
+    },
+    {
+      "command": "list_page_comments",
+      "domain": "notes",
+      "method": "notes/list_page_comments",
+      "paramsSchema": "list-page-comments-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "add_page_comment",
+      "domain": "notes",
+      "method": "notes/add_page_comment",
+      "paramsSchema": "add-page-comment-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "resolve_page_comment",
+      "domain": "notes",
+      "method": "notes/resolve_page_comment",
+      "paramsSchema": "resolve-page-comment-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "dispatch_comment_to_agent",
+      "domain": "notes",
+      "method": "notes/dispatch_comment_to_agent",
+      "paramsSchema": "dispatch-comment-to-agent-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "decide_comment_dispatch",
+      "domain": "notes",
+      "method": "notes/decide_comment_dispatch",
+      "paramsSchema": "decide-comment-dispatch-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
       "command": "publish_artifact",
       "domain": "artifacts",
       "method": "artifacts/publish_artifact",
@@ -2723,6 +2765,55 @@
       "method": "companion/send_companion_test",
       "paramsSchema": null,
       "resultSchema": "companion-test-result.json"
+    },
+    {
+      "command": "phone_link_status",
+      "domain": "phone",
+      "method": "phone/phone_link_status",
+      "paramsSchema": null,
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "save_phone_link_settings",
+      "domain": "phone",
+      "method": "phone/save_phone_link_settings",
+      "paramsSchema": "save-phone-link-settings-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "create_phone_offer",
+      "domain": "phone",
+      "method": "phone/create_phone_offer",
+      "paramsSchema": null,
+      "resultSchema": "phone-offer.json"
+    },
+    {
+      "command": "cancel_phone_offer",
+      "domain": "phone",
+      "method": "phone/cancel_phone_offer",
+      "paramsSchema": "cancel-phone-offer-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "rename_phone_device",
+      "domain": "phone",
+      "method": "phone/rename_phone_device",
+      "paramsSchema": "rename-phone-device-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "revoke_phone_device",
+      "domain": "phone",
+      "method": "phone/revoke_phone_device",
+      "paramsSchema": "revoke-phone-device-params.json",
+      "resultSchema": "phone-link-status.json"
+    },
+    {
+      "command": "reset_phone_link",
+      "domain": "phone",
+      "method": "phone/reset_phone_link",
+      "paramsSchema": null,
+      "resultSchema": "phone-link-status.json"
     },
     {
       "command": "get_config_state",
@@ -3535,11 +3626,60 @@
       "method": "reviews/save_review_job_settings",
       "paramsSchema": "save-review-job-settings-params.json",
       "resultSchema": "review-job-settings.json"
+    },
+    {
+      "command": "bench_candidates",
+      "domain": "bench",
+      "method": "bench/bench_candidates",
+      "paramsSchema": "bench-candidates-params.json",
+      "resultSchema": "bench-candidates.json"
+    },
+    {
+      "command": "bench_estimate",
+      "domain": "bench",
+      "method": "bench/bench_estimate",
+      "paramsSchema": "bench-estimate-params.json",
+      "resultSchema": "bench-estimate.json"
+    },
+    {
+      "command": "start_bench",
+      "domain": "bench",
+      "method": "bench/start_bench",
+      "paramsSchema": "start-bench-params.json",
+      "resultSchema": "bench-run-result.json"
+    },
+    {
+      "command": "cancel_bench",
+      "domain": "bench",
+      "method": "bench/cancel_bench",
+      "paramsSchema": "cancel-bench-params.json",
+      "resultSchema": "bench-run-result.json"
+    },
+    {
+      "command": "bench_run",
+      "domain": "bench",
+      "method": "bench/bench_run",
+      "paramsSchema": "bench-run-params.json",
+      "resultSchema": "bench-run-detail.json"
+    },
+    {
+      "command": "bench_result",
+      "domain": "bench",
+      "method": "bench/bench_result",
+      "paramsSchema": "bench-result-params.json",
+      "resultSchema": "bench-result-detail.json"
+    },
+    {
+      "command": "list_bench_runs",
+      "domain": "bench",
+      "method": "bench/list_bench_runs",
+      "paramsSchema": "list-bench-runs-params.json",
+      "resultSchema": "bench-run-list.json"
     }
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 111
+    "minor": 114
   },
   "reserved": {
     "cancel": "$/cancel",

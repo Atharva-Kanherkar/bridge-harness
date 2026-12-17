@@ -8,12 +8,12 @@
 // a grid for the eye and still a single step for the keys.
 
 import { createElement, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, NotebookPen, PanelLeft, PanelRight, PanelsRightBottom, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, CircleStop, FolderPlus, Fullscreen, Keyboard, Maximize2, MessageSquare, MessageSquareText, PanelLeft, PanelRight, PanelsRightBottom, Search, Settings, SquarePen, TextSearch, type LucideIcon } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
-import { appMatches, badgeText, builtinEntry, glyphFor, isAppId, type AppBadges, type AppKey, type BadgeText, type BuiltinApp, type LaunchEntry } from "../apps/registry";
+import { APP_GLYPHS, appMatches, badgeText, builtinEntry, isAppId, type AppBadges, type AppKey, type BadgeText, type BuiltinApp, type LaunchEntry } from "../apps/registry";
 import { ToolbarSeparator } from "@/components/ui/app-toolbar";
 import type { PinResult } from "../apps/pins";
 import { CHAT_SEARCH_MIN_CHARS } from "../chatSearch";
@@ -83,7 +83,7 @@ type LauncherCommand = {
 export const LAUNCHER_COMMANDS = [
   { id: "new-chat", icon: SquarePen, keywords: ["start", "draft"] },
   { id: "new-project", icon: FolderPlus, keywords: ["add", "folder", "repository"] },
-  { id: "capture-note", icon: NotebookPen, keywords: ["jot", "quick"] },
+  { id: "capture-note", icon: APP_GLYPHS.notes, keywords: ["jot", "quick"] },
   { id: "interrupt-turn", icon: CircleStop, keywords: ["stop", "cancel"], needsChat: true },
   { id: "jump-to-chat", icon: MessageSquare, keywords: ["go", "switch", "open"], submenu: "chats" },
   { id: "next-chat", icon: ArrowDown, needsChats: true },
@@ -476,9 +476,9 @@ export function footerHints(item: Item | undefined, pins: readonly AppKey[], inS
   }
 }
 
-/** An app's line glyph; createElement keeps the looked-up icon a static component. */
+/** An app's mark; createElement keeps the looked-up icon a static component. */
 function AppGlyph({ app, size, className }: { app: LaunchEntry; size: number; className?: string }) {
-  return createElement(glyphFor(app), { size, strokeWidth: 1.6, className, "aria-hidden": true });
+  return createElement(app.icon, { size, strokeWidth: 1.6, className, "aria-hidden": true });
 }
 
 type OptionProps = { id: string; role: "option"; "aria-selected": boolean; "data-active"?: string; onMouseMove: () => void; onClick: () => void };

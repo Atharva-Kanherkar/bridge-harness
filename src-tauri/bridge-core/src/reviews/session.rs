@@ -113,7 +113,7 @@ fn display_paths(detail: &str, roots: &[String]) -> String {
 
 /// A tool's or command's short detail: the path, pattern, query or command
 /// it was given, when the event carries one.
-fn tool_detail(event: &NormalizedEvent) -> Option<String> {
+pub(crate) fn tool_detail(event: &NormalizedEvent) -> Option<String> {
     const KEYS: [&str; 11] = ["file_path", "path", "pattern", "query", "command", "cmd", "url", "glob", "description", "code", "script"];
     let from = |value: &Value| -> Option<String> {
         let object = value.as_object()?;
@@ -185,12 +185,45 @@ pub struct RegistryTransport {
     pub registry: Arc<AdapterRegistry>,
 }
 
-struct RegistrySession {
+/// A started provider process behind [`Session`]. Also what the benchmark
+/// drives its replays through.
+pub(crate) struct RegistrySession {
     harness: String,
     registry: Arc<AdapterRegistry>,
     runtime: Box<dyn AdapterRuntime>,
     lines: Receiver<String>,
-    sandbox: ReadOnlySandbox,
+    /// Removed when the session stops. None when the caller keeps it.
+    sandbox: Option<ReadOnlySandbox>,
+    /// Report Claude's usage per message instead of once at the turn's end.
+    live_usage: bool,
+}
+
+impl RegistrySession {
+    pub(crate) fn new(
+        registry: Arc<AdapterRegistry>,
+        harness: &str,
+        started: crate::adapters::StartedAdapter,
+        sandbox: Option<ReadOnlySandbox>,
+        live_usage: bool,
+    ) -> Self {
+        let (sender, lines) = mpsc::channel::<String>();
+        let mut reader = started.reader;
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if sender.send(line.trim_end().to_owned()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Self { harness: harness.to_owned(), registry, runtime: started.runtime, lines, sandbox, live_usage }
+    }
 }
 
 impl Transport for RegistryTransport {
@@ -221,29 +254,7 @@ impl Transport for RegistryTransport {
                 return Err(error.to_string());
             }
         };
-        let (sender, lines) = mpsc::channel::<String>();
-        let mut reader = started.reader;
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if sender.send(line.trim_end().to_owned()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-        Ok(Box::new(RegistrySession {
-            harness: harness.to_owned(),
-            registry: self.registry.clone(),
-            runtime: started.runtime,
-            lines,
-            sandbox,
-        }))
+        Ok(Box::new(RegistrySession::new(self.registry.clone(), harness, started, Some(sandbox), false)))
     }
 }
 
@@ -255,7 +266,13 @@ impl Session for RegistrySession {
     fn next(&mut self, wait: Duration) -> Next {
         match self.lines.recv_timeout(wait) {
             Ok(line) => match serde_json::from_str::<Value>(&line) {
-                Ok(value) => Next::Events(self.registry.normalize(&self.harness, &value)),
+                Ok(mut value) => {
+                    if self.live_usage && value.is_object() {
+                        // The frame flag Bridge's workflows set for the same reason.
+                        value["_bridgeWorkflow"] = Value::Bool(true);
+                    }
+                    Next::Events(self.registry.normalize(&self.harness, &value))
+                }
                 Err(_) => Next::Idle,
             },
             Err(RecvTimeoutError::Timeout) => Next::Idle,
@@ -291,7 +308,9 @@ impl Session for RegistrySession {
         // The normalizer keeps per-session stream state; this session is done.
         self.registry.forget_session(&self.harness, self.runtime.provider_session_id());
         self.runtime.stop(if completed { ShutdownReason::Completed } else { ShutdownReason::Failed });
-        self.sandbox.cleanup();
+        if let Some(sandbox) = &self.sandbox {
+            sandbox.cleanup();
+        }
     }
 }
 
@@ -377,7 +396,7 @@ impl SessionError {
 pub const UNREADABLE_ANSWER: &str = "The reviewer's answer couldn't be read as a review, even after it was asked again.";
 
 /// Worth another try: the provider is busy, not broken.
-fn is_transient(message: &str) -> bool {
+pub(crate) fn is_transient(message: &str) -> bool {
     let lower = message.to_lowercase();
     ["rate limit", "rate_limit", "429", "overloaded", "temporarily", "503", "502", "timed out", "timeout", "connection reset"]
         .iter()
@@ -395,7 +414,7 @@ fn transient_reason(message: &str) -> &'static str {
 }
 
 /// Why a provider failed, as a clause a person can act on.
-fn provider_reason(message: &str) -> &'static str {
+pub(crate) fn provider_reason(message: &str) -> &'static str {
     let lower = message.to_lowercase();
     let says = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
     if says(&["usage limit", "quota", "out of credits", "credit balance", "usage cap"]) {
@@ -419,7 +438,7 @@ fn allowed_read(event: &NormalizedEvent) -> bool {
     crate::acp_events::permission_tool_kind(event).is_some_and(|kind| ALLOWED_ACP_KINDS.contains(&kind))
 }
 
-fn request_id(event: &NormalizedEvent) -> Value {
+pub(crate) fn request_id(event: &NormalizedEvent) -> Value {
     ["requestId", "request_id", "id"]
         .iter()
         .find_map(|key| event.data.get(key).cloned())
@@ -507,15 +526,19 @@ fn add_usage(usage: &mut Usage, event: &NormalizedEvent) {
     }
 }
 
+/// Sees every event of a turn and may end it.
+pub(crate) type Watch<'a> = &'a dyn Fn(&NormalizedEvent) -> Result<(), SessionError>;
+
 /// How one turn is asked and bounded.
-struct TurnAsk<'a> {
-    root: &'a Path,
-    text: &'a str,
-    title: &'a str,
-    deadline: Instant,
-    limits: Limits,
-    cancel: &'a CancelToken,
-    activity: Option<&'a dyn ActivitySink>,
+pub(crate) struct TurnAsk<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) text: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) deadline: Instant,
+    pub(crate) limits: Limits,
+    pub(crate) cancel: &'a CancelToken,
+    pub(crate) activity: Option<&'a dyn ActivitySink>,
+    pub(crate) watch: Option<Watch<'a>>,
 }
 
 /// Answer what the provider asked mid-turn: a permission, an approval or a
@@ -554,7 +577,7 @@ fn answer_request(session: &mut dyn Session, event: &NormalizedEvent, usage: &mu
 
 /// Drive one turn to its end. Returns what the assistant said, in order: its
 /// messages, then the turn's result text when it carries one.
-fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Result<Vec<String>, SessionError> {
+pub(crate) fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Result<Vec<String>, SessionError> {
     let mut log = TurnLog::new(ask.activity, ask.root);
     log.record(ReviewActivityKind::Prompt, Some(ask.title), Some(ask.text));
     session.send_turn(ask.text).map_err(SessionError::Provider)?;
@@ -575,6 +598,9 @@ fn turn(session: &mut dyn Session, ask: &TurnAsk<'_>, usage: &mut Usage) -> Resu
         };
         let mut done = false;
         for event in events {
+            if let Some(watch) = ask.watch {
+                watch(&event)?;
+            }
             match event.kind.as_str() {
                 "turn.started" => started = true,
                 "message.delta" | "message.completed" if event.role.as_deref() == Some("assistant") => {
@@ -699,7 +725,7 @@ pub fn run_answered(
         Err(error) => return (Err(SessionError::Start(error)), usage),
     };
     let deadline = Instant::now() + limits.max_wall;
-    let ask = TurnAsk { root: start.cwd, text: prompt, title: "Bridge asked for a review", deadline, limits, cancel, activity: start.activity };
+    let ask = TurnAsk { root: start.cwd, text: prompt, title: "Bridge asked for a review", deadline, limits, cancel, activity: start.activity, watch: None };
     let mut result = turn(session.as_mut(), &ask, &mut usage).and_then(|said| read_review(&said).map_err(SessionError::Contract));
     for _ in 0..MAX_REPAIRS {
         let Err(SessionError::Contract(error)) = &result else { break };

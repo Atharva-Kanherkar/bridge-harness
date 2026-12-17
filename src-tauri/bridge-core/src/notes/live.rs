@@ -46,6 +46,11 @@ impl LiveBackend {
         let scratch = core.chat_scratch_dir(SCRATCH);
         Self { core, scratch }
     }
+
+    /// Every agent this Mac has, as Settings lists them.
+    pub(crate) fn descriptors(&self) -> Vec<crate::model::AdapterDescriptor> {
+        self.core.adapter_registry.descriptors()
+    }
 }
 
 impl ModelBackend for LiveBackend {

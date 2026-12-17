@@ -19,6 +19,9 @@
 #   cargo +nightly fuzz run auto_turn_outcome corpus/auto_turn_outcome seeds/auto_turn_outcome -- -max_total_time=300
 #   cargo +nightly fuzz run html_render_page corpus/html_render_page seeds/html_render_page -- -max_total_time=300
 #   cargo +nightly fuzz run org_insight_check corpus/org_insight_check seeds/org_insight_check -- -max_total_time=300
+#   cargo +nightly fuzz run bench_mining corpus/bench_mining seeds/bench_mining -- -max_total_time=300
+#   cargo +nightly fuzz run bench_grade corpus/bench_grade seeds/bench_grade -- -max_total_time=300
+#   cargo +nightly fuzz run bench_wire corpus/bench_wire seeds/bench_wire -- -max_total_time=300
 #
 # Its own workspace so the main build never compiles libfuzzer.
 [package]
@@ -201,6 +204,27 @@ bench = false
 [[bin]]
 name = "org_insight_check"
 path = "fuzz_targets/org_insight_check.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bench_mining"
+path = "fuzz_targets/bench_mining.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bench_grade"
+path = "fuzz_targets/bench_grade.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bench_wire"
+path = "fuzz_targets/bench_wire.rs"
 test = false
 doc = false
 bench = false

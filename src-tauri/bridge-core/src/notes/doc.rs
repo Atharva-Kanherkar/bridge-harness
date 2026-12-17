@@ -408,6 +408,29 @@ impl RecordsPatch {
     }
 }
 
+/// The byte index of a UTF-16 offset into `text`, or `None` past its end.
+/// An offset inside a surrogate pair rounds down to the character's start.
+pub(crate) fn byte_of_utf16(text: &str, utf16: usize) -> Option<usize> {
+    let mut units = 0usize;
+    for (byte, ch) in text.char_indices() {
+        if units >= utf16 {
+            return Some(byte);
+        }
+        units += ch.len_utf16();
+        if units > utf16 {
+            return Some(byte);
+        }
+    }
+    (units >= utf16).then_some(text.len())
+}
+
+/// The UTF-16 offset of a byte index into `text`, clamped to its end.
+pub(crate) fn utf16_of_byte(text: &str, byte: usize) -> usize {
+    let end = byte.min(text.len());
+    let end = (0..=end).rev().find(|&index| text.is_char_boundary(index)).unwrap_or(0);
+    text[..end].encode_utf16().count()
+}
+
 fn json_string(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
@@ -519,6 +542,37 @@ impl PageDoc {
         let text = self.doc.get_or_insert_text(BODY);
         let txn = self.doc.transact();
         text.get_string(&txn)
+    }
+
+    /// A position in the body that follows edits around it (a Yjs relative
+    /// position, v1 bytes), from a UTF-16 offset as the editor counts.
+    /// `None` past the end.
+    pub fn sticky_at_utf16(&self, utf16: u32) -> Option<Vec<u8>> {
+        use yrs::updates::encoder::Encode;
+        use yrs::IndexedSequence;
+        let text = self.doc.get_or_insert_text(BODY);
+        let txn = self.doc.transact();
+        let body = text.get_string(&txn);
+        let byte = byte_of_utf16(&body, utf16 as usize)?;
+        // Ties to the character after the caret. At the very end there is
+        // none, so the position is the end of the text itself.
+        let sticky = if byte < body.len() {
+            text.sticky_index(&txn, u32::try_from(byte).ok()?, yrs::Assoc::After)?
+        } else {
+            yrs::StickyIndex::from_type(&txn, &text, yrs::Assoc::After)
+        };
+        Some(sticky.encode_v1())
+    }
+
+    /// Where a position from [`Self::sticky_at_utf16`] (from any install) is
+    /// in the body now, as a UTF-16 offset. `None` for bytes that are not one.
+    pub fn utf16_of_sticky(&self, bytes: &[u8]) -> Option<u32> {
+        let sticky = yrs::StickyIndex::decode_v1(bytes).ok()?;
+        let text = self.doc.get_or_insert_text(BODY);
+        let txn = self.doc.transact();
+        let offset = sticky.get_offset(&txn)?;
+        let body = text.get_string(&txn);
+        u32::try_from(utf16_of_byte(&body, offset.index as usize)).ok()
     }
 
     pub fn props(&self) -> Props {

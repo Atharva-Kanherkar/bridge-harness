@@ -536,6 +536,9 @@ pub struct BridgeCore {
     pub team_telemetry: crate::team_telemetry::TeamTelemetryRuntime,
     /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
+    /// The Bridge phone app on the local network: the listener's report,
+    /// signed-in phones and the sign-in throttle. See `phone_link`.
+    pub phone_link: Arc<crate::phone_link::PhoneLinkRuntime>,
     /// Last time each session produced adapter output, used by the worker
     /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
     /// only — process death is already handled by the reader-thread EOF path.
@@ -569,6 +572,10 @@ pub struct BridgeCore {
     pub events: EventBus,
     /// Bridge Notes: its own `notes.db`, one write path for people and agents.
     pub notes: Arc<crate::notes::service::NotesService>,
+    /// Live sockets to the page rooms of open pages (A7).
+    pub realtime: Arc<crate::notes::realtime::Realtime>,
+    /// Requests for the agent on synced pages (A8), between notes passes.
+    pub comment_runs: Arc<crate::cloud_sync::comments::CommentRuns>,
     /// Trail GitHub reads that failed, and when each is due again.
     pub trail_reads: crate::trails::issues::ReadBackoff,
     /// Wakes the Factory outbox worker when a change queues a side effect.
@@ -632,6 +639,8 @@ pub struct BridgeCore {
     /// The review runner's live state in this process: the steps it runs,
     /// the cancel token of each job it is driving, and its wake signal.
     pub reviews: crate::reviews::ReviewRuntime,
+    /// Bridge Bench: the run in flight and what Git said about old chats.
+    pub bench: crate::bench::BenchRuntime,
     /// The prewarm of a new Claude chat: its reservations and its one warm
     /// process. See [`crate::chat_prewarm`].
     pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
@@ -747,6 +756,7 @@ impl BridgeCore {
         crate::team_telemetry::wake(self);
         // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
+        self.bench.retire();
     }
 
     pub fn is_retired(&self) -> bool {
@@ -929,6 +939,7 @@ impl BridgeCore {
             sync: Default::default(),
             team_telemetry: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),
@@ -939,6 +950,8 @@ impl BridgeCore {
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
+            realtime: Default::default(),
+            comment_runs: Default::default(),
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),
@@ -958,6 +971,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction: crate::early_compaction::Tracker::default(),
             reviews: crate::reviews::ReviewRuntime::default(),
+            bench: crate::bench::BenchRuntime::default(),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         }
     }
@@ -1092,13 +1106,17 @@ impl BridgeCore {
         // what this install writes.
         notes.set_person(crate::bridge_account::stored_user(&connection).ok().flatten().map(|user| user.id));
         let sync = crate::cloud_sync::SyncRuntime::default();
+        let realtime = Arc::new(crate::notes::realtime::Realtime::default());
         {
             let events = events.clone();
             // A published page that shares its latest version moves its link
             // once its edits stop (`cloud_sync::share_latest`).
             let share_latest = sync.share_latest().clone();
+            // An open page's socket sends a local write within a tick (A7).
+            let realtime = realtime.clone();
             notes.set_listener(Arc::new(move |change: &bridge_protocol::messages::NotePageChanged| {
                 share_latest.touch(&change.page_id);
+                realtime.local_change(&change.page_id);
                 events.publish(crate::events::CoreEvent::NotesPageChanged(change.clone()));
             }));
         }
@@ -1158,6 +1176,7 @@ impl BridgeCore {
             sync,
             team_telemetry: Default::default(),
             companion: Default::default(),
+            phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),
             worker_activity: Mutex::new(HashMap::new()),
@@ -1168,6 +1187,8 @@ impl BridgeCore {
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             events,
             notes,
+            realtime,
+            comment_runs: Default::default(),
             trail_reads: Default::default(),
             factory_outbox: Default::default(),
             factory_sandboxes: Default::default(),
@@ -1187,6 +1208,7 @@ impl BridgeCore {
             usage_overview: crate::usage_overview::UsageOverviewService::default(),
             early_compaction,
             reviews: crate::reviews::ReviewRuntime::default(),
+            bench: crate::bench::BenchRuntime::default(),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         })
     }

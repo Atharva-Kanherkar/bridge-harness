@@ -218,6 +218,10 @@ describe("the project tree", () => {
     // A folded row holding the open chat is filled so the chat can be found.
     mount({ onSetProjectCollapsed, activeSessionId: "c-login", projectLayout: { ...LAYOUT, groups: LAYOUT.groups.map(group => group.id === "work" ? { ...group, collapsed: true } : group) } });
     expect(rowOf("group:work").className).toContain("bg-accent font-medium");
+    // Unfolded, the chat row is the one highlight: no pill behind its folders.
+    mount({ activeSessionId: "c-login" });
+    expect(rowOf("group:work").className).not.toContain("bg-accent font-medium");
+    expect(rowOf("project:web-app").className).not.toContain("bg-accent font-medium");
   });
 
   it("folds on its own when the host cannot keep folds", () => {

@@ -7,6 +7,7 @@ import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
 import { followsLatest, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
 import { isBundle, type Bundle } from "./bundle";
 import { Page } from "./Page";
+import { PageComments } from "./PageComments";
 
 const REFUSALS: Record<Refusal | "missing", { title: string; detail: string }> = {
   no_access: { title: "You don't have access to this page", detail: "It may have been removed, or it was not shared with you." },
@@ -132,7 +133,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
   }
   const older = boot.mode === "private" && boot.version !== boot.currentVersion;
   return (
-    <div ref={content} className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10">
+    <div ref={content} className="mx-auto flex min-h-dvh max-w-3xl flex-col gap-6 px-6 py-10 has-[aside[aria-label=Comments]]:lg:max-w-6xl">
       {older && (
         <p role="status" className="rounded-lg border border-border px-3 py-2 text-ui text-muted-foreground">
           You're reading an earlier version.{" "}
@@ -141,7 +142,16 @@ function Reader({ boot: opened }: { boot: Reading }) {
           </a>
         </p>
       )}
-      {bundle === null ? <PageSkeleton title={boot.title} /> : <Page bundle={bundle} asset={routes.asset} />}
+      {bundle === null ? (
+        <PageSkeleton title={boot.title} />
+      ) : boot.mode === "private" && followsLatest(boot) ? (
+        // Comments are on the latest version only: an older one's text may not have the quotes.
+        <PageComments artifactId={boot.artifactId} version={boot.version}>
+          <Page bundle={bundle} asset={routes.asset} />
+        </PageComments>
+      ) : (
+        <Page bundle={bundle} asset={routes.asset} />
+      )}
       <footer className="mt-auto border-t border-border pt-4 text-meta text-muted-foreground">Shared from Bridge</footer>
     </div>
   );

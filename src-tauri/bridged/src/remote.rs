@@ -19,6 +19,7 @@
 
 use crate::server::{
     admit, handle_connection, overloaded_response, spawn_connection, Frame, FrameSink, FrameSource,
+    Principal,
 };
 use crate::{Daemon, DaemonState, StartupError, MAX_FRAME_BYTES};
 use std::io::{ErrorKind, Read, Write};
@@ -33,11 +34,11 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 
 /// How often a blocked read or write wakes so shutdown and close flags are
 /// observed.
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Tight bound for a best-effort WebSocket Close frame when tearing down an
 /// uncontended connection.
-const CLOSE_FRAME_TIMEOUT: Duration = Duration::from_millis(50);
+pub(crate) const CLOSE_FRAME_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// What the operator asked for with `--listen`, validated.
 #[derive(Debug, Clone)]
@@ -170,7 +171,7 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
                         closed,
                         state: state.clone(),
                     });
-                    handle_connection(core, state, events, WsSource { link: link.clone(), deadline }, link)
+                    handle_connection(core, state, events, WsSource { link: link.clone(), deadline }, link, Principal::Token)
                 });
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
@@ -184,7 +185,7 @@ pub(crate) fn serve_remote(daemon: &Daemon, remote: RemoteListener) -> std::io::
 
 /// Beyond the connection cap there is no upgrade: a plain HTTP 503 carrying
 /// the same `overloaded` error body.
-fn refuse_overloaded(mut stream: TcpStream) {
+pub(crate) fn refuse_overloaded(mut stream: TcpStream) {
     use std::io::Write;
     drop(stream.set_write_timeout(Some(POLL_INTERVAL)));
     let body = serde_json::to_string(&overloaded_response()).unwrap_or_default();
@@ -206,13 +207,13 @@ fn refuse_overloaded(mut stream: TcpStream) {
 /// with a timeout is never restarted: it fails with EINTR even with no handler
 /// installed, if the process is stopped and resumed (signal(7)), and that
 /// would otherwise drop every connected client.
-struct DeadlineStream {
-    stream: TcpStream,
-    read_deadline: Option<Instant>,
-    write_deadline: Option<Instant>,
-    current_write_timeout: Duration,
-    closed: Arc<AtomicBool>,
-    state: Arc<DaemonState>,
+pub(crate) struct DeadlineStream {
+    pub(crate) stream: TcpStream,
+    pub(crate) read_deadline: Option<Instant>,
+    pub(crate) write_deadline: Option<Instant>,
+    pub(crate) current_write_timeout: Duration,
+    pub(crate) closed: Arc<AtomicBool>,
+    pub(crate) state: Arc<DaemonState>,
 }
 
 impl Read for DeadlineStream {

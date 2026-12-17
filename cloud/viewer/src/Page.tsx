@@ -167,7 +167,12 @@ export function Page({ bundle, asset }: { bundle: Bundle; asset: (sha256: string
   }, [bundle.features]);
   return (
     <article className="flex flex-col gap-4 text-message">
-      {bundle.title && <h1 className="text-title font-semibold">{bundle.title}</h1>}
+      {/* The title is not in the page's words, so comment quotes leave it out. */}
+      {bundle.title && (
+        <h1 data-comment-skip="" className="text-title font-semibold">
+          {bundle.title}
+        </h1>
+      )}
       <Pieces pieces={pieces} bundle={bundle} asset={asset} />
     </article>
   );
