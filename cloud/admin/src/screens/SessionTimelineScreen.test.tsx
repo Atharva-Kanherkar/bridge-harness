@@ -108,7 +108,7 @@ describe("session timeline", () => {
     const host = await render(<SessionsScreen api={apiFor(cloud(() => head(2, false, failed)))} org={ORG} selfId="p_self" reload={noReload} />);
     expect(host.querySelector('section[aria-label="Turn 1"]')?.textContent).toContain("Turn failedSign-in stopped working");
     expect(host.querySelector('section[aria-label="Turn 2"]')?.textContent).toContain("Turn failedReason not known");
-    const source = readFileSync(path.resolve(__dirname, "../../../src/org-telemetry.ts"), "utf8");
+    const source = readFileSync(path.resolve(__dirname, "../../../src/failure-reasons.ts"), "utf8");
     const block = /export const FAILURE_REASONS = \[([\s\S]*?)\] as const/.exec(source)?.[1] ?? "";
     expect(Object.keys(FAILURES)).toEqual([...block.matchAll(/"([a-z_]+)"/g)].map((match) => match[1]));
   });
