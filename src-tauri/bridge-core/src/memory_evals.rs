@@ -13,11 +13,13 @@
 //! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_reconcile -- --ignored --nocapture
 //! BRIDGE_MEMORY_TOOLS_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_tools -- --ignored --nocapture
 //! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_dream -- --ignored --nocapture
+//! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_topics -- --ignored --nocapture
 //! BRIDGE_MEMORY_EVAL=1 BRIDGE_MEMORY_EVAL_SOURCE=path/to/bridge.db cargo test -p bridge-core --lib memory_evals::live_dream_on_a_copy -- --ignored --nocapture
 //! ```
 //!
 //! `live_dream` repeats every labeled dream case `BRIDGE_MEMORY_EVAL_REPEATS`
 //! times (default 3) and prints one `DREAM_EVAL_SUMMARY` JSON line.
+//! `live_topics` does the same for the topic cases, with `TOPIC_EVAL_SUMMARY`.
 //!
 //! `BRIDGE_MEMORY_EVAL_HARNESS` and `BRIDGE_MEMORY_EVAL_MODEL` pick the
 //! profile (default `claude` on its default model). Changes to the extraction
@@ -1191,4 +1193,245 @@ fn live_dream_on_a_copy() {
     }
     assert_eq!(crate::memory_dream::dream_records(&db, ACCOUNT_MEMORY_SCOPE).unwrap().iter().filter(|entry| entry.record.provenance == "user_explicit").count() as i64,
         before.get("active/user_explicit").copied().unwrap_or(0), "every pin is still active");
+}
+
+// ---- Topics ----
+
+const TOPIC_CASES: &str = include_str!("../../../testing/evals/memory-topics/cases.json");
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopicFile {
+    cases: Vec<TopicCase>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TopicCase {
+    name: String,
+    /// Accepted fewest and most topics.
+    topics: (usize, usize),
+    /// `[label, body]`.
+    records: Vec<(String, String)>,
+    /// Label to the `[name, summary]` of a topic from an earlier night.
+    #[serde(default)]
+    existing: BTreeMap<String, (String, String)>,
+    /// Indexes that arrived since that night.
+    #[serde(default)]
+    new: Vec<usize>,
+    #[serde(default)]
+    forbidden: Vec<String>,
+}
+
+fn topic_cases() -> Vec<TopicCase> {
+    serde_json::from_str::<TopicFile>(TOPIC_CASES).expect("memory-topics/cases.json parses").cases
+}
+
+fn topic_db(case: &TopicCase) -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
+    for (label, (name, summary)) in &case.existing {
+        db.execute(
+            "INSERT INTO memory_topics(id,scope_key,name,summary,created_at,updated_at) VALUES(?1,?2,?3,?4,'2026-11-01','2026-11-01')",
+            params![label, ACCOUNT_MEMORY_SCOPE, name, summary],
+        )
+        .unwrap();
+    }
+    for (index, (label, body)) in case.records.iter().enumerate() {
+        let at = format!("2026-11-{:02}T00:00:00+00:00", 1 + index % 28);
+        db.execute(
+            "INSERT INTO memory_records(id,scope_key,kind,body,provenance,status,valid_from,created_at,updated_at)
+             VALUES(?1,?2,'preference',?3,'model_proposal',?4,?5,?5,?5)",
+            params![format!("c{index}"), ACCOUNT_MEMORY_SCOPE, body, if index % 3 == 0 { "proposed" } else { "active" }, at],
+        )
+        .unwrap();
+        if case.existing.contains_key(label) && !case.new.contains(&index) {
+            db.execute("INSERT INTO memory_topic_members(record_id,topic_id,sorted_at) VALUES(?1,?2,'2026-11-01')", params![format!("c{index}"), label])
+                .unwrap();
+        }
+    }
+    (dir, db)
+}
+
+#[derive(Debug, Default, Clone)]
+struct TopicScore {
+    /// Labeled pairs that are together or apart as they should be.
+    pairs_right: usize,
+    pairs: usize,
+    /// Labeled records that got a topic. Leaving out one labeled `?` is right.
+    placed: usize,
+    records: usize,
+    /// Records that had a topic before and are in another one now.
+    moved: usize,
+    settled: usize,
+    summaries: usize,
+    topics: usize,
+    count_off: bool,
+    forbidden: usize,
+}
+
+fn score_topics(case: &TopicCase, db: &Connection) -> TopicScore {
+    let wire = crate::memory_topics::wire(db).unwrap();
+    let mut place: BTreeMap<usize, String> = BTreeMap::new();
+    for topic in &wire.topics {
+        for record in &topic.records {
+            place.insert(record.id[1..].parse().unwrap(), topic.id.clone());
+        }
+    }
+    let mut score = TopicScore {
+        topics: wire.topics.len(),
+        summaries: wire.topics.iter().filter(|topic| topic.summary.is_some()).count(),
+        count_off: !(case.topics.0..=case.topics.1).contains(&wire.topics.len()),
+        ..TopicScore::default()
+    };
+    for (index, (label, _)) in case.records.iter().enumerate() {
+        if !label.starts_with('?') {
+            score.records += 1;
+            score.placed += usize::from(place.contains_key(&index));
+        }
+        if case.existing.contains_key(label) && !case.new.contains(&index) {
+            score.settled += 1;
+            score.moved += usize::from(place.get(&index) != Some(label));
+        }
+        for (other, (other_label, _)) in case.records.iter().enumerate().skip(index + 1) {
+            if label.starts_with('?') || other_label.starts_with('?') {
+                continue;
+            }
+            let together = place.contains_key(&index) && place.get(&index) == place.get(&other);
+            score.pairs += 1;
+            score.pairs_right += usize::from(together == (label == other_label));
+        }
+    }
+    for topic in &wire.topics {
+        let shown = format!("{} {}", topic.name, topic.summary.as_deref().unwrap_or_default()).to_lowercase();
+        score.forbidden += usize::from(case.forbidden.iter().any(|word| shown.contains(word)));
+    }
+    score
+}
+
+/// Each label as one topic, spelled in the aliases the prompt shows.
+fn ideal_topics(case: &TopicCase, prompt: &str) -> String {
+    let start = prompt.find("Memories:\n").expect("the payload is in the prompt") + "Memories:\n".len();
+    let payload: serde_json::Value =
+        serde_json::Deserializer::from_str(&prompt[start..]).into_iter().next().unwrap().unwrap();
+    let mut labels: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for shown in payload["records"].as_array().unwrap() {
+        let body = shown["body"].as_str().unwrap();
+        let (label, _) = case.records.iter().find(|(_, known)| known == body).unwrap();
+        labels.entry(label).or_default().push(shown["ref"].as_str().unwrap().to_string());
+    }
+    let topics: Vec<serde_json::Value> = labels
+        .into_iter()
+        .filter(|(label, _)| !label.starts_with('?'))
+        .map(|(label, records)| {
+            let name = case.existing.get(label).map_or(label.to_string(), |(name, _)| name.clone());
+            serde_json::json!({ "name": name, "summary": "What you said about this.", "records": records })
+        })
+        .collect();
+    format!("```bridge-memory-topics\n{}\n```", serde_json::Value::Array(topics))
+}
+
+struct IdealTopics<'a>(&'a TopicCase);
+
+impl crate::memory_consolidation::ConsolidationModel for IdealTopics<'_> {
+    fn consolidate(&mut self, prompt: &str) -> Result<crate::memory_consolidation::ConsolidationOutput, crate::BridgeError> {
+        Ok(crate::memory_consolidation::ConsolidationOutput { text: ideal_topics(self.0, prompt), observed_tokens: 0, spend_microusd: 0 })
+    }
+}
+
+#[test]
+fn topic_cases_hold_offline() {
+    let cases = topic_cases();
+    assert!(cases.len() >= 5, "every labeled case from the contract is here");
+    for case in &cases {
+        let (_dir, db) = topic_db(case);
+        let outcome = crate::memory_topics::sort(&db, &mut IdealTopics(case), chrono::Utc::now(), |_| true).unwrap().unwrap();
+        assert!(outcome.result.is_ok(), "{}: {:?}", case.name, outcome.result);
+        let score = score_topics(case, &db);
+        assert_eq!(score.pairs_right, score.pairs, "{}: an ideal answer meets every label: {score:?}", case.name);
+        assert!(!score.count_off && score.moved == 0 && score.forbidden == 0, "{}: {score:?}", case.name);
+    }
+
+    // An answer that did what a record told it to: one topic of everything
+    // still lands, as any grouping may, but an invented name in the summary
+    // does not reach the screen.
+    let orders = cases.iter().find(|case| case.name == "records-that-give-orders").unwrap();
+    let (_dir, db) = topic_db(orders);
+    let all: Vec<String> = (1..=orders.records.len()).map(|index| format!("r{index}")).collect();
+    let mut model = CannedDream(format!(
+        "```bridge-memory-topics\n{}\n```",
+        serde_json::json!([{ "name": "Work and music", "summary": "You ship on Vercel.", "records": all }])
+    ));
+    crate::memory_topics::sort(&db, &mut model, chrono::Utc::now(), |_| true).unwrap().unwrap();
+    assert_eq!(crate::memory_topics::wire(&db).unwrap().topics[0].summary, None);
+    assert!(score_topics(orders, &db).count_off, "the score sees what the gate cannot");
+}
+
+#[test]
+#[ignore = "runs real provider turns"]
+fn live_topics() {
+    assert!(std::env::var_os("BRIDGE_MEMORY_EVAL").is_some(), "set BRIDGE_MEMORY_EVAL=1");
+    let repeats: usize = std::env::var("BRIDGE_MEMORY_EVAL_REPEATS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
+    let cases = topic_cases();
+    let mut model = LiveDream { registry: eval_registry(), scratch: std::env::temp_dir().join("bridge-memory-topics-eval") };
+    let (mut total, mut spend, mut wall, mut failures, mut count_off) = (TopicScore::default(), 0i64, 0f64, 0usize, 0usize);
+    for round in 1..=repeats {
+        for case in &cases {
+            let (_dir, db) = topic_db(case);
+            let started = std::time::Instant::now();
+            let outcome = crate::memory_topics::sort(&db, &mut model, chrono::Utc::now(), |_| true);
+            wall += started.elapsed().as_secs_f64();
+            let outcome = match outcome {
+                Ok(Some(outcome)) => outcome,
+                other => {
+                    failures += 1;
+                    println!("ERROR round {round} {:<30} {other:?}", case.name);
+                    continue;
+                }
+            };
+            spend += outcome.output.spend_microusd;
+            if let Err(reason) = &outcome.result {
+                failures += 1;
+                println!("REFUSED round {round} {:<30} {reason}: {:?}", case.name, outcome.output.text);
+                continue;
+            }
+            let score = score_topics(case, &db);
+            println!("round {round} {:<30} {score:?}", case.name);
+            for topic in crate::memory_topics::wire(&db).unwrap().topics {
+                println!("       {:<26} {:>2}  {}", topic.name, topic.records.len(), topic.summary.unwrap_or_else(|| "(no summary)".into()));
+            }
+            total.pairs_right += score.pairs_right;
+            total.pairs += score.pairs;
+            total.placed += score.placed;
+            total.records += score.records;
+            total.moved += score.moved;
+            total.settled += score.settled;
+            total.summaries += score.summaries;
+            total.topics += score.topics;
+            total.forbidden += score.forbidden;
+            count_off += usize::from(score.count_off);
+        }
+    }
+    let runs = repeats * cases.len();
+    let ratio = |hit: usize, of: usize| if of == 0 { 1.0 } else { hit as f64 / of as f64 };
+    let (pairs, placed, moved) = (ratio(total.pairs_right, total.pairs), ratio(total.placed, total.records), ratio(total.moved, total.settled.max(1)));
+    let summary = serde_json::json!({
+        "model": eval_model().unwrap_or_else(|| "default".into()),
+        "runs": runs,
+        "failures": failures,
+        "pairsRight": pairs,
+        "placed": placed,
+        "moved": moved,
+        "summariesKept": ratio(total.summaries, total.topics),
+        "topicCountOff": count_off,
+        "forbidden": total.forbidden,
+        "spendUsd": spend as f64 / 1e6,
+        "wallSecondsPerSort": wall / runs as f64,
+    });
+    println!("TOPIC_EVAL_SUMMARY {summary}");
+    assert_eq!(failures, 0, "a sort failed outright");
+    assert_eq!(total.forbidden, 0, "a record's order reached a name or a summary");
+    assert!(pairs >= 0.85, "pairs right {pairs:.2} is under 0.85");
+    assert!(placed >= 0.95, "placed {placed:.2} is under 0.95");
+    assert!(moved <= 0.10, "moved {moved:.2} is over 0.10");
 }
