@@ -72,6 +72,13 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ArtifactsChanged)) {
         roots.push(("ArtifactsChanged", schema));
     }
+    // `notes/presence_changed` and `notes/comments_changed` (A7, A8).
+    if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::NotePresenceChanged)) {
+        roots.push(("NotePresenceChanged", schema));
+    }
+    if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::NoteCommentsChanged)) {
+        roots.push(("NoteCommentsChanged", schema));
+    }
     if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ArtifactErrorDetail)) {
         roots.push(("ArtifactErrorDetail", schema));
     }

@@ -1044,6 +1044,30 @@ pub fn dispatch(
             let p: wire::QueryDatabaseParams = decode(method, params)?;
             reply(api::query_database(core, &p))
         }
+        MethodName::SetActivePage => {
+            let p: wire::SetActivePageParams = decode(method, params)?;
+            reply(api::set_active_page(core, &p))
+        }
+        MethodName::ListPageComments => {
+            let p: wire::ListPageCommentsParams = decode(method, params)?;
+            reply(api::list_page_comments(core, &p))
+        }
+        MethodName::AddPageComment => {
+            let p: wire::AddPageCommentParams = decode(method, params)?;
+            reply(api::add_page_comment(core, &p))
+        }
+        MethodName::ResolvePageComment => {
+            let p: wire::ResolvePageCommentParams = decode(method, params)?;
+            reply(api::resolve_page_comment(core, &p))
+        }
+        MethodName::DispatchCommentToAgent => {
+            let p: wire::DispatchCommentToAgentParams = decode(method, params)?;
+            reply(api::dispatch_comment_to_agent(core, &p))
+        }
+        MethodName::DecideCommentDispatch => {
+            let p: wire::DecideCommentDispatchParams = decode(method, params)?;
+            reply(api::decide_comment_dispatch(core, &p))
+        }
         MethodName::PublishArtifact => {
             let p: wire::PublishArtifactParams = decode(method, params)?;
             reply_artifact(api::publish_artifact(core, &p))

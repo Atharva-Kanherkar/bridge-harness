@@ -292,6 +292,7 @@ pub(crate) fn start_with(core: Arc<BridgeCore>, config: ConfigSource, auth: Arc<
             // The next full pass records it for the Notes switch.
             Err(error) => eprintln!("bridge notes sync: {}", error.message()),
         }
+        super::comments::after_pass(&notes_core);
     });
     if notes.is_err() {
         eprintln!("bridge cloud sync: could not start the notes thread");

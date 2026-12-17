@@ -1,7 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
-import { mergeUpdates } from "yjs";
-import { iso, sha256Hex } from "./bytes";
+import { decodeUpdate, mergeUpdates } from "yjs";
+import { iso, sha256Hex, updateIdOf } from "./bytes";
+import { getDevice, sessionRevoked } from "./directory";
 import type { Env } from "./env";
+import { notifyMention } from "./companion";
+import { decodeFrame, encodeFrame, KIND } from "./live-frames";
+import { enforceNotesPolicy, pageAccess, primary } from "./page-access";
+import { ACTOR, clampHlc, PAGE_LIMITS } from "./pages";
+import { CommentStore, type AddCommentInput, type AddCommentResult, type DispatchView, type Outcome, type StoredComment, type ThreadView } from "./room-comments";
 
 /**
  * One shared page's write authority: a SQLite-backed Durable Object per page,
@@ -240,13 +246,79 @@ export interface RemovedVersion {
 
 const ACTIVE_SNAPSHOT = "SELECT * FROM snapshots WHERE superseded_at IS NULL ORDER BY upto_seq DESC LIMIT 1";
 
+/** The live lane's limits (A7). */
+export const LIVE_LIMITS = {
+  /** Open editor sockets per page; far under the runtime's cap, so a broadcast stays cheap. */
+  maxSockets: 100,
+  /** A socket's access is checked against the primary again after this long. */
+  recheckMs: 60_000,
+  /** One awareness frame, header and all. */
+  maxAwarenessBytes: 4096,
+  /** Awareness frames a socket may send in one second; the rest are dropped. */
+  awarenessPerSecond: 10,
+  /** One `sync_step2` frame carries at most this many update bytes. */
+  maxStep2Bytes: 1024 * 1024,
+  /** Rows per tail read while answering `sync_step1`. */
+  step2Rows: 200,
+} as const;
+
+/** Who a socket is, verified by the Worker before the upgrade. */
+export interface LiveIdentity {
+  personId: string;
+  displayName: string;
+  color: string;
+  deviceId: string;
+  sessionId: string;
+  role: "editor" | "owner";
+  grantEpoch: number;
+  personEpoch: number;
+  policyEpoch: number;
+  pageId: string;
+  ownerId: string;
+}
+
+/** What the room keeps on each socket, across hibernation. */
+export interface LiveAttachment extends LiveIdentity {
+  recheckAfter: number;
+  awarenessClientId: string | null;
+  windowStartMs: number;
+  awarenessCount: number;
+}
+
+/** The header the Worker passes the verified identity in. Never read from a client. */
+export const LIVE_IDENTITY_HEADER = "x-bridge-live-identity";
+
+/** Who a new comment mentions, already checked to read the page, and what their phone shows. */
+export interface MentionPlan {
+  personIds: string[];
+  pageTitle: string;
+  actorName: string;
+}
+
+export interface RevokeLive {
+  personId?: string;
+  sessionId?: string;
+  /** Check every open socket again and close only those that lost access. */
+  recheckAll?: boolean;
+  reason: string;
+}
+
+const CLIENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const STICKY = /^[A-Za-z0-9+/=]{0,512}$/;
+const sticky = (value: unknown) => (typeof value === "string" && STICKY.test(value) ? value : null);
+
 export class PageRoom extends DurableObject<Env> {
   /** When this isolate last bumped the catalog; lost on eviction, which only means one early bump. */
   private lastBumpAt = 0;
 
+  /** Messages that woke `webSocketMessage` in this isolate; a test reads it. */
+  liveMessages = 0;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     for (const statement of SCHEMA) this.ctx.storage.sql.exec(statement);
+    // Keep-alive pings are answered by the runtime: a quiet room stays asleep.
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   // ---------------------------------------------------------------- meta
@@ -327,6 +399,12 @@ export class PageRoom extends DurableObject<Env> {
    * already recomputed every `update_id` and parsed every update.
    */
   async push(input: PushInput): Promise<PushOutcome> {
+    const outcome = await this.applyPush(input);
+    if (outcome.ok) await this.broadcastApplied(input, outcome, null);
+    return outcome;
+  }
+
+  private async applyPush(input: PushInput): Promise<PushOutcome> {
     const at = iso(input.now);
     const outcome = this.ctx.storage.transactionSync((): PushOutcome => {
       if (!this.claim(input.pageId, input.ownerId, input.orgId)) return { ok: false, reason: "owner_mismatch" };
@@ -429,6 +507,459 @@ export class PageRoom extends DurableObject<Env> {
     );
   }
 
+  // ---------------------------------------------------------------- live lane (A7)
+
+  /**
+   * The upgrade, forwarded by the Worker after it checked the caller is an
+   * editor or owner (`liveSocketHandler`). The identity comes from the
+   * Worker's header only; nothing the client sends later can change it.
+   */
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("upgrade_required", { status: 426 });
+    let identity: LiveIdentity;
+    try {
+      identity = JSON.parse(request.headers.get(LIVE_IDENTITY_HEADER) ?? "") as LiveIdentity;
+    } catch {
+      return new Response("not_found", { status: 404 });
+    }
+    if (!identity?.personId || this.meta("owner_id") !== identity.ownerId) return new Response("not_found", { status: 404 });
+    if (this.ctx.getWebSockets().length >= LIVE_LIMITS.maxSockets) {
+      return new Response(JSON.stringify({ error: "room_full" }), { status: 503, headers: { "content-type": "application/json" } });
+    }
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server, [`p:${identity.personId}`, `sid:${identity.sessionId}`, `d:${identity.deviceId}`].map((tag) => tag.slice(0, 256)));
+    const attachment: LiveAttachment = {
+      ...identity,
+      recheckAfter: Date.now() + LIVE_LIMITS.recheckMs,
+      awarenessClientId: null,
+      windowStartMs: 0,
+      awarenessCount: 0,
+    };
+    server.serializeAttachment(attachment);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private attachment(ws: WebSocket): LiveAttachment | null {
+    return (ws.deserializeAttachment() as LiveAttachment | null) ?? null;
+  }
+
+  private send(ws: WebSocket, frame: Uint8Array): void {
+    try {
+      ws.send(frame);
+    } catch {
+      // A socket closing under us; its close handler cleans up.
+    }
+  }
+
+  private refuse(ws: WebSocket, code: string, message: string): void {
+    this.send(ws, encodeFrame(KIND.error, { code, message }));
+  }
+
+  /** Whether the socket's person may still edit this page, read from the primary. */
+  private async stillAllowed(attachment: LiveAttachment): Promise<boolean> {
+    try {
+      const db = primary(this.env);
+      if (await sessionRevoked(db, attachment.sessionId)) return false;
+      const device = await getDevice(db, attachment.deviceId);
+      if (!device || device.person_id !== attachment.personId || device.revoked_at !== null) return false;
+      const access = await pageAccess(this.env, attachment.personId, attachment.pageId, "editor");
+      await enforceNotesPolicy(db, access);
+      return access.page.owner_id === attachment.ownerId;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Close a socket for lost access, and take its caret off everyone else's screen. */
+  private closeForAccess(ws: WebSocket, reason: string): void {
+    const attachment = this.attachment(ws);
+    try {
+      ws.close(4403, reason.slice(0, 120));
+    } catch {
+      // Already closing.
+    }
+    if (attachment?.awarenessClientId) this.broadcast(encodeFrame(KIND.awarenessRemove, { clientId: attachment.awarenessClientId }), ws);
+  }
+
+  /**
+   * Recheck a socket whose minute is up. Answers whether it may go on; a
+   * socket that may not is closed `4403`.
+   */
+  private async recheckIfDue(ws: WebSocket, now: number): Promise<boolean> {
+    const attachment = this.attachment(ws);
+    if (!attachment) return false;
+    if (now < attachment.recheckAfter) return true;
+    if (!(await this.stillAllowed(attachment))) {
+      this.closeForAccess(ws, "access_ended");
+      return false;
+    }
+    ws.serializeAttachment({ ...attachment, recheckAfter: now + LIVE_LIMITS.recheckMs });
+    return true;
+  }
+
+  /** Send to every open socket but `except`. */
+  private broadcast(frame: Uint8Array, except: WebSocket | null): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws !== except) this.send(ws, frame);
+    }
+  }
+
+  /**
+   * Send page content to every open socket but `except`. A socket that only
+   * listens is rechecked here when its minute is up, so a revoked reader
+   * stops receiving within the minute.
+   */
+  private async broadcastContent(frame: Uint8Array, except: WebSocket | null): Promise<void> {
+    const now = Date.now();
+    const targets = this.ctx.getWebSockets().filter((ws) => ws !== except);
+    const allowed = await Promise.all(targets.map((ws) => this.recheckIfDue(ws, now)));
+    targets.forEach((ws, index) => {
+      if (allowed[index]) this.send(ws, frame);
+    });
+  }
+
+  private async broadcastApplied(input: PushInput, outcome: Extract<PushOutcome, { ok: true }>, except: WebSocket | null): Promise<void> {
+    if (this.ctx.getWebSockets().length === 0) return;
+    for (const [index, result] of outcome.results.entries()) {
+      const update = input.updates[index];
+      if (result.status !== "applied" || !update) continue;
+      const header = { seq: result.seq, updateId: update.update_id, hlc: update.hlc, personId: input.personId, actor: update.actor, deviceId: input.deviceId };
+      await this.broadcastContent(encodeFrame(KIND.syncBroadcast, header, update.bytes), except);
+    }
+  }
+
+  /** Tell open sockets a thread moved (A8), so they reread comments now. */
+  notifyComments(threadId: string | null): void {
+    this.broadcast(encodeFrame(KIND.commentsChanged, { threadId }), null);
+  }
+
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.liveMessages += 1;
+    const now = Date.now();
+    if (!(await this.recheckIfDue(ws, now))) return;
+    if (typeof message === "string") {
+      this.refuse(ws, "bad_frame", "Text messages other than ping are not frames.");
+      return;
+    }
+    const frame = decodeFrame(message);
+    const attachment = this.attachment(ws);
+    if (!frame || !attachment) {
+      this.refuse(ws, "bad_frame", "Not a frame this room reads.");
+      return;
+    }
+    switch (frame.kind) {
+      case KIND.syncStep1:
+        return this.answerStep1(ws, attachment, frame.header);
+      case KIND.syncUpdate:
+        return this.liveUpdate(ws, attachment, frame.header, frame.body, now);
+      case KIND.awareness:
+        return this.awareness(ws, attachment, frame.header, message.byteLength, now);
+      case KIND.awarenessRemove:
+        if (attachment.awarenessClientId) {
+          this.broadcast(encodeFrame(KIND.awarenessRemove, { clientId: attachment.awarenessClientId }), ws);
+          ws.serializeAttachment({ ...attachment, awarenessClientId: null });
+        }
+        return;
+      default:
+        this.refuse(ws, "bad_frame", "Unknown frame kind.");
+    }
+  }
+
+  /** `sync_step1 {lastSeq}`: the tail after it, in frames of at most 1 MiB, or the snapshot to start from. */
+  private answerStep1(ws: WebSocket, attachment: LiveAttachment, header: Record<string, unknown>): void {
+    const lastSeq = header.lastSeq;
+    if (typeof lastSeq !== "number" || !Number.isInteger(lastSeq) || lastSeq < 0) {
+      this.refuse(ws, "bad_frame", "sync_step1.lastSeq must be a whole number.");
+      return;
+    }
+    let after = lastSeq;
+    for (;;) {
+      const outcome = this.pull(attachment.ownerId, after, LIVE_LIMITS.step2Rows, LIVE_LIMITS.maxStep2Bytes);
+      if (!outcome.ok) {
+        this.closeForAccess(ws, "not_found");
+        return;
+      }
+      if (outcome.compacted) {
+        const { r2_key: _key, ...snapshot } = outcome.snapshot;
+        const pointer = { ...snapshot, url_path: `/v1/pages/${attachment.pageId}/state/${snapshot.sha256}` };
+        this.send(ws, encodeFrame(KIND.syncStep2, { headSeq: outcome.head_seq, updates: [], snapshot: pointer, more: false }));
+        return;
+      }
+      const rows = outcome.updates.map((update) => ({
+        seq: update.seq,
+        updateId: update.update_id,
+        hlc: update.hlc,
+        personId: update.person_id,
+        actor: update.actor,
+        len: update.bytes.byteLength,
+      }));
+      const body = new Uint8Array(outcome.updates.reduce((sum, update) => sum + update.bytes.byteLength, 0));
+      let offset = 0;
+      for (const update of outcome.updates) {
+        body.set(update.bytes, offset);
+        offset += update.bytes.byteLength;
+      }
+      this.send(ws, encodeFrame(KIND.syncStep2, { headSeq: outcome.head_seq, updates: rows, more: outcome.has_more }, body));
+      if (!outcome.has_more || outcome.updates.length === 0) return;
+      after = outcome.updates.at(-1)?.seq ?? after;
+    }
+  }
+
+  /** `sync_update`: A1's checks, the same append as a push, an ack, a broadcast. */
+  private async liveUpdate(ws: WebSocket, attachment: LiveAttachment, header: Record<string, unknown>, bytes: Uint8Array, now: number): Promise<void> {
+    const { updateId, hlc, actor } = header;
+    const fail = (message: string) => this.refuse(ws, "bad_update", message);
+    if (typeof updateId !== "string" || !/^[0-9a-f]{32}$/.test(updateId)) return fail("sync_update.updateId: invalid");
+    if (bytes.byteLength === 0) return fail("sync_update: no update bytes");
+    if (bytes.byteLength > PAGE_LIMITS.maxUpdateBytes) return fail("sync_update: larger than 512 KB");
+    if (typeof actor !== "string" || !ACTOR.test(actor)) return fail("sync_update.actor: invalid");
+    if (typeof hlc !== "string" || hlc.length > 100) return fail("sync_update.hlc: invalid");
+    let stamp: string;
+    try {
+      stamp = clampHlc(hlc, now);
+    } catch {
+      return fail("sync_update.hlc: invalid");
+    }
+    if ((await updateIdOf(bytes)) !== updateId) return fail("sync_update.updateId: does not match bytes");
+    try {
+      decodeUpdate(bytes);
+    } catch {
+      return fail("sync_update: not a Yjs v1 update");
+    }
+    const input: PushInput = {
+      pageId: attachment.pageId,
+      ownerId: attachment.ownerId,
+      orgId: this.meta("org_id") || null,
+      personId: attachment.personId,
+      deviceId: attachment.deviceId,
+      updates: [{ update_id: updateId, bytes, hlc: stamp, actor }],
+      now,
+    };
+    const outcome = await this.applyPush(input);
+    if (!outcome.ok) {
+      this.closeForAccess(ws, "not_found");
+      return;
+    }
+    const result = outcome.results[0];
+    if (result) this.send(ws, encodeFrame(KIND.syncAck, { updateId, seq: result.seq, status: result.status, headSeq: outcome.head_seq }));
+    await this.broadcastApplied(input, outcome, ws);
+  }
+
+  /** `awareness`: a caret, with the verified name and color, never stored. */
+  private awareness(ws: WebSocket, attachment: LiveAttachment, header: Record<string, unknown>, size: number, now: number): void {
+    if (size > LIVE_LIMITS.maxAwarenessBytes) return;
+    const windowStartMs = now - attachment.windowStartMs >= 1000 ? now : attachment.windowStartMs;
+    const awarenessCount = (windowStartMs === attachment.windowStartMs ? attachment.awarenessCount : 0) + 1;
+    if (awarenessCount > LIVE_LIMITS.awarenessPerSecond) {
+      ws.serializeAttachment({ ...attachment, windowStartMs, awarenessCount });
+      return;
+    }
+    const { clientId, anchor, head, blockHint } = header;
+    if (typeof clientId !== "string" || !CLIENT_ID.test(clientId)) return;
+    const hint = typeof blockHint === "string" && /^[a-z]{1,16}$/.test(blockHint) ? blockHint : null;
+    ws.serializeAttachment({ ...attachment, windowStartMs, awarenessCount, awarenessClientId: clientId });
+    this.broadcast(
+      encodeFrame(KIND.awareness, {
+        clientId,
+        anchor: sticky(anchor),
+        head: sticky(head),
+        blockHint: hint,
+        personId: attachment.personId,
+        displayName: attachment.displayName,
+        color: attachment.color,
+      }),
+      ws,
+    );
+  }
+
+  override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    const attachment = this.attachment(ws);
+    if (attachment?.awarenessClientId) this.broadcast(encodeFrame(KIND.awarenessRemove, { clientId: attachment.awarenessClientId }), ws);
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
+    } catch {
+      // The runtime already answered the close.
+    }
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    const attachment = this.attachment(ws);
+    if (attachment?.awarenessClientId) this.broadcast(encodeFrame(KIND.awarenessRemove, { clientId: attachment.awarenessClientId }), ws);
+  }
+
+  /**
+   * Close sockets that lost access: by person or session at once, or every
+   * socket checked again (`recheckAll`) after a share change. Answers how
+   * many closed.
+   */
+  async revoke(input: RevokeLive): Promise<number> {
+    const reason = input.reason.slice(0, 120) || "access_ended";
+    let closed = 0;
+    const tagged = [
+      ...(input.personId ? this.ctx.getWebSockets(`p:${input.personId}`) : []),
+      ...(input.sessionId ? this.ctx.getWebSockets(`sid:${input.sessionId}`) : []),
+    ];
+    for (const ws of new Set(tagged)) {
+      this.closeForAccess(ws, reason);
+      closed += 1;
+    }
+    if (input.recheckAll) {
+      const open = this.ctx.getWebSockets().filter((ws) => !tagged.includes(ws));
+      const verdicts = await Promise.all(open.map(async (ws) => {
+        const attachment = this.attachment(ws);
+        return attachment !== null && (await this.stillAllowed(attachment));
+      }));
+      open.forEach((ws, index) => {
+        if (verdicts[index]) {
+          const attachment = this.attachment(ws);
+          if (attachment) ws.serializeAttachment({ ...attachment, recheckAfter: Date.now() + LIVE_LIMITS.recheckMs });
+        } else {
+          this.closeForAccess(ws, reason);
+          closed += 1;
+        }
+      });
+    }
+    return closed;
+  }
+
+  /** Open live sockets, for the Worker's room cap and for tests. */
+  liveCount(): number {
+    return this.ctx.getWebSockets().length;
+  }
+
+  // ---------------------------------------------------------------- comments (A8)
+
+  /**
+   * Run one comment change in a transaction, then tell open sockets and the
+   * owner's feed. A room whose owner is not `ownerId` answers 404 like a
+   * missing page. Rows are checked by the caller's Worker, never here.
+   */
+  private async comments<T>(ownerId: string, thread: (value: T) => string | null, change: (store: CommentStore, now: number) => Outcome<T>): Promise<Outcome<T>> {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    const now = Date.now();
+    const before = this.meta("pending_dispatches");
+    const outcome = this.ctx.storage.transactionSync(() => change(new CommentStore(this.ctx.storage.sql), now));
+    if (outcome.ok) this.notifyComments(thread(outcome as T));
+    await this.syncPending(before, now);
+    return outcome;
+  }
+
+  /** Every thread on the page, expired requests marked first. */
+  async listComments(ownerId: string): Promise<Outcome<{ threads: ThreadView[] }>> {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    const now = Date.now();
+    const before = this.meta("pending_dispatches");
+    const threads = this.ctx.storage.transactionSync(() => {
+      const store = new CommentStore(this.ctx.storage.sql);
+      store.expire(now);
+      return store.threads();
+    });
+    await this.syncPending(before, now);
+    return { ok: true, threads };
+  }
+
+  /**
+   * Add a comment or reply. `mentions` are people the Worker found can read
+   * the page; each gets a phone push with no comment text, after the write.
+   */
+  async addComment(ownerId: string, input: AddCommentInput, mentions: MentionPlan | null = null): Promise<Outcome<AddCommentResult>> {
+    const outcome = await this.comments<AddCommentResult>(ownerId, (value) => value.comment.thread_id, (store, now) => store.add(input, now));
+    if (outcome.ok && mentions && mentions.personIds.length > 0) {
+      const pageId = this.meta("page_id") ?? "";
+      const { comment } = outcome;
+      const pushes = mentions.personIds.map((personId) =>
+        notifyMention(
+          this.env,
+          personId,
+          { pageId, threadId: comment.thread_id, commentId: comment.id, pageTitle: mentions.pageTitle, actorName: mentions.actorName },
+          Date.now(),
+        ).catch(() => 0),
+      );
+      this.ctx.waitUntil(Promise.all(pushes));
+    }
+    return outcome;
+  }
+
+  editComment(ownerId: string, id: string, personId: string, body: string): Promise<Outcome<{ comment: StoredComment }>> {
+    return this.comments(ownerId, (value) => value.comment.thread_id, (store, now) => store.edit(id, personId, body, now));
+  }
+
+  deleteComment(ownerId: string, id: string, personId: string): Promise<Outcome<{ comment: StoredComment }>> {
+    return this.comments(ownerId, (value) => value.comment.thread_id, (store, now) => store.remove(id, personId, now));
+  }
+
+  anchorComment(ownerId: string, id: string, yjsStart: string, yjsEnd: string): Promise<Outcome<{ thread_id: string }>> {
+    return this.comments(ownerId, (value) => value.thread_id, (store, now) => store.anchor(id, yjsStart, yjsEnd, now));
+  }
+
+  resolveThread(ownerId: string, threadId: string, personId: string, resolved: boolean, canResolveAny: boolean): Promise<Outcome<{ thread_id: string }>> {
+    return this.comments(ownerId, (value) => value.thread_id, (store, now) => store.resolve(threadId, personId, resolved, canResolveAny, now));
+  }
+
+  requestDispatch(ownerId: string, commentId: string, requestedBy: string, agentPersonId: string): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.requestFor(commentId, requestedBy, agentPersonId, now));
+  }
+
+  async openDispatches(ownerId: string): Promise<Outcome<{ dispatches: DispatchView[] }>> {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    const now = Date.now();
+    const before = this.meta("pending_dispatches");
+    const dispatches = this.ctx.storage.transactionSync(() => new CommentStore(this.ctx.storage.sql).openDispatches(now));
+    await this.syncPending(before, now);
+    return { ok: true, dispatches };
+  }
+
+  claimDispatch(ownerId: string, id: string, deviceId: string, tokenHash: string): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.claim(id, deviceId, tokenHash, now));
+  }
+
+  heartbeatDispatch(ownerId: string, id: string, tokenHash: string): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.heartbeat(id, tokenHash, now));
+  }
+
+  finishDispatch(
+    ownerId: string,
+    id: string,
+    tokenHash: string | null,
+    status: "failed" | "canceled",
+    errorCode: string | null,
+  ): Promise<Outcome<{ dispatch: DispatchView }>> {
+    return this.comments(ownerId, (value) => value.dispatch.thread_id, (store, now) => store.finish(id, tokenHash, status, errorCode, now));
+  }
+
+  /**
+   * Tell the owner's feed how many requests are open here when that changed,
+   * so the agent's person's Bridge sees the page without polling every room.
+   * A failure leaves the flag for the alarm.
+   */
+  private async syncPending(before: string | null, now: number): Promise<void> {
+    const count = new CommentStore(this.ctx.storage.sql).pendingCount();
+    if (before !== null && Number(before) === count && this.meta("dirty_pending") !== "1") return;
+    if (before === null && count === 0) return;
+    this.setMeta("pending_dispatches", String(count));
+    if (!(await this.flushPending())) {
+      this.setMeta("dirty_pending", "1");
+      await this.armAlarm(now + ROOM_LIMITS.bumpWindowMs);
+    }
+  }
+
+  private async flushPending(): Promise<boolean> {
+    const owner = this.meta("owner_id");
+    const pageId = this.meta("page_id");
+    if (!owner || !pageId) return true;
+    const count = Number(this.meta("pending_dispatches") ?? "0");
+    try {
+      const catalog = this.env.OWNER_CATALOG.get(this.env.OWNER_CATALOG.idFromName(owner));
+      await catalog.setPending(pageId, count);
+      this.setMeta("dirty_pending", "0");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // ---------------------------------------------------------------- catalog and alarm
 
   private async afterWrite(now: number): Promise<void> {
@@ -491,6 +1022,9 @@ export class PageRoom extends DurableObject<Env> {
       next = next === null ? at : Math.min(next, at);
     };
     if (this.meta("dirty_catalog") === "1" && !(await this.flushCatalog(now))) {
+      want(now + ROOM_LIMITS.bumpWindowMs);
+    }
+    if (this.meta("dirty_pending") === "1" && !(await this.flushPending())) {
       want(now + ROOM_LIMITS.bumpWindowMs);
     }
     if (this.meta("compaction_status") === null && this.needsCompaction()) {

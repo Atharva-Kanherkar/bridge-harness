@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
-import { Bold, ChevronDown, Code, Italic, Link2, Sigma, Strikethrough, Underline } from "lucide-react";
+import { Bold, ChevronDown, Code, Italic, Link2, MessageSquarePlus, Sigma, Strikethrough, Underline } from "lucide-react";
 import { NodeSelection } from "@tiptap/pm/state";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
@@ -34,7 +34,7 @@ function Tool({ label, active = false, onClick, children }: { label: string; act
   >{children}</Button>;
 }
 
-export function SelectionToolbar({ editor, onMath }: { editor: Editor; onMath: () => void }) {
+export function SelectionToolbar({ editor, onMath, onComment }: { editor: Editor; onMath: () => void; onComment?: () => void }) {
   const [linking, setLinking] = useState<string | null>(null);
   const [turning, setTurning] = useState(false);
   // Read on every transaction, so the buttons follow the selection.
@@ -99,6 +99,10 @@ export function SelectionToolbar({ editor, onMath }: { editor: Editor; onMath: (
         <Tool label="Code" active={active.code} onClick={() => editor.chain().focus().toggleCode().run()}><Code size={14} /></Tool>
         <Tool label="Link" active={active.link} onClick={() => setLinking(editor.getAttributes("link").href ?? "")}><Link2 size={14} /></Tool>
         <Tool label="Math" onClick={onMath}><Sigma size={14} /></Tool>
+        {onComment && <>
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
+          <Tool label="Comment" onClick={onComment}><MessageSquarePlus size={14} /></Tool>
+        </>}
       </>}
   </BubbleMenu>;
 }

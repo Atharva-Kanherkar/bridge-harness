@@ -2178,6 +2178,34 @@ html[data-native-fullscreen] .u-traffic-inset {
 }
 .note-editor .ProseMirror-gapcursor::after { border-top-color: var(--color-foreground); }
 .note-dropcursor { background: var(--color-ring) !important; }
+/* Other people on a live page: a caret, their selection, a figure's edge. */
+.note-editor .note-remote-caret {
+  position: relative;
+  margin: 0 -1px;
+  border-left: 2px solid var(--peer);
+  pointer-events: none;
+}
+.note-editor .note-remote-label {
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  padding: 0 0.3rem;
+  border-radius: 0.25rem 0.25rem 0.25rem 0;
+  background: var(--peer);
+  color: white;
+  font: 500 var(--text-meta) / 1.4 var(--font-sans);
+  white-space: nowrap;
+  user-select: none;
+}
+.note-editor .note-remote-selection { background: color-mix(in srgb, var(--peer) 22%, transparent); }
+.note-editor .note-remote-block { box-shadow: -3px 0 0 var(--peer); }
+/* Passages with comment threads; the open thread's stands out. */
+.note-editor .note-comment-anchor {
+  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, var(--color-warning) 55%, transparent);
+  cursor: pointer;
+}
+.note-editor .note-comment-anchor.is-active { background: color-mix(in srgb, var(--color-warning) 34%, transparent); }
 
 /* ── Code ───────────────────────────────────────────────────────────────── */
 

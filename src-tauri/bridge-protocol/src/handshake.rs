@@ -537,10 +537,20 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `revoke_phone_device` and `reset_phone_link`. A phone itself handshakes with no token: its signed-in
 /// device stands in for it, on the phone listener only. Additive: a 1.112
 /// client pairs and never calls them; a 1.112 daemon refuses a 1.113 client.
+/// **1.114 makes synced pages live and commentable** (artifacts A7, A8):
+/// `notes/set_active_page`, `notes/list_page_comments`,
+/// `notes/add_page_comment`, `notes/resolve_page_comment`,
+/// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
+/// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
+/// 1.113 client still pairs and never calls them; a 1.113 daemon refuses a
+/// 1.114 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: PHONE_LINK_MINOR,
+    minor: LIVE_PAGES_MINOR,
 };
+
+/// The first minor with live pages and comments.
+pub const LIVE_PAGES_MINOR: u32 = 114;
 
 /// The first minor with the phone listener.
 pub const PHONE_LINK_MINOR: u32 = 113;
@@ -1821,7 +1831,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
         let phone = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
         assert_eq!(PHONE_LINK_MINOR, BENCH_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, phone);
+        assert!(PROTOCOL_VERSION.accepts(phone));
         assert!(phone.accepts(before), "a 1.112 client never calls phone/*");
         assert!(!before.accepts(phone), "a 1.113 client needs phone/phone_link_status");
         for method in [
@@ -1916,6 +1926,26 @@ mod tests {
         assert!(stop.accepts(before), "a 1.107 client never calls sessions/stop_background_task");
         assert!(!before.accepts(stop), "a 1.108 client stops background processes");
         assert!(MethodName::parse("sessions/stop_background_task").is_some());
+    }
+
+    #[test]
+    fn live_pages_are_additive_over_1_113() {
+        let before = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
+        let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
+        assert_eq!(LIVE_PAGES_MINOR, PHONE_LINK_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, live);
+        assert!(live.accepts(before), "a 1.113 client never calls the live page or comment methods");
+        assert!(!before.accepts(live), "a 1.114 client opens live pages and comments");
+        for method in [
+            "notes/set_active_page",
+            "notes/list_page_comments",
+            "notes/add_page_comment",
+            "notes/resolve_page_comment",
+            "notes/dispatch_comment_to_agent",
+            "notes/decide_comment_dispatch",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]

@@ -16,6 +16,11 @@ export interface PagesEnv {
    * issues it.
    */
   SELF?: Service<import("./index").PublicPages>;
+  /**
+   * `bridge-cloud`'s page rooms (A8 comments), bound across scripts in
+   * staging and production. Absent (local dev), comment routes answer 503.
+   */
+  PAGE_ROOM?: DurableObjectNamespace<import("../../src/page-room").PageRoom>;
   /** This host's origin, such as `https://bridge-pages.agentclash.dev`. */
   PAGES_ORIGIN?: string;
   /** The AuthKit client the browser signs in with. */

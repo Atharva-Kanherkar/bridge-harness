@@ -469,6 +469,9 @@ pub(crate) struct PagePullAnswer {
 pub(crate) struct PageHead {
     pub page_id: String,
     pub head_seq: u64,
+    /// Requests for the agent still open on the page (A8).
+    #[serde(default)]
+    pub pending_dispatches: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]

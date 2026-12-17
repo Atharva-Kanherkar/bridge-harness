@@ -6,7 +6,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
+import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -31,6 +31,11 @@ import { AskAi, Option, OptionList, Pill, Popover, StatusGlyph, useAutoGrow } fr
 import { NoteEditor, type NoteEditorHandle } from "./editor/NoteEditor";
 import { NoteOutline } from "./NoteOutline";
 import { useNoteDraft, type DraftStatus } from "./useNoteDraft";
+import { useLivePage } from "./useLivePage";
+import { usePageComments } from "./usePageComments";
+import { CommentRail } from "./CommentRail";
+import { Tip } from "@/components/ui/tooltip";
+import type { CommentAnchor, NotePeer } from "../../protocol/generated/protocol";
 import { DatabaseView } from "./database/DatabaseView";
 import { RowProperties } from "./database/RowProperties";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
@@ -122,8 +127,18 @@ export function NotePageView(props: NotePageViewProps) {
   const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy } = props;
   const { note } = page;
   const propertiesId = useId();
-  const draft = useNoteDraft(page, onSaved, onError);
+  const presence = useLivePage(note.id);
+  const draft = useNoteDraft(page, onSaved, onError, presence.live === "live");
   const editor = useRef<NoteEditorHandle>(null);
+  const comments = usePageComments(note.id);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | null>(null);
+  const [activeThread, setActiveThread] = useState<string | null>(null);
+  const openThreads = comments.comments?.threads.filter(thread => !thread.resolved).length ?? 0;
+  const highlights = useMemo(() => (comments.comments?.threads ?? []).flatMap(thread =>
+    !thread.resolved && thread.placement === "anchored" && thread.startUtf16 != null && thread.endUtf16 != null
+      ? [{ threadId: thread.threadId, startUtf16: thread.startUtf16, endUtf16: thread.endUtf16 }]
+      : []), [comments.comments]);
   const sheet = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<"words" | "structured">("words");
   const [notice, setNotice] = useState<string | null>(null);
@@ -210,11 +225,15 @@ export function NotePageView(props: NotePageViewProps) {
   const toggleProperties = () => setPropertiesOpen(current => { writePropertiesOpen(!current); return !current; });
 
   return <div ref={sheet} className="relative flex min-h-full flex-col">
-    <NoteOutline area={sheet} />
+    {/* The open comment rail pushes the page into the margin the outline uses. */}
+    {!commentsOpen && <NoteOutline area={sheet} />}
     {/* The screen's toolbar holds the page's actions; the page keeps them,
         because publishing and moving store what was typed first. */}
     {toolbar && createPortal(<>
       {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
+      {comments.comments && <Button variant="ghost" aria-pressed={commentsOpen} onClick={() => setCommentsOpen(open => !open)}>
+        <MessageSquare aria-hidden="true" />Comments{openThreads > 0 && <span className="text-muted-foreground">{openThreads}</span>}
+      </Button>}
       {onToggleChat && <AskAi open={!!chatOpen} onToggle={onToggleChat} />}
       {!sharedCopy && <PageMenu
         note={note}
@@ -231,11 +250,13 @@ export function NotePageView(props: NotePageViewProps) {
 
     <NoteHistoryDialog page={page} open={historyOpen} chatTitle={chatTitle} onClose={() => setHistoryOpen(false)} onRestore={restore} />
 
+    <div className="flex flex-1 flex-col @min-[1100px]/main:flex-row @min-[1100px]/main:items-start">
     <article aria-label={noteDisplayTitle(note)} className="mx-auto w-full max-w-note flex-1 px-4 pb-24 pt-7 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
       <MetaLine className="mb-3">
         {project && <><FolderOpen aria-hidden="true" /><span>{project.title}</span><span aria-hidden="true">·</span></>}
         <span role="status" aria-label="Save status">{draft.status === "saved" ? editedLabel(note.updatedAt) : STATUS_COPY[draft.status]}</span>
         <Author note={note} chatTitle={chatTitle} onOpenChat={onOpenChat} />
+        {presence.peers.length > 0 && <PeersEditing peers={presence.peers} />}
       </MetaLine>
       <TitleField note={note} onCommit={title => void update({ id: note.id, title })} onEnter={() => editor.current?.focus("start")} />
 
@@ -301,6 +322,13 @@ export function NotePageView(props: NotePageViewProps) {
         {draft.changedUnderneath && <p role="status" className="m-0 mb-4 rounded-app bg-foreground/6 px-3 py-2 text-ui text-foreground">This page changed while you were typing. Your typing is kept and merges when it saves.</p>}
         <NoteEditor
           ref={editor}
+          live={presence.live === "live"}
+          peers={presence.peers}
+          onCursor={presence.cursor}
+          highlights={highlights}
+          activeThread={commentsOpen ? activeThread : null}
+          onOpenThread={threadId => { setActiveThread(threadId); setCommentsOpen(true); }}
+          onComment={comments.comments?.canComment ? anchor => { setDraftAnchor(anchor); setActiveThread(null); setCommentsOpen(true); } : undefined}
           text={draft.text}
           title={note.title ?? null}
           onChange={draft.setText}
@@ -376,6 +404,21 @@ export function NotePageView(props: NotePageViewProps) {
         </ul>
       </section>}
     </article>
+    {commentsOpen && comments.comments && <div className="w-full px-4 pb-12 @min-[540px]/main:px-6 @min-[1100px]/main:w-auto @min-[1100px]/main:pb-0 @min-[1100px]/main:pl-0 @min-[1100px]/main:pt-12">
+      <CommentRail
+        pageId={note.id}
+        comments={comments.comments}
+        draftAnchor={draftAnchor}
+        activeThread={activeThread}
+        flush={flush}
+        onChanged={comments.take}
+        onActivate={setActiveThread}
+        onCancelDraft={() => setDraftAnchor(null)}
+        onClose={() => { setCommentsOpen(false); setDraftAnchor(null); setActiveThread(null); }}
+        onError={onError}
+      />
+    </div>}
+    </div>
   </div>;
 }
 
@@ -425,6 +468,24 @@ function PropertyMenu({ label, value, children }: { label: string; value: ReactN
 }
 
 /** Who wrote the page last, when it was not the person: an agent and its chat, or a file edit. */
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase() ?? "").join("") || "?";
+const peerColor = (color: string) => (/^#[0-9a-f]{3,8}$/i.test(color) ? color : "var(--color-ring)");
+
+/** Who else is editing the page now, each in their caret's color. */
+function PeersEditing({ peers }: { peers: NotePeer[] }) {
+  const people = [...new Map(peers.map(peer => [peer.personId, peer])).values()];
+  const names = people.map(peer => peer.displayName).join(", ");
+  return <>
+    <span aria-hidden="true">·</span>
+    <Tip label={`Also editing: ${names}`}>
+      <span role="group" aria-label={`Also editing: ${names}`} className="inline-flex items-center -space-x-1">
+        {people.slice(0, 4).map(peer => <span key={peer.personId} aria-hidden="true" className="grid size-5 place-items-center rounded-full text-micro font-medium text-white ring-2 ring-background" style={{ background: peerColor(peer.color) }}>{initials(peer.displayName)}</span>)}
+        {people.length > 4 && <span aria-hidden="true" className="pl-2 text-meta text-muted-foreground">+{people.length - 4}</span>}
+      </span>
+    </Tip>
+  </>;
+}
+
 function Author({ note, chatTitle, onOpenChat }: { note: Note; chatTitle: (id: string) => string | undefined; onOpenChat: (id: string) => void }) {
   if (note.lastActor === "file-import") return <><span aria-hidden="true">·</span><span>Edited outside Bridge</span></>;
   const actor = /^agent:([^:]+):(.+)$/.exec(note.lastActor) ?? (note.lastActor === "person" ? null : /^agent:([^:]+):(.+)$/.exec(note.createdBy));

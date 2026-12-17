@@ -2095,6 +2095,48 @@
       "resultSchema": "database-query-result.json"
     },
     {
+      "command": "set_active_page",
+      "domain": "notes",
+      "method": "notes/set_active_page",
+      "paramsSchema": "set-active-page-params.json",
+      "resultSchema": "active-page.json"
+    },
+    {
+      "command": "list_page_comments",
+      "domain": "notes",
+      "method": "notes/list_page_comments",
+      "paramsSchema": "list-page-comments-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "add_page_comment",
+      "domain": "notes",
+      "method": "notes/add_page_comment",
+      "paramsSchema": "add-page-comment-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "resolve_page_comment",
+      "domain": "notes",
+      "method": "notes/resolve_page_comment",
+      "paramsSchema": "resolve-page-comment-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "dispatch_comment_to_agent",
+      "domain": "notes",
+      "method": "notes/dispatch_comment_to_agent",
+      "paramsSchema": "dispatch-comment-to-agent-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
+      "command": "decide_comment_dispatch",
+      "domain": "notes",
+      "method": "notes/decide_comment_dispatch",
+      "paramsSchema": "decide-comment-dispatch-params.json",
+      "resultSchema": "page-comments.json"
+    },
+    {
       "command": "publish_artifact",
       "domain": "artifacts",
       "method": "artifacts/publish_artifact",
@@ -3637,7 +3679,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 113
+    "minor": 114
   },
   "reserved": {
     "cancel": "$/cancel",

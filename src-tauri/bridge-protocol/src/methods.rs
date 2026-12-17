@@ -370,6 +370,12 @@ methods![
     (SaveView, "notes", "save_view"),
     (DeleteView, "notes", "delete_view"),
     (QueryDatabase, "notes", "query_database"),
+    (SetActivePage, "notes", "set_active_page"),
+    (ListPageComments, "notes", "list_page_comments"),
+    (AddPageComment, "notes", "add_page_comment"),
+    (ResolvePageComment, "notes", "resolve_page_comment"),
+    (DispatchCommentToAgent, "notes", "dispatch_comment_to_agent"),
+    (DecideCommentDispatch, "notes", "decide_comment_dispatch"),
     // artifacts: notes pages shared with people, teams, organizations or the web
     (PublishArtifact, "artifacts", "publish_artifact"),
     (ShareArtifact, "artifacts", "share_artifact"),

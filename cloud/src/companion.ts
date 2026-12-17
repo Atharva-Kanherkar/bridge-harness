@@ -435,3 +435,56 @@ export async function deletePhone(ctx: PublicContext): Promise<Response> {
   await hub.remove(companion.id);
   return json(200, { removed: true });
 }
+
+// ---------------------------------------------------------------- mentions (A8)
+
+export interface MentionInput {
+  pageId: string;
+  threadId: string;
+  commentId: string;
+  /** The page's published title, or "" when it has none. */
+  pageTitle: string;
+  /** Who wrote the comment, as the reader sees them. */
+  actorName: string;
+}
+
+/**
+ * The phone push for a mention: the page title, "<name> mentioned you", and
+ * ids. Never the comment's text, so a lock screen shows nothing from the page.
+ */
+export function mentionPush(target: Pick<Target, "apns_token" | "apns_environment">, input: MentionInput): Push | null {
+  if (!target.apns_token) return null;
+  return {
+    kind: "alert",
+    deviceToken: target.apns_token,
+    environment: target.apns_environment,
+    priority: 10,
+    payload: {
+      aps: {
+        alert: { title: input.pageTitle.trim().slice(0, 120) || "Bridge page", body: `${input.actorName.slice(0, 80)} mentioned you` },
+        sound: "default",
+        "thread-id": `page:${input.pageId}`,
+      },
+      bridge: { kind: "mention", page_id: input.pageId, thread_id: input.threadId, comment_id: input.commentId },
+    },
+  };
+}
+
+/** Push a mention to each of the person's paired phones. Best effort: no push config or no phone sends nothing. */
+export async function notifyMention(env: Env, personId: string, input: MentionInput, now: number): Promise<number> {
+  const config = apnsConfig(env);
+  if (!config) return 0;
+  const hub = hubForPerson(env, personId);
+  const targets = await hub.targets(now);
+  let delivered = 0;
+  const settlements: Settlement[] = [];
+  for (const target of targets) {
+    const push = mentionPush(target, input);
+    if (!push) continue;
+    const outcome = await send(config, push, now);
+    if (outcome === "ok") delivered += 1;
+    settlements.push({ id: target.id, dead: outcome === "dead" ? [{ field: "apns_token", token: push.deviceToken }] : [], started: false });
+  }
+  if (settlements.length > 0) await hub.settle(settlements, now);
+  return delivered;
+}
