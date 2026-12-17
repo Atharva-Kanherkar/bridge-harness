@@ -925,6 +925,12 @@ fn write_mode_label(mode: WriteMode) -> &'static str {
     }
 }
 
+/// The folder the sidecar and its runtime load from. A sandbox that hides the
+/// checkout around it has to leave this readable.
+pub(crate) fn sidecar_directory() -> Option<PathBuf> {
+    sidecar_entry().ok()?.parent().map(Path::to_path_buf)
+}
+
 /// Locate the Claude Agent SDK sidecar entrypoint. Honours an explicit
 /// `BRIDGE_CLAUDE_SIDECAR` override, then a bundled copy next to the executable
 /// (production), then the in-repo path (development).

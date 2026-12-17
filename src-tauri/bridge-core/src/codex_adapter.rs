@@ -320,8 +320,10 @@ struct IsolationComposition {
     nested_provider_sandbox: bool,
 }
 
-fn isolation_composition(macos: bool, runtime_network_denied: bool) -> IsolationComposition {
-    if macos && runtime_network_denied {
+/// A replay takes the outer layer alone everywhere: Codex's policy cannot say
+/// which paths are unreadable, and the agent needs its whole directory.
+fn isolation_composition(macos: bool, runtime_network_denied: bool, replay: bool) -> IsolationComposition {
+    if replay || (macos && runtime_network_denied) {
         // Only the outer Seatbelt can deny all egress; Codex must not nest.
         IsolationComposition { outer_bridge_sandbox: true, nested_provider_sandbox: false }
     } else if macos {
@@ -376,6 +378,7 @@ fn launch(
     let composition = isolation_composition(
         cfg!(target_os = "macos"),
         read_only_sandbox.is_some_and(|sandbox| sandbox.runtime_network_denied()),
+        read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()),
     );
     let outer_sandbox = read_only_sandbox.filter(|_| composition.outer_bridge_sandbox);
     let sandbox_policy = read_only_sandbox.map(|sandbox| {
@@ -1693,23 +1696,27 @@ mod tests {
         // macOS cannot apply a second Seatbelt inside Bridge's: the inner
         // sandbox_apply is rejected and the tool never starts. The default
         // composition therefore leaves Codex's own policy as the one boundary.
-        let macos = isolation_composition(true, false);
+        let macos = isolation_composition(true, false, false);
         assert!(!macos.outer_bridge_sandbox);
         assert!(macos.nested_provider_sandbox);
 
         // The opt-in total egress denial can only be expressed by the outer
         // profile, so Codex's own sandbox is turned off instead of nested.
-        let macos_hard_deny = isolation_composition(true, true);
+        let macos_hard_deny = isolation_composition(true, true, false);
         assert!(macos_hard_deny.outer_bridge_sandbox);
         assert!(!macos_hard_deny.nested_provider_sandbox);
 
         // Landlock stacks, so Linux keeps both layers.
-        let linux = isolation_composition(false, false);
+        let linux = isolation_composition(false, false, false);
         assert!(linux.outer_bridge_sandbox);
         assert!(linux.nested_provider_sandbox);
 
+        // A replay hides paths, which only the outer profile can.
+        let replays = [isolation_composition(true, false, true), isolation_composition(false, false, true)];
+        assert!(replays.iter().all(|replay| replay.outer_bridge_sandbox && !replay.nested_provider_sandbox));
+
         // Whatever the composition, at least one OS boundary remains.
-        for composition in [macos, macos_hard_deny, linux] {
+        for composition in [macos, macos_hard_deny, linux, replays[0], replays[1]] {
             assert!(
                 composition.outer_bridge_sandbox || composition.nested_provider_sandbox,
                 "a read-only worker must never start without an OS boundary"
