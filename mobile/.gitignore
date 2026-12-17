@@ -1,1 +1,11 @@
 node_modules/
+.expo/
+dist/
+dist-ios/
+dist-web/
+ios/
+android/
+expo-env.d.ts
+*.tsbuildinfo
+# The mock Mac's paired phones.
+.mock-mac/

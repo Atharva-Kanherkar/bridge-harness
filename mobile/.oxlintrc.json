@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "unicorn", "oxc", "import", "vitest"],
+  "plugins": ["typescript", "unicorn", "oxc", "import", "vitest", "react"],
   "categories": {
     "correctness": "error",
     "suspicious": "error"
@@ -8,7 +8,11 @@
   "rules": {
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",
-    "no-console": "error"
+    "no-console": "error",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "error",
+    "react/react-in-jsx-scope": "off",
+    "react/no-unstable-nested-components": ["error", { "allowAsProps": true }]
   },
-  "ignorePatterns": ["node_modules"]
+  "ignorePatterns": ["node_modules", ".expo", "dist", "dist-ios", "dist-web"]
 }
