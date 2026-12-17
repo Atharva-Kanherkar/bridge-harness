@@ -8,6 +8,7 @@ import { decodeFrame, encodeFrame, KIND } from "./live-frames";
 import { enforceNotesPolicy, pageAccess, primary } from "./page-access";
 import { ACTOR, clampHlc, PAGE_LIMITS } from "./pages";
 import { CommentStore, type AddCommentInput, type AddCommentResult, type DispatchView, type Outcome, type StoredComment, type ThreadView } from "./room-comments";
+import { StorageStore, type StorageAddress, type StorageList, type StorageScope, type StorageSnapshot, type StorageValue } from "./room-storage";
 
 /**
  * One shared page's write authority: a SQLite-backed Durable Object per page,
@@ -31,7 +32,8 @@ import { CommentStore, type AddCommentInput, type AddCommentResult, type Dispatc
  * `meta` keys: `owner_id`, `org_id`, `page_id`, `artifact_id`, `seq`,
  * `encoding` (`yjs-v1`), `compaction_failures`, `compaction_status`,
  * `dirty_catalog`, `storage_bytes`, `storage_keys`, `last_editor_actor`,
- * `last_editor_person_id`, `last_editor_hlc`.
+ * `last_editor_person_id`, `last_editor_hlc`, and `storage_personal:<personId>`
+ * (A9, one per reader with `personal` block state).
  *
  * `version_images` (A2) lists the image hashes each version references, so
  * deleting or pruning a version can release exactly its images.
@@ -958,6 +960,38 @@ export class PageRoom extends DurableObject<Env> {
     } catch {
       return false;
     }
+  }
+
+  // ---------------------------------------------------------------- block storage (A9)
+
+  /**
+   * One storage call in a transaction. A room whose owner is not `ownerId`
+   * answers 404 like a missing page. The Worker has checked the caller's role
+   * and the row's bounds; `at.owner` is the verified person for `personal`.
+   */
+  private storage<T>(ownerId: string, run: (store: StorageStore) => T): T | { ok: false; status: number; error: string } {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    return this.ctx.storage.transactionSync(() => run(new StorageStore(this.ctx.storage.sql)));
+  }
+
+  async storageGet(ownerId: string, at: StorageAddress): Promise<Outcome<StorageValue>> {
+    return this.storage(ownerId, (store) => ({ ok: true as const, ...store.get(at) }));
+  }
+
+  async storageSet(ownerId: string, at: StorageAddress, value: string, ifRev: number | null, personId: string): Promise<Outcome<{ rev: number }>> {
+    return this.storage(ownerId, (store) => store.set(at, value, ifRev, personId, Date.now()));
+  }
+
+  async storageDelete(ownerId: string, at: StorageAddress, ifRev: number | null): Promise<Outcome<{ deleted: boolean }>> {
+    return this.storage(ownerId, (store) => store.delete(at, ifRev));
+  }
+
+  async storageList(ownerId: string, blockId: string, scope: StorageScope, owner: string, prefix: string, cursor: string | null, limit: number): Promise<Outcome<StorageList>> {
+    return this.storage(ownerId, (store) => ({ ok: true as const, ...store.list(blockId, scope, owner, prefix, cursor, limit) }));
+  }
+
+  async storageSnapshot(ownerId: string): Promise<Outcome<{ snapshot: StorageSnapshot }>> {
+    return this.storage(ownerId, (store) => ({ ok: true as const, snapshot: store.snapshot() }));
   }
 
   // ---------------------------------------------------------------- catalog and alarm

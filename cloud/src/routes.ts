@@ -11,6 +11,7 @@ import {
   setCurrentHandler,
   unpublishArtifactHandler,
 } from "./artifacts";
+import { readStorageHandler, writeStorageHandler, deleteStorageHandler, snapshotStorageHandler } from "./page-storage";
 import {
   acceptInviteHandler,
   createInviteHandler,
@@ -997,6 +998,34 @@ export const ROUTES: (Route | PublicRoute)[] = [
     device: "registered",
     pageToken: true,
     handle: pageStateHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage$/,
+    name: "/v1/pages/:page_id/storage",
+    device: "any",
+    handle: readStorageHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage$/,
+    name: "/v1/pages/:page_id/storage",
+    device: "any",
+    handle: writeStorageHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage$/,
+    name: "/v1/pages/:page_id/storage",
+    device: "any",
+    handle: deleteStorageHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage\/snapshot$/,
+    name: "/v1/pages/:page_id/storage/snapshot",
+    device: "any",
+    handle: snapshotStorageHandler,
   },
   {
     method: "GET",
