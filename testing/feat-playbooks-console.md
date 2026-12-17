@@ -51,7 +51,9 @@ Results:
     in either window, when there is no comparison group, when the playbook has
     no primary metric, or when the pre-trend placebo fails. The reason is
     given (`too_few_sessions`, `too_few_people`, `no_comparison`, `no_metric`,
-    `pretrend`). No percent is shown, only raw counts and window sizes.
+    `pretrend`), or, after the counts pass, when adherence is under 30%
+    (`not_adopted`: a change cannot be the playbook's). No percent is shown,
+    only raw counts and window sizes.
   - Otherwise the DiD estimate with a 95% interval: entirely below 0 is
     `likely_helped`, entirely above 0 is `likely_hurt`, else
     `no_detectable_change`.
