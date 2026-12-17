@@ -28,31 +28,14 @@ import { cn } from "@/lib/utils";
 import { personalViewDocument } from "./viewDocument";
 import { useRetainedView } from "./retention";
 import { useLatest } from "../useLatest";
+import { styleVariables } from "./styleVariables";
 export { VIEW_CSP, viewDocument } from "./viewDocument";
 
 export type DisplayMode = "inline" | "fullscreen";
 
 export type { FrameActions } from "./frameActions";
 
-/** Bridge's tokens under the MCP Apps standard variable names, read where the
- *  frame sits: a scope such as Mission Control's classic look re-declares
- *  them below <html>. */
-export function styleVariables(anchor?: Element | null): Record<string, string> {
-  if (typeof document === "undefined") return {};
-  const css = getComputedStyle(anchor ?? document.documentElement);
-  const read = (name: string) => css.getPropertyValue(name).trim();
-  const entries: [string, string][] = [
-    ["--color-background-primary", read("--card")],
-    ["--color-background-secondary", read("--muted")],
-    ["--color-text-primary", read("--foreground")],
-    ["--color-text-secondary", read("--muted-foreground")],
-    ["--color-border-primary", read("--border")],
-    ["--color-ring-primary", read("--ring")],
-    ["--font-sans", read("--font-sans")],
-    ["--font-mono", read("--font-mono")],
-  ];
-  return Object.fromEntries(entries.filter(([, value]) => value));
-}
+export { styleVariables };
 
 function hostContext(theme: "light" | "dark", displayMode: DisplayMode, anchor?: Element | null): McpUiHostContext {
   return {
