@@ -1,0 +1,55 @@
+# Coverage-guided fuzzing for the phone link's readers of untrusted input
+# (cargo-fuzz). Every target must hold without panicking:
+#
+#   cd src-tauri/bridge-phone-link/fuzz
+#   cargo +nightly fuzz run -s none offer corpus/offer seeds/offer -- -max_total_time=300
+#   cargo +nightly fuzz run -s none handshake corpus/handshake -- -max_total_time=300
+#   cargo +nightly fuzz run -s none frames corpus/frames -- -max_total_time=300
+#   cargo +nightly fuzz run -s none auth corpus/auth seeds/auth -- -max_total_time=300
+#
+# Its own workspace so the main build never compiles libfuzzer.
+[package]
+name = "bridge-phone-link-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bridge-phone-link = { path = ".." }
+rand_core = "0.6"
+serde_json = "1"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "offer"
+path = "fuzz_targets/offer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth"
+path = "fuzz_targets/auth.rs"
+test = false
+doc = false
+bench = false
