@@ -14,6 +14,21 @@ export const VIEWER_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
   "connect-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+/**
+ * The interactive blocks' host (A9), from `SANDBOX_ORIGIN`: an `https`
+ * origin on another site, or a local one in development. Anything else is
+ * treated as unset, so the blocks stay off rather than framing a wrong host.
+ */
+export function sandboxOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  return /^https:\/\/[a-z0-9.-]+(:\d{1,5})?$/.test(value) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(value) ? value : null;
+}
+
+/** The viewer's policy, letting it frame the sandbox host when there is one and nothing otherwise. */
+export function viewerCsp(sandbox: string | null, base: string = VIEWER_CSP): string {
+  return sandbox ? base.replace("base-uri 'none'", `frame-src ${sandbox}; base-uri 'none'`) : base;
+}
+
 /** The invite page: the viewer's CSP, except that its one form may post back to this site. */
 export const INVITE_CSP = VIEWER_CSP.replace("form-action 'none'", "form-action 'self'");
 

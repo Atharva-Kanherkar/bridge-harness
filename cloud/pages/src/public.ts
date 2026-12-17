@@ -5,7 +5,7 @@ import { linkCounts } from "../../src/page-access";
 import { publicPolicy } from "../../src/policy";
 import type { PagesEnv } from "./env";
 import { renderShell, viewerTemplate } from "./html";
-import { ASSET_CSP, DATA_CSP, PUBLIC_CACHE, SECURITY_HEADERS, VIEWER_CSP, publicNotFound } from "./http";
+import { ASSET_CSP, DATA_CSP, PUBLIC_CACHE, SECURITY_HEADERS, publicNotFound, sandboxOrigin, viewerCsp } from "./http";
 
 /**
  * Public links (`/p/<token>`), served from the Workers Cache. Every answer is
@@ -82,13 +82,14 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
   if (kind === undefined) {
     // The page names the viewer build's script files, so its ETag changes with the build.
     const template = await viewerTemplate(env, url.origin);
-    const headers = { ...cacheHeaders(artifact, `p-${version}-${template.build}`), "content-type": "text/html; charset=utf-8", "content-security-policy": VIEWER_CSP };
+    const sandbox = sandboxOrigin(env.SANDBOX_ORIGIN);
+    const headers = { ...cacheHeaders(artifact, `p-${version}-${template.build}`), "content-type": "text/html; charset=utf-8", "content-security-policy": viewerCsp(sandbox) };
     const same = notModified(request, headers);
     if (same) return same;
     const html = renderShell(template.html, {
       title: artifact.published_title || "Untitled",
       description: artifact.published_summary || undefined,
-      boot: { mode: "public", title: artifact.published_title, currentVersion: version },
+      boot: { mode: "public", title: artifact.published_title, currentVersion: version, sandboxOrigin: sandbox },
     });
     return new Response(request.method === "HEAD" ? null : html, { headers });
   }

@@ -17,11 +17,12 @@ import {
   resolveThread,
   type CommentScope,
 } from "../../src/page-comments";
+import { BODY_BYTES as STORAGE_BODY_BYTES, deleteStorage, readStorage, writeStorage, type StorageAnswer, type StorageCaller } from "../../src/page-storage";
 import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
 import { renderShell, viewerTemplate } from "./html";
-import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, VIEWER_CSP } from "./http";
+import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, sandboxOrigin, viewerCsp } from "./http";
 import { assetOf, versionImages } from "./public";
 import { TICKET_COOKIE, TICKET_TTL_S, clearCookie, readCookie, setCookie, sign, verify, type ArtifactTicket, type WebSession } from "./tickets";
 
@@ -47,6 +48,8 @@ export interface ArtifactMarker {
   orgId: string | null;
   currentVersion: string | null;
   allowViewerHistory: boolean;
+  /** Viewers may write `shared` block state (A9). Absent in a marker cached before A9: no. */
+  allowViewerSharedStorage?: boolean;
   title: string;
   summary: string;
 }
@@ -90,7 +93,7 @@ async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker
   const db = primary(env);
   if (marker.kind === "a") {
     const loaded = await loadGoverned(db, marker.artifactId);
-    if (!loaded) return { live: false, takedown: false, grantEpoch: -1, orgId: null, currentVersion: null, allowViewerHistory: false, title: "", summary: "" };
+    if (!loaded) return { live: false, takedown: false, grantEpoch: -1, orgId: null, currentVersion: null, allowViewerHistory: false, allowViewerSharedStorage: false, title: "", summary: "" };
     const { artifact } = loaded;
     return {
       live: true,
@@ -99,6 +102,7 @@ async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker
       orgId: loaded.governingOrg,
       currentVersion: artifact.current_version,
       allowViewerHistory: artifact.allow_viewer_history === 1,
+      allowViewerSharedStorage: artifact.allow_viewer_shared_storage === 1,
       title: artifact.published_title,
       summary: artifact.published_summary,
     };
@@ -237,6 +241,7 @@ async function recheck(env: PagesEnv, session: WebSession, artifactId: string): 
       orgId: governingOrg,
       currentVersion: artifact.current_version,
       allowViewerHistory: artifact.allow_viewer_history === 1,
+      allowViewerSharedStorage: artifact.allow_viewer_shared_storage === 1,
       title: artifact.published_title,
       summary: artifact.published_summary,
     },
@@ -273,7 +278,7 @@ function ticketCookies(headers: Headers, artifactId: string, ticket: string | nu
 const GENERIC_TITLE = "Bridge Page";
 
 /** The viewer page with boot data. A refused or signed-out reader sees the generic title only. */
-async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, csp = VIEWER_CSP): Promise<Response> {
+async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, csp = viewerCsp(sandboxOrigin(env.SANDBOX_ORIGIN))): Promise<Response> {
   const template = await viewerTemplate(env, url.origin);
   const headers = privateHeaders({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
   cookies(headers);
@@ -339,7 +344,17 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
       url,
       200,
       marker.title || "Untitled",
-      { mode: "private", artifactId, role: allowed.role, title: marker.title, currentVersion: marker.currentVersion, version: wanted, history: historyAllowed(allowed) },
+      {
+        mode: "private",
+        artifactId,
+        role: allowed.role,
+        title: marker.title,
+        currentVersion: marker.currentVersion,
+        version: wanted,
+        history: historyAllowed(allowed),
+        sandboxOrigin: sandboxOrigin(env.SANDBOX_ORIGIN),
+        viewerSharedWrites: marker.allowViewerSharedStorage === true,
+      },
       cookies,
     );
   }
@@ -453,6 +468,7 @@ export async function apiRoute(request: Request, env: PagesEnv, url: URL, parts:
   if (!session) return apiJson(401, { error: "signed_out" });
   if (scope !== "a" || !ARTIFACT_ID.test(artifactId)) return apiJson(404, { error: "not_found" });
   if (action === "comments") return commentsRoute(request, env, session, artifactId, rest);
+  if (action === "storage") return rest.length > 0 ? apiJson(404, { error: "not_found" }) : storageRoute(request, env, session, artifactId, url);
   if (rest.length > 0) return apiJson(404, { error: "not_found" });
   if (action === "access-requests" && request.method === "POST") {
     let body: unknown;
@@ -529,6 +545,46 @@ async function commentsRoute(request: Request, env: PagesEnv, session: WebSessio
     return answer(404, { error: "not_found" });
   } catch (error) {
     if (error instanceof HttpError) return answer(error.status, { error: error.code });
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------- block storage (A9)
+
+/**
+ * `/api/a/:id/storage`: the signed-in reader's block storage at the role the
+ * gate gives them, through the same rules as `bridge-cloud`
+ * (`page-storage.ts`). Writes already passed the same-origin check.
+ */
+async function storageRoute(request: Request, env: PagesEnv, session: WebSession, artifactId: string, url: URL): Promise<Response> {
+  if (!env.PAGE_ROOM) return apiJson(503, { error: "storage_unavailable" });
+  const verdict = await authorize(env, request, session, artifactId);
+  if (!verdict.ok) return apiJson(verdict.reason === "signed_out" ? 401 : 404, { error: verdict.reason === "signed_out" ? "signed_out" : "not_found" });
+  const reply = (status: number, body: unknown) => {
+    const response = apiJson(status, body);
+    ticketCookies(response.headers, artifactId, verdict.ticket, false);
+    return response;
+  };
+  try {
+    const db = primary(env);
+    const row = await db.prepare("SELECT page_id FROM artifacts WHERE id = ?1 AND deleted_at IS NULL").bind(artifactId).first<{ page_id: string | null }>();
+    const cloudPage = row?.page_id ? await getCloudPage(db, row.page_id) : null;
+    if (!cloudPage) return reply(404, { error: "not_found" });
+    const caller: StorageCaller = {
+      room: env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(cloudPage.page_id)),
+      page: cloudPage,
+      personId: session.personId,
+      role: verdict.role,
+      viewerSharedWrites: verdict.marker.allowViewerSharedStorage === true,
+    };
+    let done: StorageAnswer;
+    if (request.method === "GET") done = await readStorage(caller, url);
+    else if (request.method === "PUT") done = await writeStorage(caller, await readJson(request, STORAGE_BODY_BYTES));
+    else if (request.method === "DELETE") done = await deleteStorage(caller, url);
+    else return reply(405, { error: "method_not_allowed" });
+    return reply(done.status, done.body);
+  } catch (error) {
+    if (error instanceof HttpError) return reply(error.status, { error: error.code });
     throw error;
   }
 }
