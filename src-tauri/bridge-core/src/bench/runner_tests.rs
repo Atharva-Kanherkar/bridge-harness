@@ -138,6 +138,11 @@ fn a_run_that_could_not_work_is_refused_before_it_starts() {
     scripted.installed.push(installed("cursor", "gpt-5.1"));
     scripted.installed.push(AdapterDescriptorOff::opencode());
     let world = World::new(scripted);
+    let mut signed_in = Scripted::new(fixes, agreeable);
+    signed_in.installed.push(installed("opencode", "opencode/glm-5"));
+    let opencode = World::new(signed_in);
+    let unlisted = wire::StartBenchParams { harness: "opencode".into(), model: "opencode/gone".into(), ..opencode.params() };
+    assert!(start(&opencode.core, &unlisted).unwrap_err().to_string().contains("No provider signed in"));
     let good = world.params();
     type Change = fn(&mut wire::StartBenchParams);
     let refusals: [(&str, Change); 10] = [
@@ -160,6 +165,29 @@ fn a_run_that_could_not_work_is_refused_before_it_starts() {
     }
     assert!(runs(&world.core, &wire::ListBenchRunsParams::default()).unwrap().runs.is_empty());
     assert!(candidates(&world.core, &wire::BenchCandidatesParams { workspace_id: Some("nowhere".into()), session_ids: None }).is_err());
+}
+
+/// Claude offers `sonnet` until its own list of models is in.
+struct LateCatalog(std::sync::atomic::AtomicUsize);
+
+impl Harnesses for LateCatalog {
+    fn descriptors(&self) -> Vec<crate::model::AdapterDescriptor> {
+        let asked = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        vec![installed("claude", if asked < 2 { "sonnet" } else { "claude-sonnet-5-5" })]
+    }
+    fn replay(&self, _: &ReplayStart<'_>) -> Result<Box<dyn crate::reviews::session::Session>, String> {
+        unreachable!()
+    }
+    fn advisor(&self, _: &BenchModel, _: &Path, _: &str) -> Result<Box<dyn crate::reviews::session::Session>, String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_judge_is_named_by_its_version() {
+    let model = BenchModel { harness: "codex".into(), model: "gpt-5.1-codex".into() };
+    let judge = choose_judge(&LateCatalog(0.into()), &model).unwrap();
+    assert_eq!(judge.model, "claude-sonnet-5-5");
 }
 
 struct AdapterDescriptorOff;

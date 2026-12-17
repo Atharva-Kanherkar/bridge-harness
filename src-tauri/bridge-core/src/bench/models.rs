@@ -71,6 +71,12 @@ pub fn pick_judge(descriptors: &[AdapterDescriptor], model: &BenchModel) -> Opti
     })
 }
 
+/// Whether a model id names one model. `sonnet` is whatever is newest today,
+/// so two runs judged by it may have had different judges.
+pub fn is_exact(model: &BenchModel) -> bool {
+    model.model.chars().any(|character| character.is_ascii_digit())
+}
+
 /// Whether a harness says what it spent by itself, so a model with no list
 /// price still stops at its budget.
 fn reports_cost(harness: &str) -> bool {

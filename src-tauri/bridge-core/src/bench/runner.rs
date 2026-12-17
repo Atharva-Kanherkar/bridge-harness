@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bridge_protocol::messages::{self as wire, BenchModel, BenchPhase, BenchRunStatus, BenchTier, BenchVerdict};
 use chrono::Utc;
@@ -29,6 +29,8 @@ const MIN_FREE_BYTES: u64 = 5_000_000_000;
 /// The largest accepted change a run takes, checked before it spends.
 const MAX_ACCEPTED_BYTES: usize = 4 * 1024 * 1024;
 const MICROUSD_PER_CENT: i64 = 10_000;
+/// How long to wait for a harness to say which models it has.
+const CATALOG_WAIT: Duration = Duration::from_secs(5);
 
 /// The benchmark's live state in one process.
 #[derive(Default)]
@@ -123,6 +125,19 @@ pub fn candidates(core: &Arc<BridgeCore>, params: &wire::BenchCandidatesParams) 
     Ok(wire::BenchCandidates { tasks: mined.tasks.iter().map(Task::to_wire).collect(), excluded: mined.excluded })
 }
 
+/// Who judges `model`. A harness that just started offers short names until
+/// its own list of models arrives, so a short name is worth a wait.
+fn choose_judge(harnesses: &dyn Harnesses, model: &BenchModel) -> Option<BenchModel> {
+    let deadline = Instant::now() + CATALOG_WAIT;
+    loop {
+        let judge = models::pick_judge(&harnesses.descriptors(), model);
+        if judge.as_ref().is_none_or(models::is_exact) || Instant::now() >= deadline {
+            return judge;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// What a run would be, checked.
 struct Plan {
     model: BenchModel,
@@ -145,7 +160,8 @@ fn plan(core: &BridgeCore, task_ids: &[String], harness: &str, model: &str, judg
     if !ISOLATED.contains(&harness) {
         return refuse(format!("{harness} cannot run isolated from your files, so Bridge cannot benchmark it."));
     }
-    let descriptors = core.bench.harnesses(core).descriptors();
+    let harnesses = core.bench.harnesses(core);
+    let descriptors = harnesses.descriptors();
     let require = |harness: &str| match descriptors.iter().find(|descriptor| descriptor.id == harness) {
         Some(descriptor) if descriptor.available => Ok(()),
         Some(descriptor) => refuse(descriptor.unavailable_reason.clone().unwrap_or_else(|| format!("{} is not available.", descriptor.label))),
@@ -153,6 +169,11 @@ fn plan(core: &BridgeCore, task_ids: &[String], harness: &str, model: &str, judg
     };
     require(harness)?;
     let model = BenchModel { harness: harness.to_owned(), model: model.trim().to_owned() };
+    // OpenCode lists exactly what its signed-in providers offer.
+    let offered = descriptors.iter().find(|descriptor| descriptor.id == "opencode" && descriptor.id == harness).map_or(&[][..], |descriptor| &descriptor.models);
+    if !offered.is_empty() && offered.iter().all(|option| option.id != model.model) {
+        return refuse(format!("No provider signed in to OpenCode offers {}.", model.model));
+    }
     let judge = match judge {
         Some(judge) => {
             if !ISOLATED.contains(&judge.harness.as_str()) {
@@ -164,7 +185,7 @@ fn plan(core: &BridgeCore, task_ids: &[String], harness: &str, model: &str, judg
             }
             Some(judge.clone())
         }
-        None => models::pick_judge(&descriptors, &model),
+        None => choose_judge(&*harnesses, &model),
     };
     let (tasks, pricing) = core.with_read(|db| Ok::<_, BridgeError>((store::require_tasks(db, task_ids)?, Pricing::load_list_prices(db)?)))?;
     models::require_price(&pricing, &model)?;
