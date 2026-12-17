@@ -83,7 +83,9 @@ interface Seed {
 async function seed(org: Org, playbookId: string, teamId: string, s: Seed): Promise<void> {
   await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
     const sql = state.storage.sql;
-    const published = Date.now() - 30 * DAY;
+    // Published at the start of its day, so the first day's 12:00 session is
+    // after it whatever time the test runs.
+    const published = Math.floor((Date.now() - 30 * DAY) / DAY) * DAY;
     const publishedIso = new Date(published).toISOString();
     sql.exec("UPDATE playbooks SET published_at = ? WHERE playbook_id = ?", publishedIso, playbookId);
     const people = [
@@ -306,7 +308,8 @@ describe("the #1591 review: what a card may claim", () => {
     await run(org.id, Date.now());
     const first = (await card(org, org.admin, id)).body.result;
     await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
-      state.storage.sql.exec("DELETE FROM events WHERE at < ?", new Date(Date.now() - 30 * DAY).toISOString());
+      // Everything before publishing expires; the after window is untouched.
+      state.storage.sql.exec("DELETE FROM events WHERE at < ?", new Date(Math.floor((Date.now() - 30 * DAY) / DAY) * DAY).toISOString());
     });
     await run(org.id, Date.now());
     const later = (await card(org, org.admin, id)).body.result;
