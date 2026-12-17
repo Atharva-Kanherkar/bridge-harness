@@ -1372,6 +1372,24 @@ async fn list_bench_runs(
 }
 
 #[tauri::command]
+async fn list_devices(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::list_devices(&core)).await
+}
+
+#[tauri::command]
+async fn open_device(device: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceStream, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::open_device(&core, &bridge_protocol::messages::OpenDeviceParams { device })).await
+}
+
+#[tauri::command]
+async fn shut_down_device(device: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceShutDown, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::shut_down_device(&core, &bridge_protocol::messages::ShutDownDeviceParams { device })).await
+}
+
+#[tauri::command]
 async fn decide_review(
     job_id: String,
     decisions: Vec<bridge_protocol::messages::ReviewFindingDecisionInput>,
@@ -5654,6 +5672,9 @@ pub fn run() -> i32 {
             bench_run,
             bench_result,
             list_bench_runs,
+            list_devices,
+            open_device,
+            shut_down_device,
             get_state,
             get_app_state,
             get_app_state_delta,

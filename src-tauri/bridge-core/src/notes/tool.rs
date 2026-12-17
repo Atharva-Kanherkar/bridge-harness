@@ -153,6 +153,8 @@ impl Access {
                 // chat they are talking to, not with a worker it spawned.
                 .chain(crate::history_tools::TOOLS.iter())
                 .chain(["apps_draft", "apps_open"].iter())
+                .chain(crate::device_tools::READ_TOOLS.iter())
+                .chain(crate::device_tools::WRITE_TOOLS.iter())
                 .copied()
                 .collect(),
             Access::ReadOnly => READ_TOOLS
@@ -604,6 +606,9 @@ fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool) -> Result
     if !apps {
         tools.retain(|name| !name.starts_with("apps_"));
     }
+    if !crate::device_tools::allowed(db) {
+        tools.retain(|name| !name.starts_with(crate::device_tools::PREFIX));
+    }
     let tools = crate::apps::filter_tools(db, tools)?;
     // The locked apps `apps_open` can open, for its description.
     let personal_apps = if tools.contains(&"apps_open") { crate::apps::open::listing(db)? } else { Vec::new() };
@@ -757,7 +762,7 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(error.status, json!({"error": error.message})),
         };
     }
-    if let Some(outcome) = shared_page_call(core, access, session_id, &actor, tool, &args) {
+    if let Some(outcome) = tool_module_call(core, access, session_id, &actor, tool, &args) {
         return match outcome {
             Ok(result) => reply(200, result),
             Err(error) => reply(error.status, error_body(&error)),
@@ -769,9 +774,13 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
     }
 }
 
-/// A shared page's tools: its comments (A8) and its artifact (A10), run as
-/// the chat's harness. None for any other tool.
-fn shared_page_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
+/// The tools another module runs: Android devices, and a shared page's
+/// comments (A8) and artifact (A10) as the chat's harness. None for any other
+/// tool.
+fn tool_module_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
+    if tool.starts_with(crate::device_tools::PREFIX) {
+        return Some(crate::device_tools::run(core, access == Access::Write, tool, args));
+    }
     let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
     if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
         return Some(crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, args));

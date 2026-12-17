@@ -1244,7 +1244,7 @@ fn permission_rules(write_mode: Option<WriteMode>) -> Value {
         None | Some(WriteMode::Full) => None,
     };
     if let Some(action) = notes_action {
-        for tool in crate::notes::tool::WRITE_TOOLS {
+        for tool in crate::notes::tool::WRITE_TOOLS.iter().chain(crate::device_tools::WRITE_TOOLS.iter()) {
             let permission = format!("{}_{tool}", crate::mcp_apps::tool::SERVER_NAME);
             rules.push(json!({"permission": permission, "pattern":"*", "action": action}));
         }
@@ -1260,6 +1260,8 @@ fn permission_rules(write_mode: Option<WriteMode>) -> Value {
             .chain(crate::outgoing_tools::WRITE_TOOLS.iter())
             .chain(crate::settings_tools::TOOLS.iter())
             .chain(crate::history_tools::TOOLS.iter())
+            .chain(crate::device_tools::READ_TOOLS.iter())
+            .chain(crate::device_tools::WRITE_TOOLS.iter())
         {
             let permission = format!("{}_{tool}", crate::mcp_apps::tool::SERVER_NAME);
             rules.push(json!({"permission": permission, "pattern":"*", "action": "deny"}));

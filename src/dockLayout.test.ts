@@ -27,7 +27,7 @@ function memoryStorage(initial: Record<string, string> = {}) {
 
 describe("DOCK_PANES", () => {
   it("appends Work last so no existing chord moves", () => {
-    expect(DOCK_PANES).toEqual(["changes", "code", "terminal", "browser", "transcript", "tasks", "github", "inbox", "context", "work"]);
+    expect(DOCK_PANES).toEqual(["changes", "code", "terminal", "browser", "transcript", "tasks", "github", "inbox", "context", "work", "device"]);
   });
 
   it("gives the first nine panes a digit chord and Work none", () => {

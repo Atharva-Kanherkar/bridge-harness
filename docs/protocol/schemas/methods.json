@@ -3787,11 +3787,32 @@
       "method": "bench/list_bench_runs",
       "paramsSchema": "list-bench-runs-params.json",
       "resultSchema": "bench-run-list.json"
+    },
+    {
+      "command": "list_devices",
+      "domain": "devices",
+      "method": "devices/list_devices",
+      "paramsSchema": null,
+      "resultSchema": "device-list.json"
+    },
+    {
+      "command": "open_device",
+      "domain": "devices",
+      "method": "devices/open_device",
+      "paramsSchema": "open-device-params.json",
+      "resultSchema": "device-stream.json"
+    },
+    {
+      "command": "shut_down_device",
+      "domain": "devices",
+      "method": "devices/shut_down_device",
+      "paramsSchema": "shut-down-device-params.json",
+      "resultSchema": "device-shut-down.json"
     }
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 118
+    "minor": 119
   },
   "reserved": {
     "cancel": "$/cancel",

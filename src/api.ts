@@ -4,7 +4,7 @@ import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSet
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
-import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { DeviceList, DeviceShutDown, DeviceStream, RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import type { ArtifactStorageDeleted, ArtifactStorageList, ArtifactStorageValue, ArtifactStorageWritten, DeleteArtifactStorageParams, GetArtifactStorageParams, ListArtifactStorageParams, SetArtifactStorageParams } from "./protocol/generated/protocol";
 import { mockDeleteArtifactStorage, mockGetArtifactStorage, mockListArtifactStorage, mockSetArtifactStorage } from "./artifactStorageMock";
 import type { ActivePage, AddPageCommentParams, CommentDispatchDecision, NoteCommentsChanged, NotePresenceChanged, PageComments, SetActivePageParams } from "./protocol/generated/protocol";
@@ -5558,6 +5558,22 @@ export const bridgeApi = {
   stopShellCommand: async (sessionId: string, itemId: string): Promise<StopShellCommandResult> => {
     if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
     return { stopped: mockStopShellCommand(sessionId, itemId) };
+  },
+  /** The Android phones and emulators on this Mac. */
+  listDevices: async (): Promise<DeviceList> => {
+    if (hasBackend()) return call("devices/list_devices");
+    return { sdkMissing: null, devices: [
+      { device: "Pixel_8", name: "Pixel_8", kind: "emulator", running: false, needsApproval: false, osVersion: null },
+    ] };
+  },
+  /** Start a device if needed, and get a one-use link to its live video. */
+  openDevice: async (device: string): Promise<DeviceStream> => {
+    if (hasBackend()) return call("devices/open_device", { device });
+    throw new Error("Devices need the Bridge app.");
+  },
+  shutDownDevice: async (device: string): Promise<DeviceShutDown> => {
+    if (hasBackend()) return call("devices/shut_down_device", { device });
+    return { device };
   },
   /** Stop one process an agent left running. `stopped` says the provider
    *  took the request; the row ends when the exit arrives as an event. */
