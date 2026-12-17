@@ -2,11 +2,15 @@
 //!
 //! * `mining`: which chats can be replayed, and why the others cannot.
 //! * `replay`: an isolated copy of the repository and a model at work in it.
-//! * `session`: one metered conversation.
+//! * `grade`: what the replay is worth, and on what evidence.
+//! * `session`: one metered conversation, which both of those run on.
+//! * `models`: model families, the judge, and the estimate.
 //! * `store`: tasks, runs and results.
 //! * `report`: a run in numbers, and when two runs may be compared.
 
+pub mod grade;
 pub mod mining;
+pub mod models;
 pub mod replay;
 pub mod report;
 pub mod session;
