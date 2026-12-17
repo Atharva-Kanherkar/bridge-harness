@@ -32,6 +32,7 @@ const STORE_JOB_CODES: Record<string, string[]> = {
   erase: ["bodies_failed"],
   person_delete: ["bodies_failed", "run_failed"],
   telemetry_wake: ["wake_failed"],
+  live: ["recheck_failed"],
 };
 
 afterAll(() => {

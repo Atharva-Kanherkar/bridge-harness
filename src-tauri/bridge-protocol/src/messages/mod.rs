@@ -34,9 +34,11 @@ mod automations;
 mod bench;
 mod workflows;
 mod limit_recovery;
+mod live_pages;
 mod browser;
 mod clones;
 mod companion;
+mod phone;
 mod keys;
 mod common;
 mod completion;
@@ -80,6 +82,7 @@ mod worktrees;
 
 pub use account::*;
 pub use agents::*;
+pub use live_pages::*;
 pub use apps::*;
 pub use chat_layout::*;
 pub use project_layout::*;
@@ -87,6 +90,7 @@ pub use app_preferences::*;
 pub use approvals::*;
 pub use artifacts::*;
 pub use companion::*;
+pub use phone::*;
 pub use attention::*;
 pub use auth::*;
 pub use auto::*;
@@ -516,6 +520,13 @@ typed_methods![
     (SaveView, SaveViewParams, NoteDatabaseView),
     (DeleteView, DeleteViewParams, UnitResult),
     (QueryDatabase, QueryDatabaseParams, DatabaseQueryResult),
+    // notes: live co-editing and comments on synced pages (A7, A8)
+    (SetActivePage, SetActivePageParams, ActivePage),
+    (ListPageComments, ListPageCommentsParams, PageComments),
+    (AddPageComment, AddPageCommentParams, PageComments),
+    (ResolvePageComment, ResolvePageCommentParams, PageComments),
+    (DispatchCommentToAgent, DispatchCommentToAgentParams, PageComments),
+    (DecideCommentDispatch, DecideCommentDispatchParams, PageComments),
     // artifacts: shared pages (stubs until each slice of epic #1455 lands)
     (PublishArtifact, PublishArtifactParams, PublishArtifactResult),
     (ShareArtifact, ShareArtifactParams, Artifact),
@@ -573,6 +584,13 @@ typed_methods![
     (RemoveCompanion, RemoveCompanionParams, CompanionList),
     (SaveCompanionSettings, SaveCompanionSettingsParams, CompanionSettings),
     (SendCompanionTest, _, CompanionTestResult),
+    (PhoneLinkStatus, _, PhoneLinkStatus),
+    (SavePhoneLinkSettings, SavePhoneLinkSettingsParams, PhoneLinkStatus),
+    (CreatePhoneOffer, _, PhoneOffer),
+    (CancelPhoneOffer, CancelPhoneOfferParams, PhoneLinkStatus),
+    (RenamePhoneDevice, RenamePhoneDeviceParams, PhoneLinkStatus),
+    (RevokePhoneDevice, RevokePhoneDeviceParams, PhoneLinkStatus),
+    (ResetPhoneLink, _, PhoneLinkStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),

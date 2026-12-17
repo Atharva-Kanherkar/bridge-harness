@@ -375,6 +375,12 @@ methods![
     (SaveView, "notes", "save_view"),
     (DeleteView, "notes", "delete_view"),
     (QueryDatabase, "notes", "query_database"),
+    (SetActivePage, "notes", "set_active_page"),
+    (ListPageComments, "notes", "list_page_comments"),
+    (AddPageComment, "notes", "add_page_comment"),
+    (ResolvePageComment, "notes", "resolve_page_comment"),
+    (DispatchCommentToAgent, "notes", "dispatch_comment_to_agent"),
+    (DecideCommentDispatch, "notes", "decide_comment_dispatch"),
     // artifacts: notes pages shared with people, teams, organizations or the web
     (PublishArtifact, "artifacts", "publish_artifact"),
     (ShareArtifact, "artifacts", "share_artifact"),
@@ -478,6 +484,15 @@ methods![
     (RemoveCompanion, "companion", "remove_companion"),
     (SaveCompanionSettings, "companion", "save_companion_settings"),
     (SendCompanionTest, "companion", "send_companion_test"),
+    // phone: the Bridge phone app on the local network. Managed from the
+    // Mac only: none of these is on the phone's own allowlist.
+    (PhoneLinkStatus, "phone", "phone_link_status"),
+    (SavePhoneLinkSettings, "phone", "save_phone_link_settings"),
+    (CreatePhoneOffer, "phone", "create_phone_offer"),
+    (CancelPhoneOffer, "phone", "cancel_phone_offer"),
+    (RenamePhoneDevice, "phone", "rename_phone_device"),
+    (RevokePhoneDevice, "phone", "revoke_phone_device"),
+    (ResetPhoneLink, "phone", "reset_phone_link"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),

@@ -58,6 +58,13 @@ button, field, row or tooltip looks like.
    `cn("a", cond && "b")`, not a template string. (`shadcn/require-static-classes`)
 10. **No inline `style` for a static value.** Inline style is for values
    computed at runtime (a measured width, a per-item delay).
+11. **A text field shows focus with its caret, nothing else.** No ring, border
+    or shadow change on the field or on the frame around it: no
+    `focus-within:ring-*` or `has-focus-visible:border-*`. A field matches
+    `:focus-visible` on a mouse click, so a ring there shows on every click.
+    Controls (buttons, tabs, switches, checkboxes, selects, menu items) keep
+    their `focus-visible` ring, which only the keyboard draws.
+    (`src/components/ui/textFocus.test.tsx`)
 
 ## What to reach for
 

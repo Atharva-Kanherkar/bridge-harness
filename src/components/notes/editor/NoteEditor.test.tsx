@@ -629,5 +629,69 @@ describe("rich fences", () => {
     await commit();
     expect(onChange).toHaveBeenLastCalledWith("first\n\n```mermaid\ngraph TD; A-->B\n```\n");
   });
-});
 
+  it("draws other people's carets, names and selections where their offsets are", async () => {
+    const { rerender } = await mount("alpha beta gamma\n", {
+      live: true,
+      peers: [{ personId: "per_ben", displayName: "Ben", color: "#e11d48", anchorUtf16: 6, headUtf16: 10 }],
+    });
+    const caret = host.querySelector<HTMLElement>(".note-remote-caret");
+    expect(caret?.textContent).toBe("Ben");
+    expect(caret?.style.getPropertyValue("--peer")).toBe("#e11d48");
+    expect(host.querySelector(".note-remote-selection")?.textContent).toBe("beta");
+    // A color that is not a hex color is not written into the page.
+    await rerender({ peers: [{ personId: "per_ben", displayName: "Ben", color: "red; background: url(x)", anchorUtf16: 0, headUtf16: 0 }] });
+    expect(host.querySelector<HTMLElement>(".note-remote-caret")?.style.getPropertyValue("--peer")).toBe("var(--color-ring)");
+    await rerender({ peers: [] });
+    expect(host.querySelector(".note-remote-caret")).toBeNull();
+  });
+
+  it("keeps the caret on its word when someone else types before it, and reports it on a live page", async () => {
+    const onCursor = vi.fn();
+    const { rerender } = await mount("alpha beta gamma\n", { live: true, onCursor });
+    const gamma = 1 + "alpha beta ".length;
+    await act(async () => { editor().commands.focus(); editor().commands.setTextSelection(gamma); });
+    await settle(150);
+    expect(onCursor).toHaveBeenLastCalledWith({ anchorUtf16: 11, headUtf16: 11, blockHint: "0" });
+    await rerender({ text: "so alpha beta gamma\n" });
+    const { from } = editor().state.selection;
+    expect(editor().state.doc.textBetween(from, from + 5)).toBe("gamma");
+  });
+
+  it("marks commented passages, opens a thread on a click, and moves the mark with the text", async () => {
+    const onOpenThread = vi.fn();
+    const { rerender } = await mount("alpha **beta** gamma\n", {
+      highlights: [{ threadId: "cmt_1", startUtf16: 6, endUtf16: 14 }],
+      activeThread: "cmt_1",
+      onOpenThread,
+    });
+    const mark = host.querySelector<HTMLElement>(".note-comment-anchor");
+    expect(mark?.textContent).toBe("beta");
+    expect(mark?.classList.contains("is-active")).toBe(true);
+    await act(async () => { editor().view.someProp("handleClick", click => click(editor().view, 1 + "alpha b".length, new MouseEvent("click"))); });
+    expect(onOpenThread).toHaveBeenCalledWith("cmt_1");
+    // Someone else typed before it: the core's new offsets land on the same word.
+    await rerender({ text: "so alpha **beta** gamma\n", highlights: [{ threadId: "cmt_1", startUtf16: 9, endUtf16: 17 }], activeThread: null });
+    expect(host.querySelector(".note-comment-anchor")?.textContent).toBe("beta");
+    expect(host.querySelector(".note-comment-anchor.is-active")).toBeNull();
+    await rerender({ highlights: [] });
+    expect(host.querySelector(".note-comment-anchor")).toBeNull();
+  });
+
+  it("quotes the selected passage with its context and stored offsets for a comment", async () => {
+    const onComment = vi.fn();
+    await mount("alpha beta gamma\n", { onComment });
+    await act(async () => { editor().commands.focus(); editor().commands.setTextSelection({ from: 7, to: 11 }); });
+    await settle(300);
+    const button = document.body.querySelector<HTMLButtonElement>('button[aria-label="Comment"]');
+    expect(button).toBeTruthy();
+    await act(async () => { button!.click(); });
+    expect(onComment).toHaveBeenCalledWith({ exact: "beta", prefix: "alpha ", suffix: " gamma\n", startUtf16: 6, endUtf16: 10, versionHash: null, headingSlug: null });
+    // A page that takes no comments offers no button.
+    await mount("alpha beta gamma\n");
+    await act(async () => { editor().commands.focus(); editor().commands.setTextSelection({ from: 7, to: 11 }); });
+    await settle(300);
+    expect(document.body.querySelector('button[aria-label="Comment"]')).toBeNull();
+    expect(document.body.querySelector('button[aria-label="Bold"]')).toBeTruthy();
+  });
+});

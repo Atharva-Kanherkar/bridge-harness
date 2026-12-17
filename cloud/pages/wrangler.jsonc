@@ -42,7 +42,13 @@
         { "binding": "DB", "database_name": "bridge-cloud-staging", "database_id": "845a2dab-a164-44bb-9816-4a3c6f158779", "migrations_dir": "../migrations" }
       ],
       "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-staging" }],
-      "durable_objects": { "bindings": [{ "name": "PURGE_QUEUE", "class_name": "PurgeQueue" }] },
+      // PAGE_ROOM: bridge-cloud's page rooms, for comments on /a/ (A8).
+      "durable_objects": {
+        "bindings": [
+          { "name": "PURGE_QUEUE", "class_name": "PurgeQueue" },
+          { "name": "PAGE_ROOM", "class_name": "PageRoom", "script_name": "bridge-cloud-staging" }
+        ]
+      },
       "services": [{ "binding": "SELF", "service": "bridge-pages-staging", "props": { "internal": true } }]
     },
     "production": {
@@ -55,7 +61,13 @@
         { "binding": "DB", "database_name": "bridge-cloud-production", "database_id": "2637acc5-c8ab-4daf-961a-9f8b1d2e5d2a", "migrations_dir": "../migrations" }
       ],
       "r2_buckets": [{ "binding": "PAGES_BUCKET", "bucket_name": "bridge-pages-production" }],
-      "durable_objects": { "bindings": [{ "name": "PURGE_QUEUE", "class_name": "PurgeQueue" }] },
+      // PAGE_ROOM: bridge-cloud's page rooms, for comments on /a/ (A8).
+      "durable_objects": {
+        "bindings": [
+          { "name": "PURGE_QUEUE", "class_name": "PurgeQueue" },
+          { "name": "PAGE_ROOM", "class_name": "PageRoom", "script_name": "bridge-cloud-production" }
+        ]
+      },
       "services": [{ "binding": "SELF", "service": "bridge-pages-production", "props": { "internal": true } }]
     }
   }

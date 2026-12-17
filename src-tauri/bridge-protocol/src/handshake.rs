@@ -531,18 +531,36 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.112 adds the personal benchmark**: the `bench` methods and the
 /// `bench/progress` hint. Additive: a 1.111 client still pairs and never calls
 /// them; a 1.111 daemon refuses a 1.112 client.
-///
-/// **1.113 cleans up and sorts memory**: `memory/get_cleanup_suggestions`,
+/// **1.113 lets the Bridge phone app in on the local network**:
+/// `phone/phone_link_status`, `save_phone_link_settings`,
+/// `create_phone_offer`, `cancel_phone_offer`, `rename_phone_device`,
+/// `revoke_phone_device` and `reset_phone_link`. A phone itself handshakes with no token: its signed-in
+/// device stands in for it, on the phone listener only. Additive: a 1.112
+/// client pairs and never calls them; a 1.112 daemon refuses a 1.113 client.
+/// **1.114 makes synced pages live and commentable** (artifacts A7, A8):
+/// `notes/set_active_page`, `notes/list_page_comments`,
+/// `notes/add_page_comment`, `notes/resolve_page_comment`,
+/// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
+/// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
+/// 1.113 client still pairs and never calls them; a 1.113 daemon refuses a
+/// 1.114 client.
+/// **1.115 cleans up and sorts memory**: `memory/get_cleanup_suggestions`,
 /// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
-/// dream's tally. Additive: a 1.112 client still pairs and never calls them; a
-/// 1.112 daemon refuses a 1.113 client.
+/// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
+/// 1.114 daemon refuses a 1.115 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: MEMORY_TOPICS_MINOR,
 };
 
 /// The minor that added memory clean-up suggestions and topics.
-pub const MEMORY_TOPICS_MINOR: u32 = 113;
+pub const MEMORY_TOPICS_MINOR: u32 = 115;
+
+/// The first minor with live pages and comments.
+pub const LIVE_PAGES_MINOR: u32 = 114;
+
+/// The first minor with the phone listener.
+pub const PHONE_LINK_MINOR: u32 = 113;
 
 /// The first minor with the benchmark methods.
 pub const BENCH_MINOR: u32 = 112;
@@ -1816,6 +1834,27 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_link_is_additive_over_1_112() {
+        let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        let phone = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
+        assert_eq!(PHONE_LINK_MINOR, BENCH_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(phone));
+        assert!(phone.accepts(before), "a 1.112 client never calls phone/*");
+        assert!(!before.accepts(phone), "a 1.113 client needs phone/phone_link_status");
+        for method in [
+            "phone/phone_link_status",
+            "phone/save_phone_link_settings",
+            "phone/create_phone_offer",
+            "phone/cancel_phone_offer",
+            "phone/rename_phone_device",
+            "phone/revoke_phone_device",
+            "phone/reset_phone_link",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn artifact_reading_is_additive_over_1_101() {
         let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         let reading = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
@@ -1897,10 +1936,31 @@ mod tests {
     }
 
     #[test]
+    fn live_pages_are_additive_over_1_113() {
+        let before = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
+        let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
+        assert_eq!(LIVE_PAGES_MINOR, PHONE_LINK_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(live));
+        assert!(live.accepts(before), "a 1.113 client never calls the live page or comment methods");
+        assert!(!before.accepts(live), "a 1.114 client opens live pages and comments");
+        for method in [
+            "notes/set_active_page",
+            "notes/list_page_comments",
+            "notes/add_page_comment",
+            "notes/resolve_page_comment",
+            "notes/dispatch_comment_to_agent",
+            "notes/decide_comment_dispatch",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn bench_is_additive_over_1_111() {
         let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
         assert_eq!(BENCH_MINOR, CONNECT_HISTORY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(bench));
         assert!(bench.accepts(before), "a 1.111 client never calls the bench methods");
         assert!(!before.accepts(bench), "a 1.112 client calls methods a 1.111 daemon does not have");
     }
@@ -1925,13 +1985,13 @@ mod tests {
     }
 
     #[test]
-    fn memory_topics_is_additive_over_1_112() {
-        let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+    fn memory_topics_is_additive_over_1_114() {
+        let before = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
         let topics = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
-        assert_eq!(MEMORY_TOPICS_MINOR, BENCH_MINOR + 1);
+        assert_eq!(MEMORY_TOPICS_MINOR, LIVE_PAGES_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, topics);
-        assert!(topics.accepts(before), "a 1.112 client never calls the clean-up or topic methods");
-        assert!(!before.accepts(topics), "a 1.113 client reads memory/get_cleanup_suggestions");
+        assert!(topics.accepts(before), "a 1.114 client never calls the clean-up or topic methods");
+        assert!(!before.accepts(topics), "a 1.115 client reads memory/get_cleanup_suggestions");
         for method in ["memory/get_cleanup_suggestions", "memory/clean_up", "memory/get_topics"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }

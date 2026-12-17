@@ -39,6 +39,8 @@ export type PageHead = {
   head_seq: number;
   head_hlc: string;
   head_at: string;
+  /** Agent requests on the page still open (A8); the agent's person's Bridge reads them when this is above 0. */
+  pending_dispatches: number;
   feed_seq: number;
 };
 
@@ -99,12 +101,42 @@ export class OwnerCatalog extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Record how many agent requests are open on `pageId` (A8). A change
+   * moves the feed and leaves the head where it is, so a reader sees the
+   * page again without pulling updates it already has. Answers whether the
+   * feed moved.
+   */
+  setPending(pageId: string, pending: number): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.ctx.storage.sql
+        .exec<{ pending_dispatches: number }>("SELECT pending_dispatches FROM page_heads WHERE page_id = ?", pageId)
+        .toArray()[0];
+      if (current && current.pending_dispatches === pending) return false;
+      if (!current && pending === 0) return false;
+      const next = this.feedSeq() + 1;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO meta (key, value) VALUES ('feed_seq', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        String(next),
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO page_heads (page_id, head_seq, head_hlc, head_at, pending_dispatches, feed_seq)
+         VALUES (?1, 0, '', '', ?2, ?3)
+         ON CONFLICT (page_id) DO UPDATE SET pending_dispatches = excluded.pending_dispatches, feed_seq = excluded.feed_seq`,
+        pageId,
+        pending,
+        next,
+      );
+      return true;
+    });
+  }
+
   /** Page heads that moved after `after`, oldest change first. */
   changes(after: number, limit: number): Changes {
     const capped = Math.max(1, Math.min(limit, MAX_CHANGES_LIMIT));
     const rows = this.ctx.storage.sql
       .exec<PageHead>(
-        `SELECT page_id, head_seq, head_hlc, head_at, feed_seq FROM page_heads
+        `SELECT page_id, head_seq, head_hlc, head_at, pending_dispatches, feed_seq FROM page_heads
          WHERE feed_seq > ? AND deleted_at IS NULL ORDER BY feed_seq LIMIT ?`,
         after,
         capped + 1,

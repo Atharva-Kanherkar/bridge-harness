@@ -235,7 +235,7 @@ function FieldView({ field, position, values, other, disabled, shortcuts, onPick
           {field.allowOther && <div
             onClick={event => { if (event.target === event.currentTarget) otherInput.current?.focus(); }}
             className={cn(
-              "flex w-full cursor-text items-center gap-3 px-3 py-1.5 transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring",
+              "flex w-full cursor-text items-center gap-3 px-3 py-1.5 transition-colors",
               other.on && "bg-selection",
             )}
           >

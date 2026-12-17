@@ -12,6 +12,8 @@ import type { NotePage } from "../../types";
 import { useLatest } from "../../useLatest";
 
 export const AUTOSAVE_MS = 800;
+/** On a live page someone else is waiting for the words. */
+export const AUTOSAVE_LIVE_MS = 150;
 
 export type DraftStatus = "saved" | "unsaved" | "saving";
 
@@ -28,7 +30,7 @@ export interface NoteDraft {
   load: (page: NotePage) => void;
 }
 
-export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => void, onError: (message: string) => void): NoteDraft {
+export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => void, onError: (message: string) => void, live = false): NoteDraft {
   const id = initial.note.id;
   const base = useRef({ text: initial.markdown, seq: initial.seq });
   const draft = useRef(initial.markdown);
@@ -39,6 +41,7 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
   const [status, setStatus] = useState<DraftStatus>("saved");
   const [changedUnderneath, setChangedUnderneath] = useState(false);
   const callbacks = useLatest({ onSaved, onError });
+  const delay = useLatest(live ? AUTOSAVE_LIVE_MS : AUTOSAVE_MS);
   // The autosave timer reschedules the newest `save`, which is built below
   // from `saveOnce`; it is synced after each commit, like `useLatest`.
   const saveRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true));
@@ -67,9 +70,9 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
       saving.current = false;
       const pending = draft.current !== base.current.text;
       setStatus(pending ? "unsaved" : "saved");
-      if (pending) timer.current = setTimeout(() => void saveRef.current(), AUTOSAVE_MS);
+      if (pending) timer.current = setTimeout(() => void saveRef.current(), delay.current);
     }
-  }, [id, show, callbacks]);
+  }, [id, show, callbacks, delay]);
 
   const save = useCallback((): Promise<boolean> => {
     clearTimeout(timer.current);
@@ -96,8 +99,8 @@ export function useNoteDraft(initial: NotePage, onSaved: (page: NotePage) => voi
     if (saving.current) return;
     setStatus(next === base.current.text ? "saved" : "unsaved");
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => void save(), AUTOSAVE_MS);
-  }, [save]);
+    timer.current = setTimeout(() => void save(), delay.current);
+  }, [save, delay]);
 
   const load = useCallback((page: NotePage) => {
     // Only newer versions: a late read of an older one must not roll back.

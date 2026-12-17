@@ -1,0 +1,106 @@
+// The random source first: nothing may make a key before it is installed.
+// oxlint-disable-next-line import/no-unassigned-import
+import '../src/platform/random'
+
+import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client'
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router'
+import * as SplashScreen from 'expo-splash-screen'
+import { StatusBar } from 'expo-status-bar'
+import { useEffect, useMemo, useState } from 'react'
+import { Platform } from 'react-native'
+import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { t } from '../src/i18n'
+import { useAppLifecycle } from '../src/platform/lifecycle'
+import { persistOptions } from '../src/query/client'
+import { appVersion, hostRegistry, queryClient } from '../src/services'
+import { type, useTheme, type Palette } from '../src/theme'
+
+SplashScreen.preventAutoHideAsync().catch(() => {})
+
+const persist = persistOptions(appVersion)
+
+// A pairing link opened from outside lands with the Mac list under it, so
+// Back always has somewhere to go.
+export const unstable_settings = { initialRouteName: 'index' }
+
+/** The tokens as the navigator's theme: what a header falls back to when nothing overrides it. */
+function navigationTheme(colors: Palette, scheme: 'light' | 'dark') {
+  const base = scheme === 'dark' ? DarkTheme : DefaultTheme
+  return {
+    ...base,
+    colors: {
+      ...base.colors,
+      background: colors.background,
+      card: colors.background,
+      text: colors.foreground,
+      border: colors.border,
+      primary: colors.foreground
+    }
+  }
+}
+
+/**
+ * iOS draws its own bar: Liquid Glass from iOS 26, with its scroll edge
+ * effect under the bar. Setting a header background there hides the large
+ * title, and forcing colours fights the glass (dark glyphs on gray discs in
+ * dark mode), so iOS gets the system's colours and older iOS the theme's.
+ * The web build has no system bar and keeps the tokens.
+ */
+function headerOptions(colors: Palette) {
+  if (Platform.OS === 'ios') {
+    return {}
+  }
+  return {
+    headerStyle: { backgroundColor: colors.background },
+    headerTintColor: colors.foreground,
+    headerTitleStyle: { ...type.heading, color: colors.foreground },
+    headerLargeTitleStyle: { color: colors.foreground }
+  }
+}
+
+export default function RootLayout() {
+  const { colors, scheme } = useTheme()
+  const [ready, setReady] = useState(false)
+  const theme = useMemo(() => navigationTheme(colors, scheme), [colors, scheme])
+  useAppLifecycle(hostRegistry)
+
+  useEffect(() => {
+    hostRegistry
+      .load()
+      .catch(() => {})
+      .finally(() => {
+        setReady(true)
+        SplashScreen.hideAsync().catch(() => {})
+      })
+  }, [])
+
+  if (!ready) {
+    return null
+  }
+
+  return (
+    <SafeAreaProvider>
+      <PersistQueryClientProvider client={queryClient} persistOptions={persist}>
+        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+        <ThemeProvider value={theme}>
+          <Stack
+            screenOptions={{
+              ...headerOptions(colors),
+              headerShadowVisible: false,
+              headerBackButtonDisplayMode: 'minimal',
+              contentStyle: { backgroundColor: colors.background }
+            }}
+          >
+            <Stack.Screen name="index" options={{ title: t('home.title', 'Bridge'), headerLargeTitleEnabled: true }} />
+            <Stack.Screen name="pair-scan" options={{ title: t('scan.title', 'Scan code') }} />
+            <Stack.Screen name="pair" options={{ title: t('paste.title', 'Paste code') }} />
+            <Stack.Screen name="pair-confirm" options={{ title: t('confirm.title', 'Pair with Mac') }} />
+            <Stack.Screen name="settings" options={{ title: t('settings.title', 'Settings') }} />
+            <Stack.Screen name="connection-log" options={{ title: t('log.title', 'Connection log') }} />
+            <Stack.Screen name="h/[hostId]/index" options={{ title: '' }} />
+          </Stack>
+        </ThemeProvider>
+      </PersistQueryClientProvider>
+    </SafeAreaProvider>
+  )
+}

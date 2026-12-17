@@ -36,7 +36,7 @@ export function SearchReveal({ label, placeholder = label, value, onChange }: {
   }, [open]);
   const close = () => { moved.current = true; setOpened(false); onChange(""); };
   if (!open) return <Button ref={trigger} variant="ghost" size="icon" aria-label={label} tooltip="Search" onClick={() => { moved.current = true; setOpened(true); }}><Search aria-hidden="true" /></Button>;
-  return <div role="search" className="flex h-control w-56 max-w-full items-center gap-2 rounded-control border border-foreground/14 pr-0.5 pl-2.5 text-ui focus-within:border-foreground/30">
+  return <div role="search" className="flex h-control w-56 max-w-full items-center gap-2 rounded-control border border-foreground/14 pr-0.5 pl-2.5 text-ui">
     <Search size={14} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/68" />
     <Input ref={field} unstyled size="bare" look="app-field" className="min-w-0 flex-1" aria-label={label} placeholder={placeholder} value={value}
       onChange={event => { setTyped(event.target.value); onChange(event.target.value); }}

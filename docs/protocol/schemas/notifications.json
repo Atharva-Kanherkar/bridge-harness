@@ -95,6 +95,14 @@
     },
     {
       "delivery": "transient",
+      "notification": "notes/presence_changed"
+    },
+    {
+      "delivery": "transient",
+      "notification": "notes/comments_changed"
+    },
+    {
+      "delivery": "transient",
       "notification": "artifacts/changed"
     },
     {

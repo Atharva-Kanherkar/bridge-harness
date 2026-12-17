@@ -81,7 +81,7 @@ Locked before implementation.
   records (`id`, `status`, `kind`, `body`), then `unsorted`, and `sortedAt`.
   Records suggested as `agent_reply` appear in neither.
 
-### Wire (protocol 1.113, additive)
+### Wire (protocol 1.115, additive)
 
 - `memory/get_cleanup_suggestions` → `MemoryCleanupSuggestions {scopeKey, suggestions}`
 - `memory/clean_up {retire, keep}` → `MemoryCleanUpResult {retired, kept, refused}`
@@ -123,7 +123,7 @@ Locked before implementation.
 - The tally carries `sorted` and `topics`, and an older report still reads.
 
 ### Protocol
-- Shapes and defaults, the three methods, and the 1.112 → 1.113 pairing test.
+- Shapes and defaults, the three methods, and the 1.114 → 1.115 pairing test.
 
 ### Frontend (`MemoryDialog.test.tsx`)
 - The notice counts suggestions, Clear retires them all, Keep keeps one, and

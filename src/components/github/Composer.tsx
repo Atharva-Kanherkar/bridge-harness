@@ -75,7 +75,7 @@ export function Composer({ label, placeholder, submitLabel, onSubmit, onCancel, 
     initial={reduced || !collapsed ? false : { opacity: 0, y: -4 }}
     animate={{ opacity: 1, y: 0 }}
     transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-    className={cn("rounded-lg border border-border bg-card p-2 text-meta leading-relaxed transition-[border-color,box-shadow] focus-within:border-foreground/30 focus-within:shadow-xs", className)}
+    className={cn("rounded-lg border border-border bg-card p-2 text-meta leading-relaxed", className)}
   >
     <Textarea
       unstyled

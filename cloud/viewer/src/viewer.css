@@ -9,3 +9,11 @@
 @source "./";
 /* The skeleton index.html draws before the script runs. */
 @source "../index.html";
+
+/* Passages with comments (A8), drawn by the CSS Custom Highlight API. */
+::highlight(bridge-comment) {
+  background-color: color-mix(in oklab, var(--color-warning) 22%, transparent);
+}
+::highlight(bridge-comment-active) {
+  background-color: color-mix(in oklab, var(--color-warning) 45%, transparent);
+}

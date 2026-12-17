@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { App } from "./App";
 import { bridgeApi } from "./api";
 import { mockCreatePage, resetMockNotes, setMockNotesPassDelay } from "./notesMock";
+import { mockAddPageComment, resetMockComments } from "./commentsMock";
 import { installExternalLinkHandler } from "./externalLinks";
 import { setPagesOrigin } from "./artifactLinks";
 
@@ -91,6 +92,7 @@ beforeEach(async () => {
     },
   });
   resetMockNotes();
+  resetMockComments();
   setMockNotesPassDelay(5);
   container = document.createElement("div");
   document.body.append(container);
@@ -111,6 +113,33 @@ afterEach(() => {
 });
 
 describe("Notes in the App", () => {
+  it("marks a commented passage, opens its thread from the mark, and counts open threads", { timeout: 15_000 }, async () => {
+    const page = mockCreatePage({ title: "Launch plan", content: "We ship on Friday.\n" });
+    await mockAddPageComment({ pageId: page.id, body: "Too soon?", anchor: { exact: "Friday", prefix: "We ship on ", suffix: ".\n", startUtf16: 11, endUtf16: 17, versionHash: null, headingSlug: null } });
+    installExternalLinkHandler();
+    await mountApp();
+    const link = document.createElement("a");
+    link.setAttribute("href", `bridge://p/${page.id}`);
+    container.append(link);
+    await act(async () => { link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); });
+    for (let tries = 0; tries < 100 && !container.querySelector(".note-comment-anchor"); tries += 1) await wait(50);
+    expect(container.querySelector(".note-comment-anchor")?.textContent).toBe("Friday");
+    expect(byLabel("Comments1")?.getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector("aside[aria-label='Comments']")).toBeNull();
+    const view = (container.querySelector(".note-editor") as HTMLElement & { editor: import("@tiptap/core").Editor }).editor.view;
+    await act(async () => { view.someProp("handleClick", handle => handle(view, 13, new MouseEvent("click"))); });
+    await settle();
+    const rail = container.querySelector("aside[aria-label='Comments']")!;
+    expect(rail.textContent).toContain("Too soon?");
+    expect(rail.querySelector("article[aria-current='true']")).toBeTruthy();
+    expect(container.querySelector(".note-comment-anchor.is-active")).toBeTruthy();
+    await click(byLabel("Resolve", rail));
+    expect(container.querySelector(".note-comment-anchor")).toBeNull();
+    expect(byLabel("Comments")?.getAttribute("aria-pressed")).toBe("true");
+    await click(byLabel("Close comments"));
+    expect(container.querySelector("aside[aria-label='Comments']")).toBeNull();
+  });
+
   it("a note link in a chat opens that page in Notes", { timeout: 15_000 }, async () => {
     installExternalLinkHandler();
     const page = mockCreatePage({ title: "Linked from chat", content: "" });

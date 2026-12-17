@@ -1,3 +1,4 @@
+import { recheckLive } from "./pages";
 import { newArtifactId, ARTIFACT_ID } from "./artifact-ids";
 import { iso, sha256Hex } from "./bytes";
 import type { AuditAction } from "./audit";
@@ -580,6 +581,7 @@ export async function deleteArtifactHandler(ctx: Context): Promise<Response> {
   ]);
   if ((deleted?.meta.changes ?? 0) === 0) throw notFound();
   await enqueuePurge(ctx.env, artifactPurgeTags(artifact));
+  await recheckLive(ctx.env, artifact.page_id, "artifact_deleted");
   const removed = await room(ctx.env, artifact.page_id).clearVersions(artifact.owner_id, artifactPrefix(artifactId));
   if (removed.length > 0) await db.batch(releaseStatements(db, artifact, removed, ctx.now));
   return json(200, { ok: true });

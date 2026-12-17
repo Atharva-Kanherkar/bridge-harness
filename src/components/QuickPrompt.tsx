@@ -45,7 +45,7 @@ export function QuickPrompt({ emit = emitToShell }: { emit?: (event: string, pay
       <span>New chat in your last project</span>
       <span className="ml-auto">Esc to hide</span>
     </div>
-    <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-border-card bg-card p-3 text-message focus-within:border-ring">
+    <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-border-card bg-card p-3 text-message">
       <Textarea
         unstyled
         size="bare"

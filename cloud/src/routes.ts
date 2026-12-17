@@ -84,7 +84,20 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
-import { pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
+import {
+  addCommentHandler,
+  anchorCommentHandler,
+  claimDispatchHandler,
+  deleteCommentHandler,
+  dispatchCommentHandler,
+  editCommentHandler,
+  finishDispatchHandler,
+  heartbeatDispatchHandler,
+  listCommentsHandler,
+  listDispatchesHandler,
+  resolveCommentHandler,
+} from "./page-comments";
+import { liveSocketHandler, pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
 import { policyRefusal } from "./policy";
 import {
   changeSeatHandler,
@@ -984,6 +997,90 @@ export const ROUTES: (Route | PublicRoute)[] = [
     device: "registered",
     pageToken: true,
     handle: pageStateHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments$/,
+    name: "/v1/pages/:page_id/comments",
+    device: "any",
+    handle: listCommentsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments$/,
+    name: "/v1/pages/:page_id/comments",
+    device: "any",
+    handle: addCommentHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)$/,
+    name: "/v1/pages/:page_id/comments/:id",
+    device: "any",
+    handle: editCommentHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)$/,
+    name: "/v1/pages/:page_id/comments/:id",
+    device: "any",
+    handle: deleteCommentHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)\/anchor$/,
+    name: "/v1/pages/:page_id/comments/:id/anchor",
+    device: "registered",
+    handle: anchorCommentHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)\/resolve$/,
+    name: "/v1/pages/:page_id/comments/:id/resolve",
+    device: "any",
+    handle: resolveCommentHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)\/dispatch$/,
+    name: "/v1/pages/:page_id/comments/:id/dispatch",
+    device: "any",
+    handle: dispatchCommentHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches$/,
+    name: "/v1/pages/:page_id/dispatches",
+    device: "registered",
+    handle: listDispatchesHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches\/([^/:]+):claim$/,
+    name: "/v1/pages/:page_id/dispatches/:id:claim",
+    device: "registered",
+    handle: claimDispatchHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches\/([^/:]+):heartbeat$/,
+    name: "/v1/pages/:page_id/dispatches/:id:heartbeat",
+    device: "registered",
+    handle: heartbeatDispatchHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches\/([^/:]+):finish$/,
+    name: "/v1/pages/:page_id/dispatches/:id:finish",
+    device: "registered",
+    handle: finishDispatchHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/ws$/,
+    name: "/v1/pages/:page_id/ws",
+    device: "registered",
+    handle: liveSocketHandler,
   },
   {
     method: "GET",
