@@ -93,6 +93,9 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const codec = useRef<BlockCodec | null>(null);
+  /** The editor's create event has run, so `codec` is set. Effects that need
+   *  the codec and found it missing run again on this. */
+  const [codecReady, setCodecReady] = useState(false);
   const area = useRef<HTMLDivElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const imageAt = useRef<number | null>(null);
@@ -246,6 +249,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       editorRef.current = created;
       installMinimalEscaping(created);
       codec.current = editorCodec(created);
+      setCodecReady(true);
     },
     onUpdate: () => {
       dirty.current = true;
@@ -308,7 +312,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       return [{ personId: peer.personId, name: peer.displayName, color: peer.color, anchor: anchor.at, head: head.at, opaque: head.opaque }];
     });
     editor.view.dispatch(editor.state.tr.setMeta(remoteCaretsKey, carets).setMeta("addToHistory", false));
-  }, [editor, props.peers, props.text, shown]);
+  }, [editor, codecReady, props.peers, props.text, shown]);
 
   // Passages with threads, placed in the text the editor shows now.
   useEffect(() => {
@@ -321,7 +325,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       return from.opaque || to.opaque || from.at >= to.at ? [] : [{ threadId: range.threadId, from: from.at, to: to.at }];
     });
     editor.view.dispatch(editor.state.tr.setMeta(commentHighlightsKey, { ranges, active: props.activeThread ?? null }).setMeta("addToHistory", false));
-  }, [editor, props.highlights, props.activeThread, props.text, shown]);
+  }, [editor, codecReady, props.highlights, props.activeThread, props.text, shown]);
 
   /** The selection as a quote of the page's Markdown, with its context. */
   const quoteSelection = () => {
