@@ -11,7 +11,7 @@
  * cloud keeps which id each stands for, and a proposal names labels only.
  */
 
-import { FAILURE_REASONS } from "./org-telemetry";
+import { FAILURE_REASONS } from "./failure-reasons";
 import type { RuleKind } from "./playbook-store";
 
 export const PLAYBOOK_CONTEXT_LIMITS = {

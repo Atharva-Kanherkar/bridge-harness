@@ -568,3 +568,7 @@ pub fn run(core: &Arc<BridgeCore>, params: &wire::DraftOrgPlaybookParams) -> Res
 #[cfg(test)]
 #[path = "org_playbooks_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "org_playbooks_eval.rs"]
+mod org_playbooks_eval;
