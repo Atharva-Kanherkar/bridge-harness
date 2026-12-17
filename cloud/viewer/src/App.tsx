@@ -1,11 +1,12 @@
 // The viewer: one shared page, or the reason it does not open.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton, SkeletonText } from "@/components/ui/skeleton";
 import { followsLatest, movedTo, routesFor, type Boot, type Reading, type Refusal } from "./boot";
-import { isBundle, type Bundle } from "./bundle";
+import { blocksFor } from "./blocks";
+import { isBundle, sharedSnapshotOf, type Bundle } from "./bundle";
 import { Page } from "./Page";
 import { PageComments } from "./PageComments";
 
@@ -84,6 +85,7 @@ function Reader({ boot: opened }: { boot: Reading }) {
   const [bundle, setBundle] = useState<Bundle | "failed" | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const checked = useRef(false);
+  const blocks = useMemo(() => (bundle && bundle !== "failed" ? blocksFor(boot, window.location.pathname, sharedSnapshotOf(bundle)) : null), [boot, bundle]);
   useEffect(() => {
     let current = true;
     const load = async () => {
@@ -147,10 +149,10 @@ function Reader({ boot: opened }: { boot: Reading }) {
       ) : boot.mode === "private" && followsLatest(boot) ? (
         // Comments are on the latest version only: an older one's text may not have the quotes.
         <PageComments artifactId={boot.artifactId} version={boot.version}>
-          <Page bundle={bundle} asset={routes.asset} />
+          <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
         </PageComments>
       ) : (
-        <Page bundle={bundle} asset={routes.asset} />
+        <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
       )}
       <footer className="mt-auto border-t border-border pt-4 text-meta text-muted-foreground">Shared from Bridge</footer>
     </div>

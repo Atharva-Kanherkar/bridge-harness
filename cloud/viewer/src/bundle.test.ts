@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBundle, splitPieces } from "./bundle";
+import { isBundle, sharedSnapshotOf, splitPieces, type Bundle } from "./bundle";
 
 const fence = (lang: string, body: string, marker = "```") => `${marker}${lang}\n${body}\n${marker}`;
 
@@ -71,5 +71,24 @@ describe("isBundle", () => {
     expect(isBundle(bundle)).toBe(true);
     expect(isBundle({ ...bundle, schema: 2 })).toBe(false);
     expect(isBundle(null)).toBe(false);
+  });
+});
+
+describe("interactive blocks", () => {
+  it("runs html blocks only when asked, and keeps app blocks a notice", () => {
+    const markdown = "```html id=calc\n<b></b>\n```\n\n```app\n{}\n```\n";
+    expect(splitPieces(markdown)).toEqual([{ kind: "notice", block: "html" }, { kind: "notice", block: "app" }]);
+    expect(splitPieces(markdown, true)).toEqual([{ kind: "html", blockId: "calc", html: "<b></b>" }, { kind: "notice", block: "app" }]);
+  });
+
+  it("keeps only text values of the published shared state", () => {
+    const base: Bundle = { schema: 1, title: "", markdown: "", features: [], databases: [], apps: [], images: [] };
+    expect(sharedSnapshotOf(base)).toEqual({});
+    expect(sharedSnapshotOf({ ...base, sharedSnapshot: [1] })).toEqual({});
+    const parsed = sharedSnapshotOf({ ...base, sharedSnapshot: JSON.parse('{"calc":{"count":"3","bad":4},"list":[1],"__proto__":{"k":"v"}}') });
+    expect(parsed.calc).toEqual({ count: "3" });
+    expect(Object.hasOwn(parsed, "list")).toBe(false);
+    expect(Object.hasOwn(parsed, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
   });
 });

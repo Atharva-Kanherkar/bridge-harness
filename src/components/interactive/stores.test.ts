@@ -58,6 +58,8 @@ describe("publicStorage", () => {
     const store = publicStorage("ns", "calc", { calc: { count: "4" }, other: { count: "9" } }, memoryStorage());
     expect(await store.get("shared", "count")).toEqual({ value: "4", rev: 1 });
     expect(await store.get("shared", "missing")).toEqual({ value: null, rev: 0 });
+    expect(await store.get("shared", "constructor")).toEqual({ value: null, rev: 0 });
+    expect(await publicStorage("ns", "toString", { calc: {} }, memoryStorage()).get("shared", "k")).toEqual({ value: null, rev: 0 });
     expect(await store.list("shared", { prefix: "", cursor: null, limit: 100 })).toEqual({ items: [{ key: "count", value: "4", rev: 1 }], cursor: null });
     expect((await refusal(store.set("shared", "count", "5", null))).code).toBe("sign_in_required");
     expect((await refusal(store.delete("shared", "count", null))).code).toBe("sign_in_required");

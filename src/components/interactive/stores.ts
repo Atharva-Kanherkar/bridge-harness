@@ -72,7 +72,8 @@ interface LocalRow {
 export function publicStorage(namespace: string, blockId: string, snapshot: SharedSnapshot | null, local: Storage | null = safeLocalStorage()): BlockStorage {
   const pagePrefix = `bridge:art:${namespace}:`;
   const blockPrefix = `${pagePrefix}${blockId}:`;
-  const shared = snapshot?.[blockId] ?? {};
+  // Own keys only: `constructor` or `__proto__` must read as absent or as data.
+  const shared: Record<string, string> = snapshot && Object.hasOwn(snapshot, blockId) ? (snapshot[blockId] ?? {}) : {};
   const store = () => {
     if (!local) throw new BlockError("storage_unavailable", "This browser keeps no data for this page");
     return local;
@@ -103,7 +104,7 @@ export function publicStorage(namespace: string, blockId: string, snapshot: Shar
   const signIn = () => new BlockError("sign_in_required", "Sign in to change what everyone sees on this page");
   return {
     async get(scope, key) {
-      if (scope === "shared") return key in shared ? { value: shared[key] ?? null, rev: 1 } : { value: null, rev: 0 };
+      if (scope === "shared") return Object.hasOwn(shared, key) ? { value: shared[key] ?? null, rev: 1 } : { value: null, rev: 0 };
       const row = read(key);
       return row ? { value: row.v, rev: row.r } : { value: null, rev: 0 };
     },

@@ -3,6 +3,7 @@
 /* Tailwind scans from this app's root, so name what it renders from the app. */
 @source "../../../src/components/ui";
 @source "../../../src/components/Markdown.tsx";
+@source "../../../src/components/interactive";
 @source "../../../src/components/DiagramFigure.tsx";
 @source "../../../src/components/VisualFullscreen.tsx";
 @source "../../../src/components/notes/editor/drawingCanvas.tsx";
