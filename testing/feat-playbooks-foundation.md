@@ -83,6 +83,14 @@ error.
 
 ### Rules reach every agent (P0, on the Mac)
 
+- An install with every sync switch off still receives the rules of a company
+  that manages the person and holds personal sync off (or keeps taste rules
+  out of their own owner): after the person reads the managed notice, a held
+  collection is in the pass. A company that holds nothing changes nothing for
+  such an install. (Found on the staging run: before, the pass with nothing on
+  only asked `/v1/me`, never recorded the company, and nothing arrived.)
+  Tests: `a_company_that_holds_personal_sync_off_reaches_an_install_with_every_switch_off`,
+  `a_company_that_holds_nothing_leaves_an_install_with_every_switch_off_as_it_was`.
 - A chat's packet carries the team and organization rules that apply to it
   (effective rules, every kind, `account` scope or the chat's repository),
   before the person's own rules, under their own heading:

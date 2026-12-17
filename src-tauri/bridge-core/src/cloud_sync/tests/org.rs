@@ -788,6 +788,51 @@ fn personal_sync_off_keeps_team_records_arriving() {
 }
 
 #[test]
+fn a_company_that_holds_personal_sync_off_reaches_an_install_with_every_switch_off() {
+    // Found on the staging run for team playbooks (#1440): a fresh install,
+    // every switch off, whose company manages it with personal sync off, only
+    // asked /v1/me. It never recorded that it was managed, so nothing was
+    // held, nothing was on, and the company's Required rules never arrived.
+    use bridge_protocol::messages::SyncManagedNotice;
+    let cloud = bens_cloud();
+    cloud.with(|state| {
+        state.managed_org = Some("org_1".into());
+        state.org_policy = Some(json!({ "personal_sync": "off" }));
+    });
+    let ben = Install::new(None, "tok_ben");
+    ben.sign_in("ben");
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    held(ben.sync(&cloud));
+    assert_eq!(cloud.requests_matching("/records"), 0, "nothing pulled before the notice is read");
+    assert_eq!(managed_status(&ben, &cloud), Some(SyncManagedNotice { organization_name: "Org".into(), acknowledged: false }));
+    super::status::acknowledge_managed_notice_with(&ben.core, Some(&cloud.config), true).unwrap();
+    synced(ben.sync(&cloud));
+    let shared = ben.shared();
+    assert!(shared.contains(&format!("{ORG}/no-secrets")), "{shared:?}");
+    assert!(shared.contains(&format!("{STORE_12}/store-rule")), "{shared:?}");
+    assert_eq!(bens_own_requests(&cloud), 0, "still nothing personal");
+    assert!(!items_on(&ben, "ben"));
+    // A later rule arrives on the next pass, with every switch still off.
+    cloud.seed(MARKETING, ITEMS, "fresh-rule", json!({ "text": "new from marketing" }));
+    synced(ben.sync(&cloud));
+    assert!(ben.shared().contains(&format!("{MARKETING}/fresh-rule")));
+}
+
+#[test]
+fn a_company_that_holds_nothing_leaves_an_install_with_every_switch_off_as_it_was() {
+    let cloud = bens_cloud();
+    cloud.with(|state| state.managed_org = Some("org_1".into()));
+    let ben = Install::new(None, "tok_ben");
+    ben.sign_in("ben");
+    register_collection(&ben.core, ben.items.clone()).unwrap();
+    let outcome = ben.sync(&cloud);
+    assert!(!matches!(outcome, Ok(Outcome::Held { .. })), "{outcome:?}");
+    assert_eq!(managed_status(&ben, &cloud), None, "no notice: nothing of theirs is held");
+    assert_eq!(cloud.requests_matching("/records"), 0);
+    assert!(ben.shared().is_empty(), "nothing is pulled until a switch is on");
+}
+
+#[test]
 fn a_guest_is_unaffected_by_the_orgs_policy() {
     let cloud = bens_cloud();
     cloud.with(|state| state.org_policy = Some(json!({ "personal_sync": "off", "about_me_memory": "off" })));
