@@ -157,6 +157,25 @@ describe('host connection', () => {
     await reach(connection, 'online')
   })
 
+  it('a slow call is not a dead line: no ping waits behind it', async () => {
+    const { mac, network, credential } = await pairedPhone({
+      handle: (method) =>
+        method === 'sessions/submit_input' ? new Promise((resolve) => setTimeout(() => resolve('started'), 45_000)) : undefined
+    })
+    const { connection } = supervise(credential, network)
+    connection.start()
+    await reach(connection, 'online')
+    const slow = connection.request('sessions/submit_input')
+    await vi.advanceTimersByTimeAsync(44_000)
+    expect(mac.calls).not.toContain('health/health')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(slow).resolves.toBe('started')
+    expect(connection.getState().status).toBe('online')
+    // Then the line is watched as before.
+    await vi.advanceTimersByTimeAsync(LIVENESS_IDLE_MS + 10)
+    expect(mac.calls).toContain('health/health')
+  })
+
   it('a revoked phone stops trying and says so', async () => {
     const { mac, network, credential } = await pairedPhone()
     const { connection } = supervise(credential, network)
