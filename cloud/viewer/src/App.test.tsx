@@ -320,7 +320,7 @@ describe("comments on a shared page", () => {
       window.getSelection()!.addRange(range);
       document.dispatchEvent(new Event("selectionchange"));
     });
-    await act(async () => host.querySelector<HTMLButtonElement>("article ~ [data-comment-skip] button, [data-comment-skip] > button")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-comment-skip] button")!.click());
     await settle();
     expect(host.querySelector("aside blockquote")?.textContent).toBe("Friday");
     expect(host.textContent).not.toContain("Ask the agent");

@@ -4,11 +4,26 @@
 // so the page's own DOM is never changed; a browser without it still has
 // the rail.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { MessageSquare, MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CommentRail } from "./CommentRail";
-import { anchorFor, commentsApi, locate, pageText, rangeOf, type WebAnchor, type WebComments } from "./comments";
+import {
+  anchorFor,
+  commentsApi,
+  locate,
+  pageText,
+  rangeOf,
+  type WebAnchor,
+  type WebComments,
+} from "./comments";
 
 const REREAD_MS = 60_000;
 
@@ -18,8 +33,13 @@ interface HighlightRegistry {
 }
 type HighlightClass = new (...ranges: Range[]) => unknown;
 
-function highlights(): { registry: HighlightRegistry; Highlight: HighlightClass } | null {
-  const registry = (globalThis.CSS as { highlights?: HighlightRegistry } | undefined)?.highlights;
+function highlights(): {
+  registry: HighlightRegistry;
+  Highlight: HighlightClass;
+} | null {
+  const registry = (
+    globalThis.CSS as { highlights?: HighlightRegistry } | undefined
+  )?.highlights;
   const Highlight = (globalThis as { Highlight?: HighlightClass }).Highlight;
   return registry && Highlight ? { registry, Highlight } : null;
 }
@@ -27,16 +47,29 @@ function highlights(): { registry: HighlightRegistry; Highlight: HighlightClass 
 /** The text position under a point, in browsers that tell. */
 function pointAt(x: number, y: number): { node: Node; offset: number } | null {
   const doc = document as Document & {
-    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretPositionFromPoint?: (
+      x: number,
+      y: number,
+    ) => { offsetNode: Node; offset: number } | null;
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
   };
   const position = doc.caretPositionFromPoint?.(x, y);
   if (position) return { node: position.offsetNode, offset: position.offset };
   const range = doc.caretRangeFromPoint?.(x, y);
-  return range ? { node: range.startContainer, offset: range.startOffset } : null;
+  return range
+    ? { node: range.startContainer, offset: range.startOffset }
+    : null;
 }
 
-export function PageComments({ artifactId, version, children }: { artifactId: string; version: string; children: ReactNode }) {
+export function PageComments({
+  artifactId,
+  version,
+  children,
+}: {
+  artifactId: string;
+  version: string;
+  children: ReactNode;
+}) {
   const api = useMemo(() => commentsApi(artifactId), [artifactId]);
   const root = useRef<HTMLDivElement>(null);
   const [comments, setComments] = useState<WebComments | null>(null);
@@ -45,7 +78,11 @@ export function PageComments({ artifactId, version, children }: { artifactId: st
   const [active, setActive] = useState<string | null>(null);
   const [ranges, setRanges] = useState<Map<string, Range>>(new Map());
   const [placed, setPlaced] = useState<Map<string, number>>(new Map());
-  const [selection, setSelection] = useState<{ top: number; left: number; range: Range } | null>(null);
+  const [selection, setSelection] = useState<{
+    top: number;
+    left: number;
+    range: Range;
+  } | null>(null);
 
   const reread = useCallback(() => {
     void api.list().then(setComments);
@@ -92,7 +129,11 @@ export function PageComments({ artifactId, version, children }: { artifactId: st
       clearTimeout(timer);
       timer = setTimeout(find, 200);
     });
-    observer.observe(node, { childList: true, subtree: true, characterData: true });
+    observer.observe(node, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
     return () => {
       clearTimeout(timer);
       observer.disconnect();
@@ -102,7 +143,9 @@ export function PageComments({ artifactId, version, children }: { artifactId: st
   useEffect(() => {
     const api = highlights();
     if (!api) return;
-    const quiet = [...ranges].filter(([id]) => id !== active || !open).map(([, range]) => range);
+    const quiet = [...ranges]
+      .filter(([id]) => id !== active || !open)
+      .map(([, range]) => range);
     const lit = open && active ? ranges.get(active) : undefined;
     api.registry.set("bridge-comment", new api.Highlight(...quiet));
     if (lit) api.registry.set("bridge-comment-active", new api.Highlight(lit));
@@ -119,12 +162,18 @@ export function PageComments({ artifactId, version, children }: { artifactId: st
     const changed = () => {
       const node = root.current;
       const current = window.getSelection();
-      if (!node || !current || current.isCollapsed || current.rangeCount === 0) return setSelection(null);
+      if (!node || !current || current.isCollapsed || current.rangeCount === 0)
+        return setSelection(null);
       const range = current.getRangeAt(0);
-      if (!node.contains(range.commonAncestorContainer)) return setSelection(null);
+      if (!node.contains(range.commonAncestorContainer))
+        return setSelection(null);
       const box = range.getBoundingClientRect();
       const frame = node.getBoundingClientRect();
-      setSelection({ top: box.top - frame.top, left: box.left - frame.left + box.width / 2, range: range.cloneRange() });
+      setSelection({
+        top: box.top - frame.top,
+        left: box.left - frame.left + box.width / 2,
+        range: range.cloneRange(),
+      });
     };
     document.addEventListener("selectionchange", changed);
     return () => document.removeEventListener("selectionchange", changed);
@@ -156,35 +205,49 @@ export function PageComments({ artifactId, version, children }: { artifactId: st
     }
   };
 
-  const openCount = comments?.threads.filter((thread) => !thread.resolved).length ?? 0;
+  const openCount =
+    comments?.threads.filter((thread) => !thread.resolved).length ?? 0;
   return (
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-10">
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         {comments && (
           <div className="flex justify-end">
-            <Button variant="ghost" size="compact" aria-pressed={open} onClick={() => setOpen((current) => !current)}>
+            <Button
+              variant="ghost"
+              size="compact"
+              aria-pressed={open}
+              onClick={() => setOpen((current) => !current)}
+            >
               <MessageSquare aria-hidden="true" />
               Comments
-              {openCount > 0 && <span className="text-muted-foreground">{openCount}</span>}
+              {openCount > 0 && (
+                <span className="text-muted-foreground">{openCount}</span>
+              )}
             </Button>
           </div>
         )}
         <div ref={root} className="relative" onClick={clicked}>
           {children}
           {selection && (
-            <div className="absolute z-40 -translate-x-1/2 -translate-y-full pb-2" style={{ top: selection.top, left: selection.left }} data-comment-skip="">
-              <Button
-                size="compact"
-                variant="outline"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  comment();
-                }}
-              >
-                <MessageSquarePlus aria-hidden="true" />
-                Comment
-              </Button>
+            <div
+              className="absolute z-40 -translate-x-1/2 -translate-y-full pb-2"
+              style={{ top: selection.top, left: selection.left }}
+              data-comment-skip=""
+            >
+              <div className="rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border">
+                <Button
+                  size="compact"
+                  variant="ghost"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    comment();
+                  }}
+                >
+                  <MessageSquarePlus aria-hidden="true" />
+                  Comment
+                </Button>
+              </div>
             </div>
           )}
         </div>
