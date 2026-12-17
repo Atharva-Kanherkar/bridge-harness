@@ -95,6 +95,15 @@ describe("InteractiveBlock frame", () => {
     stranger.remove();
   });
 
+  it("stays hidden until the relay has the host's theme", () => {
+    const { iframe, post } = render({ theme: "dark" });
+    expect(iframe.className).toContain("invisible");
+    expect(iframe.className).toContain("[color-scheme:dark]");
+    ready(iframe.contentWindow);
+    expect(relayPort(post).message).toMatchObject({ type: "bridge-frame-init", theme: "dark" });
+    expect(iframe.className).not.toContain("invisible");
+  });
+
   it("refuses a ready from another origin when the relay is remote", () => {
     const { iframe, post } = render({ frame: { origin: "https://sandbox.example" } });
     ready(iframe.contentWindow, "https://evil.example");

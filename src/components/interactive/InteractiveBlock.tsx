@@ -79,6 +79,8 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
   const port = useRef<MessagePort | null>(null);
   const [height, setHeight] = useState(120);
   const [failed, setFailed] = useState(false);
+  // Hidden until the relay has the theme, so it never paints a backdrop in the wrong scheme.
+  const [started, setStarted] = useState(false);
   const [asking, setAsking] = useState(false);
   const [offer, setOffer] = useState<BlockFile | null>(null);
   const consentWaiters = useRef<((ok: boolean) => void)[]>([]);
@@ -145,8 +147,9 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       clearTimeout(timer);
       const initial: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
       // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
-      node.contentWindow.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: widgetDocument(html, initial), title: `Interactive block ${blockId}` }, "*", [channel.port2]);
+      node.contentWindow.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: widgetDocument(html, initial), title: `Interactive block ${blockId}`, theme: initial.theme }, "*", [channel.port2]);
       port.current = channel.port1;
+      setStarted(true);
     };
     window.addEventListener("message", onReady);
     timer = setTimeout(() => {
@@ -184,7 +187,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
           title={`Interactive block ${blockId}`}
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
-          className={cn("block w-full rounded-md border-0 bg-transparent", theme === "dark" ? "[color-scheme:dark]" : "[color-scheme:light]")}
+          className={cn("block w-full rounded-md border-0 bg-transparent", theme === "dark" ? "[color-scheme:dark]" : "[color-scheme:light]", !started && "invisible")}
           style={{ height }}
         />
       )}

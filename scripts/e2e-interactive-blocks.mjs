@@ -59,6 +59,14 @@ let wranglerOut = "";
 wrangler.stdout.on("data", chunk => (wranglerOut += chunk));
 wrangler.stderr.on("data", chunk => (wranglerOut += chunk));
 
+async function until(check, label) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (await check()) return;
+    await sleep(100);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
 async function waitFor(url, label) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
     try {
@@ -148,6 +156,23 @@ try {
   const again = page.frameLocator('[data-interactive-block="counter"] iframe').frameLocator("iframe");
   await again.locator("#count").filter({ hasText: "1 / shared 5" }).waitFor({ timeout: 15_000 });
   log("counter: kept 1 across a reload, read shared 5 from the snapshot, saved tally.csv only on Save");
+
+  // A dark host in a light browser: the relay and the widget frame take the
+  // host's scheme (from init, then from a theme change), or the browser paints
+  // an opaque backdrop behind the block.
+  await page.goto(`${HOST}/?sandbox=${encodeURIComponent(SANDBOX)}&evil=${encodeURIComponent(EVIL)}&theme=dark`);
+  const dark = page.frameLocator('[data-interactive-block="counter"] iframe').frameLocator("iframe");
+  await dark.locator("#count").filter({ hasText: "shared 5" }).waitFor({ timeout: 15_000 });
+  const schemes = async () => {
+    const relay = await (await page.locator('[data-interactive-block="counter"] iframe').elementHandle()).contentFrame();
+    const ofRelay = await relay.evaluate(() => ({ root: document.documentElement.style.colorScheme, inner: document.querySelector("iframe").style.colorScheme }));
+    const widget = await relay.childFrames()[0].evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+    return { ...ofRelay, widget };
+  };
+  assert.deepEqual(await schemes(), { root: "dark", inner: "dark", widget: "dark" });
+  await page.locator("#toggle-theme").click();
+  await until(async () => JSON.stringify(await schemes()) === JSON.stringify({ root: "light", inner: "light", widget: "light" }), "the frames to turn light");
+  log("theme: the relay and the widget frame follow the host, dark from init and light after a change");
   assert.deepEqual(hits, [], "still nothing at the decoy");
   log("PASS");
 } catch (error) {

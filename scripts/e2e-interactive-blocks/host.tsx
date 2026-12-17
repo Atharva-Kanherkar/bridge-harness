@@ -2,6 +2,7 @@
 // local sandbox Worker, with a public reader's store. Every request a block
 // makes is logged on `window.__calls`, so the test sees what reached the host.
 
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { publicStorage } from "@/components/interactive/stores";
@@ -86,11 +87,13 @@ const COUNTER = `<!doctype html><button id="plus">+1</button> <span id="count">0
 const snapshot = { counter: { count: "5" } };
 
 function Host() {
+  const [theme, setTheme] = useState<"light" | "dark">(params.get("theme") === "dark" ? "dark" : "light");
   return (
     <main style={{ maxWidth: 720, margin: "24px auto", fontFamily: "system-ui" }}>
       <h1>Interactive blocks E2E</h1>
+      <button id="toggle-theme" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>Theme: {theme}</button>
       <InteractiveBlock html={HOSTILE} blockId="hostile" frame={{ origin: sandbox }} storage={logged("hostile", publicStorage("e2e", "hostile", snapshot))} consent={null} theme="light" />
-      <InteractiveBlock html={COUNTER} blockId="counter" frame={{ origin: sandbox }} storage={logged("counter", publicStorage("e2e", "counter", snapshot))} consent={null} theme="light" />
+      <InteractiveBlock html={COUNTER} blockId="counter" frame={{ origin: sandbox }} storage={logged("counter", publicStorage("e2e", "counter", snapshot))} consent={null} theme={theme} />
     </main>
   );
 }

@@ -31,7 +31,13 @@ export const FRAME_POLICY =
   "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src 'self' data:; " +
   "connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
 
-/** The relay's whole behavior. `hosts` are the origins it takes its one init message from. */
+/**
+ * The relay's whole behavior. `hosts` are the origins it takes its one init message from.
+ * It also keeps its own and the widget frame's `color-scheme` on the host's theme (from
+ * init, then each theme message it passes on): a browser paints an opaque backdrop
+ * behind a frame whose scheme differs from its element's, and Chromium does not give
+ * a framed page the host's scheme on its own.
+ */
 export function relayScript(hosts: readonly string[]): string {
   const allowed = JSON.stringify(hosts).replace(/</g, "\\u003c");
   return `(()=>{"use strict";
@@ -39,6 +45,7 @@ const HOSTS=${allowed};
 if(window.top===window){document.body.textContent="This page runs only inside a Bridge page.";return;}
 try{void window.top.document;return;}catch(error){}
 let port=null,inner=null;
+const scheme=value=>{const name=value==="dark"?"dark":"light";document.documentElement.style.colorScheme=name;if(inner)inner.style.colorScheme=name;};
 addEventListener("message",event=>{
   if(inner&&event.source===inner.contentWindow){if(port)port.postMessage(event.data);return;}
   if(port||event.source!==parent||!HOSTS.includes(event.origin))return;
@@ -46,10 +53,11 @@ addEventListener("message",event=>{
   if(!data||data.type!=="bridge-frame-init"||data.v!==${FRAME_VERSION}||typeof data.html!=="string"||event.ports.length!==1)return;
   port=event.ports[0];
   inner=document.createElement("iframe");
+  scheme(data.theme);
   inner.setAttribute("sandbox","allow-scripts");
   inner.setAttribute("referrerpolicy","no-referrer");
   inner.title=typeof data.title==="string"?data.title.slice(0,200):"Interactive block";
-  port.onmessage=message=>{if(inner.contentWindow)inner.contentWindow.postMessage(message.data,"*");};
+  port.onmessage=message=>{const m=message.data;if(m&&m.bridge===1&&m.type==="theme"&&m.theme)scheme(m.theme.theme);if(inner.contentWindow)inner.contentWindow.postMessage(m,"*");};
   inner.srcdoc=data.html;
   document.body.append(inner);
 });
