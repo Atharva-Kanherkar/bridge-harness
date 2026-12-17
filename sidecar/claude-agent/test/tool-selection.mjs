@@ -343,3 +343,17 @@ test("the context usage frame keeps the token figure of each skill", () => {
   const bare = contextUsageFrame({ totalTokens: 10, maxTokens: 100, skills: { totalSkills: 0, includedSkills: 0, tokens: 0 } });
   assert.deepEqual(bare.skills.items, []);
 });
+
+test("a run with connectors off starts no MCP server and keeps its own subagents", async () => {
+  const chosen = await launch({ ...chat, writeMode: "Full", mcpServers: { slack: { type: "stdio", command: "slack" } }, toolSelection: { deniedMcpServers: [], connectorsOff: true } });
+  assert.ok("strict-mcp-config" in chosen.flags);
+  assert.equal(chosen.args.join(" ").includes("slack"), false);
+  const denied = chosen.flags.disallowedTools[0].split(",");
+  assert.ok(denied.includes("mcp__*") && denied.includes("SendMessage") && denied.includes("RemoteTrigger"));
+  assert.ok(!denied.includes("Task") && !denied.includes("Agent") && !denied.includes("Bash"));
+  // Only `true` turns them off, and an ordinary chat is as it was.
+  for (const connectorsOff of [undefined, false, "yes", 1]) {
+    const usual = await launch({ ...chat, writeMode: "Full", toolSelection: { deniedMcpServers: [], connectorsOff } });
+    assert.equal("strict-mcp-config" in usual.flags, false);
+  }
+});

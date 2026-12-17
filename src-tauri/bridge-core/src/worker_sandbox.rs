@@ -266,6 +266,9 @@ pub struct ReadOnlySandbox {
     /// from `network_allowed` — the provider runtime itself is cloud-backed
     /// and dies on its first model API call without egress.
     runtime_network_denied: bool,
+    /// The agent works freely inside `output_dir`, on a copy of a repository
+    /// whose later history it must not find. See [`ReadOnlySandbox::replay`].
+    replay: bool,
 }
 
 impl ReadOnlySandbox {
@@ -282,6 +285,42 @@ impl ReadOnlySandbox {
     /// Installed ACP agents may run inside it, since a review may be on one.
     pub fn offline(workspace: &Path) -> Result<Self, BridgeError> {
         Self::create_for_with_boundaries(workspace, false, runtime_network_denied(), None, true)
+    }
+
+    /// A sandbox for replaying finished work: the agent edits, builds and runs
+    /// anything inside its own output directory under `root`, and cannot read
+    /// `hidden`, where the finished work is. Commands started in it carry no
+    /// GitHub or SSH credentials (see [`command`]). The network stays open,
+    /// because the model is on it.
+    ///
+    /// What the sandbox itself runs from stays readable even inside a hidden
+    /// path: a development build runs the Claude sidecar from its checkout.
+    pub fn replay(root: &Path, hidden: &[PathBuf]) -> Result<Self, BridgeError> {
+        let output_dir = root.join("output");
+        fs::create_dir_all(&output_dir)?;
+        let output = output_dir.canonicalize()?;
+        let mut boundaries = SandboxBoundaries::for_runtime(&output, &output, false);
+        for path in hidden.iter().filter(|path| path.exists()) {
+            let path = canonicalize_best_effort(path);
+            if output.starts_with(&path) {
+                return Err(BridgeError::Invalid(format!("Cannot hide {}: the replay itself is inside it", path.display())));
+            }
+            push_unique_path(&mut boundaries.denied_data_dirs, path);
+        }
+        if let Some(sidecar) = crate::claude_adapter::sidecar_directory().map(|path| canonicalize_best_effort(&path)) {
+            if is_strict_child_of_any(&sidecar, &boundaries.denied_data_dirs) {
+                push_unique_path(&mut boundaries.allowed_data_subpaths, sidecar);
+            }
+        }
+        let mut sandbox = Self::create_at(root.to_path_buf(), &output, false, runtime_network_denied(), Some(boundaries), false)?;
+        sandbox.replay = true;
+        Ok(sandbox)
+    }
+
+    /// Whether this is [`ReadOnlySandbox::replay`]: the agent has the run of its
+    /// own directory, so this boundary is the only one.
+    pub fn is_replay(&self) -> bool {
+        self.replay
     }
 
     fn create_with_runtime_network(
@@ -308,12 +347,23 @@ impl ReadOnlySandbox {
         explicit_boundaries: Option<SandboxBoundaries>,
         acp_agents: bool,
     ) -> Result<Self, BridgeError> {
-        if network_access && runtime_network_denied {
-            return Err(BridgeError::Invalid("BRIDGE_READ_ONLY_NETWORK=deny forbids read-only worker network egress, but this request asked for network access".into()));
-        }
         let root = std::env::temp_dir()
             .join("bridge-read-only-workers")
             .join(Uuid::new_v4().to_string());
+        Self::create_at(root, workspace, network_access, runtime_network_denied, explicit_boundaries, acp_agents)
+    }
+
+    fn create_at(
+        root: PathBuf,
+        workspace: &Path,
+        network_access: bool,
+        runtime_network_denied: bool,
+        explicit_boundaries: Option<SandboxBoundaries>,
+        acp_agents: bool,
+    ) -> Result<Self, BridgeError> {
+        if network_access && runtime_network_denied {
+            return Err(BridgeError::Invalid("BRIDGE_READ_ONLY_NETWORK=deny forbids read-only worker network egress, but this request asked for network access".into()));
+        }
         let output_dir = root.join("output");
         fs::create_dir_all(&output_dir)?;
         let result = (|| {
@@ -336,6 +386,7 @@ impl ReadOnlySandbox {
                 boundaries,
                 network_allowed: network_access,
                 runtime_network_denied,
+                replay: false,
             })
         })();
         if result.is_err() {
@@ -366,6 +417,8 @@ pub const ISOLATION_MODE: &str = if cfg!(target_os = "linux") { "landlock" } els
 
 /// Constructs the command through the platform primitive. Unsupported systems
 /// deliberately return an error instead of silently falling back to audit-only.
+/// Every adapter starts its process here, so a replay's environment is set here
+/// too.
 pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Command, BridgeError> {
     let Some(sandbox) = sandbox else {
         return Ok(crate::adapters::supervised_command(
@@ -373,15 +426,131 @@ pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Comm
             std::iter::empty::<OsString>(),
         ));
     };
+    sandboxed_command(program, sandbox, crate::adapters::supervised_command)
+}
+
+/// [`command`] for a process Bridge waits for itself, with its own deadline:
+/// the same boundary without the watchdog, which only notices an exit every
+/// two seconds.
+pub fn brief_command(program: &Path, sandbox: &ReadOnlySandbox) -> Result<Command, BridgeError> {
+    crate::runtime::assert_not_holding_db_for_process("sandboxed command");
+    sandboxed_command(program, sandbox, |program, arguments| {
+        let mut command = Command::new(program);
+        command.args(arguments);
+        command
+    })
+}
+
+/// Credentials that reach the finished work, and state that points a tool at
+/// Bridge or at another checkout.
+const REPLAY_REMOVES: [&str; 14] = [
+    "SSH_AUTH_SOCK",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "CARGO_TARGET_DIR",
+    "BRIDGE_DATA_DIR",
+    "BRIDGE_DAEMON_BIN",
+    "NODE_COMPILE_CACHE",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_CONFIG_CONTENT",
+    "NPM_CONFIG_USERCONFIG",
+];
+
+/// Whether a variable signs in to something. What a model provider signs in
+/// with stays, since the agent cannot run without it.
+fn signs_in(name: &str) -> bool {
+    const MODELS: [&str; 7] = ["ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "OPENCODE_", "AWS_", "GOOGLE_"];
+    let name = name.to_ascii_uppercase();
+    let words = ["TOKEN", "SECRET", "PASS", "PASSWORD", "PASSWD", "PAT", "CREDENTIALS"];
+    !MODELS.iter().any(|prefix| name.starts_with(prefix)) && name.split('_').any(|word| words.contains(&word))
+}
+
+/// What a replay's processes start with: no way to push, sign in or ask for a
+/// password, none of the person's own tool settings, one Git identity, and
+/// every tool's cache inside the output directory. Toolchains are read from
+/// where they are.
+fn apply_replay_environment(command: &mut Command, output: &Path) -> Result<(), BridgeError> {
+    for name in REPLAY_REMOVES {
+        command.env_remove(name);
+    }
+    for (name, _) in std::env::vars_os().filter(|(name, _)| signs_in(&name.to_string_lossy())) {
+        command.env_remove(name);
+    }
+    let cache = output.join(".cache");
+    let config = output.join(".config");
+    let scratch = output.join("tmp");
+    for folder in [&cache, &config, &scratch] {
+        fs::create_dir_all(folder)?;
+    }
+    command
+        .env("TMPDIR", &scratch)
+        // zsh writes here-documents to /tmp/zsh unless told otherwise.
+        .env("TMPPREFIX", scratch.join("zsh"))
+        .env("XDG_CACHE_HOME", &cache)
+        // OpenCode's MCP servers and plugins are configured there.
+        .env("XDG_CONFIG_HOME", &config)
+        .env("npm_config_userconfig", "/dev/null")
+        .env("npm_config_cache", cache.join("npm"))
+        .env("BUN_INSTALL_CACHE_DIR", cache.join("bun"))
+        .env("YARN_CACHE_FOLDER", cache.join("yarn"))
+        .env("PIP_CACHE_DIR", cache.join("pip"))
+        .env("UV_CACHE_DIR", cache.join("uv"))
+        .env("GOCACHE", cache.join("go"))
+        .env("GH_CONFIG_DIR", config.join("gh"))
+        // Claude Code adds the account's own connectors by itself.
+        .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_SSH_COMMAND", "/usr/bin/false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .env("GIT_AUTHOR_NAME", "Bridge")
+        .env("GIT_AUTHOR_EMAIL", "bridge@localhost")
+        .env("GIT_COMMITTER_NAME", "Bridge")
+        .env("GIT_COMMITTER_EMAIL", "bridge@localhost");
+    // A harness may move HOME into the sandbox; rustup and cargo would then
+    // look for a toolchain there.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for (name, folder) in [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")] {
+            if std::env::var_os(name).is_none() && home.join(folder).is_dir() {
+                command.env(name, home.join(folder));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `program` inside `sandbox`, started by whatever `start` builds.
+fn sandboxed_command(
+    program: &Path,
+    sandbox: &ReadOnlySandbox,
+    start: impl Fn(&Path, Vec<OsString>) -> Command,
+) -> Result<Command, BridgeError> {
+    let mut command = bounded_command(program, sandbox, start)?;
+    if sandbox.replay {
+        apply_replay_environment(&mut command, &sandbox.output_dir)?;
+    }
+    Ok(command)
+}
+
+fn bounded_command(
+    program: &Path,
+    sandbox: &ReadOnlySandbox,
+    start: impl Fn(&Path, Vec<OsString>) -> Command,
+) -> Result<Command, BridgeError> {
     #[cfg(target_os = "macos")]
     {
         let runner = Path::new("/usr/bin/sandbox-exec");
         if !runner.is_file() {
             return Err(BridgeError::Invalid("Read-only workers require macOS sandbox-exec, but it is unavailable; refusing to start without isolation".into()));
         }
-        Ok(crate::adapters::supervised_command(
+        Ok(start(
             runner,
-            [
+            vec![
                 OsString::from("-f"),
                 sandbox.profile_path.as_os_str().to_owned(),
                 OsString::from("--"),
@@ -393,13 +562,13 @@ pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Comm
     {
         let output = sandbox.output_dir.canonicalize()?;
         let ruleset = landlock::ruleset(&output, sandbox.runtime_network_denied, &sandbox.boundaries)?;
-        let mut command = crate::adapters::supervised_command(program, std::iter::empty::<OsString>());
+        let mut command = start(program, Vec::new());
         landlock::restrict_child(&mut command, ruleset);
         Ok(command)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (program, sandbox);
+        let _ = (program, sandbox, start);
         Err(BridgeError::Invalid("Read-only worker isolation is not available on this platform; refusing to start without isolation".into()))
     }
 }
@@ -1718,6 +1887,32 @@ mod tests {
         assert!(!write_ws.status.success());
         assert!(!blocked.exists());
         sandbox.cleanup();
+    }
+
+    #[test]
+    fn a_replay_keeps_only_what_signs_in_to_a_model() {
+        for name in ["GH_TOKEN", "GITHUB_TOKEN", "NPM_TOKEN", "BRIDGE_PROXY_PASS", "PGPASSWORD_FILE_PASSWORD", "STRIPE_SECRET", "cloudflare_api_token"] {
+            assert!(signs_in(name), "{name}");
+        }
+        for name in ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY", "PATH", "COMPASS_DIR"] {
+            assert!(!signs_in(name), "{name}");
+        }
+    }
+
+    /// A replay's own directory may be inside nothing it hides, and what
+    /// Bridge itself runs from stays readable inside a hidden checkout.
+    #[test]
+    fn a_replay_cannot_hide_itself_and_keeps_the_sidecar() {
+        let root = tempfile::tempdir().unwrap();
+        let inside = root.path().join("replay");
+        assert!(ReadOnlySandbox::replay(&inside, &[root.path().to_path_buf()]).is_err());
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let sandbox = ReadOnlySandbox::replay(&inside, std::slice::from_ref(&checkout)).unwrap();
+        assert!(sandbox.is_replay() && sandbox.boundaries.denied_data_dirs.contains(&checkout));
+        assert!(sandbox.boundaries.allowed_data_subpaths.contains(&checkout.join("sidecar/claude-agent")));
+        let ordinary = ReadOnlySandbox::offline(root.path()).unwrap();
+        assert!(!ordinary.is_replay());
+        ordinary.cleanup();
     }
 
     #[cfg(target_os = "macos")]

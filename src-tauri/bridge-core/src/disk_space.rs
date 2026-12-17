@@ -430,7 +430,7 @@ pub fn overview(scanner: &Arc<Scanner>, guard: &Guard) -> wire::DiskOverview {
     wire::DiskOverview { volume: volume(home), home: home.display().to_string(), suggestions, measuring }
 }
 
-fn volume(path: &Path) -> Option<wire::DiskVolume> {
+pub(crate) fn volume(path: &Path) -> Option<wire::DiskVolume> {
     use std::os::unix::ffi::OsStrExt;
     let path_c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: statvfs fills the zeroed struct and reads only the C string.

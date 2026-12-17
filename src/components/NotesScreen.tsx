@@ -7,7 +7,8 @@
 // core merge it. The list collapses (`toggle-notes-list`) so the page can take the width.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, EyeOff, FileQuestion, FileText, NotebookPen, PanelLeft, PencilLine, Plus, RotateCw, Search, SlidersHorizontal, Table2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, EyeOff, FileQuestion, FileText, PanelLeft, PencilLine, Plus, RotateCw, Search, SlidersHorizontal, Table2 } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { bridgeApi } from "../api";
 import { errorMessage, friendlyError } from "../errors";
 import { taskBrief } from "../notesBrief";
@@ -686,7 +687,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
   </>}>
     <aside aria-label="Notes list" className={clsx("min-h-0 w-full shrink-0 flex-col border-r border-foreground/8 pt-5 pb-3 md:w-54.5", showing ? "hidden" : "flex", listOpen ? "md:flex" : "md:hidden")}>
       <div className="shrink-0 px-3">
-        <label className="flex h-9 items-center gap-2 rounded-app bg-foreground/5 px-3 text-ui text-foreground focus-within:ring-2 focus-within:ring-ring">
+        <label className="flex h-9 items-center gap-2 rounded-app bg-foreground/5 px-3 text-ui text-foreground">
           <Search size={15} strokeWidth={1.6} className="shrink-0 text-foreground/65" aria-hidden="true" />
           <Input unstyled size="bare" look="app-field" aria-label="Search notes" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search notes" className="min-w-0 flex-1" />
         </label>
@@ -791,7 +792,7 @@ export function NotesScreen({ adapters, workspaces, sessions, defaultHarness, ca
         onDeleted={() => { select(null); void refreshList(); }}
         onError={onError}
       /> : !selectedId
-          ? <PaneState icon={NotebookPen} title="Your words, kept as typed" action={<>
+          ? <PaneState icon={APP_GLYPHS.notes} title="Your words, kept as typed" action={<>
               <Button onClick={() => void createPage()}><Plus aria-hidden="true" />New page</Button>
               <Button variant="outline" onClick={() => setFocusCapture(value => value + 1)}>Capture<Kbd>{chordLabel("capture-note")}</Kbd></Button>
             </>}>Capture a thought, or open a page to write, plan or ask an agent about it.</PaneState>
@@ -817,7 +818,7 @@ function NotesCapture({ focusRequest, onCapture }: { focusRequest?: number; onCa
     onCapture(body);
   };
   return <div className="shrink-0 px-3 pt-3">
-    <div className="rounded-app bg-foreground/4 p-3 text-ui leading-relaxed transition-shadow focus-within:ring-2 focus-within:ring-ring">
+    <div className="rounded-app bg-foreground/4 p-3 text-ui leading-relaxed">
       <Tip label={`Capture from anywhere with ${chordLabel("capture-note")}`}><Textarea
         unstyled
         size="bare"

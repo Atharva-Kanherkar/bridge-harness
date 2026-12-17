@@ -528,20 +528,26 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.111 adds `history` to the GitHub connect result**: whether the
 /// repository's files arrived in a folder that had no commits. Additive: an
 /// older client ignores it.
-/// **1.112 makes synced pages live and commentable** (artifacts A7, A8):
+/// **1.112 adds the personal benchmark**: the `bench` methods and the
+/// `bench/progress` hint. Additive: a 1.111 client still pairs and never calls
+/// them; a 1.111 daemon refuses a 1.112 client.
+/// **1.113 makes synced pages live and commentable** (artifacts A7, A8):
 /// `notes/set_active_page`, `notes/list_page_comments`,
 /// `notes/add_page_comment`, `notes/resolve_page_comment`,
 /// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
 /// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
-/// 1.111 client still pairs and never calls them; a 1.111 daemon refuses a
-/// 1.112 client.
+/// 1.112 client still pairs and never calls them; a 1.112 daemon refuses a
+/// 1.113 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: LIVE_PAGES_MINOR,
 };
 
 /// The first minor with live pages and comments.
-pub const LIVE_PAGES_MINOR: u32 = 112;
+pub const LIVE_PAGES_MINOR: u32 = 113;
+
+/// The first minor with the benchmark methods.
+pub const BENCH_MINOR: u32 = 112;
 
 /// The first minor where connecting a repository reports on its files.
 pub const CONNECT_HISTORY_MINOR: u32 = 111;
@@ -1893,13 +1899,13 @@ mod tests {
     }
 
     #[test]
-    fn live_pages_are_additive_over_1_111() {
-        let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
+    fn live_pages_are_additive_over_1_112() {
+        let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
         let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
-        assert_eq!(LIVE_PAGES_MINOR, CONNECT_HISTORY_MINOR + 1);
+        assert_eq!(LIVE_PAGES_MINOR, BENCH_MINOR + 1);
         assert_eq!(PROTOCOL_VERSION, live);
-        assert!(live.accepts(before), "a 1.111 client never calls the live page or comment methods");
-        assert!(!before.accepts(live), "a 1.112 client opens live pages and comments");
+        assert!(live.accepts(before), "a 1.112 client never calls the live page or comment methods");
+        assert!(!before.accepts(live), "a 1.113 client opens live pages and comments");
         for method in [
             "notes/set_active_page",
             "notes/list_page_comments",
@@ -1910,6 +1916,16 @@ mod tests {
         ] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn bench_is_additive_over_1_111() {
+        let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
+        let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        assert_eq!(BENCH_MINOR, CONNECT_HISTORY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(bench));
+        assert!(bench.accepts(before), "a 1.111 client never calls the bench methods");
+        assert!(!before.accepts(bench), "a 1.112 client calls methods a 1.111 daemon does not have");
     }
 
     #[test]

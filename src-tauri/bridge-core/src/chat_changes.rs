@@ -22,7 +22,7 @@
 //! another writer editing the folder *during* a turn is indistinguishable
 //! from the turn itself.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -77,6 +77,7 @@ struct Record {
 
 #[derive(Debug, Clone)]
 struct Snapshot {
+    commit: String,
     tree: String,
     committed_at: String,
     record: Record,
@@ -342,6 +343,52 @@ fn changed_paths(repo: &Path, from: &str, to: &str) -> Result<Vec<String>, Bridg
         .collect())
 }
 
+/// A chat's whole change as two commits, for a chat that finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedChange {
+    /// The folder as it was when the chat's first turn started. A root commit.
+    pub start: String,
+    /// The folder when its last turn ended.
+    pub end: String,
+    /// The paths its turns changed.
+    pub paths: Vec<String>,
+    pub ended_at: String,
+}
+
+/// The chats with snapshots in `repo`, each with its newest snapshot commit.
+pub(crate) fn recorded_chats(repo: &Path) -> HashMap<String, String> {
+    git::run(repo, ["for-each-ref", "--format=%(refname) %(objectname)", REF_PREFIX.trim_end_matches('/')])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(name, commit)| (name.to_owned(), commit.to_owned()))
+        .collect()
+}
+
+/// This chat's newest snapshot commit, from [`recorded_chats`].
+pub(crate) fn recorded_tip<'a>(recorded: &'a HashMap<String, String>, session_id: &str) -> Option<&'a str> {
+    recorded.get(&ref_name(session_id)).map(String::as_str)
+}
+
+/// What a finished chat changed. `None` while a turn is running, and for a
+/// chat whose turns changed nothing.
+pub(crate) fn recorded_change(repo: &Path, session_id: &str) -> Result<Option<RecordedChange>, BridgeError> {
+    let chain = read_chain(repo, session_id)?;
+    let (Some(first), Some(last)) = (chain.first(), chain.last()) else { return Ok(None) };
+    if first.record.phase != Phase::Start || last.record.phase != Phase::End {
+        return Ok(None);
+    }
+    let mut paths: Vec<String> = chain.iter().flat_map(|snapshot| snapshot.record.paths.iter().cloned()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    Ok((!paths.is_empty()).then(|| RecordedChange {
+        start: first.commit.clone(),
+        end: last.commit.clone(),
+        paths,
+        ended_at: last.committed_at.clone(),
+    }))
+}
+
 /// The chat's snapshots, oldest first.
 fn read_chain(repo: &Path, session_id: &str) -> Result<Vec<Snapshot>, BridgeError> {
     let reference = ref_name(session_id);
@@ -349,7 +396,7 @@ fn read_chain(repo: &Path, session_id: &str) -> Result<Vec<Snapshot>, BridgeErro
         return Ok(Vec::new());
     }
     let mut log = git::git_command(repo);
-    log.args(["log", "--reverse", "--first-parent", "-z", "--format=%T%x1f%cI%x1f%B", &reference, "--"]);
+    log.args(["log", "--reverse", "--first-parent", "-z", "--format=%H%x1f%T%x1f%cI%x1f%B", &reference, "--"]);
     let listing = git::command_output_deadline(&mut log, SNAPSHOT_TIMEOUT)?;
     if !listing.status.success() || listing.stdout.len() > MAX_CHAIN_BYTES {
         return Err(BridgeError::Git("could not read this chat's snapshots".into()));
@@ -359,12 +406,13 @@ fn read_chain(repo: &Path, session_id: &str) -> Result<Vec<Snapshot>, BridgeErro
         .split(|byte| *byte == 0)
         .filter_map(|entry| {
             let text = String::from_utf8_lossy(entry);
-            let mut fields = text.splitn(3, '\u{1f}');
+            let mut fields = text.splitn(4, '\u{1f}');
+            let commit = fields.next()?.trim().to_owned();
             let tree = fields.next()?.trim().to_owned();
             let committed_at = fields.next()?.trim().to_owned();
             let body = fields.next()?;
             let record = body.lines().rev().find_map(|line| serde_json::from_str::<Record>(line.trim()).ok())?;
-            (!tree.is_empty()).then_some(Snapshot { tree, committed_at, record })
+            (!tree.is_empty()).then_some(Snapshot { commit, tree, committed_at, record })
         })
         .collect())
 }

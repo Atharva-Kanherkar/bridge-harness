@@ -1943,6 +1943,34 @@ pub fn dispatch(
             let p: wire::RetryReviewParams = decode(method, params)?;
             reply(api::retry_review(core, &p))
         }
+        MethodName::BenchCandidates => {
+            let p: wire::BenchCandidatesParams = decode(method, params)?;
+            reply(api::bench_candidates(core, &p))
+        }
+        MethodName::BenchEstimate => {
+            let p: wire::BenchEstimateParams = decode(method, params)?;
+            reply(api::bench_estimate(core, &p))
+        }
+        MethodName::StartBench => {
+            let p: wire::StartBenchParams = decode(method, params)?;
+            reply(api::start_bench(core, &p))
+        }
+        MethodName::CancelBench => {
+            let p: wire::CancelBenchParams = decode(method, params)?;
+            reply(api::cancel_bench(core, &p))
+        }
+        MethodName::BenchRun => {
+            let p: wire::BenchRunParams = decode(method, params)?;
+            reply(api::bench_run(core, &p))
+        }
+        MethodName::BenchResult => {
+            let p: wire::BenchResultParams = decode(method, params)?;
+            reply(api::bench_result(core, &p))
+        }
+        MethodName::ListBenchRuns => {
+            let p: wire::ListBenchRunsParams = decode(method, params)?;
+            reply(api::list_bench_runs(core, &p))
+        }
         MethodName::DecideReview => {
             let p: wire::DecideReviewParams = decode(method, params)?;
             reply(api::decide_review(core, &p))

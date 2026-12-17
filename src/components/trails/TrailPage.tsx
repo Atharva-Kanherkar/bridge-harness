@@ -184,7 +184,7 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
                 onBlur={() => void commitTitle()}
                 onKeyDown={event => { if (event.key === "Enter") void commitTitle(); if (event.key === "Escape") setEditing(false); }}
                 aria-label="Trail title"
-                className="-mx-2 w-full rounded-control border border-foreground/14 bg-background px-2 font-display text-title font-semibold tracking-tight text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="-mx-2 w-full rounded-control border border-foreground/14 bg-background px-2 font-display text-title font-semibold tracking-tight text-foreground outline-none"
               />
             ) : (
               <h1 className="text-balance font-display text-title font-semibold tracking-tight text-foreground">

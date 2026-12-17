@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, FileText, LoaderCircle, MousePointer2, Pencil, SquareTerminal, X } from "lucide-react";
+import { Check, FileText, LoaderCircle, MousePointer2, Pencil, Terminal, X } from "lucide-react";
 import HarnessMark from "../app/HarnessMark";
 import { typed, tween, usePlayback } from "./useInView";
 
@@ -23,7 +23,7 @@ function Spinner({ size = 12 }: { size?: number }) {
 
 /** One activity row the way the transcript draws it: icon, label, and a spinner until it settles. */
 function Tool({ kind, label, running, meta }: { kind: "read" | "edit" | "run"; label: string; running?: boolean; meta?: React.ReactNode }) {
-  const Icon = kind === "read" ? FileText : kind === "edit" ? Pencil : SquareTerminal;
+  const Icon = kind === "read" ? FileText : kind === "edit" ? Pencil : Terminal;
   return (
     <div className={`flex items-center gap-1.5 text-[11.5px] text-muted-foreground ${appear}`}>
       <Icon size={11} className="shrink-0" aria-hidden="true" />

@@ -5,7 +5,8 @@ import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
 import { formatShortcut } from "@/lib/platform";
-import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Clock3, Hand, ListTree, Circle, Square, TerminalSquare, X, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Circle, Clock3, Hand, ListTree, Square, X, type LucideIcon } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { Pin, Pinned } from "./pinIcons";
 import type { AgentEvent, BridgeEvent, Session, WorkerRuntimeRecord } from "../types";
 import type { QueuedWorkerRequest } from "../protocol/generated/protocol";
@@ -372,7 +373,7 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
         <RowButton size="bare" tone="default" shape="card"
           onClick={() => onOpenTerminal?.()}
           aria-label="Reveal shells in the terminal pane"><span className="flex w-full items-center gap-2.5 px-3 py-2.5">
-          <TerminalSquare size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+          <APP_GLYPHS.terminals size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate text-meta text-foreground">{shellCount} shell{shellCount === 1 ? "" : "s"} running</span>
           <ChevronRight size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
         </span></RowButton>

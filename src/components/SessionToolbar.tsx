@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Check, Maximize2, Minimize2, Monitor, MoreHorizontal, PanelLeft, PanelRight, Route, Search, Settings2, Square } from "lucide-react";
+import { Check, Maximize2, Minimize2, Monitor, MoreHorizontal, PanelLeft, PanelRight, Search, Settings2, Square } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tooltip";
@@ -180,7 +181,7 @@ export function SessionToolbar({
             // once the strip cannot hold both.
             className="hidden min-w-0 max-w-[220px] shrink @min-[620px]/toolbar:inline-flex"
           >
-            <Route aria-hidden="true" />
+            <APP_GLYPHS.trails aria-hidden="true" />
             <span className="truncate">{trail.title}</span>
           </Button>}
         />
@@ -310,7 +311,7 @@ export function SessionToolbar({
         {onAddToTrail && !trail && (
           <MenuItem
             label="Add to trail…"
-            leading={<Route size={13} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+            leading={<APP_GLYPHS.trails size={13} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
             onClick={() => { onAddToTrail(); menu.close(); }}
           />
         )}

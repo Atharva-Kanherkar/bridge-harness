@@ -163,6 +163,8 @@ pub enum CoreEvent {
     ReviewJobUpdated { job: bridge_protocol::messages::ReviewJob },
     /// A reviewer pass did something (a message, a tool, a refusal).
     ReviewActivity { job_id: String, entry: bridge_protocol::messages::ReviewActivityEntry },
+    /// A benchmark run or one of its tasks moved on.
+    BenchProgress { progress: bridge_protocol::messages::BenchProgress },
 }
 
 impl CoreEvent {
@@ -212,6 +214,7 @@ impl CoreEvent {
             CoreEvent::WorkflowRunChanged { .. } => NotificationName::WorkflowRunChanged,
             CoreEvent::ReviewJobUpdated { .. } => NotificationName::ReviewJobUpdated,
             CoreEvent::ReviewActivity { .. } => NotificationName::ReviewActivity,
+            CoreEvent::BenchProgress { .. } => NotificationName::BenchProgress,
         }
     }
 
@@ -294,6 +297,7 @@ impl CoreEvent {
             CoreEvent::WorkflowRunChanged { run } => serde_json::json!({ "run": run }),
             CoreEvent::ReviewJobUpdated { job } => serde_json::json!({ "job": job }),
             CoreEvent::ReviewActivity { job_id, entry } => serde_json::json!({ "jobId": job_id, "entry": entry }),
+            CoreEvent::BenchProgress { progress } => serde_json::to_value(progress).unwrap_or(serde_json::Value::Null),
         }
     }
 
@@ -557,8 +561,9 @@ impl EventBus {
                     state.review_jobs_changed.insert(job.id.clone(), job.clone());
                 }
                 // Each entry is its own news; a client that lagged rereads
-                // `reviews/review_activity`.
+                // `reviews/review_activity` or `bench/bench_run`.
                 CoreEvent::ReviewActivity { .. }
+                | CoreEvent::BenchProgress { .. }
                 | CoreEvent::Agent(_)
                 | CoreEvent::SessionOutput { .. }
                 | CoreEvent::TerminalFrame(_)
@@ -856,6 +861,15 @@ mod tests {
             CoreEvent::WorkflowsChanged { workflow_id: "w1".into() },
             CoreEvent::WorkflowRunChanged { run: run_fixture() },
             CoreEvent::ReviewJobUpdated { job: review_job_fixture() },
+            CoreEvent::BenchProgress {
+                progress: bridge_protocol::messages::BenchProgress {
+                    run_id: "run-1".into(),
+                    task_id: Some("task-1".into()),
+                    phase: bridge_protocol::messages::BenchPhase::Grading,
+                    verdict: None,
+                    tier: None,
+                },
+            },
             CoreEvent::ReviewActivity {
                 job_id: "job-1".into(),
                 entry: bridge_protocol::messages::ReviewActivityEntry {

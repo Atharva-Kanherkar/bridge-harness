@@ -29,6 +29,10 @@ If a design need seems to require stepping outside Tailwind, that is a signal to
 - **After any UI change run `bun run lint` and fix every error it prints.** Each error names the fix. The baseline in `lint-baseline.json` only goes down: never raise a count, and run `bun run lint:update` when you lower one.
 - **UI changes need before and after screenshots** in the PR, dark and light.
 
+## UI copy
+
+Keep interface text brief. Cut repeated headings, filler, and instructions that restate visible controls. Aim for one or two short sentences. Keep privacy limits, irreversible consequences, and recovery steps visible.
+
 ## Development
 
 ```bash
@@ -62,7 +66,7 @@ When you do run them, turn each crash, invariant violation and non-equivalent su
 ## Conventions
 
 - **Layout:** `App.tsx` owns app state and composes `BridgeSidebar`, the `ComposerPill`, `AgentConversation`, and dialogs. Prefer small, prop-driven presentational components in `src/components/`.
-- **Icons:** `lucide-react`. Keep unused icon imports out (the build is strict).
+- **Icons:** `lucide-react`. Keep unused icon imports out (the build is strict). An app (Notes, Usage, Terminals…) has one mark on every screen, chat included: read it from `APP_GLYPHS` in `src/apps/registry.ts`.
 - **Fonts:** Geist Variable (`font-sans`) for body, Bricolage Grotesque Variable (`font-display`) for headings, Geist Mono Variable (`font-mono`) for code, Source Serif 4 Variable (`font-reading`) for the words of a note and nothing else — loaded via `@fontsource-variable/*` in `main.tsx` and wired through `@theme` tokens.
 - **Surfaces:** resting surfaces are opaque and come from `.u-surface` (cards, rows, inputs), `.u-overlay` (panels) and `.u-overlay-strong` (menus, toasts, dialogs) in `src/index.css`. The `.u-glass*` names are legacy aliases for the same classes; nothing blurs. Segmented controls use the `Segmented` primitive.
 - **Loading states:** one look everywhere, from [`src/components/ui/skeleton.tsx`](src/components/ui/skeleton.tsx). Content whose shape you know gets a skeleton on its first load (`SkeletonRows` for lists and settings groups, `SkeletonCards` for card grids, `SkeletonText` for prose, `Skeleton` + `SkeletonRegion` for anything bespoke). An action in flight spins inside the control that started it (Install, Refresh, Save), never alone in an empty pane. A named multi-step wait (setup, an analysis, a harness starting) may narrate one line, above a skeleton rather than instead of one. A reload keeps the last data on screen. Don't hand-roll `animate-pulse` bars or reuse `.skeleton-shimmer` directly; `src/designSystem.test.ts` fails the build on both.

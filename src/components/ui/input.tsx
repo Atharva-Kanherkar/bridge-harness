@@ -38,7 +38,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
     // The type size lives on the field too, so an unstyled input (one drawn
     // inside a header or a composer) keeps the UI size instead of the body's.
     unstyled && size !== "bare" && "text-ui",
-    "w-full min-w-0 rounded-[inherit] outline-none [transition:background-color_5000000s_ease-in-out_0s]",
+    "w-full min-w-0 rounded-[inherit] not-read-only:outline-none [transition:background-color_5000000s_ease-in-out_0s]",
     chat ? "placeholder:text-muted-foreground" : "placeholder:text-foreground/60",
     size === "bare" && "bg-transparent",
     chat && size !== "bare" && "h-8.5 px-[calc(--spacing(3)-1px)] leading-8.5 sm:h-7.5 sm:leading-7.5",
@@ -63,8 +63,8 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
         cn(
           !unstyled &&
             fieldBox(windowLook,
-              cn("relative inline-flex h-control w-full rounded-control has-focus-visible:border-ring has-focus-visible:ring-2 has-focus-visible:ring-ring/30 has-aria-invalid:border-destructive/60 has-focus-visible:has-aria-invalid:ring-destructive/20 has-disabled:opacity-40", size === "sm" && "h-control-sm text-meta"),
-              "relative inline-flex w-full rounded-control border border-input bg-background not-dark:bg-clip-padding text-ui text-foreground shadow-xs/5 ring-ring/24 transition-shadow before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-control)-1px)] not-has-disabled:not-has-focus-visible:not-has-aria-invalid:before:shadow-[0_1px_--theme(--color-black/4%)] has-focus-visible:has-aria-invalid:border-destructive/64 has-focus-visible:has-aria-invalid:ring-destructive/16 has-aria-invalid:border-destructive/36 has-focus-visible:border-ring has-autofill:bg-foreground/4 has-disabled:opacity-64 has-[:disabled,:focus-visible,[aria-invalid]]:shadow-none has-focus-visible:ring-[3px] sm:text-ui dark:bg-input/32 dark:has-autofill:bg-foreground/8 dark:has-aria-invalid:ring-destructive/24 dark:not-has-disabled:not-has-focus-visible:not-has-aria-invalid:before:shadow-[0_-1px_--theme(--color-white/6%)]"),
+              cn("relative inline-flex h-control w-full rounded-control has-aria-invalid:border-destructive/60 has-disabled:opacity-40", size === "sm" && "h-control-sm text-meta"),
+              "relative inline-flex w-full rounded-control border border-input bg-background not-dark:bg-clip-padding text-ui text-foreground shadow-xs/5 before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-control)-1px)] not-has-disabled:not-has-aria-invalid:before:shadow-[0_1px_--theme(--color-black/4%)] has-aria-invalid:border-destructive/36 has-autofill:bg-foreground/4 has-disabled:opacity-64 has-[:disabled,[aria-invalid]]:shadow-none sm:text-ui dark:bg-input/32 dark:has-autofill:bg-foreground/8 dark:not-has-disabled:not-has-aria-invalid:before:shadow-[0_-1px_--theme(--color-white/6%)]"),
           className,
         ) || undefined
       }

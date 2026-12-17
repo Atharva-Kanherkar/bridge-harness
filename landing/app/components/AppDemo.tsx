@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { ArrowLeftRight, ArrowUp, BadgeCheck, GitBranch, LayoutGrid, Paperclip, PanelRight, Search, ShieldCheck } from "lucide-react";
+import { ArrowLeftRight, ArrowUp, BadgeCheck, GitBranch, PanelRight, PanelsTopLeft, Paperclip, Search, ShieldCheck } from "lucide-react";
 import ChangesDock from "./app/ChangesDock";
 import HarnessMark from "./app/HarnessMark";
 import MissionGrid, { missionTicks } from "./app/MissionGrid";
@@ -35,7 +35,7 @@ function useReducedMotion() {
 /** One glyph per scene, so the strip reads as a place rather than a row of words. */
 const sceneIcon: Record<string, typeof GitBranch> = {
   worktrees: GitBranch,
-  mission: LayoutGrid,
+  mission: PanelsTopLeft,
   policy: ShieldCheck,
   verify: BadgeCheck,
   switch: ArrowLeftRight,

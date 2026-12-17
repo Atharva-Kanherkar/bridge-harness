@@ -97,7 +97,7 @@ describe("incognito chat", () => {
 
     // The started chat says what ending it does, in its toolbar and in the rail.
     const notice = container.querySelector("[data-incognito-notice]");
-    expect(notice?.textContent).toMatch(/erases it when you end it or quit Bridge/);
+    expect(notice?.textContent).toMatch(/deletes this chat when you end it or quit/);
     expect(container.querySelector("[data-incognito-badge]")).toBeTruthy();
     expect(container.querySelector("[data-sidebar-incognito]")).toBeTruthy();
   });
@@ -126,16 +126,16 @@ describe("incognito chat", () => {
     await openIncognito();
     const intro = container.querySelector("[data-incognito-intro]");
     expect(intro?.querySelector("h1")?.textContent).toBe("Incognito chat");
-    expect(intro?.textContent).toMatch(/erases this chat when you end it or quit Bridge/);
-    expect(intro?.textContent).toMatch(/Search, memory and your other chats never see it/);
-    expect(intro?.textContent).toMatch(/runs with no saved session either|may keep its own transcript/);
+    expect(intro?.textContent).toMatch(/deletes this chat when you end it or quit/);
+    expect(intro?.textContent).toMatch(/stays out of search and memory/);
+    expect(intro?.textContent).toMatch(/saves no session|may save a transcript/);
     expect(container.querySelectorAll("h1")).toHaveLength(1);
     expect(container.querySelector('[data-auto-mode="auto"]')).toBeNull();
     expect(container.querySelector('[aria-label="Choose a project"]')).toBeNull();
     expect(workMode()).toBeNull();
   });
 
-  it("Leave incognito, pressing the mask again, or a plain New Chat turn incognito off", async () => {
+  it("Leave incognito, pressing the incognito button again, or a plain New Chat turn incognito off", async () => {
     await openIncognito();
     const leave = [...container.querySelectorAll<HTMLButtonElement>("[data-incognito-intro] button")]
       .find(button => button.textContent === "Leave incognito");

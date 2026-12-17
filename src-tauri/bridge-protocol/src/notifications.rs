@@ -191,6 +191,9 @@ notifications![
     // refused. Payload `{"jobId": "...", "entry": ReviewActivityEntry}`.
     // Transient: a client that missed it rereads `reviews/review_activity`.
     (ReviewActivity, "reviews/activity", Transient),
+    // A benchmark run or one of its tasks moved. Payload `BenchProgress`.
+    // Transient: a client that missed it rereads `bench/bench_run`.
+    (BenchProgress, "bench/progress", Transient),
     // Host-synthesized: the live channel dropped events for this connection.
     // Durable history is intact — replay every watched session from its last
     // cursor via `sessions/replay_session_events`; refetch hints are resent
@@ -258,6 +261,7 @@ mod tests {
             NotificationName::SyncChanged,
             NotificationName::ReviewJobUpdated,
             NotificationName::ReviewActivity,
+            NotificationName::BenchProgress,
         ] {
             assert_eq!(
                 transient.delivery(),

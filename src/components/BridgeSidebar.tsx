@@ -1,9 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Blocks, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, SquarePen, VenetianMask, Workflow as WorkflowIcon, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, SquarePen, type LucideIcon } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
-import { APPS_GLYPH, glyphFor, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
+import { APP_GLYPHS, APPS_GLYPH, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Project, Session, SessionStatus, Workspace } from "../types";
@@ -260,7 +260,7 @@ const ChatRow = memo(function ChatRow({
         {unread && <span className="sr-only">Unread: </span>}
         <span className="flex min-w-0 items-center gap-1.5">
           {unread && <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />}
-          {chat.incognito && <><VenetianMask size={11} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
+          {chat.incognito && <><EyeOff size={11} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
           <FittedTitle
             title={name}
             ladder={chat.title ? chat.titleLadder : undefined}
@@ -467,7 +467,7 @@ function ChatRowMenu({
           <MenuItem label="Fork chat…" onClick={run(onFork)} leading={<GitFork size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
         {onSaveAsWorkflow && (
-          <MenuItem label="Save as workflow…" onClick={run(onSaveAsWorkflow)} leading={<WorkflowIcon size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+          <MenuItem label="Save as workflow…" onClick={run(onSaveAsWorkflow)} leading={<APP_GLYPHS.workflows size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
         {onJumpToParent && forkLabel && (
           <MenuItem label={`Open parent: ${forkLabel}`} onClick={run(onJumpToParent)} leading={<GitFork size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
@@ -478,7 +478,7 @@ function ChatRowMenu({
           <>
             <MenuSeparator />
             {chat.incognito
-              ? <MenuItem label="End and erase" ariaLabel={`End and erase ${name}`} onClick={run(onArchive)} leading={<VenetianMask size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+              ? <MenuItem label="End and erase" ariaLabel={`End and erase ${name}`} onClick={run(onArchive)} leading={<EyeOff size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
               : <MenuItem label="Archive" ariaLabel={`Archive ${name}`} onClick={run(onArchive)} leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />}
           </>
         )}
@@ -617,8 +617,8 @@ function ActionRow({
   unpinnable = false,
   look = "chat",
 }: {
-  /** `app`: the line marks and 4px rows an app screen's sidebar wears. A chat
-   *  keeps the original icons and rows. */
+  /** `app`: the 4px rows an app screen's sidebar wears. A chat keeps its
+   *  rounder rows. The marks are the same beside both. */
   look?: "chat" | "app";
   icon: LucideIcon;
   label: string;
@@ -646,9 +646,7 @@ function ActionRow({
       aria-label={badge ? `${label}, ${badge.label}` : label}
       aria-current={active ? "page" : undefined}
     >
-      {look === "app"
-        ? <Icon size={16} strokeWidth={1.6} className="shrink-0 text-foreground/75" aria-hidden="true" />
-        : <Icon size={15} strokeWidth={1.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+      <Icon size={16} strokeWidth={1.6} className="shrink-0 text-foreground/75" aria-hidden="true" />
       <span className={cn(active && "font-medium")}>{label}</span>
       {badge && <span aria-hidden="true" className={cn("ml-auto rounded-full bg-foreground/10 px-1.5 text-caption tabular-nums text-muted-foreground", unpinnable && "group-hover/pin:opacity-0")}>{badge.count}</span>}
     </RowButton>
@@ -1509,7 +1507,7 @@ export function BridgeSidebar({
               tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
               className="size-8 sm:size-8"
             >
-              <VenetianMask strokeWidth={1.6} aria-hidden="true" />
+              <EyeOff strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
           {!searchOpen && (
@@ -1522,12 +1520,12 @@ export function BridgeSidebar({
         {/* One row for every app, then the few the person pinned. Everything
             else lives in the launcher, so a new app costs the sidebar nothing. */}
         <nav aria-label="Main navigation" className="mb-4 shrink-0 space-y-0.5">
-          <ActionRow icon={appChrome ? APPS_GLYPH : Blocks} look={appChrome ? "app" : "chat"} label="Apps" chord="open-launcher" onClick={onOpenApps} badge={appsBadge} />
+          <ActionRow icon={APPS_GLYPH} look={appChrome ? "app" : "chat"} label="Apps" chord="open-launcher" onClick={onOpenApps} badge={appsBadge} />
           {/* While something runs, the Active group below carries the way into
               Mission Control, so its pin would only repeat it. */}
           {pinnedApps.filter(pin => !(pin.app.key === "mission-control" && showRunning)).map(pin => {
             const { app } = pin;
-            const row = <ActionRow icon={appChrome ? glyphFor(app) : app.icon} look={appChrome ? "app" : "chat"} label={app.name} onClick={() => onOpenApp(app.key)} active={activeApp === app.key} badge={pin.badge} unpinnable={Boolean(onUnpinApp)} />;
+            const row = <ActionRow icon={app.icon} look={appChrome ? "app" : "chat"} label={app.name} onClick={() => onOpenApp(app.key)} active={activeApp === app.key} badge={pin.badge} unpinnable={Boolean(onUnpinApp)} />;
             if (!onUnpinApp) return <div key={app.key}>{row}</div>;
             // Unpin sits beside the row, never inside it: a <button> inside a
             // <button> is invalid HTML. It shows on hover and keyboard focus.
