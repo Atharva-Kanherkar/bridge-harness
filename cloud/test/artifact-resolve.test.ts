@@ -126,7 +126,8 @@ describe("POST /v1/artifacts:resolve", () => {
       });
     }
     expect((await resolve(owner, token)).status).toBe(200);
-    expect((await resolve(owner, `${token.slice(0, -1)}A`)).status).toBe(404);
+    // The last character carries 4 bits, so it is "A" one time in 16: change it, never keep it.
+    expect((await resolve(owner, `${token.slice(0, -1)}${token.endsWith("A") ? "E" : "A"}`)).status).toBe(404);
     expect(lines.length).toBeGreaterThan(0);
     expect(lines.join("\n")).not.toContain(token.slice(4));
     expect(lines.join("\n")).not.toContain(token.slice(4, -1));
