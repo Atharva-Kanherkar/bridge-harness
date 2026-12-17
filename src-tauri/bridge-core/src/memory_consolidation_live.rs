@@ -33,7 +33,7 @@ use crate::memory_consolidation::{
 };
 use crate::memory_dream::{self, DreamDb, DreamOutcome};
 use crate::BridgeError;
-use crate::memory_ledger;
+use crate::{memory_ledger, memory_topics};
 use crate::runtime::BridgeCore;
 
 const MAX_WALL_SECONDS: i64 = 240;
@@ -199,11 +199,23 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedConsolidation) {
         },
         || core.events.publish(CoreEvent::MemoryChanged { scope_key: scope_key.clone() }),
     );
+    let outcome = outcome.map(|mut outcome| {
+        sort_topics(core, &mut live, &run_id, &lease_owner, &mut outcome);
+        if outcome.report.topics.is_some() {
+            core.events.publish(CoreEvent::MemoryChanged { scope_key: scope_key.clone() });
+        }
+        outcome
+    });
     let finish = |status: &str, detail: &str, outcome: Option<&DreamOutcome>| {
         settle(core, &run_id, &lease_owner, status, detail, &harness, model.as_deref(), outcome);
     };
     match outcome {
-        Ok(outcome) if outcome.sha256.is_none() => finish(STATUS_COMPLETED, "no_candidates", None),
+        // Nothing to tidy. A Mac that only holds memories from another one
+        // still sorts them, and that run has a cost to record.
+        Ok(outcome) if outcome.sha256.is_none() => {
+            let sorted = outcome.output.spend_microusd > 0 || outcome.report.topics.is_some();
+            finish(STATUS_COMPLETED, "no_candidates", sorted.then_some(&outcome))
+        }
         // Every batch answered with nothing the gate could read: a failure,
         // not a quiet night.
         Ok(outcome) if outcome.report.failed_batches == outcome.report.batches => {
@@ -211,6 +223,44 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedConsolidation) {
         }
         Ok(outcome) => finish(STATUS_COMPLETED, &outcome.report.detail(), Some(&outcome)),
         Err(error) => finish(STATUS_FAILED, &error.to_string(), None),
+    }
+}
+
+/// The dream's last turn: sort what has no topic yet. It shares the dream's
+/// spend cap, and nothing it does can fail the dream.
+fn sort_topics(
+    core: &Arc<BridgeCore>,
+    model: &mut dyn ConsolidationModel,
+    run_id: &str,
+    lease_owner: &str,
+    outcome: &mut DreamOutcome,
+) {
+    let report = &mut outcome.report;
+    let all_failed = report.batches > 0 && report.failed_batches == report.batches;
+    if all_failed || outcome.output.spend_microusd >= memory_dream::SPEND_CAP_MICROUSD {
+        return;
+    }
+    let renew = |db: &rusqlite::Connection| {
+        memory_consolidation::heartbeat(db, run_id, lease_owner, Utc::now()).unwrap_or(false)
+    };
+    // The batches may have used most of the lease; the turn starts with a full one.
+    if !Locked(core).with(renew) {
+        return;
+    }
+    match memory_topics::sort(&Locked(core), model, Utc::now(), renew) {
+        Ok(None) => {}
+        Ok(Some(sorted)) => {
+            outcome.output.observed_tokens += sorted.output.observed_tokens;
+            outcome.output.spend_microusd += sorted.output.spend_microusd;
+            match sorted.result {
+                Ok(topics) => report.topics = Some(topics),
+                Err(reason) => report.topics_failed = Some(reason),
+            }
+        }
+        Err(error) => {
+            eprintln!("memory topics: {error}");
+            report.topics_failed = Some(error.to_string());
+        }
     }
 }
 

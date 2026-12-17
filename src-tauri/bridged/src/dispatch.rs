@@ -762,6 +762,12 @@ pub fn dispatch(
             let p: wire::UndoDreamParams = decode(method, params)?;
             reply(api::undo_dream(core, &p.run_id))
         }
+        MethodName::GetCleanupSuggestions => reply(api::get_cleanup_suggestions(core)),
+        MethodName::CleanUp => {
+            let p: wire::CleanUpParams = decode(method, params)?;
+            reply(api::clean_up(core, &p.retire, &p.keep))
+        }
+        MethodName::GetTopics => reply(api::get_topics(core)),
         MethodName::GetMemoryModel => reply(api::get_memory_model(core)),
         MethodName::SetMemoryModel => {
             let p: wire::SetMemoryModelParams = decode(method, params)?;

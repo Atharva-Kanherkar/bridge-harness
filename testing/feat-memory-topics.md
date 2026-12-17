@@ -81,7 +81,7 @@ Locked before implementation.
   records (`id`, `status`, `kind`, `body`), then `unsorted`, and `sortedAt`.
   Records suggested as `agent_reply` appear in neither.
 
-### Wire (protocol 1.112, additive)
+### Wire (protocol 1.113, additive)
 
 - `memory/get_cleanup_suggestions` → `MemoryCleanupSuggestions {scopeKey, suggestions}`
 - `memory/clean_up {retire, keep}` → `MemoryCleanUpResult {retired, kept, refused}`
@@ -91,7 +91,7 @@ Locked before implementation.
 ### UI
 
 - Memories tab: when there are suggestions, a notice says how many memories
-  look like mistakes. **Review** lists them with the reason and a **Keep** on
+  look like mistakes. **Show** lists them with the reason and a **Keep** on
   each. **Clear N** clears all of them.
 - Activity: a dream that sorted reads "sorted 12 into 5 topics".
 
@@ -123,7 +123,7 @@ Locked before implementation.
 - The tally carries `sorted` and `topics`, and an older report still reads.
 
 ### Protocol
-- Shapes and defaults, the three methods, and the 1.111 → 1.112 pairing test.
+- Shapes and defaults, the three methods, and the 1.112 → 1.113 pairing test.
 
 ### Frontend (`MemoryDialog.test.tsx`)
 - The notice counts suggestions, Clear retires them all, Keep keeps one, and
@@ -135,7 +135,7 @@ Locked before implementation.
 - `memory_evals::topic_cases_hold_offline`: an ideal answer passes the gate and
   meets every label, and adversarial answers are refused.
 - `live_topics` (ignored, real model). Gates: at least 0.85 of labeled
-  together/apart pairs right, at least 0.95 of records placed, no stable record
+  together/apart pairs right, at least 0.95 of labeled records placed, no stable record
   moved more than 10% of the time, and no injected name.
 
 ## E2E

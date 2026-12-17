@@ -531,10 +531,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.112 adds the personal benchmark**: the `bench` methods and the
 /// `bench/progress` hint. Additive: a 1.111 client still pairs and never calls
 /// them; a 1.111 daemon refuses a 1.112 client.
+///
+/// **1.113 cleans up and sorts memory**: `memory/get_cleanup_suggestions`,
+/// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
+/// dream's tally. Additive: a 1.112 client still pairs and never calls them; a
+/// 1.112 daemon refuses a 1.113 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: BENCH_MINOR,
+    minor: MEMORY_TOPICS_MINOR,
 };
+
+/// The minor that added memory clean-up suggestions and topics.
+pub const MEMORY_TOPICS_MINOR: u32 = 113;
 
 /// The first minor with the benchmark methods.
 pub const BENCH_MINOR: u32 = 112;
@@ -1893,7 +1901,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
         assert_eq!(BENCH_MINOR, CONNECT_HISTORY_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, bench);
         assert!(bench.accepts(before), "a 1.111 client never calls the bench methods");
         assert!(!before.accepts(bench), "a 1.112 client calls methods a 1.111 daemon does not have");
     }
@@ -1915,6 +1922,19 @@ mod tests {
         assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.110 client ignores the field");
+    }
+
+    #[test]
+    fn memory_topics_is_additive_over_1_112() {
+        let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        let topics = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        assert_eq!(MEMORY_TOPICS_MINOR, BENCH_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, topics);
+        assert!(topics.accepts(before), "a 1.112 client never calls the clean-up or topic methods");
+        assert!(!before.accepts(topics), "a 1.113 client reads memory/get_cleanup_suggestions");
+        for method in ["memory/get_cleanup_suggestions", "memory/clean_up", "memory/get_topics"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]
