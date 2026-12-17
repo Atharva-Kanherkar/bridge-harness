@@ -14,7 +14,7 @@ import { relativeTime } from "../../connectorSurface";
 import { friendlyError } from "../../errors";
 import { bridgeApi } from "../../api";
 import type { CommentAnchor, CommentDispatch, CommentDispatchDecision, CommentThread, PageComment, PageComments } from "../../protocol/generated/protocol";
-import { dispatchOpen, dispatchPill, plainMentions } from "./commentLabels";
+import { dispatchOpen, dispatchPill, dispatchReason, plainMentions } from "./commentLabels";
 
 export { plainMentions };
 
@@ -111,6 +111,7 @@ function Thread({ thread, comments, active, run, onActivate }: { thread: Comment
   const canResolve = comments.canResolveAny || (comments.canComment && !!starter?.mine);
   const open = thread.dispatch && dispatchOpen(thread.dispatch.status);
   const last = thread.comments.filter(comment => !comment.deleted).at(-1);
+  const reason = thread.dispatch ? dispatchReason(thread.dispatch.status, thread.dispatch.errorCode) : null;
   if (thread.resolved && !showResolved) {
     return <li><RowButton size="sm" tone="muted" onClick={() => setShowResolved(true)}>
       <Check size={12} aria-hidden="true" className="mr-1 inline" />Resolved{thread.resolvedByName ? ` by ${thread.resolvedByName}` : ""}: {plainMentions(starter?.body ?? "").slice(0, 60)}
@@ -120,9 +121,10 @@ function Thread({ thread, comments, active, run, onActivate }: { thread: Comment
     <article aria-label={`Thread by ${starter?.label ?? "someone"}`} aria-current={active || undefined} onClick={onActivate} className={`flex flex-col gap-2 rounded-panel p-2.5 ring-1 ${active ? "ring-ring" : "ring-border"}`}>
       {thread.anchor && <Quote anchor={thread.anchor} detached={thread.placement === "detached"} />}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">{thread.comments.map(comment => <Comment key={comment.id} comment={comment} />)}</ul>
-      {thread.dispatch && <div className="flex items-center gap-1.5">
+      {thread.dispatch && <div className="flex flex-wrap items-center gap-1.5">
         <Badge size="sm" variant={pillOf(thread.dispatch).tone}>{dispatchLabel(thread.dispatch)}</Badge>
         <span className="text-micro text-faint">asked by {thread.dispatch.requestedByName}</span>
+        {reason && <span className="w-full text-micro text-muted-foreground">{reason}</span>}
       </div>}
       {thread.dispatch?.status === "waiting_for_owner" && thread.dispatch.waitingForYou && <Waiting dispatch={thread.dispatch} onDecide={decision => void run(() => bridgeApi.decideCommentDispatch(comments.pageId, thread.dispatch!.id, decision))} />}
       {replying

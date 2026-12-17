@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RowButton } from "@/components/ui/row";
 import { Textarea } from "@/components/ui/textarea";
-import { dispatchOpen, dispatchPill, plainMentions } from "@/components/notes/commentLabels";
+import { dispatchOpen, dispatchPill, dispatchReason, plainMentions } from "@/components/notes/commentLabels";
 import { relativeTime } from "@/connectorSurface";
 import { CommentError, type WebAnchor, type WebComment, type WebComments, type WebThread } from "./comments";
 
@@ -139,6 +139,7 @@ function Thread({ thread, comments, detached, active, run, actions, onActivate }
     );
   }
   const pill = thread.dispatch ? dispatchPill(thread.dispatch.status, thread.dispatch.waiting_for_owner, thread.dispatch.waiting_for_you) : null;
+  const reason = thread.dispatch ? dispatchReason(thread.dispatch.status, thread.dispatch.error_code) : null;
   return (
     <li>
       <article aria-label={`Thread by ${starter?.label ?? "someone"}`} aria-current={active || undefined} onClick={onActivate} className={`flex flex-col gap-2 rounded-panel p-2.5 ring-1 ${active ? "ring-ring" : "ring-border"}`}>
@@ -155,6 +156,7 @@ function Thread({ thread, comments, detached, active, run, actions, onActivate }
             </Badge>
             <span className="text-micro text-faint">asked by {thread.dispatch.requested_by_name}</span>
             {thread.dispatch.waiting_for_you && <span className="w-full text-micro text-muted-foreground">Open the page in Bridge to choose how your agent answers.</span>}
+            {reason && <span className="w-full text-micro text-muted-foreground">{reason}</span>}
           </div>
         )}
         {replying ? (

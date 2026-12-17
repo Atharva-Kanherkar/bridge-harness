@@ -219,6 +219,18 @@ describe("requests for the owner's agent", () => {
     expect(send).toHaveBeenCalledWith("pg_1", "cmt_9");
   });
 
+  it("says why a request failed, and nothing while it runs", async () => {
+    await render(page("owner", [
+      thread("cmt_1", { dispatch: dispatch("failed", { errorCode: "no_agent" }) }),
+      thread("cmt_2", { dispatch: dispatch("failed", { errorCode: "something_new" }) }),
+      thread("cmt_3", { dispatch: dispatch("running", { errorCode: "no_agent" }) }),
+    ]));
+    const cards = [...host.querySelectorAll("article")].map(card => card.textContent ?? "");
+    expect(cards[0]).toContain("no signed-in agent that can answer without tools, such as Claude or Codex");
+    expect(cards[1]).toContain("The agent could not answer.");
+    expect(cards[2]).not.toContain("without tools");
+  });
+
   it("says why a change failed", async () => {
     const onError = vi.fn();
     vi.spyOn(bridgeApi, "resolvePageComment").mockRejectedValue(new Error("That thread is gone."));

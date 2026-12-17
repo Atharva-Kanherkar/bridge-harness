@@ -346,6 +346,17 @@ describe("comments on a shared page", () => {
     expect(posts[1].body).toEqual({ resolved: true });
   });
 
+  it("a failed request says why", async () => {
+    window.history.replaceState(null, "", `/a/${ART}`);
+    serve(list("editor", [
+      thread("c2", { dispatch: { id: "d1", comment_id: "c2", status: "failed", requested_by_name: "Ada", waiting_for_owner: false, waiting_for_you: false, error_code: "no_agent" } }),
+    ]));
+    await render(reading("editor"));
+    await press("Comments");
+    expect(host.textContent).toContain("Failed");
+    expect(host.textContent).toContain("no signed-in agent that can answer without tools");
+  });
+
   it("says why a change was refused", async () => {
     window.history.replaceState(null, "", `/a/${ART}`);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

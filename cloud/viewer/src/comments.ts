@@ -33,6 +33,8 @@ export interface WebDispatch {
   requested_by_name: string;
   waiting_for_owner: boolean;
   waiting_for_you: boolean;
+  /** Why a failed request failed: `no_agent`, `agent_failed` and the like. */
+  error_code?: string | null;
 }
 
 export interface WebThread {
