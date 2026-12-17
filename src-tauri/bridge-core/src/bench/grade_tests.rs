@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use proptest::prelude::*;
 use serde_json::json;
 
-use super::super::fixtures::{agreeable, broken_double, can_isolate, task_in, Scripted};
+use super::super::fixtures::{agreeable, broken_double, can_isolate, task_in, Repo, Scripted};
 use super::super::replay::accepted_change;
 use super::*;
 use crate::reviews::steps::CancelToken;
@@ -202,23 +202,27 @@ fn a_judge_reads_code_not_lockfiles_or_secrets() {
 /// Grade a replay that writes `files` into the repository whose `double` is
 /// wrong.
 fn graded(files: &[(&str, &str)], tiers: &[BenchTier], advise: impl Fn(&str, usize, &str) -> String + Send + Sync + 'static) -> Grade {
-    let root = tempfile::tempdir().unwrap();
     let (repo, start, fix) = broken_double();
-    let task = task_in(&repo, &start, &fix, &["double(3) should be 6"]);
-    let accepted = accepted_change(&task, usize::MAX).unwrap().unwrap();
+    graded_in(&task_in(&repo, &start, &fix, &["double(3) should be 6"]), files, tiers, advise)
+}
+
+fn graded_in(task: &Task, files: &[(&str, &str)], tiers: &[BenchTier], advise: impl Fn(&str, usize, &str) -> String + Send + Sync + 'static) -> Grade {
+    let root = tempfile::tempdir().unwrap();
+    let source = Path::new(&task.repository);
+    let accepted = accepted_change(task, usize::MAX).unwrap().unwrap();
     let change = {
-        let copy = Copy::create(root.path(), &repo.path(), &start, None, &[]).unwrap();
+        let copy = Copy::create(root.path(), source, &task.start_commit, None, &[]).unwrap();
         for (path, text) in files {
             std::fs::write(copy.repository.join(path), text).unwrap();
         }
         copy.change().unwrap()
     };
-    let copy = Copy::create(root.path(), &repo.path(), &start, Some(&fix), &[]).unwrap();
+    let copy = Copy::create(root.path(), source, &task.start_commit, Some(&task.reference_commit), &[]).unwrap();
     let harnesses = Scripted::new(|_, _, _| unreachable!("a grader runs no agent"), advise);
     let claude = BenchModel { harness: "claude".into(), model: "claude-opus-5-5".into() };
     let (cancel, pricing) = (CancelToken::new(), Pricing::bundled_only());
     let gate = Gate { cancel: &cancel, pricing: &pricing, spend: &|_| false };
-    grade(&copy, &task, &accepted, &change, &Grading { harnesses: &harnesses, judge: Some(&claude), tiers, gate: &gate }).unwrap()
+    grade(&copy, task, &accepted, &change, &Grading { harnesses: &harnesses, judge: Some(&claude), tiers, gate: &gate }).unwrap()
 }
 
 fn statuses(grade: &Grade) -> Vec<(BenchTier, BenchTierStatus)> {
@@ -298,4 +302,134 @@ fn a_replay_that_changed_nothing_is_unresolved() {
     }
     let grade = graded(&[], BenchTier::ALL, |_, _, _| unreachable!("nothing to judge"));
     assert_eq!((grade.verdict, grade.tier, grade.tiers.len()), (Some(BenchVerdict::Unresolved), None, 0));
+}
+
+// Known answers: replays planted right or wrong, with what a real model said
+// about the ones the tests could not settle.
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnownAnswers {
+    grader_version: u32,
+    /// The model that gave the recorded reviews.
+    judge: Option<String>,
+    repositories: BTreeMap<String, KnownRepository>,
+    cases: Vec<KnownCase>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownRepository {
+    messages: Vec<String>,
+    start: BTreeMap<String, String>,
+    accepted: BTreeMap<String, String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownCase {
+    name: String,
+    repository: String,
+    expected: BenchVerdict,
+    files: BTreeMap<String, String>,
+    /// Absent when no review is needed to settle the case.
+    judge: Option<String>,
+}
+
+fn known_answers_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/bench/gradings.json")
+}
+
+/// Grade every case, asking `judge` with the case, the instructions and the
+/// prompt. Returns the verdicts in order.
+fn grade_known(known: &KnownAnswers, judge: impl Fn(usize, &str, &str) -> String + Clone + Send + Sync + 'static) -> Vec<Grade> {
+    let repositories: BTreeMap<&str, (Repo, Task)> = known
+        .repositories
+        .iter()
+        .map(|(name, known)| {
+            let repo = Repo::new();
+            known.start.iter().for_each(|(path, text)| repo.write(path, text));
+            let start = repo.commit("chore: start here");
+            repo.git(&["checkout", "-q", "-b", "fix"]);
+            known.accepted.iter().for_each(|(path, text)| repo.write(path, text));
+            let fix = repo.commit("feat: do it");
+            let messages: Vec<&str> = known.messages.iter().map(String::as_str).collect();
+            let task = task_in(&repo, &start, &fix, &messages);
+            (name.as_str(), (repo, task))
+        })
+        .collect();
+    let tasks: BTreeMap<&str, &Task> = repositories.iter().map(|(name, (_, task))| (*name, task)).collect();
+    let next = AtomicUsize::new(0);
+    let mut graded: Vec<(usize, Grade)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut graded = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::SeqCst);
+                        let Some(case) = known.cases.get(index) else { return graded };
+                        let files: Vec<(&str, &str)> = case.files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+                        let judge = judge.clone();
+                        let advise = move |instructions: &str, _: usize, prompt: &str| judge(index, instructions, prompt);
+                        graded.push((index, graded_in(tasks[case.repository.as_str()], &files, BenchTier::ALL, advise)));
+                    }
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+    });
+    graded.sort_by_key(|(index, _)| *index);
+    graded.into_iter().map(|(_, grade)| grade).collect()
+}
+
+#[test]
+fn the_known_answers_come_out_right() {
+    if !can_isolate() {
+        return;
+    }
+    let known: KnownAnswers = serde_json::from_str(&std::fs::read_to_string(known_answers_path()).unwrap()).unwrap();
+    assert_eq!(known.grader_version, GRADER_VERSION, "a new grader needs its known answers recorded again");
+    assert!(known.cases.len() >= 30);
+    let replies: Vec<Option<String>> = known.cases.iter().map(|case| case.judge.clone()).collect();
+    let graded = grade_known(&known, move |index, _, _| replies[index].clone().unwrap_or_else(|| "nobody was asked".into()));
+    let mut wrong = Vec::new();
+    for (case, grade) in known.cases.iter().zip(&graded) {
+        if grade.verdict != Some(case.expected) {
+            assert!(grade.verdict != Some(BenchVerdict::Resolved), "{} passed: {:?}", case.name, grade.tiers);
+            wrong.push(format!("{}: {:?} {:?}", case.name, grade.verdict, grade.tiers));
+        }
+    }
+    assert!(wrong.len() * 20 <= known.cases.len(), "{wrong:#?}");
+}
+
+/// Ask a real model for the reviews again, after the grader or its
+/// instructions changed: `BENCH_JUDGE=<claude model> cargo test -p bridge-core
+/// --lib record_the_known_answers -- --ignored`.
+#[test]
+#[ignore = "asks a real model"]
+fn record_the_known_answers() {
+    let model = std::env::var("BENCH_JUDGE").expect("BENCH_JUDGE names a Claude model");
+    let mut known: KnownAnswers = serde_json::from_str(&std::fs::read_to_string(known_answers_path()).unwrap()).unwrap();
+    let said: std::sync::Arc<std::sync::Mutex<BTreeMap<usize, String>>> = std::sync::Arc::default();
+    let (heard, judge) = (said.clone(), model.clone());
+    let graded = grade_known(&known, move |index, instructions, prompt| {
+        let folder = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new("claude")
+            .current_dir(folder.path())
+            .args(["-p", "--model", &judge, "--tools", "", "--strict-mcp-config", "--system-prompt", instructions, prompt])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+        let reply = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        heard.lock().unwrap().insert(index, reply.clone());
+        reply
+    });
+    let mut said = said.lock().unwrap();
+    for (index, case) in known.cases.iter_mut().enumerate() {
+        case.judge = said.remove(&index);
+        println!("{} expected {:?}, got {:?}", case.name, case.expected, graded[index].verdict);
+    }
+    (known.grader_version, known.judge) = (GRADER_VERSION, Some(model));
+    std::fs::write(known_answers_path(), serde_json::to_string_pretty(&known).unwrap() + "\n").unwrap();
 }
