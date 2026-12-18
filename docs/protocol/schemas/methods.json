@@ -1759,6 +1759,13 @@
       "resultSchema": "personal-app-surface-open.json"
     },
     {
+      "command": "open_page_app_block",
+      "domain": "apps",
+      "method": "apps/open_page_app_block",
+      "paramsSchema": "open-page-app-block-params.json",
+      "resultSchema": "personal-app-surface-open.json"
+    },
+    {
       "command": "close_personal_app_surface",
       "domain": "apps",
       "method": "apps/close_personal_app_surface",
@@ -2345,6 +2352,27 @@
       "method": "artifacts/list_artifact_storage",
       "paramsSchema": "list-artifact-storage-params.json",
       "resultSchema": "artifact-storage-list.json"
+    },
+    {
+      "command": "get_artifact_app_connection",
+      "domain": "artifacts",
+      "method": "artifacts/get_artifact_app_connection",
+      "paramsSchema": "get-artifact-app-connection-params.json",
+      "resultSchema": "artifact-app-connection.json"
+    },
+    {
+      "command": "approve_artifact_app_connection",
+      "domain": "artifacts",
+      "method": "artifacts/approve_artifact_app_connection",
+      "paramsSchema": "approve-artifact-app-connection-params.json",
+      "resultSchema": "approve-artifact-app-connection-result.json"
+    },
+    {
+      "command": "call_artifact_app_tool",
+      "domain": "artifacts",
+      "method": "artifacts/call_artifact_app_tool",
+      "paramsSchema": "call-artifact-app-tool-params.json",
+      "resultSchema": "personal-app-call-result.json"
     },
     {
       "command": "summary",
@@ -3763,7 +3791,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 118
+    "minor": 119
   },
   "reserved": {
     "cancel": "$/cancel",

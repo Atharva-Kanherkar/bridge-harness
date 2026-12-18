@@ -640,6 +640,10 @@ pub struct ArtifactReading {
     /// The version's Markdown, each embedded database as a Markdown table.
     pub markdown: String,
     pub images: Vec<ArtifactReadingImage>,
+    /// The version's personal-app blocks (A9), stripped of the author's
+    /// connection. Empty for a version without any.
+    #[serde(default)]
+    pub apps: Vec<PublishedAppBlock>,
 }
 
 /// One image of the version `artifacts/read_artifact` last read.
@@ -1059,4 +1063,108 @@ pub struct ArtifactStorageItem {
 pub struct ArtifactStorageList {
     pub items: Vec<ArtifactStorageItem>,
     pub cursor: Option<String>,
+}
+
+// ---------------------------------------------------------------- app blocks (A9)
+
+/// A personal-app block as a published version carries it: the app's view and
+/// what it may call, never the author's `harness`, `account` or `cwd`.
+/// `blockContentHash` is the SHA-256 of canonical JSON of `{server, reads
+/// (sorted), writes (sorted), viewHtml, sampleArgs}`; a reader's approval is
+/// bound to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedAppBlock {
+    pub block_id: String,
+    pub app_id: String,
+    pub version: u32,
+    pub block_content_hash: String,
+    pub name: String,
+    pub intent: String,
+    pub server: String,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+    pub view_html: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_args: Option<serde_json::Value>,
+    /// The author's reads as they were when kept, only when the author chose
+    /// to include them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<PublishedAppSnapshot>,
+}
+
+/// Reads the author's block made, kept with their consent, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedAppSnapshot {
+    /// RFC 3339 time of the newest call kept.
+    pub at: String,
+    pub calls: Vec<PublishedAppCall>,
+}
+
+/// One kept read: the tool, its arguments, and its MCP result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedAppCall {
+    pub tool: String,
+    pub arguments: serde_json::Value,
+    pub result: serde_json::Value,
+}
+
+/// Whether this reader may run an app block of an artifact they read, through
+/// which of their own connections. The block comes from the artifact's last
+/// reading on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetArtifactAppConnectionParams {
+    pub artifact_id: String,
+    pub block_id: String,
+    pub block_content_hash: String,
+}
+
+/// `approved`: the reader agreed to this exact block through `connection`;
+/// calls go through `openId`. `needsApproval`: nothing runs until they pick
+/// one of `connections`. `notConnected`: none of their agents has `server`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ArtifactAppConnection {
+    #[serde(rename_all = "camelCase")]
+    Approved { open_id: String, connection: crate::messages::PersonalAppConnection },
+    #[serde(rename_all = "camelCase")]
+    NeedsApproval { connections: Vec<crate::messages::PersonalAppConnection> },
+    #[serde(rename_all = "camelCase")]
+    NotConnected { server: String },
+}
+
+/// The reader agrees to let this exact block (by its hash) call its tools
+/// through one of their own connections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApproveArtifactAppConnectionParams {
+    pub artifact_id: String,
+    pub block_id: String,
+    pub block_content_hash: String,
+    pub connection: crate::messages::PersonalAppConnection,
+}
+
+/// The open the block's calls go through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveArtifactAppConnectionResult {
+    pub open_id: String,
+    pub connection: crate::messages::PersonalAppConnection,
+}
+
+/// One call from an approved app block's view. Reads run; a write first
+/// answers `approvalRequired` and runs only with that token, as for personal
+/// apps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CallArtifactAppToolParams {
+    pub open_id: String,
+    pub block_content_hash: String,
+    pub tool: String,
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_token: Option<String>,
 }

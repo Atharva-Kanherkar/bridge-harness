@@ -466,6 +466,7 @@ typed_methods![
     (LockPersonalApp, LockPersonalAppParams, LockPersonalAppResult),
     (DeletePersonalApp, DeletePersonalAppParams, ListPersonalAppsResult),
     (OpenPersonalAppSurface, OpenPersonalAppSurfaceParams, PersonalAppSurfaceOpen),
+    (OpenPageAppBlock, OpenPageAppBlockParams, PersonalAppSurfaceOpen),
     (ClosePersonalAppSurface, ClosePersonalAppSurfaceParams, ClosePersonalAppSurfaceResult),
     // trails: one page per piece of work
     (ListTrails, ListTrailsParams, ListTrailsResult),
@@ -555,6 +556,9 @@ typed_methods![
     (SetArtifactStorage, SetArtifactStorageParams, ArtifactStorageWritten),
     (DeleteArtifactStorage, DeleteArtifactStorageParams, ArtifactStorageDeleted),
     (ListArtifactStorage, ListArtifactStorageParams, ArtifactStorageList),
+    (GetArtifactAppConnection, GetArtifactAppConnectionParams, ArtifactAppConnection),
+    (ApproveArtifactAppConnection, ApproveArtifactAppConnectionParams, ApproveArtifactAppConnectionResult),
+    (CallArtifactAppTool, CallArtifactAppToolParams, PersonalAppCallResult),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),
