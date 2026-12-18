@@ -1,5 +1,5 @@
 import { useId, useRef } from "react";
-import { ChevronRight, File, Folder, FolderCode, FolderDown, FolderOpen, Images, Library, Package, Video } from "lucide-react";
+import { ChevronRight, File, Folder, FolderCode, FolderCog, FolderDown, FolderOpen, Images, Package, Video } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { diskBytes } from "../../diskSpace";
 import type { DiskEntry, DiskListing, DiskOverview } from "../../types";
@@ -117,7 +117,7 @@ function iconFor(entry: DiskEntry) {
   if (entry.kind === "package") return Package;
   if (!isFolder(entry)) return File;
   switch (entry.name) {
-    case "Library": return Library;
+    case "Library": return FolderCog;
     case "Downloads": return FolderDown;
     case "Movies": return Video;
     case "Pictures": return Images;
