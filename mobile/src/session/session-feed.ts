@@ -57,6 +57,8 @@ export type FeedSnapshot = {
   sent: readonly SentMessage[]
   /** The newest turn event seen live, and when. */
   turn: { running: boolean; at: number } | null
+  /** This phone stopped the last turn, and no other has started since. */
+  stopped: boolean
   earlier: { available: boolean; loading: boolean; failed: boolean }
 }
 
@@ -86,6 +88,7 @@ export class SessionFeed {
     asks: [],
     sent: [],
     turn: null,
+    stopped: false,
     earlier: { available: false, loading: false, failed: false }
   }
   private readonly listeners = new Set<() => void>()
@@ -195,7 +198,7 @@ export class SessionFeed {
       status: 'sending',
       ...(after === undefined ? {} : { after })
     }
-    this.publish({ sent: [...this.snapshot.sent, message] })
+    this.publish({ sent: [...this.snapshot.sent, message], stopped: false })
     try {
       await this.api.submit(this.sessionId, text, images)
       this.mark(id, 'sent')
@@ -217,6 +220,7 @@ export class SessionFeed {
 
   async interrupt(): Promise<void> {
     await this.api.interrupt(this.sessionId)
+    this.publish({ stopped: true })
     this.reload?.request()
   }
 
@@ -308,6 +312,7 @@ export class SessionFeed {
     const batch = this.queued
     this.queued = []
     let turn = this.snapshot.turn
+    let stopped = this.snapshot.stopped
     for (const event of batch) {
       const kind = readWireKind(event.kind)
       // A subagent's turn is not the chat's.
@@ -315,6 +320,7 @@ export class SessionFeed {
         continue
       }
       const running = kind === 'turn.started'
+      stopped &&= !running
       turn = { running, at: this.clock.now() }
       this.turnOver = !running
       if (running && this.settled.size > 0) {
@@ -327,7 +333,7 @@ export class SessionFeed {
       }
     }
     this.live = appendAgentEventBatch(this.live, batch)
-    this.publish({ ...this.view(), turn })
+    this.publish({ ...this.view(), turn, stopped })
   }
 
   // --- the stored history ---------------------------------------------------

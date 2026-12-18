@@ -73,7 +73,8 @@ export const ToolCard = memo(
         <Disclosure
           label={label}
           {...(failed > 0 ? { detail: t('tool.failedCount', '{{count}} failed', { count: failed }) } : {})}
-          icon={<StateIcon live={live} failed={failed > 0 && failed === calls.length} done />}
+          // One failed call is enough to say so: a check would read as all went well.
+          icon={<StateIcon live={live} failed={failed > 0} done />}
         >
           {() =>
             calls.length === 1 && props.items.length === 1 && props.items[0] ? (

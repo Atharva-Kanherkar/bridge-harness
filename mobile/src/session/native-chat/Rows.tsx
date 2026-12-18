@@ -1,11 +1,13 @@
 // One row of the transcript, by what it is.
 
 import {
+  answerSummary,
   attachmentUris,
   describeError,
   humanizeApprovalReason,
   isHtmlRenderItem,
   planSteps,
+  questionFields,
   reasoningDisplayText,
   resolutionCopy,
   sameItem,
@@ -186,6 +188,7 @@ function Ask(props: { item: ConversationItem }) {
   const { colors } = useTheme()
   const { item } = props
   const pending = item.status === 'pending'
+  const answers = answersOf(item)
   const command = typeof item.data['command'] === 'string' ? item.data['command'] : ''
   const reason = typeof item.data['reason'] === 'string' ? item.data['reason'] : ''
   const title =
@@ -200,11 +203,34 @@ function Ask(props: { item: ConversationItem }) {
           {command}
         </AppText>
       ) : null}
+      {answers.map((answer) => (
+        <View key={answer.id}>
+          {answer.prompt ? (
+            <AppText variant="caption" tone="muted">
+              {answer.prompt}
+            </AppText>
+          ) : null}
+          <AppText selectable>{answer.summary}</AppText>
+        </View>
+      ))}
       <AppText variant="caption" tone={pending ? 'warning' : item.status === 'failed' ? 'destructive' : 'muted'}>
         {pending ? t('ask.waiting', 'Waiting for you') : resolutionCopy(item)}
       </AppText>
     </View>
   )
+}
+
+/** What was answered, in words: option labels where there are some, never a secret. */
+function answersOf(item: ConversationItem): { id: string; prompt: string; summary: string }[] {
+  const given = item.data['submittedAnswers']
+  if (item.type !== 'question' || item.status === 'pending' || !given || typeof given !== 'object') {
+    return []
+  }
+  const fields = questionFields(item.data)
+  return fields.flatMap((field) => {
+    const summary = answerSummary(field, (given as Record<string, string[]>)[field.id])
+    return summary ? [{ id: field.id, prompt: fields.length > 1 || field.prompt !== item.title ? field.prompt : '', summary }] : []
+  })
 }
 
 function Worker(props: { item: ConversationItem }) {

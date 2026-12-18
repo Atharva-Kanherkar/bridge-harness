@@ -135,10 +135,16 @@ function blocksUntil(tokens: readonly Token[], cursor: { at: number }, close: st
         const items: Block[][] = []
         while (tokens[cursor.at]?.type === 'list_item_open') {
           cursor.at++
-          items.push(blocksUntil(tokens, cursor, 'list_item_close'))
+          const item = blocksUntil(tokens, cursor, 'list_item_close')
+          // A reply cut after "- " has a bullet with nothing in it yet.
+          if (item.some(hasContent)) {
+            items.push(item)
+          }
         }
         cursor.at++
-        blocks.push({ kind: 'list', ordered, start: Number(token.attrGet('start') ?? 1), items })
+        if (items.length > 0) {
+          blocks.push({ kind: 'list', ordered, start: Number(token.attrGet('start') ?? 1), items })
+        }
         break
       }
       case 'blockquote_open':
@@ -157,6 +163,20 @@ function blocksUntil(tokens: readonly Token[], cursor: { at: number }, close: st
     }
   }
   return blocks
+}
+
+function hasContent(block: Block): boolean {
+  switch (block.kind) {
+    case 'paragraph':
+    case 'heading':
+      return block.runs.some((run) => run.text.trim() !== '')
+    case 'list':
+      return block.items.length > 0
+    case 'quote':
+      return block.blocks.some(hasContent)
+    default:
+      return true
+  }
 }
 
 function table(tokens: readonly Token[], cursor: { at: number }): Block {

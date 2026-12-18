@@ -1,7 +1,11 @@
 // Stand-ins for the icons in component tests: the real ones draw with a native
 // SVG module. Vitest points lucide-react-native here; add a name when one is used.
 
-const Icon = (): null => null
+import { createElement } from 'react'
+
+// Drawn as an empty element with the icon's label, so a test can ask which one shows.
+const Icon = (props: { accessibilityLabel?: string }) =>
+  props.accessibilityLabel ? createElement('span', { 'aria-label': props.accessibilityLabel }) : null
 
 export const ArrowDown = Icon
 export const ArrowUp = Icon

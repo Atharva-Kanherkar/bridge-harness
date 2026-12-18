@@ -76,3 +76,39 @@ it('a failure reads as words, and an open ask says it waits', async () => {
   expect(view.host.querySelector('[role="alert"]')).not.toBeNull()
   await view.close()
 })
+
+it('a run with one failed call says so, not that all went well', async () => {
+  const view = await render(
+    rowsOf([
+      event('command.completed', { itemId: 'f1', status: 'completed', title: 'Bash', data: { name: 'Bash', input: { command: 'bun run lint' }, exitCode: 0 } }),
+      event('command.completed', { itemId: 'f2', status: 'failed', title: 'Bash', data: { name: 'Bash', input: { command: 'bun run test' }, exitCode: 1 } })
+    ])
+  )
+  expect(view.text()).toContain('1 failed')
+  expect(view.host.querySelector('[aria-label="Failed"]')).not.toBeNull()
+  expect(view.host.querySelector('[aria-label="Done"]')).toBeNull()
+  await view.close()
+})
+
+it('a settled question shows what was answered', async () => {
+  const asked = event('question.requested', {
+    itemId: 'q',
+    title: 'Storage',
+    status: 'pending',
+    data: { questions: [{ id: 'db', header: 'Storage', question: 'Where should drafts live?', options: [{ label: 'On the phone' }, { label: 'On the Mac' }] }] }
+  })
+  const view = await render(
+    rowsOf([
+      asked,
+      event('question.resolved', {
+        itemId: 'q',
+        status: 'answered',
+        data: { requestEventId: asked.id, decision: 'answer', resolvedBy: 'human', submittedAnswers: { db: ['On the Mac'] } }
+      })
+    ])
+  )
+  expect(view.text()).toContain('Where should drafts live?')
+  expect(view.text()).toContain('On the Mac')
+  expect(view.text()).not.toContain('On the phone')
+  await view.close()
+})

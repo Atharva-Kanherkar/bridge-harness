@@ -64,6 +64,14 @@ describe('markdown', () => {
       { kind: 'code', language: 'ts', text: 'const a =' }
     ])
   })
+
+  it('draws no bullet for a list item that has no words yet', () => {
+    expect(parseMarkdown('Steps:\n\n- one\n- ')).toEqual([
+      { kind: 'paragraph', runs: [{ text: 'Steps:' }] },
+      { kind: 'list', ordered: false, start: 1, items: [[{ kind: 'paragraph', runs: [{ text: 'one' }] }]] }
+    ])
+    expect(parseMarkdown('Steps:\n\n- ')).toEqual([{ kind: 'paragraph', runs: [{ text: 'Steps:' }] }])
+  })
 })
 
 describe('diff', () => {

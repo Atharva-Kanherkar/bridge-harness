@@ -225,8 +225,8 @@ describe('sending', () => {
     await sending
     expect(chats.submitted).toEqual([{ sessionId: 's1', text: '', attachments: 1 }])
     await vi.advanceTimersByTimeAsync(5000)
-    const shown = JSON.stringify(feed.getSnapshot())
-    expect(shown).toContain('data:image/png;base64,aGk=')
+    const drawn = JSON.stringify(feed.getSnapshot())
+    expect(drawn).toContain('data:image/png;base64,aGk=')
   })
 
   it('a refusal takes the message back and throws', async () => {
@@ -301,6 +301,10 @@ describe('sending', () => {
     await vi.advanceTimersByTimeAsync(200)
     expect(reads('sessions/interrupt_turn')).toBe(1)
     expect(feed.getSnapshot().turn?.running).toBe(false)
+    expect(feed.getSnapshot().stopped).toBe(true)
+    // The next message is a new turn: it was not stopped.
+    await feed.send('again', [])
+    expect(feed.getSnapshot().stopped).toBe(false)
   })
 })
 
