@@ -12728,6 +12728,26 @@ pub fn pin_shared_page(core: &Arc<BridgeCore>, params: &wire::PinSharedPageParam
     crate::cloud_sync::mirror::pin(core, params)
 }
 
+/// `artifacts/get_artifact_storage`: one key of an HTML block's state on a synced page (A9).
+pub fn get_artifact_storage(core: &Arc<BridgeCore>, params: &wire::GetArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageValue> {
+    crate::cloud_sync::page_storage::get(core, params)
+}
+
+/// `artifacts/set_artifact_storage`: write one key, compare-and-set with `ifRev`.
+pub fn set_artifact_storage(core: &Arc<BridgeCore>, params: &wire::SetArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageWritten> {
+    crate::cloud_sync::page_storage::set(core, params)
+}
+
+/// `artifacts/delete_artifact_storage`: remove one key.
+pub fn delete_artifact_storage(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageDeleted> {
+    crate::cloud_sync::page_storage::delete(core, params)
+}
+
+/// `artifacts/list_artifact_storage`: a page of a block's keys.
+pub fn list_artifact_storage(core: &Arc<BridgeCore>, params: &wire::ListArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageList> {
+    crate::cloud_sync::page_storage::list(core, params)
+}
+
 pub fn remove_shared_page(core: &Arc<BridgeCore>, params: &wire::RemoveSharedPageParams) -> crate::artifacts::Result<wire::RemoveSharedPageResult> {
     crate::cloud_sync::mirror::remove(core, params)
 }

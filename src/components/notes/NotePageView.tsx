@@ -5,6 +5,8 @@
 // their pass streams. Keyed by page id, so the draft starts fresh per page.
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { sharedConsent } from "../interactive/stores";
+import { useIsolatedPreviews } from "../interactive/useIsolation";
 import { createPortal } from "react-dom";
 import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
 import { bridgeApi } from "../../api";
@@ -131,6 +133,7 @@ export function NotePageView(props: NotePageViewProps) {
   const draft = useNoteDraft(page, onSaved, onError, presence.live === "live");
   const editor = useRef<NoteEditorHandle>(null);
   const comments = usePageComments(note.id);
+  const isolated = useIsolatedPreviews();
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | null>(null);
   const [activeThread, setActiveThread] = useState<string | null>(null);
@@ -339,6 +342,9 @@ export function NotePageView(props: NotePageViewProps) {
             openByTitle: onOpenByTitle,
             pages: () => linkTargets,
             renderDatabase: (id, viewId) => <DatabaseView databaseId={id} viewId={viewId} bounded hostPageId={note.id} workspaces={workspaces} chatTitle={chatTitle} onOpenChat={onOpenChat} onOpenPage={onOpenPage} onError={onError} />,
+            // The owner is never asked before a shared write; an editor of a
+            // shared page's copy is, once per block.
+            interactiveBlocks: isolated ? { pageId: note.id, consent: sharedCopy ? blockId => sharedConsent(`bridge:${note.id}`, blockId) : () => null } : undefined,
           }}
           // A child page waits for this one's save; a [[ page stands alone and
           // is made at once, so a click on its new link finds it in flight.

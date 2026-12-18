@@ -23,7 +23,7 @@ name: Cloud deploy
 on:
   push:
     branches: [main]
-    paths: ['cloud/**']
+    paths: ['cloud/**', 'shared/interactive/**']
   workflow_dispatch:
     inputs:
       environment:
@@ -150,10 +150,36 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Deploy the web viewer's routes (bridge-pages)
-        run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET"
+      # Interactive blocks (A9) run on a site outside the viewer's. Staging
+      # uses workers.dev, a public suffix; production waits for its own apex
+      # domain, and until then its viewer shows HTML blocks as a notice.
+      - name: Deploy the interactive block sandbox (bridge-sandbox, staging only)
+        id: sandbox
+        if: needs.target.outputs.environment == 'staging'
+        run: |
+          npx wrangler deploy --config sandbox/wrangler.jsonc --env "$TARGET" | tee sandbox-deploy.log
+          origin=$(grep -oE 'https://bridge-sandbox-staging\.[a-z0-9-]+\.workers\.dev' sandbox-deploy.log | head -n 1)
+          if [ -z "$origin" ]; then echo "::error::The sandbox deploy printed no workers.dev URL"; exit 1; fi
+          echo "origin=$origin" >> "$GITHUB_OUTPUT"
         env:
           TARGET: ${{ needs.target.outputs.environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke check the sandbox relay
+        if: steps.sandbox.outputs.origin != ''
+        run: |
+          headers=$(curl -fsS -D - -o /dev/null "$SANDBOX/frame/v1")
+          echo "$headers" | grep -qi "content-security-policy:.*connect-src 'none'.*frame-ancestors $PAGES_URL" || { echo "::error::The sandbox relay is missing its policy"; exit 1; }
+        env:
+          SANDBOX: ${{ steps.sandbox.outputs.origin }}
+          PAGES_URL: ${{ needs.target.outputs.pages_url }}
+
+      - name: Deploy the web viewer's routes (bridge-pages)
+        run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET" ${SANDBOX_ORIGIN:+--var "SANDBOX_ORIGIN:$SANDBOX_ORIGIN"}
+        env:
+          TARGET: ${{ needs.target.outputs.environment }}
+          SANDBOX_ORIGIN: ${{ steps.sandbox.outputs.origin }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 

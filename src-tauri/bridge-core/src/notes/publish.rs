@@ -5,7 +5,9 @@
 //! The bundle is canonical JSON (keys sorted at every level, no whitespace)
 //! of `{schema: 1, title, markdown, features, databases, apps, images}`, so
 //! the same page always hashes the same. Nothing time- or author-dependent
-//! goes in; those live on the version record.
+//! goes in; those live on the version record. A page whose HTML blocks keep
+//! `shared` state (A9) also carries `sharedSnapshot`, that state as it was at
+//! publish, for readers of the public link, who never reach the page's room.
 //!
 //! What is left out on the way: links to other pages become their plain
 //! text (or a `bridge://a/<id>` link when the target is itself published by
@@ -34,6 +36,12 @@ pub const MAX_ROWS: usize = 1000;
 pub const MAX_DATABASE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_SUMMARY_CHARS: usize = 200;
+/// A `sharedSnapshot` larger than this is left out; public readers then see
+/// empty `shared` state (`STORAGE_LIMITS.snapshotBytes` in the cloud).
+pub const MAX_SHARED_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Each HTML block's `shared` state: `{ blockId: { key: value } }`.
+pub type SharedState = BTreeMap<String, BTreeMap<String, String>>;
 
 /// One image the bundle shows, with its bytes for upload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +67,17 @@ pub struct Bundle {
 /// Build the bundle for `page_id`. `published_link` answers the artifact id
 /// of another page when a link to it may stay a link.
 pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<Bundle, BridgeError> {
+    build_with_shared(notes, page_id, published_link, None)
+}
+
+/// [`build`] with the page's blocks' `shared` state from its room, kept
+/// only for blocks the page still has.
+pub fn build_with_shared(
+    notes: &NotesService,
+    page_id: &str,
+    published_link: &dyn Fn(&str) -> Option<String>,
+    shared: Option<&SharedState>,
+) -> Result<Bundle, BridgeError> {
     let page = notes.read(page_id)?;
     let title = plain_title(page.note.title.as_deref().unwrap_or_default());
     let (markdown, embeds) = scrub(&page.markdown, published_link);
@@ -86,7 +105,7 @@ pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) 
             json!({"shortHash": image.short_hash, "sha256": image.sha256, "mime": image.mime, "sizeBytes": image.bytes.len(), "width": width, "height": height})
         })
         .collect();
-    let bundle = json!({
+    let mut bundle = json!({
         "schema": SCHEMA,
         "title": title,
         "markdown": markdown,
@@ -95,6 +114,9 @@ pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) 
         "apps": [],
         "images": image_values,
     });
+    if let Some(snapshot) = shared.and_then(|state| shared_snapshot(&markdown, state)) {
+        bundle["sharedSnapshot"] = snapshot;
+    }
     let bytes = canonical(&bundle).into_bytes();
     fits(bytes.len())?;
     let summary = summary(&markdown);
@@ -111,6 +133,80 @@ pub fn fits(size: usize) -> Result<(), BridgeError> {
         size.div_ceil(1024 * 1024),
         MAX_BUNDLE_BYTES / (1024 * 1024)
     )))
+}
+
+// ---------------------------------------------------------------- HTML blocks (A9)
+
+fn fence_open() -> &'static Regex {
+    static FENCE: OnceLock<Regex> = OnceLock::new();
+    regex(&FENCE, r"^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)(.*)$")
+}
+
+fn valid_block_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// The page's HTML blocks' ids in page order, by the rule `src/artifactBundle.ts`
+/// uses (`htmlBlockId`): a fence whose info string's first word is `html` is
+/// a block; its id is its `id=<id>` word when that is a valid id, does not
+/// start with `html-` and no earlier block took it, and otherwise `html-<n>`,
+/// its 1-based position among the page's HTML fences. Fenced code is never
+/// looked inside. `testing/fixtures/html-block-ids.json` pins both.
+pub fn html_block_ids(markdown: &str) -> Vec<String> {
+    let normalized = markdown.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut ids = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let Some(open) = fence_open().captures(lines[index]) else {
+            index += 1;
+            continue;
+        };
+        let marker = &open[1];
+        let lang = open[2].to_ascii_lowercase();
+        let info = format!("{}{}", &open[2], &open[3]);
+        let close_char = if marker.starts_with('`') { '`' } else { '~' };
+        let closes = |line: &str| {
+            let trimmed = line.strip_prefix("   ").or_else(|| line.strip_prefix("  ")).or_else(|| line.strip_prefix(' ')).unwrap_or(line);
+            let run = trimmed.chars().take_while(|char| *char == close_char).count();
+            run >= marker.len() && trimmed[run..].trim().is_empty()
+        };
+        let mut end = index + 1;
+        while end < lines.len() && !closes(lines[end]) {
+            end += 1;
+        }
+        let first_word = info.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+        if lang == "html" && first_word == "html" {
+            let position = ids.len() + 1;
+            let explicit = info.split_whitespace().skip(1).find_map(|word| word.strip_prefix("id="));
+            let id = match explicit {
+                Some(id) if valid_block_id(id) && !id.starts_with("html-") && !used.contains(id) => id.to_owned(),
+                _ => format!("html-{position}"),
+            };
+            used.insert(id.clone());
+            ids.push(id);
+        }
+        index = end + 1;
+    }
+    ids
+}
+
+/// The `shared` state of the blocks `markdown` still has, sorted, without
+/// empty blocks; `None` when there is none or it is over
+/// [`MAX_SHARED_SNAPSHOT_BYTES`].
+fn shared_snapshot(markdown: &str, state: &SharedState) -> Option<Value> {
+    let blocks: BTreeSet<String> = html_block_ids(markdown).into_iter().collect();
+    let kept: Map<String, Value> = state
+        .iter()
+        .filter(|(block, rows)| blocks.contains(*block) && !rows.is_empty())
+        .map(|(block, rows)| (block.clone(), json!(rows)))
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let value = Value::Object(kept);
+    (canonical(&value).len() <= MAX_SHARED_SNAPSHOT_BYTES).then_some(value)
 }
 
 // ---------------------------------------------------------------- canonical JSON

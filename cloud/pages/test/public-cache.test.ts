@@ -25,7 +25,7 @@ describe("public links", () => {
     expect(html).toContain('content="What ships"');
     expect(html.match(/<title>/g)).toHaveLength(1);
     const boot = JSON.parse(html.match(/<script type="application\/json" id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null");
-    expect(boot).toEqual({ mode: "public", title: "Launch plan", currentVersion: seeded.version });
+    expect(boot).toEqual({ mode: "public", title: "Launch plan", currentVersion: seeded.version, sandboxOrigin: null });
   });
 
   it("escapes a hostile title in the head and the boot data", async () => {

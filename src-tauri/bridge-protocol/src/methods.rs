@@ -405,6 +405,10 @@ methods![
     (CopySharedPage, "artifacts", "copy_shared_page"),
     (GetAgentArtifactChange, "artifacts", "get_agent_artifact_change"),
     (DecideAgentArtifactChange, "artifacts", "decide_agent_artifact_change"),
+    (GetArtifactStorage, "artifacts", "get_artifact_storage"),
+    (SetArtifactStorage, "artifacts", "set_artifact_storage"),
+    (DeleteArtifactStorage, "artifacts", "delete_artifact_storage"),
+    (ListArtifactStorage, "artifacts", "list_artifact_storage"),
     // token and cost usage
     (UsageSummary, "usage", "summary"),
     (ListUsagePriceOverrides, "usage", "list_price_overrides"),

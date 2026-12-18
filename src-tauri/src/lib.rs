@@ -2458,6 +2458,30 @@ async fn pin_shared_page(page_id: String, pinned: bool, core: State<'_, Arc<Brid
 }
 
 #[tauri::command]
+async fn get_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, key: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageValue, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::get_artifact_storage(&core, &bridge_protocol::messages::GetArtifactStorageParams { page_id, block_id, scope, key })).await
+}
+
+#[tauri::command]
+async fn set_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, key: String, value: String, if_rev: Option<u64>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageWritten, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::set_artifact_storage(&core, &bridge_protocol::messages::SetArtifactStorageParams { page_id, block_id, scope, key, value, if_rev })).await
+}
+
+#[tauri::command]
+async fn delete_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, key: String, if_rev: Option<u64>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageDeleted, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::delete_artifact_storage(&core, &bridge_protocol::messages::DeleteArtifactStorageParams { page_id, block_id, scope, key, if_rev })).await
+}
+
+#[tauri::command]
+async fn list_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, prefix: Option<String>, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageList, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_artifact_storage(&core, &bridge_protocol::messages::ListArtifactStorageParams { page_id, block_id, scope, prefix, cursor, limit })).await
+}
+
+#[tauri::command]
 async fn remove_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::RemoveSharedPageResult, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
     artifact_blocking(move || api::remove_shared_page(&core, &bridge_protocol::messages::RemoveSharedPageParams { page_id })).await
@@ -5702,6 +5726,10 @@ pub fn run() -> i32 {
             read_artifact_image,
             sync_shared_page,
             pin_shared_page,
+            get_artifact_storage,
+            set_artifact_storage,
+            delete_artifact_storage,
+            list_artifact_storage,
             remove_shared_page,
             copy_shared_page,
             get_agent_artifact_change,

@@ -280,8 +280,8 @@ function pickTarget(env) {
   }
 }
 
-test('workflow triggers: a push to main touching cloud/, or a manual run', () => {
-  assert.match(workflow, /\n {2}push:\n {4}branches: \[main\]\n {4}paths: \['cloud\/\*\*'\]\n/);
+test('workflow triggers: a push to main touching cloud/ or the relay, or a manual run', () => {
+  assert.match(workflow, /\n {2}push:\n {4}branches: \[main\]\n {4}paths: \['cloud\/\*\*', 'shared\/interactive\/\*\*'\]\n/);
   assert.match(workflow, /workflow_dispatch:[\s\S]*type: choice\n\s+options: \[staging, production\]\n\s+default: staging/);
   assert.doesNotMatch(workflow, /pull_request/, 'never deploys from a pull request');
   assert.match(workflow, /\npermissions:\n {2}contents: read\n/);
@@ -346,6 +346,8 @@ test('gate before migrations before deploy before smoke', () => {
     'run: bun run viewer:test',
     'run: npx wrangler d1 migrations apply DB --env "$TARGET" --remote',
     'run: npx wrangler deploy --config viewer/wrangler.jsonc --env "$TARGET"',
+    'npx wrangler deploy --config sandbox/wrangler.jsonc --env "$TARGET"',
+    'Smoke check the sandbox relay',
     'run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET"',
     'run: npx wrangler deploy --env "$TARGET"\n',
     'run: node scripts/smoke.mjs "$URL"',
@@ -360,12 +362,12 @@ test('gate before migrations before deploy before smoke', () => {
 
 test('the token comes from secrets only, inside step env, and only where wrangler needs it', () => {
   const secretLines = workflow.split('\n').filter((line) => line.includes('secrets.'));
-  assert.equal(secretLines.length, 4, 'migrations and the three deploys only');
+  assert.equal(secretLines.length, 5, 'migrations and the four deploys only');
   for (const line of secretLines) {
     assert.match(line, /^ {10}CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}$/);
   }
   const accountLines = workflow.split('\n').filter((line) => line.includes('CLOUDFLARE_ACCOUNT_ID'));
-  assert.equal(accountLines.length, 4);
+  assert.equal(accountLines.length, 5);
   for (const line of accountLines) {
     assert.match(line, /^ {10}CLOUDFLARE_ACCOUNT_ID: \$\{\{ vars\.CLOUDFLARE_ACCOUNT_ID \}\}$/);
   }

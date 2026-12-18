@@ -106,6 +106,19 @@ describe("reading a page", () => {
     expect(document.title).toBe("Launch plan");
   });
 
+  it("runs an HTML block in the sandbox host's frame when the site has one", async () => {
+    window.history.replaceState(null, "", "/p/pub_token");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(bundle("Before\n\n```html id=calc\n<b>x</b>\n```\n\nAfter", { sharedSnapshot: { calc: { count: "2" } } })));
+    await render({ mode: "public", title: "Launch plan", currentVersion: HASH, sandboxOrigin: "https://sandbox.example" });
+    const frame = host.querySelector("iframe");
+    expect(frame?.getAttribute("src")).toBe("https://sandbox.example/frame/v1");
+    expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame?.closest("[data-comment-skip]")).not.toBeNull();
+    expect(host.querySelector("[data-interactive-block=calc]")).not.toBeNull();
+    expect(host.textContent).not.toContain("This HTML block shows in Bridge only.");
+    expect(host.querySelector("b")).toBeNull();
+  });
+
   it("moves to a newer version once when an image misses after a republish", async () => {
     window.history.replaceState(null, "", "/p/pub_token");
     const v2 = "c".repeat(64);

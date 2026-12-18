@@ -1207,6 +1207,219 @@ Locked additions: `artifacts/get_artifact_storage`,
   the block clears the approval and asks again before any tool runs.
 - A raw HTML fence cannot call any connector tool.
 
+### A9 ships in two parts
+
+Decided on 2026-12-17: two PRs. **Part 1** (`feat-artifacts-a9`): the sandbox
+Worker, interactive HTML blocks on the web and in Bridge, and block storage.
+**Part 2**: personal-app blocks in pages, the stripped `PublishedAppBlock`,
+`approve_artifact_app_connection` and the viewer's own connectors. Staging
+runs the sandbox on `bridge-sandbox-staging.<account>.workers.dev`
+(`workers.dev` is a public suffix, so that host is its own site); production
+gets a bought apex before it is turned on. The host is one variable,
+`SANDBOX_ORIGIN`.
+
+### A9 part 1 plan (locked before code)
+
+**What.** A ```` ```html ```` fence on a page becomes a small interactive tool,
+on the web and in Bridge. Its script runs in a frame that can reach nothing:
+no network, no cookies, no parent page. It talks to the page only through
+one message channel, and through that channel it can keep state per block:
+`personal` (each reader's own) and `shared` (everyone with access).
+
+**Why.** HTML fences are static today: Bridge renders them with
+`sandbox=""` (no script) and the web viewer shows "This HTML block shows in
+Bridge only". People want calculators, checklists and boards that work where
+the page is read, and the epic's design (D10) already fixes the boundary.
+
+```mermaid
+flowchart LR
+  subgraph Host["Page (bridge-pages viewer or Bridge)"]
+    Block["InteractiveBlock: port1, verified iframe.contentWindow"]
+    RPC["Host RPC: storage.get/set/delete/list, download, size"]
+  end
+  subgraph Frame["Frame (sandbox=allow-scripts, opaque origin)"]
+    Relay["Relay: web = bridge-sandbox /frame/v1 (CSP header); Bridge = srcdoc (CSP meta)"]
+    Widget["Widget: inner srcdoc, window.bridge client"]
+  end
+  Block -- "MessageChannel port2, sent once" --> Relay
+  Relay <--> Widget
+  Block --> RPC
+  RPC -->|"public /p/: shared = bundle snapshot, personal = host localStorage 1 MB"| Local["No server call"]
+  RPC -->|"signed in /a/: /api/a/:id/storage"| Room["PageRoom.storage (CAS, quotas)"]
+  RPC -->|"Bridge: artifacts/*_artifact_storage"| Room
+```
+
+**How.**
+
+- Block ids, one rule in TypeScript (`src/artifactBundle.ts`, used by
+  Bridge and the viewer) and Rust (`notes/publish.rs`): a fence whose info
+  string's first word is `html` is an HTML block. Its id is the `id=<id>`
+  word when `<id>` matches `^[A-Za-z0-9_-]{1,64}$`, does not start with
+  `html-`, and was not used by an earlier block; otherwise `html-<n>`, its
+  1-based position among the page's HTML fences. The editor keeps the whole
+  info string (`marked` puts it in `language`), so `id=` survives editing.
+- `cloud/sandbox/` (new Worker `bridge-sandbox-<env>`): `GET /frame/v1`
+  answers the relay page with the D10 headers. The relay and the client the
+  widget gets (`window.bridge`) live in `shared/interactive/frame.ts` as
+  strings, imported by the Worker and by Bridge's srcdoc shell.
+- `PageRoom`: `storageGet`, `storageSet`, `storageDelete`, `storageList`,
+  `storageSnapshot` on the existing `storage` table, with `meta` counters
+  `storage_bytes`, `storage_keys` and `storage_personal:<personId>`.
+  `cloud/src/page-storage.ts` holds the role gates, shared by:
+  - `bridge-cloud`: `GET|PUT|DELETE /v1/pages/:page_id/storage` and
+    `GET /v1/pages/:page_id/storage/snapshot`;
+  - `bridge-pages`: `GET|PUT|DELETE /api/a/:id/storage`, same-origin checked.
+- Viewer: `InteractiveBlock` in `src/components/interactive/` (shared with
+  Bridge), the frame for each HTML piece when `SANDBOX_ORIGIN` is set, the
+  download bar and the first shared write confirmation. `VIEWER_CSP` gains
+  `frame-src <SANDBOX_ORIGIN>` only then.
+- Bridge: protocol 1.118 adds `artifacts/get_artifact_storage`,
+  `set_artifact_storage`, `delete_artifact_storage`, `list_artifact_storage`;
+  core calls `bridge-cloud`; Notes and the shared reader render HTML fences
+  with `InteractiveBlock` on the srcdoc shell after `isolateAppPreviews()`
+  answers `true`. Chat Markdown keeps `sandbox=""`.
+- Publish captures every block's `shared` rows into the bundle's new
+  `sharedSnapshot` (`{ blockId: { key: value } }`, sorted, at most 2 MiB;
+  over that it is left out and the reader sees empty shared state).
+- Deploy: `cloud-deploy.yml` deploys the sandbox before `bridge-pages`.
+
+**Changed from the locked A9 lines.**
+
+- The storage methods take `pageId`, not `artifactId`: a synced page has a
+  room, and storage, before it is published, and a shared page's reading
+  already carries its `pageId`.
+- `block_id` is checked against the id pattern only, not against the page's
+  blocks: the cloud does not parse page text. State left by a removed block
+  still counts toward the quota.
+- Signed-out readers keep `personal` state in the browser (1 MB per page);
+  signed-in readers get 512 KB each in `PageRoom`, as the D5 matrix says.
+
+### A9 part 1 test plan (locked before code)
+
+Functional behaviour:
+
+- Frame (`bridge-sandbox`, `GET /frame/v1`):
+  - Headers: `Content-Security-Policy: default-src 'none'; script-src 'self'
+    'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:;
+    font-src 'self' data:; connect-src 'none'; media-src 'none'; object-src
+    'none'; frame-src 'none'; worker-src 'none'; form-action 'none';
+    base-uri 'none'; frame-ancestors <HOST_ORIGINS>`, the D10
+    `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`,
+    `Cross-Origin-Resource-Policy: cross-origin`, `Referrer-Policy:
+    no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: public,
+    max-age=300`. Any other path is `404`; any method but GET/HEAD is `405`.
+  - The relay throws unless it is framed and `window.top` is unreachable.
+    It accepts exactly one init message from `parent` whose origin is in
+    `HOST_ORIGINS`, carrying `{ type: "bridge-frame-init", html, theme }`
+    and one transferred port; it ignores every later window message.
+  - The widget runs in an inner `srcdoc` frame with `sandbox="allow-scripts"`
+    and inherits the relay's policy. The relay forwards only messages whose
+    `source` is that inner window.
+- Host (`InteractiveBlock`):
+  - The iframe has `sandbox="allow-scripts"` and nothing else, and
+    `referrerpolicy="no-referrer"`.
+  - The port is sent once, to `iframe.contentWindow`, after a `ready`
+    message whose `source` is that window. The host never listens to window
+    messages after that; requests arrive only on its port.
+  - RPC `{ id, method, params }` answers `{ id, result }` or
+    `{ id, error: { code, message, ... } }`. Methods: `storage.get(scope,
+    key)` → `{ value, rev }` (`null`, `0` when absent); `storage.set(scope,
+    key, value, { ifRev? })` → `{ rev }`; `storage.delete(scope, key, {
+    ifRev? })` → `{ deleted }`; `storage.list(scope, { prefix?, cursor?,
+    limit? })` → `{ items: [{ key, value, rev }], cursor }`;
+    `host.requestDownload({ filename, mime, dataBase64 })` → `{ saved }`;
+    `host.resize({ height })`. Unknown methods: `unknown_method`.
+  - `host.requestDownload` over 10 MB is `too_large`; otherwise the host
+    shows a bar naming the file and saves only when the person clicks Save.
+  - The frame's height follows `host.resize`, from 48 to 1200 px.
+- Storage rules (cloud):
+  - Keys 1..256 UTF-8 bytes; values UTF-8 strings up to 256 KiB;
+    `block_id` matches `^[A-Za-z0-9_-]{1,64}$`; scope `personal|shared`.
+    Anything else is `400`.
+  - `rev` starts at 1 and goes up by one on every set. `ifRev: 0` means
+    "must not exist"; a mismatch is `409 storage_conflict { current_rev,
+    current_value }` and changes nothing.
+  - At most 5,000 keys and 20 MiB (`key` + `value` bytes) per page, and
+    512 KiB of `personal` per person per page: `413 quota_exceeded {
+    resource: storage_keys | storage_bytes | personal_bytes, limit, used }`.
+    Counters move by the exact difference on overwrite and delete.
+  - Roles: any reader reads `shared` and reads and writes their own
+    `personal`; `shared` writes need `commenter` or above, or `viewer` when
+    the artifact has `allow_viewer_shared_storage`. Otherwise `403
+    storage_write_refused`. No access is the same `404` a missing page gets.
+  - `personal` rows are keyed by the caller's verified person id; nobody
+    reads another person's `personal` rows, owners included.
+  - `snapshot` (editor or owner) returns every `shared` row, sorted.
+- Web (`bridge-pages`):
+  - `/api/a/:id/storage` refuses a cross-site or missing `Origin` on PUT and
+    DELETE with `403 cross_origin`, answers `401` without a session, and
+    uses the reader's verified role from the ticket.
+  - `ArtifactMarker` carries `allowViewerSharedStorage`.
+  - `VIEWER_CSP` adds `frame-src <SANDBOX_ORIGIN>` when it is set and
+    nothing otherwise. Without it, HTML fences keep today's notice.
+  - Public `/p/` readers: `shared` reads come from `sharedSnapshot`;
+    `shared` writes are `sign_in_required`; `personal` lives in
+    `localStorage` under `bridge:art:<sha256(pub_token)[0..16]>:<blockId>:<key>`
+    up to 1 MB per page (`quota_exceeded`). No request leaves the tab.
+  - A commenter's or editor's first `shared` write on a block asks "Other
+    people with access to this page will see what you save here."; until
+    they agree the write is `declined` and nothing is sent. The answer is
+    kept per `(artifact, block)`. Owners are not asked.
+- Bridge:
+  - Notes and the shared reader run HTML fences in `InteractiveBlock` with
+    the srcdoc shell, only after `isolateAppPreviews()` answers `true`;
+    otherwise they keep today's static `sandbox=""` frame.
+  - `artifacts/*_artifact_storage { pageId, blockId, scope, key, ... }` call
+    `bridge-cloud`; a page that is not synced answers `artifact_not_available`.
+    A conflict is `artifact_stale` with a `storageConflict { currentRev,
+    currentValue }` detail; a quota is `artifact_quota_exceeded`.
+  - Chat Markdown still renders HTML with `sandbox=""`.
+- Publish: the bundle gains `sharedSnapshot`. Unchanged storage and Markdown
+  give the same bundle hash; an over-2 MiB snapshot is left out.
+- Protocol 1.118 is additive over 1.117.
+
+Unit and integration tests:
+
+- `cloud/sandbox/test/frame.test.ts`: headers exactly as above,
+  `frame-ancestors` from `HOST_ORIGINS`, 404 and 405.
+- `cloud/test/page-storage.test.ts`: `block_id` isolation (two blocks, key
+  `items`), `personal` isolation between two people, viewer refused on
+  `shared` writes and allowed with the opt-in, `ifRev` (`0` create-only,
+  stale conflict with current value), each bound (256 B key, 256 KiB value,
+  5,000 keys, 512 KiB personal, 20 MiB total) and counters after overwrite
+  and delete, snapshot rows and role.
+- `cloud/pages/test/storage-api.test.ts`: cross-origin refusal, no session
+  `401`, role from the ticket, viewer opt-in from the marker.
+- `cloud/pages/test` CSP: `frame-src` present only with `SANDBOX_ORIGIN`.
+- `src/artifactBundle.test.ts` and `notes/publish/tests.rs`: the same block
+  ids for the same Markdown (explicit, fallback, duplicate, reserved
+  prefix); snapshot sorted, deterministic and dropped over 2 MiB.
+- `InteractiveBlock` tests (jsdom): port sent once to the right window,
+  window messages ignored, RPC routing per surface, download bar, first
+  shared write prompt, public `localStorage` cap.
+- `cloud_sync` storage tests against an in-memory room: path, params,
+  conflict and quota mapping, unsynced page refusal.
+- `bridge-protocol`: the four methods parse, 1.118 additive.
+
+E2E (Playwright, Chromium, local `wrangler dev` for the sandbox and a test
+host page):
+
+- A hostile widget tries, and fails, to read `document.cookie`,
+  `parent.document`, `localStorage`; to `fetch`, `navigator.sendBeacon`,
+  open a `WebSocket`, load `<img src="https://evil.example/leak">`; to set
+  `top.location`; to post an RPC from a nested iframe; to download a file by
+  clicking an `<a download>`. The host sees only its own port's requests.
+- A widget stores `shared` and `personal` values through the real viewer
+  page and the local cloud; a second reader sees `shared`, not `personal`.
+
+Manual: open a page with a counter widget in Bridge and on the web, signed in
+and on the public link; screenshots in light and dark, plus the download bar
+and the first shared write prompt.
+
+Not in part 1: app blocks, `PublishedAppBlock`, connector approval,
+`snapshotData` and the "As of" badge (part 2); self-hosted vendor libraries
+on the sandbox (none are approved yet); proof on staging (A14).
+
 ## A10: export, embed, link previews (#1466)
 
 Locked addition: `notes/export_page { id, format: markdown | html | pdf }`

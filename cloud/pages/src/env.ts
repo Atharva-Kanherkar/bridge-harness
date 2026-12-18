@@ -23,6 +23,11 @@ export interface PagesEnv {
   PAGE_ROOM?: DurableObjectNamespace<import("../../src/page-room").PageRoom>;
   /** This host's origin, such as `https://bridge-pages.agentclash.dev`. */
   PAGES_ORIGIN?: string;
+  /**
+   * The interactive blocks' host (A9), `bridge-sandbox-<env>` on a site
+   * outside this one. Unset, HTML blocks show their notice instead.
+   */
+  SANDBOX_ORIGIN?: string;
   /** The AuthKit client the browser signs in with. */
   WORKOS_CLIENT_ID?: string;
   /** Server-only: trades the sign-in code, reads a user's verified email. */

@@ -375,6 +375,30 @@ criterion.
   `allow-top-navigation`), a `MessageChannel` bound to `iframe.contentWindow`,
   and `connect-src 'none'`. Connector approval is pinned to the block's content
   hash and is asked again when it changes.
+- A9 part 1 as built: the viewer frames one relay page (`/frame/v1`) that
+  takes the block's HTML once, from an allowed host, and runs it in an inner
+  `sandbox="allow-scripts"` srcdoc. The widget's only way out is the port:
+  `storage.*` calls, `host.resize`, and downloads the reader saves by hand.
+  The relay's policy blocks fetch, sockets, images, styles, fonts, workers,
+  forms and frames. WebRTC and DNS prefetch are not covered by CSP in every
+  browser, so on the web a block may still leak a few bytes by those routes.
+  Bridge runs blocks in a local srcdoc frame only once its webview has WebRTC
+  off (the same switch as app previews); until then blocks stay static.
+- Staging serves the sandbox from `bridge-sandbox-staging.<account>.workers.dev`
+  (workers.dev is a public suffix, so it is a site of its own). Production
+  waits for its own apex domain; until `SANDBOX_ORIGIN` is set there, HTML
+  blocks render as a notice.
+- A block's id is its `id=<id>` word when that is valid
+  (`[A-Za-z0-9_-]{1,64}`, not starting `html-`, not used earlier on the page),
+  else `html-<n>`, its place among the page's HTML fences. The bundle, the
+  Rust publisher and the editor follow `testing/fixtures/html-block-ids.json`.
+- Block storage lives in the page's `PageRoom`: shared keys any writer
+  updates with `ifRev`, and personal keys per person. Publishing a page with
+  an HTML block copies its shared values into the bundle as `sharedSnapshot`
+  (2 MiB cap) for `/p/` readers; a page with no HTML block skips that read,
+  and a failed read publishes without a snapshot. **Share latest** does not
+  republish when only storage changed, so a public link shows the values of
+  its last version.
 
 ### D11. The CRDT wire contract and the browser proxy
 
@@ -706,7 +730,9 @@ them; Notes shows the rail beside a synced page and nothing on others.
 | `ABUSE_REVIEWER_SECRET` | `bridge-cloud` (A12) | Operator triage for personal-account reports |
 | WorkOS redirect URIs | AuthKit dashboard | `https://bridge-pages-staging.agentclash.dev/auth/callback`, `https://bridge-pages.agentclash.dev/auth/callback` |
 | `/p/*` query strip | `bridge-pages` zone, or the Worker fallback in R2 | Keeps `?utm_source` and `?fbclid` from splitting the cache |
-| `bridge-sandbox-<env>` + apex domain | Separate Worker (A9) | Serves sandboxed HTML and app iframes |
+| `bridge-sandbox-<env>` + apex domain | Separate Worker (A9) | Serves the interactive block relay. Staging deploys to workers.dev; production is not deployed until it has an apex domain |
+| `HOST_ORIGINS` | `bridge-sandbox` (A9, a var in `sandbox/wrangler.jsonc`) | The viewer origins that may frame the relay and send it a block; anything else is ignored |
+| `SANDBOX_ORIGIN` | `bridge-pages` (A9, set by the deploy job from the sandbox's URL) | The relay origin the viewer frames, added to its `frame-src`. Unset or not `https`, HTML blocks render as a notice |
 
 ## Out of scope for the epic
 

@@ -16,6 +16,7 @@
 pub(crate) mod artifacts;
 pub(crate) mod client;
 pub(crate) mod comments;
+pub(crate) mod page_storage;
 pub mod collection;
 mod config;
 mod devices;

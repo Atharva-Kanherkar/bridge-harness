@@ -5,10 +5,12 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ChevronRight, Code2, FileText, Table2 } from "lucide-react";
 import { Markdown, loadMath, useDarkTheme } from "@/components/Markdown";
+import { InteractiveBlock } from "@/components/interactive/InteractiveBlock";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { parseScene } from "@/components/notes/editor/drawingScene";
 import { splitPieces, type Bundle, type BundleDatabase, type Piece } from "./bundle";
+import type { Blocks } from "./blocks";
 
 const DrawingPreview = lazy(() => import("@/components/notes/editor/drawingCanvas").then((module) => ({ default: module.DrawingPreview })));
 
@@ -106,7 +108,17 @@ function Database({ database, title }: { database: BundleDatabase | undefined; t
   );
 }
 
-function Pieces({ pieces, bundle, asset }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string }) {
+/** An HTML block, run in the sandbox host's frame. Comments quote around it, never inside. */
+function HtmlBlock({ blockId, html, blocks }: { blockId: string; html: string; blocks: Blocks }) {
+  const dark = useDarkTheme();
+  return (
+    <div data-comment-skip="">
+      <InteractiveBlock html={html} blockId={blockId} frame={blocks.frame} storage={blocks.storage(blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />
+    </div>
+  );
+}
+
+function Pieces({ pieces, bundle, asset, blocks }: { pieces: Piece[]; bundle: Bundle; asset: (sha256: string) => string; blocks: Blocks | null }) {
   return (
     <>
       {pieces.map((piece, index) => {
@@ -131,7 +143,7 @@ function Pieces({ pieces, bundle, asset }: { pieces: Piece[]; bundle: Bundle; as
                   {piece.summary || "Toggle"}
                 </summary>
                 <div className="mt-2 flex flex-col gap-3 pl-5">
-                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} />
+                  <Pieces pieces={piece.pieces} bundle={bundle} asset={asset} blocks={blocks} />
                 </div>
               </details>
             );
@@ -151,14 +163,17 @@ function Pieces({ pieces, bundle, asset }: { pieces: Piece[]; bundle: Bundle; as
                 {piece.block === "app" ? "This app runs in Bridge. Open the page in Bridge to use it." : "This HTML block shows in Bridge only."}
               </div>
             );
+          case "html":
+            return blocks ? <HtmlBlock key={key} blockId={piece.blockId} html={piece.html} blocks={blocks} /> : null;
         }
       })}
     </>
   );
 }
 
-export function Page({ bundle, asset }: { bundle: Bundle; asset: (sha256: string) => string }) {
-  const pieces = useMemo(() => splitPieces(bundle.markdown), [bundle.markdown]);
+export function Page({ bundle, asset, blocks = null }: { bundle: Bundle; asset: (sha256: string) => string; blocks?: Blocks | null }) {
+  const interactive = blocks !== null;
+  const pieces = useMemo(() => splitPieces(bundle.markdown, interactive), [bundle.markdown, interactive]);
   useEffect(() => {
     // Math's stylesheet and KaTeX itself load only for a page that has math.
     if (!bundle.features.includes("math")) return;
@@ -173,7 +188,7 @@ export function Page({ bundle, asset }: { bundle: Bundle; asset: (sha256: string
           {bundle.title}
         </h1>
       )}
-      <Pieces pieces={pieces} bundle={bundle} asset={asset} />
+      <Pieces pieces={pieces} bundle={bundle} asset={asset} blocks={blocks} />
     </article>
   );
 }

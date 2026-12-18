@@ -556,10 +556,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.117 lets an admin draft a team playbook with an agent (#1440)**:
 /// `usage/draft_org_playbook`. Additive: a 1.116 client still pairs and never
 /// calls it; a 1.116 daemon refuses a 1.117 client.
+/// **1.118 runs HTML blocks with state** (artifacts A9):
+/// `artifacts/get_artifact_storage`, `set_artifact_storage`,
+/// `delete_artifact_storage` and `list_artifact_storage`, the
+/// `storage_conflict` error detail, and the `storage_keys`, `storage_bytes`
+/// and `personal_bytes` quotas. Additive: a 1.117 client still pairs and never
+/// calls them; a 1.117 daemon refuses a 1.118 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: PLAYBOOK_DRAFTS_MINOR,
+    minor: BLOCK_STORAGE_MINOR,
 };
+
+/// The minor that added interactive blocks' storage.
+pub const BLOCK_STORAGE_MINOR: u32 = 118;
 
 /// The minor that added memory clean-up suggestions and topics.
 pub const MEMORY_TOPICS_MINOR: u32 = 115;
@@ -1974,7 +1983,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
         let drafts = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
         assert_eq!(PLAYBOOK_DRAFTS_MINOR, PLAYBOOK_PROPOSALS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, drafts);
+        assert!(PROTOCOL_VERSION.accepts(drafts));
         assert!(drafts.accepts(before), "a 1.116 client never drafts playbooks");
         assert!(!before.accepts(drafts), "a 1.117 client drafts playbooks");
         assert!(MethodName::parse("usage/draft_org_playbook").is_some());
@@ -2029,6 +2038,24 @@ mod tests {
         assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
         assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.110 client ignores the field");
+    }
+
+    #[test]
+    fn block_storage_is_additive_over_1_117() {
+        let before = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
+        let storage = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
+        assert_eq!(BLOCK_STORAGE_MINOR, PLAYBOOK_DRAFTS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, storage);
+        assert!(storage.accepts(before), "a 1.117 client never calls the block storage methods");
+        assert!(!before.accepts(storage), "a 1.118 client calls artifacts/get_artifact_storage");
+        for method in [
+            "artifacts/get_artifact_storage",
+            "artifacts/set_artifact_storage",
+            "artifacts/delete_artifact_storage",
+            "artifacts/list_artifact_storage",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]

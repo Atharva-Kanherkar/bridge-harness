@@ -307,10 +307,18 @@ pub enum ArtifactErrorDetail {
     PolicyRefused { reason: String },
     /// An organization admin took the artifact down.
     TakedownActive { reason: String },
+    /// An interactive block's `ifRev` no longer matched (A9). Comes with code
+    /// `artifact_stale`; the block gets the value that is there now.
+    StorageConflict {
+        #[serde(rename = "currentRev")]
+        current_rev: u64,
+        #[serde(rename = "currentValue")]
+        current_value: Option<String>,
+    },
 }
 
 /// The quota an [`ArtifactErrorDetail::QuotaExceeded`] names, as in
-/// `owner_quotas`.
+/// `owner_quotas`, and per page for interactive blocks' state (A9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactQuotaResource {
@@ -319,6 +327,12 @@ pub enum ArtifactQuotaResource {
     VersionsPerArtifact,
     AssetBytes,
     PendingUploads,
+    /// Keys a page's blocks hold, at most 5,000.
+    StorageKeys,
+    /// Bytes of keys and values a page's blocks hold, at most 20 MiB.
+    StorageBytes,
+    /// One person's `personal` bytes on a page, at most 512 KiB.
+    PersonalBytes,
 }
 
 /// Why `artifacts/changed` fired.
@@ -941,4 +955,108 @@ mod tests {
             json!({"artifactId": "art_x", "pageId": "p", "reason": "access_revoked"})
         );
     }
+}
+
+// ---------------------------------------------------------------- block storage (A9)
+
+/// Whose state an interactive block's key is: the reader's own, or everyone's
+/// who can open the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockStorageScope {
+    Personal,
+    Shared,
+}
+
+/// Read one key of an HTML block's state on a synced page. `blockId` is the
+/// block's id in the page (`id=` on its fence, or `html-<n>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    pub key: String,
+}
+
+/// A key's value and revision; `null` and `0` when it is not set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageValue {
+    pub value: Option<String>,
+    pub rev: u64,
+}
+
+/// Write one key. `ifRev` writes only over that revision; `0` only when the
+/// key is not set. A mismatch is `artifact_stale` with a `storage_conflict`
+/// detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    pub key: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_rev: Option<u64>,
+}
+
+/// The key's revision after a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageWritten {
+    pub rev: u64,
+}
+
+/// Remove one key, with the same `ifRev` rule as a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_rev: Option<u64>,
+}
+
+/// Whether there was a key to remove.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageDeleted {
+    pub deleted: bool,
+}
+
+/// A page of a block's keys in key order, at most `limit` (1 to 100, 100 by
+/// default), after `cursor`, starting with `prefix`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// One key of a block's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageItem {
+    pub key: String,
+    pub value: String,
+    pub rev: u64,
+}
+
+/// A page of keys; `cursor` asks for the next one, `null` when there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageList {
+    pub items: Vec<ArtifactStorageItem>,
+    pub cursor: Option<String>,
 }

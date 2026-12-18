@@ -59,8 +59,8 @@ pub(crate) trait CommentCloud {
     fn call(&mut self, method: Method, path: &str, body: Option<&Value>) -> Result<(u16, Value), CallError>;
 }
 
-struct LiveCloud<'a> {
-    session: Session<'a>,
+pub(crate) struct LiveCloud<'a> {
+    pub(crate) session: Session<'a>,
 }
 
 impl CommentCloud for LiveCloud<'_> {
@@ -461,8 +461,15 @@ fn load(notes: &NotesService, page_id: &str) -> Result<(Option<PageDoc>, String)
     Ok((page, body))
 }
 
-/// A page synced with Cloud that this person can still reach.
-fn synced(notes: &NotesService, page_id: &str) -> Result<(), BridgeError> {
+/// Where a page stands with Cloud, for the calls that need its room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncState {
+    Synced,
+    Revoked,
+    NotSynced,
+}
+
+pub(crate) fn sync_state(notes: &NotesService, page_id: &str) -> Result<SyncState, BridgeError> {
     let found: Option<(i64, i64, bool)> = notes.with_db(|db| {
         Ok(db
             .query_row(
@@ -473,10 +480,19 @@ fn synced(notes: &NotesService, page_id: &str) -> Result<(), BridgeError> {
             )
             .optional()?)
     })?;
-    match found {
-        Some((pulled, pushed, false)) if pulled > 0 || pushed > 0 => Ok(()),
-        Some((_, _, true)) => Err(invalid("This page is not shared with you any more.")),
-        _ => Err(invalid("Comments are on pages synced with Bridge Cloud. Turn on Notes sync for this page's space first.")),
+    Ok(match found {
+        Some((pulled, pushed, false)) if pulled > 0 || pushed > 0 => SyncState::Synced,
+        Some((_, _, true)) => SyncState::Revoked,
+        _ => SyncState::NotSynced,
+    })
+}
+
+/// A page synced with Cloud that this person can still reach.
+fn synced(notes: &NotesService, page_id: &str) -> Result<(), BridgeError> {
+    match sync_state(notes, page_id)? {
+        SyncState::Synced => Ok(()),
+        SyncState::Revoked => Err(invalid("This page is not shared with you any more.")),
+        SyncState::NotSynced => Err(invalid("Comments are on pages synced with Bridge Cloud. Turn on Notes sync for this page's space first.")),
     }
 }
 

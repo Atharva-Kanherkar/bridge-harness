@@ -513,6 +513,22 @@ describe("rich fences", () => {
     await settle();
   };
 
+  it("runs an HTML fence with its block id only when the page allows it, and keeps the fence text", async () => {
+    const text = "Intro\n\n```html id=calc\n<button>+1</button>\n```\n\n```html\n<i></i>\n```\n";
+    const { onChange, props, rerender } = await mount(text);
+    expect(host.querySelector("[data-interactive-block]")).toBeNull();
+    expect(host.querySelector("[data-rich-fence] iframe")?.getAttribute("sandbox")).toBe("");
+    const consent = vi.fn(() => null);
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent } } });
+    const blocks = [...host.querySelectorAll("[data-interactive-block]")].map(node => node.getAttribute("data-interactive-block"));
+    expect(blocks).toEqual(["calc", "html-2"]);
+    expect(host.querySelector("[data-interactive-block=calc] iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(consent).toHaveBeenCalledWith("calc");
+    await typeAfter("Intro", "!");
+    await commit();
+    expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Intro", "Intro!"));
+  });
+
   it("round-trips a mermaid fence unchanged", async () => {
     const text = "Intro\n\n```mermaid\ngraph TD; A-->B\n```\n";
     const { onChange } = await mount(text);

@@ -5,6 +5,8 @@ import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./c
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
 import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { ArtifactStorageDeleted, ArtifactStorageList, ArtifactStorageValue, ArtifactStorageWritten, DeleteArtifactStorageParams, GetArtifactStorageParams, ListArtifactStorageParams, SetArtifactStorageParams } from "./protocol/generated/protocol";
+import { mockDeleteArtifactStorage, mockGetArtifactStorage, mockListArtifactStorage, mockSetArtifactStorage } from "./artifactStorageMock";
 import type { ActivePage, AddPageCommentParams, CommentDispatchDecision, NoteCommentsChanged, NotePresenceChanged, PageComments, SetActivePageParams } from "./protocol/generated/protocol";
 import { mockAddPageComment, mockDecideCommentDispatch, mockDispatchCommentToAgent, mockListPageComments, mockResolvePageComment, onMockNotesCommentsChanged } from "./commentsMock";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
@@ -4423,6 +4425,23 @@ export const bridgeApi = {
   pinSharedPage: async (pageId: string, pinned: boolean): Promise<SharedPage> => {
     if (hasBackend()) return call("artifacts/pin_shared_page", { pageId, pinned });
     return mockPinSharedPage(pageId, pinned);
+  },
+  // An HTML block's state on a synced page (A9), kept in the page's room.
+  getArtifactStorage: async (params: GetArtifactStorageParams): Promise<ArtifactStorageValue> => {
+    if (hasBackend()) return call("artifacts/get_artifact_storage", params);
+    return mockGetArtifactStorage(params);
+  },
+  setArtifactStorage: async (params: SetArtifactStorageParams): Promise<ArtifactStorageWritten> => {
+    if (hasBackend()) return call("artifacts/set_artifact_storage", params);
+    return mockSetArtifactStorage(params);
+  },
+  deleteArtifactStorage: async (params: DeleteArtifactStorageParams): Promise<ArtifactStorageDeleted> => {
+    if (hasBackend()) return call("artifacts/delete_artifact_storage", params);
+    return mockDeleteArtifactStorage(params);
+  },
+  listArtifactStorage: async (params: ListArtifactStorageParams): Promise<ArtifactStorageList> => {
+    if (hasBackend()) return call("artifacts/list_artifact_storage", params);
+    return mockListArtifactStorage(params);
   },
   removeSharedPage: async (pageId: string): Promise<RemoveSharedPageResult> => {
     if (hasBackend()) return call("artifacts/remove_shared_page", { pageId });

@@ -159,6 +159,21 @@ describe("reader", () => {
     return given;
   };
 
+  it("runs an HTML block once previews are isolated, and keeps it static on a public link", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    const frame = host.querySelector("[data-interactive-block=calc] iframe");
+    expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame?.getAttribute("srcdoc")).toContain("bridge-frame-ready");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await read(ROADMAP, { publicLink: true });
+    expect(host.querySelector("[data-interactive-block]")).toBeNull();
+    expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
+  });
+
   it("shows the page read-only with its role, tables and images", async () => {
     await read();
     const article = host.querySelector("article")!;

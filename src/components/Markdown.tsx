@@ -160,9 +160,11 @@ function isTableRow(line: string): boolean {
 export type RichFenceKind = "diagram" | "mermaid" | "math" | "html";
 
 /** The figure a fence's info string asks for, or null for plain code. Chat and
- *  the notes editor both read fences through this one table. */
+ *  the notes editor both read fences through this one table. The first word
+ *  names it, as CommonMark reads an info string: ```` ```html id=calc ```` is
+ *  an HTML block whose id is `calc`. */
 export function richFenceKind(lang: string): RichFenceKind | null {
-  const key = lang.trim().toLowerCase();
+  const key = (lang.trim().split(/\s/, 1)[0] ?? "").toLowerCase();
   if (key === "diagram" || key === "mermaid" || key === "html") return key;
   if (key === "math" || key === "latex" || key === "tex") return "math";
   return null;

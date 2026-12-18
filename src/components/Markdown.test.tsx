@@ -20,6 +20,8 @@ describe("rich fences shared with the notes editor", () => {
     expect(richFenceKind(" Mermaid ")).toBe("mermaid");
     expect(richFenceKind("diagram")).toBe("diagram");
     expect(richFenceKind("HTML")).toBe("html");
+    expect(richFenceKind("html id=calc")).toBe("html");
+    expect(richFenceKind("mermaid  title")).toBe("mermaid");
     for (const alias of ["math", "latex", "tex"]) expect(richFenceKind(alias)).toBe("math");
     for (const plain of ["", "ts", "rust", "storage-plan", "mermaidx"]) expect(richFenceKind(plain), plain).toBeNull();
   });

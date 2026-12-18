@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { relayDocument } from "../../../shared/interactive/frame";
+import { InteractiveBlock, SHARE_PROMPT, START_TIMEOUT_MS, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
+import type { BlockStorage, Reply } from "./rpc";
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+});
+
+function storage(): BlockStorage & { [K in keyof BlockStorage]: ReturnType<typeof vi.fn> } {
+  return {
+    get: vi.fn(async () => ({ value: "3", rev: 1 })),
+    set: vi.fn(async () => ({ rev: 2 })),
+    delete: vi.fn(async () => ({ deleted: true })),
+    list: vi.fn(async () => ({ items: [], cursor: null })),
+  } as never;
+}
+
+function render(options: { frame?: BlockFrame; consent?: SharedConsent | null; store?: BlockStorage; save?: () => Promise<boolean>; html?: string; theme?: "light" | "dark" } = {}) {
+  const store = options.store ?? storage();
+  act(() => {
+    root.render(<InteractiveBlock html={options.html ?? "<button>+1</button>"} blockId="calc" frame={options.frame ?? "local"} storage={store} consent={options.consent ?? null} theme={options.theme ?? "dark"} save={options.save} />);
+  });
+  const iframe = container.querySelector("iframe")!;
+  const post = vi.spyOn(iframe.contentWindow!, "postMessage").mockImplementation(() => undefined);
+  return { iframe, post, store };
+}
+
+function ready(source: MessageEventSource | null, origin = "null") {
+  act(() => {
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "bridge-frame-ready", v: 1 }, source, origin }));
+  });
+}
+
+/** The relay's side: the port the host handed over, and a way to call it. */
+function relayPort(post: ReturnType<typeof vi.spyOn>) {
+  const [message, target, transfer] = post.mock.calls[0] as [Record<string, unknown>, string, MessagePort[]];
+  const port = transfer[0]!;
+  const replies: Reply[] = [];
+  port.onmessage = event => replies.push(event.data as Reply);
+  const request = async (id: number, method: string, params: Record<string, unknown>) => {
+    port.postMessage({ bridge: 1, id, method, params });
+    await vi.waitFor(() => expect(replies.some(reply => reply.id === id)).toBe(true));
+    return replies.find(reply => reply.id === id)!;
+  };
+  return { message, target, port, replies, request };
+}
+
+describe("InteractiveBlock frame", () => {
+  it("is a script-only sandbox with no referrer, holding the srcdoc relay in Bridge", () => {
+    const { iframe } = render();
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(iframe.srcdoc).toBe(relayDocument([window.location.origin]));
+    expect(iframe.getAttribute("src")).toBeNull();
+  });
+
+  it("loads the sandbox Worker's relay on the web", () => {
+    const { iframe } = render({ frame: { origin: "https://bridge-sandbox-staging.example.workers.dev" } });
+    expect(iframe.getAttribute("src")).toBe("https://bridge-sandbox-staging.example.workers.dev/frame/v1");
+    expect(iframe.hasAttribute("srcdoc")).toBe(false);
+  });
+
+  it("sends the port once, only to its own frame's window", () => {
+    const { iframe, post } = render();
+    const stranger = document.createElement("iframe");
+    document.body.append(stranger);
+    ready(stranger.contentWindow);
+    ready(window);
+    expect(post).not.toHaveBeenCalled();
+    ready(iframe.contentWindow);
+    ready(iframe.contentWindow);
+    expect(post).toHaveBeenCalledTimes(1);
+    const { message, target, port } = relayPort(post);
+    expect(target).toBe("*");
+    expect(message).toMatchObject({ type: "bridge-frame-init", v: 1 });
+    expect(message.html).toContain("<button>+1</button>");
+    expect(message.html).toContain("connect-src 'none'");
+    expect(port).toBeInstanceOf(MessagePort);
+    stranger.remove();
+  });
+
+  it("stays hidden until the relay has the host's theme", () => {
+    const { iframe, post } = render({ theme: "light" });
+    expect(iframe.className).toContain("invisible");
+    expect(iframe.className).toContain("[color-scheme:light]");
+    ready(iframe.contentWindow);
+    expect(relayPort(post).message).toMatchObject({ type: "bridge-frame-init", theme: "light" });
+    expect(iframe.className).not.toContain("invisible");
+  });
+
+  it("refuses a ready from another origin when the relay is remote", () => {
+    const { iframe, post } = render({ frame: { origin: "https://sandbox.example" } });
+    ready(iframe.contentWindow, "https://evil.example");
+    expect(post).not.toHaveBeenCalled();
+    ready(iframe.contentWindow, "null");
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers requests on its port and nothing sent to the window", async () => {
+    const { iframe, post, store } = render();
+    ready(iframe.contentWindow);
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data: { bridge: 1, id: 5, method: "storage.get", params: { scope: "personal", key: "count" } }, source: iframe.contentWindow, origin: "null" }));
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(store.get).not.toHaveBeenCalled();
+    const relay = relayPort(post);
+    expect(await relay.request(1, "storage.get", { scope: "personal", key: "count" })).toEqual({ bridge: 1, id: 1, result: { value: "3", rev: 1 } });
+    expect(store.get).toHaveBeenCalledWith("personal", "count");
+    expect((await relay.request(2, "host.fetch", {})).error?.code).toBe("unknown_method");
+  });
+
+  it("follows the block's height within bounds", async () => {
+    const { iframe, post } = render();
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 9000 } });
+    await vi.waitFor(() => expect(iframe.style.height).toBe("1200px"));
+    relay.port.postMessage({ bridge: 1, id: 0, method: "host.resize", params: { height: 260 } });
+    await vi.waitFor(() => expect(iframe.style.height).toBe("260px"));
+  });
+
+  it("asks before the first shared write and sends nothing until the reader agrees", async () => {
+    let given = false;
+    const consent = { given: () => given, remember: vi.fn(() => void (given = true)) };
+    const { iframe, post, store } = render({ consent });
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    relay.port.postMessage({ bridge: 1, id: 1, method: "storage.set", params: { scope: "shared", key: "k", value: "v" } });
+    await vi.waitFor(() => expect(container.textContent).toContain(SHARE_PROMPT));
+    act(() => [...container.querySelectorAll("button")].find(button => button.textContent === "Cancel")!.click());
+    await vi.waitFor(() => expect(relay.replies.find(reply => reply.id === 1)?.error?.code).toBe("declined"));
+    expect(store.set).not.toHaveBeenCalled();
+    expect(consent.remember).not.toHaveBeenCalled();
+    relay.port.postMessage({ bridge: 1, id: 2, method: "storage.set", params: { scope: "shared", key: "k", value: "v" } });
+    await vi.waitFor(() => expect(container.textContent).toContain(SHARE_PROMPT));
+    act(() => [...container.querySelectorAll("button")].find(button => button.textContent === "Save for everyone")!.click());
+    await vi.waitFor(() => expect(relay.replies.find(reply => reply.id === 2)?.result).toEqual({ rev: 2 }));
+    expect(consent.remember).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain(SHARE_PROMPT);
+    expect(await relay.request(3, "storage.set", { scope: "shared", key: "k", value: "w" })).toMatchObject({ result: { rev: 2 } });
+    expect(await relay.request(4, "storage.set", { scope: "personal", key: "k", value: "w" })).toMatchObject({ result: { rev: 2 } });
+    expect(container.textContent).not.toContain(SHARE_PROMPT);
+  });
+
+  it("never asks an owner", async () => {
+    const { iframe, post, store } = render({ consent: null });
+    ready(iframe.contentWindow);
+    expect(await relayPort(post).request(1, "storage.set", { scope: "shared", key: "k", value: "v" })).toMatchObject({ result: { rev: 2 } });
+    expect(store.set).toHaveBeenCalledWith("shared", "k", "v", null);
+  });
+
+  it("saves a file only when the reader clicks Save", async () => {
+    const save = vi.fn(async () => true);
+    const { iframe, post } = render({ save });
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    relay.port.postMessage({ bridge: 1, id: 1, method: "host.requestDownload", params: { filename: "tally.csv", mime: "text/csv", dataBase64: btoa("a,b") } });
+    await vi.waitFor(() => expect(container.textContent).toContain("tally.csv"));
+    expect(save).not.toHaveBeenCalled();
+    act(() => [...container.querySelectorAll("button")].find(button => button.textContent === "Dismiss")!.click());
+    await vi.waitFor(() => expect(relay.replies.find(reply => reply.id === 1)?.result).toEqual({ saved: false }));
+    expect(save).not.toHaveBeenCalled();
+    relay.port.postMessage({ bridge: 1, id: 2, method: "host.requestDownload", params: { filename: "tally.csv", mime: "text/csv", dataBase64: btoa("a,b") } });
+    await vi.waitFor(() => expect(container.textContent).toContain("tally.csv"));
+    act(() => [...container.querySelectorAll("button")].find(button => button.textContent === "Save")!.click());
+    await vi.waitFor(() => expect(relay.replies.find(reply => reply.id === 2)?.result).toEqual({ saved: true }));
+    const [file] = save.mock.calls[0] as unknown as [{ filename: string; mime: string; bytes: Uint8Array }];
+    expect([file.filename, file.mime, [...file.bytes]]).toEqual(["tally.csv", "text/csv", [97, 44, 98]]);
+    expect(container.textContent).not.toContain("tally.csv");
+  });
+
+  it("says the block could not start when the relay never answers", () => {
+    vi.useFakeTimers();
+    render();
+    act(() => vi.advanceTimersByTime(START_TIMEOUT_MS));
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.textContent).toContain("could not start");
+  });
+
+  it("sends theme changes on the port", async () => {
+    const { iframe, post } = render();
+    ready(iframe.contentWindow);
+    const relay = relayPort(post);
+    const seen: unknown[] = [];
+    relay.port.onmessage = event => seen.push(event.data);
+    act(() => root.render(<InteractiveBlock html="<button>+1</button>" blockId="calc" frame="local" storage={storage()} consent={null} theme="light" />));
+    await vi.waitFor(() => expect(seen).toContainEqual(expect.objectContaining({ bridge: 1, type: "theme", theme: expect.objectContaining({ theme: "light" }) })));
+  });
+});
