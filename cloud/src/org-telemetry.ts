@@ -244,6 +244,8 @@ export interface PullRequest {
   repo?: string;
   number?: number;
   state?: string;
+  /** Distinct findings of the Bridge reviews that finished on it; absent when none did. */
+  findings?: number;
 }
 
 export interface Account {

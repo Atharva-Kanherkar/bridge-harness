@@ -235,8 +235,11 @@ function parseApproval(value: unknown, where: string): Approval {
   return approval;
 }
 
+/** The most distinct findings a pull request's finished Bridge reviews can report (Team Dashboard 17). */
+const MAX_PR_FINDINGS = 10_000;
+
 function parsePullRequest(value: unknown, where: string): PullRequest {
-  const raw = fields(value, where, ["repo", "number", "state"]);
+  const raw = fields(value, where, ["repo", "number", "state", "findings"]);
   const pr: PullRequest = {};
   if (raw.repo !== undefined) pr.repo = repository(raw.repo, `${where}.repo`);
   if (raw.number !== undefined) {
@@ -245,6 +248,13 @@ function parsePullRequest(value: unknown, where: string): PullRequest {
     pr.number = number;
   }
   if (raw.state !== undefined) pr.state = shortText(raw.state, `${where}.state`, 32);
+  if (raw.findings !== undefined) {
+    const findings = raw.findings;
+    if (typeof findings !== "number" || !Number.isSafeInteger(findings) || findings < 0 || findings > MAX_PR_FINDINGS) {
+      throw badRequest(`${where}.findings: a whole number from 0 to ${MAX_PR_FINDINGS}`);
+    }
+    pr.findings = findings;
+  }
   return pr;
 }
 
