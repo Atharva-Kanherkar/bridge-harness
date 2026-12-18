@@ -74,12 +74,14 @@ import {
 } from "./finding-store";
 import { addDays } from "./seat-cost";
 import { outcomesOf, type OutcomeCounts, type OutcomeLink, type OutcomeSession } from "./outcomes";
+import { seatRoi, type RoiAnswer } from "./seat-roi";
 import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
 import {
   budgetWarningOf,
   DEFAULT_DECISION_SETTINGS,
   judgeSeat,
   mergeSettings,
+  WINDOW_DAYS,
   nextLocalRun,
   type DecisionSettings,
   type SkipReason,
@@ -316,6 +318,21 @@ export interface OtherOrganization {
 }
 
 const otherOrganization: OtherOrganization = { refused: "another_organization" };
+
+/** One open seat's ROI row (Team Dashboard 17): the seat, its verdict and what its use was worth. */
+export interface SeatRoiRow extends RoiAnswer {
+  seat_id: string;
+  person_id: string;
+  harness: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  started_on: string;
+  /** The person's `subscription` turn cost on the harness in the window, at list API prices; null when none was priced. */
+  api_equivalent_microusd: number | null;
+  /** What the seat cost over the window, prorated by day. */
+  seat_cost_microusd: number;
+}
 
 /** Days in UTC, inclusive, as `YYYY-MM-DD`. */
 export interface DayRange {
@@ -4241,6 +4258,66 @@ export class OrgTelemetry extends DurableObject<Env> {
         plan: suggested.plan,
         plan_label: suggested.plan_label,
         monthly_microusd: prices.get(priceKey) ?? null,
+      };
+    });
+  }
+
+  /**
+   * Seat ROI (Team Dashboard 17): each open seat's verdict over the rules' window ending `today`, from the same
+   * facts and settings as the nightly decision run, with what the seat's use would have cost at list API prices.
+   */
+  async seatRoi(orgId: string, today: string): Promise<SeatRoiRow[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const settings = this.decisionSettingsNow();
+    const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ended_on IS NULL ORDER BY person_id, harness, seat_id`).toArray();
+    const seen = this.lastSeenMap(seats);
+    const harnessLast = harnessLastDays(sql);
+    const from = addDays(today, -(WINDOW_DAYS - 1));
+    return seats.map((seat) => {
+      const facts = factsFor(sql, seat, today, seen.has(`${seat.person_id}\u0000${seat.harness}`), harnessLast.get(seat.harness) ?? null);
+      const first = sql
+        .exec<{ day: string | null }>(
+          `SELECT MIN(day) AS day FROM (
+             SELECT MIN(day) AS day FROM rollup_daily WHERE person_id = ?1 AND harness = ?2
+             UNION ALL SELECT MIN(day) AS day FROM rollup_quota_daily WHERE person_id = ?1 AND harness = ?2
+             UNION ALL SELECT MIN(substr(at, 1, 10)) AS day FROM quota_latest WHERE person_id = ?1 AND harness = ?2
+           )`,
+          seat.person_id,
+          seat.harness,
+        )
+        .one().day;
+      const apiEquivalent = sql
+        .exec<{ cost: number | null }>(
+          `SELECT SUM(${SUBSCRIPTION_COST}) AS cost FROM rollup_daily WHERE person_id = ? AND harness = ? AND day BETWEEN ? AND ?`,
+          seat.person_id,
+          seat.harness,
+          from,
+          today,
+        )
+        .one().cost;
+      const seatCost = seatCostIn(seat, from, today, today);
+      const answer = seatRoi({
+        seat,
+        facts,
+        first_seen_day: first,
+        settings,
+        today,
+        price_of: (plan) => latestPrice(sql, seat.harness, plan),
+        api_equivalent_microusd: apiEquivalent,
+        seat_cost_microusd: seatCost,
+      });
+      return {
+        seat_id: seat.seat_id,
+        person_id: seat.person_id,
+        harness: seat.harness,
+        plan: seat.plan,
+        plan_label: seat.plan_label,
+        monthly_microusd: seat.monthly_microusd,
+        started_on: seat.started_on,
+        ...answer,
+        api_equivalent_microusd: apiEquivalent,
+        seat_cost_microusd: seatCost,
       };
     });
   }

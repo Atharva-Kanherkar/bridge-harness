@@ -107,6 +107,7 @@ import {
   importSeatsHandler,
   listSeatsHandler,
   seatCostHandler,
+  seatRoiHandler,
 } from "./seats";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
 import { findingSettingsHandler, listFindingsHandler, updateFindingHandler, updateFindingSettingsHandler } from "./finding-routes";
@@ -694,6 +695,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/seats/detected",
     device: "registered",
     handle: detectedSeatsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/roi$/,
+    name: "/v1/organizations/:org_id/seats/roi",
+    device: "registered",
+    handle: seatRoiHandler,
   },
   {
     method: "GET",
