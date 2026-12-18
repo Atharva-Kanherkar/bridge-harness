@@ -289,4 +289,31 @@ describe("app blocks", () => {
     expect(replies[0]).toMatchObject({ jsonrpc: "2.0", id: 7, error: { code: -32601 } });
     expect(bridge).not.toHaveBeenCalled();
   });
+
+  it("gives its host the theme in effect when the view starts, not the one it began with", async () => {
+    let release!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    const bridge = fakeBridge();
+    const real = (appRuntime.bridge as unknown as ReturnType<typeof vi.fn>).getMockImplementation()!;
+    vi.spyOn(appRuntime, "bridge").mockImplementation(async () => { await stalled; return real(); });
+    const app: AppHooks = { view: "<p>board</p>", input: {}, callTool: async () => ({ content: [] }) };
+    const { iframe, post } = renderApp(app, "dark");
+    ready(iframe.contentWindow);
+    // The theme changes while the host is still starting.
+    act(() => {
+      root.render(<InteractiveBlock html="" app={app} blockId="board" frame="local" storage={storage()} consent={null} theme="light" />);
+    });
+    release();
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(bridge.contexts.at(-1)).toMatchObject({ theme: "light" });
+  });
+
+  it("says it could not start when its host never listens, even though the relay answered", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(appRuntime, "bridge").mockReturnValue(new Promise(() => undefined));
+    const { iframe } = renderApp({ view: "<p>board</p>", input: {}, callTool: async () => ({ content: [] }) });
+    ready(iframe.contentWindow);
+    act(() => vi.advanceTimersByTime(START_TIMEOUT_MS));
+    expect(container.textContent).toContain("could not start");
+  });
 });

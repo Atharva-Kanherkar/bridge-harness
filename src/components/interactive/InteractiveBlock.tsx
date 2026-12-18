@@ -174,6 +174,9 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       });
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Set once the view's document went to the frame. The relay answering is
+    // not enough: an app block also waits for its host, which can stall.
+    let begun = false;
     const onReady = (event: MessageEvent) => {
       if (sent || event.source !== node.contentWindow || !node.contentWindow) return;
       if (relay !== null && event.origin !== "null" && event.origin !== relay) return;
@@ -185,7 +188,11 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       const start = (host: AppHost | null) => {
         if (!live || (isApp && !host)) return;
         clearTimeout(timer);
+        begun = true;
         const now: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
+        // The theme may have changed while the host started: it answers the
+        // view's ui/initialize with this context, so it must be today's.
+        host?.setTheme(now);
         const document = isApp ? appDocument(view, now) : widgetDocument(view, now);
         // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
         target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
@@ -198,7 +205,7 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
     };
     window.addEventListener("message", onReady);
     timer = setTimeout(() => {
-      if (!sent) setFailed(true);
+      if (!begun) setFailed(true);
     }, START_TIMEOUT_MS);
     if (relay === null) node.srcdoc = relayDocument([window.location.origin]);
     else node.src = `${relay}/frame/v${FRAME_VERSION}`;
