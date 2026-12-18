@@ -59,7 +59,7 @@ import {
 } from "./insight-store";
 import { teamSubtree } from "./telemetry-access";
 import { activeDetectors, DEFAULT_FINDING_SETTINGS, detect, LOOKBACK_DAYS, mergeFindingSettings, type FindingSettings } from "./detectors";
-import { describeFinding, type FindingText } from "./detectors/describe";
+import { describeFinding, digestText, type FindingText } from "./detectors/describe";
 import {
   applyFindings,
   claimAlerts,
@@ -73,12 +73,15 @@ import {
   type FindingRow,
 } from "./finding-store";
 import { addDays } from "./seat-cost";
+import { outcomesOf, type OutcomeCounts, type OutcomeLink, type OutcomeSession } from "./outcomes";
+import { seatRoi, type RoiAnswer } from "./seat-roi";
 import { isSeatHarness, OTHER_PLAN, suggestedPlan } from "./plans";
 import {
   budgetWarningOf,
   DEFAULT_DECISION_SETTINGS,
   judgeSeat,
   mergeSettings,
+  WINDOW_DAYS,
   nextLocalRun,
   type DecisionSettings,
   type SkipReason,
@@ -101,6 +104,56 @@ import {
   type RunReport,
   type SkippedSeat,
 } from "./decision-store";
+import {
+  duplicateOf,
+  insertPlaybook,
+  MAX_OPEN_PROPOSALS,
+  CLOSED_LISTED as CLOSED_PLAYBOOKS_LISTED,
+  openProposalsOf,
+  PLAYBOOK_COLUMNS,
+  PLAYBOOK_SCHEMA,
+  PLAYBOOK_TELEMETRY_TABLES,
+  playbookOf,
+  publishHoldKey,
+  PUBLISH_HOLD_MS,
+  reachingView,
+  type ReachingPlaybook,
+  playbookRow,
+  withEdits,
+  type Playbook,
+  type PlaybookEdits,
+  type PlaybookInput,
+  type PlaybookRefusal,
+  type PlaybookRow,
+  type PlaybookStatus,
+} from "./playbook-store";
+import { PLAYBOOK_CONTEXT_LIMITS, type ContextLabel, type PlaybookRaw, type PlaybookTelemetry } from "./playbook-context";
+
+const PLAYBOOK_FIGURES_TTL_MS = PLAYBOOK_CONTEXT_LIMITS.figuresTtlMs;
+const PLAYBOOK_FIGURES_MAX = PLAYBOOK_CONTEXT_LIMITS.figuresMax;
+/** The contexts a person fetched, or whose figures may include them: every organization-wide one and every one that listed them. */
+const CONTEXTS_OF_PERSON = `DELETE FROM playbook_contexts WHERE created_by = ?1 OR scope IS NULL
+  OR EXISTS (SELECT 1 FROM json_each(playbook_contexts.scope) WHERE value = ?1)`;
+import { judgeProposal, type PlaybookProposal, type ProposalVerdict } from "./playbook-proposal";
+import {
+  afterDaysFor,
+  bytesOf,
+  CONFLICT_OVERLAP,
+  CONTEXT_BUDGET_TOKENS,
+  flagReasonOf,
+  MAX_MEASURED,
+  measure,
+  MEASURE_WINDOW_DAYS,
+  overlap,
+  shortfall,
+  TEAM_HEADING,
+  TEAM_RULES_MAX_BYTES,
+  teamLine,
+  tokensOf,
+  type GroupStats,
+  type MeasureResult,
+  type WindowStats,
+} from "./playbook-measure";
 import {
   flagOf,
   seatCostIn,
@@ -139,6 +192,7 @@ export const EVENT_KINDS = [
   "prompt",
   "reply",
   "tool.io",
+  "rule.delivered",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -173,34 +227,28 @@ export interface Approval {
   tool?: string;
 }
 
-/**
- * Why a turn failed (#1439), as Bridge classes it on the Mac. The provider's
- * own words are never sent.
- */
-export const FAILURE_REASONS = [
-  "usage_limit",
-  "rate_limit",
-  "auth",
-  "capacity",
-  "server_error",
-  "connection",
-  "context_full",
-  "output_limit",
-  "model_unavailable",
-  "safety_block",
-  "harness_denial",
-  "unknown",
-] as const;
-export type FailureReason = (typeof FAILURE_REASONS)[number];
+import type { FailureReason } from "./failure-reasons";
+export { FAILURE_REASONS, type FailureReason } from "./failure-reasons";
 
 export interface TurnFailure {
   reason: FailureReason;
 }
 
+/** A team or organization rule a chat's packet carried (playbooks, #1440): ids only. */
+export interface DeliveredRule {
+  owner_id: string;
+  record_id: string;
+}
+
+/** The most rules one `rule.delivered` event carries. */
+export const MAX_DELIVERED_RULES = 32;
+
 export interface PullRequest {
   repo?: string;
   number?: number;
   state?: string;
+  /** Distinct findings of the Bridge reviews that finished on it; absent when none did. */
+  findings?: number;
 }
 
 export interface Account {
@@ -235,6 +283,7 @@ export interface TelemetryEvent {
   approval?: Approval;
   pr?: PullRequest;
   failure?: TurnFailure;
+  rules?: DeliveredRule[];
   text?: string;
 }
 
@@ -269,6 +318,21 @@ export interface OtherOrganization {
 }
 
 const otherOrganization: OtherOrganization = { refused: "another_organization" };
+
+/** One open seat's ROI row (Team Dashboard 17): the seat, its verdict and what its use was worth. */
+export interface SeatRoiRow extends RoiAnswer {
+  seat_id: string;
+  person_id: string;
+  harness: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  started_on: string;
+  /** The person's `subscription` turn cost on the harness in the window, at list API prices; null when none was priced. */
+  api_equivalent_microusd: number | null;
+  /** What the seat cost over the window, prorated by day. */
+  seat_cost_microusd: number;
+}
 
 /** Days in UTC, inclusive, as `YYYY-MM-DD`. */
 export interface DayRange {
@@ -529,6 +593,7 @@ export interface TimelineEvent {
   approval?: Approval;
   pr?: PullRequest;
   failure?: TurnFailure;
+  rules?: DeliveredRule[];
   has_text: boolean;
 }
 
@@ -811,6 +876,16 @@ export const SCHEMA = [
     PRIMARY KEY (day, person_id, harness, kind, server, name)
   )`,
   "CREATE INDEX IF NOT EXISTS rollup_tool_daily_person ON rollup_tool_daily (person_id, day)",
+  // Failed turns and decided approvals by day (#1440): a playbook's before
+  // window outlives the events it was counted from, so its rate is read here.
+  `CREATE TABLE IF NOT EXISTS rollup_outcome_daily (
+    day TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    turn_failures INTEGER NOT NULL DEFAULT 0,
+    approvals INTEGER NOT NULL DEFAULT 0,
+    denials INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, person_id)
+  )`,
   // Plan readings by day: the highest used_percent per window, readings with a value only.
   `CREATE TABLE IF NOT EXISTS rollup_quota_daily (
     day TEXT NOT NULL,
@@ -881,6 +956,7 @@ export const SCHEMA = [
   ...DECISION_SCHEMA,
   ...INSIGHT_SCHEMA,
   ...FINDING_SCHEMA,
+  ...PLAYBOOK_SCHEMA,
 ];
 
 /**
@@ -961,6 +1037,28 @@ export type InsightCursor = [string, string, string];
 /** The plan decision queue's settings, its next nightly run (epoch ms) and its last applied run (#1435). */
 const DECISION_SETTINGS_KEY = "decision_settings";
 const DECISIONS_NEXT_KEY = "decisions_next_at";
+/** When the daily playbook measurement (#1440) runs next; absent with nothing live. */
+const PLAYBOOKS_NEXT_KEY = "playbooks_next_at";
+const DAY_MS = 86_400_000;
+/** The daily measurement runs at 04:00 UTC, after the day's last events are in. */
+const nextMeasureAt = (nowMs: number) => {
+  const today = Math.floor(nowMs / DAY_MS) * DAY_MS + 4 * 3_600_000;
+  return today > nowMs ? today : today + DAY_MS;
+};
+type PlaybookMetricRow = PlaybookInput["primary_metric"];
+
+/** What a reviewer weighs before publishing a playbook (#1440). */
+export interface PlaybookReview {
+  reach: { sessions: number; people: number; days: number };
+  context: { tokens: number; live_tokens: number; budget: number };
+  /**
+   * The desktop's team section without this rule: its heading and the live
+   * rules' lines, in UTF-8 bytes, against its cap. Adding this rule's line
+   * and newline past `budget` means a rule is left out of every chat.
+   */
+  section: { bytes: number; budget: number; owner_name: string | null };
+  conflicts: { playbook_id: string; title: string; target_owner_id: string; overlap: number }[];
+}
 const DECISIONS_LAST_RUN_KEY = "decisions_last_run";
 /**
  * Audit rows the store writes itself that D1 has not taken yet, and when the
@@ -979,7 +1077,7 @@ const STORE_AUDIT_RETRY_MS = 30_000;
 interface StoreAudit {
   id: string;
   org_id: string;
-  action?: "decision.run" | "telemetry.retention_run" | "telemetry.person_deleted" | "telemetry.erased";
+  action?: "decision.run" | "telemetry.retention_run" | "telemetry.person_deleted" | "telemetry.erased" | "playbook.flag";
   detail: string;
   at: string;
   /** Who asked, for a deletion someone asked for; none for the store's own jobs. */
@@ -1038,6 +1136,7 @@ export interface ExportedEvent {
   approval: unknown;
   pr: unknown;
   failure: unknown;
+  rules: unknown;
   level: number;
   /** With text asked for: the event's text, or null when its body no longer opens. */
   text?: string | null;
@@ -1367,6 +1466,9 @@ const keyOrNull = (value: unknown): string | null => (typeof value === "string" 
 
 const SESSION_STARTED = "COALESCE(started_at, first_at)";
 
+/** A session's key across people: two people's sessions may share an id. */
+const sessionKey = (person: string, session: string) => `${person}\u0000${session}`;
+
 type SessionRow = Omit<SessionView, "has_text" | "started_at" | "outside"> & { started: string; has_text: number; outside: number };
 
 /** Milliseconds from start to end, never below 0; null until the session ends. */
@@ -1671,6 +1773,16 @@ const COST_FILLED = "rollup_cost_v1";
 const OUTSIDE_FILLED = "rollup_outside_v1";
 /** Set once `events.failure` is there (#1439). */
 const FAILURE_COLUMN = "events_failure_v1";
+/** Set once `events.rules` is there (#1440). */
+const RULES_COLUMN = "events_rules_v1";
+/** Whether `rollup_outcome_daily` holds every failed turn and decided approval stored before it existed (#1440). */
+const OUTCOMES_FILLED = "rollup_outcome_v1";
+const OUTCOME_UPSERT = `INSERT INTO rollup_outcome_daily (day, person_id, turn_failures, approvals, denials) VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT (day, person_id) DO UPDATE SET turn_failures = turn_failures + excluded.turn_failures,
+    approvals = approvals + excluded.approvals, denials = denials + excluded.denials`;
+const REPLACES_COLUMN = "playbooks_replaces_v1";
+/** Set once `playbook_contexts` has `level`, `scope` and `tools` (#1595 review); contexts from before are dropped. */
+const CONTEXT_SCOPE_COLUMNS = "playbook_contexts_scope_v1";
 
 const EVENT_TOKENS = `CASE WHEN ${TOKEN_FIELDS.map((field) => `json_extract(tokens, '$.${field}') IS NULL`).join(" AND ")}
   THEN NULL ELSE ${TOKEN_FIELDS.map((field) => `COALESCE(json_extract(tokens, '$.${field}'), 0)`).join(" + ")} END`;
@@ -1688,6 +1800,12 @@ export class OrgTelemetry extends DurableObject<Env> {
   private bodies = new Map<string, Promise<void>>();
   /** The unwrapped data key, with the stored wrapped key it came from, so a deleted or replaced key is never served. */
   private dataKey: { wrapped: string; key: CryptoKey } | null = null;
+  /**
+   * The telemetry half of a playbook context, by target and first day, for
+   * PLAYBOOK_FIGURES_TTL_MS. It scans raw events, so a burst of context fetches
+   * would otherwise hold this object once per fetch. Every deletion clears it.
+   */
+  private playbookFigures = new Map<string, { at: number; scope: string[] | null; telemetry: PlaybookTelemetry }>();
   private channelKey: CryptoKey | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -1700,12 +1818,17 @@ export class OrgTelemetry extends DurableObject<Env> {
     this.fillRollupCost();
     this.fillOutside();
     this.addFailureColumn();
+    this.addRulesColumn();
+    this.fillOutcomes();
+    this.addReplacesColumn();
+    this.addContextScope();
     this.mapFtsRows();
     void ctx.blockConcurrencyWhile(async () => {
       const now = Date.now();
       await this.ensureNightly(now);
       await this.ensureRetention(now);
       await this.ensureFindings(now);
+      await this.ensurePlaybookMeasure(now);
       if (this.ctx.storage.kv.get<number>(FTS_IDS_DONE) === undefined) await this.scheduleJobs(now);
     });
   }
@@ -1788,6 +1911,68 @@ export class OrgTelemetry extends DurableObject<Env> {
       const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map((row) => row.name));
       if (!existing.has("failure")) sql.exec("ALTER TABLE events ADD COLUMN failure TEXT");
       kv.put(FAILURE_COLUMN, 1);
+    });
+  }
+
+  /** Fill `rollup_outcome_daily` once from the events of a store that predates it. One transaction. */
+  private fillOutcomes(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(OUTCOMES_FILLED) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      sql.exec("DELETE FROM rollup_outcome_daily");
+      sql.exec(
+        `INSERT INTO rollup_outcome_daily (day, person_id, turn_failures, approvals, denials)
+         SELECT substr(at, 1, 10), person_id, SUM(kind = 'turn.failed'), SUM(kind = 'approval.decided'),
+           SUM(kind = 'approval.decided' AND json_extract(approval, '$.decision') = 'deny')
+         FROM events WHERE kind = 'turn.failed' OR (kind = 'approval.decided' AND approval IS NOT NULL) GROUP BY 1, 2`,
+      );
+      kv.put(OUTCOMES_FILLED, 1);
+    });
+  }
+
+  /** Add `events.rules` (#1440), the team rules a `rule.delivered` names, to a store that predates it. */
+  private addRulesColumn(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(RULES_COLUMN) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(events)").toArray().map((row) => row.name));
+      if (!existing.has("rules")) sql.exec("ALTER TABLE events ADD COLUMN rules TEXT");
+      kv.put(RULES_COLUMN, 1);
+    });
+  }
+
+  /** Add `playbooks.replaces_suggested` (#1440 P2) to a store that predates it. */
+  /**
+   * Give `playbook_contexts` the level and people it was built for and the
+   * tools it listed. A context from before cannot be checked against today's
+   * permissions, so it goes: contexts live a day and are fetched again.
+   */
+  private addContextScope(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(CONTEXT_SCOPE_COLUMNS) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(playbook_contexts)").toArray().map((row) => row.name));
+      if (!existing.has("level")) {
+        sql.exec("DELETE FROM playbook_contexts");
+        sql.exec("ALTER TABLE playbook_contexts ADD COLUMN level INTEGER NOT NULL DEFAULT 0");
+        sql.exec("ALTER TABLE playbook_contexts ADD COLUMN scope TEXT");
+        sql.exec("ALTER TABLE playbook_contexts ADD COLUMN tools TEXT NOT NULL DEFAULT '[]'");
+      }
+      kv.put(CONTEXT_SCOPE_COLUMNS, 1);
+    });
+  }
+
+  private addReplacesColumn(): void {
+    const kv = this.ctx.storage.kv;
+    if (kv.get(REPLACES_COLUMN) !== undefined) return;
+    this.ctx.storage.transactionSync(() => {
+      const sql = this.ctx.storage.sql;
+      const existing = new Set(sql.exec<{ name: string }>("PRAGMA table_info(playbooks)").toArray().map((row) => row.name));
+      if (!existing.has("replaces_suggested")) sql.exec("ALTER TABLE playbooks ADD COLUMN replaces_suggested TEXT");
+      kv.put(REPLACES_COLUMN, 1);
     });
   }
 
@@ -2176,8 +2361,8 @@ export class OrgTelemetry extends DurableObject<Env> {
     const cursor = this.ctx.storage.sql.exec(
       `INSERT INTO events (event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin,
          harness, harness_version, account_id, account_label, account_email, model, serving_model, billing_mode, repo, tokens, cost, quota, tool,
-         approval, pr, failure, text_inline, text_ref, level)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         approval, pr, failure, rules, text_inline, text_ref, level)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (event_id) DO NOTHING`,
       event.event_id,
       event.kind,
@@ -2204,6 +2389,7 @@ export class OrgTelemetry extends DurableObject<Env> {
       json(event.approval),
       json(event.pr),
       json(event.failure),
+      json(event.rules),
       textRef === null ? (event.text ?? null) : null,
       textRef,
       source.level,
@@ -2230,6 +2416,11 @@ export class OrgTelemetry extends DurableObject<Env> {
         sql.exec(TEAM_UPSERT, day, teamId, ...dims, ...values);
         sql.exec(TEAM_PERSON_UPSERT, day, teamId, source.personId, ...dims, ...values);
       }
+    }
+    if (event.kind === "turn.failed") sql.exec(OUTCOME_UPSERT, event.at.slice(0, 10), source.personId, 1, 0, 0);
+    // The level filter removes `approval` where activity is not allowed.
+    if (event.kind === "approval.decided" && event.approval !== undefined) {
+      sql.exec(OUTCOME_UPSERT, event.at.slice(0, 10), source.personId, 0, 1, event.approval.decision === "deny" ? 1 : 0);
     }
     if (event.kind === "session.started" || event.kind === "turn.usage") {
       const turn = event.kind === "turn.usage";
@@ -3173,9 +3364,10 @@ export class OrgTelemetry extends DurableObject<Env> {
         approval: string | null;
         pr: string | null;
         failure: string | null;
+        rules: string | null;
         has_text: number;
       }>(
-        `SELECT event_id, kind, at, turn_id, model, serving_model, billing_mode, tokens, cost, tool, approval, pr, failure,
+        `SELECT event_id, kind, at, turn_id, model, serving_model, billing_mode, tokens, cost, tool, approval, pr, failure, rules,
            (COALESCE(text_inline, '') <> '' OR text_ref IS NOT NULL) AS has_text
          FROM events WHERE ${where} ORDER BY at, event_id LIMIT ?`,
         ...binds,
@@ -3188,7 +3380,7 @@ export class OrgTelemetry extends DurableObject<Env> {
         const value = row[field];
         if (value !== null) Object.assign(event, { [field]: value });
       }
-      for (const field of ["tokens", "cost", "tool", "approval", "pr", "failure"] as const) {
+      for (const field of ["tokens", "cost", "tool", "approval", "pr", "failure", "rules"] as const) {
         const value = row[field];
         if (value !== null) Object.assign(event, { [field]: JSON.parse(value) as unknown });
       }
@@ -3668,6 +3860,76 @@ export class OrgTelemetry extends DurableObject<Env> {
     return [...rows.values()];
   }
 
+  /**
+   * Outcomes (Team Dashboard 17): the pull requests `people` first linked in the range, what became of them and
+   * what the linked sessions cost. Every link of those pull requests up to the range's end is read, so one first
+   * linked before the range is left out by `outcomesOf`.
+   */
+  async pullRequestOutcomes(orgId: string, range: DayRange, people: string[] | null): Promise<OutcomeCounts | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const fromAt = `${range.from}T00:00:00.000Z`;
+    const toAt = `${range.to}T23:59:59.999Z`;
+    const rows = sql
+      .exec<{ repo: string; number: number; at: string; state: string | null; findings: number | null; person_id: string; session_id: string | null; harness: string | null; team_ids: string }>(
+        `WITH linked AS (
+           SELECT COALESCE(json_extract(pr, '$.repo'), repo) AS repo, json_extract(pr, '$.number') AS number, at,
+             json_extract(pr, '$.state') AS state, json_extract(pr, '$.findings') AS findings, person_id, session_id, harness, team_ids
+           FROM events
+           WHERE kind = 'pr.linked' AND at <= ? AND ${PERSON_IN} AND json_extract(pr, '$.number') IS NOT NULL
+         )
+         SELECT * FROM linked
+         WHERE repo IS NOT NULL
+           AND lower(repo) || '#' || number IN (SELECT lower(repo) || '#' || number FROM linked WHERE repo IS NOT NULL AND at >= ?)`,
+        toAt,
+        ...personBinds(people),
+        fromAt,
+      )
+      .toArray();
+    const links: OutcomeLink[] = rows.map((row) => ({
+      repo: row.repo,
+      number: row.number,
+      at: row.at,
+      state: row.state,
+      findings: row.findings,
+      session: row.session_id === null ? null : sessionKey(row.person_id, row.session_id),
+      harness: row.harness,
+      team_ids: JSON.parse(row.team_ids) as string[],
+    }));
+    const pairs = [...new Set(rows.flatMap((row) => (row.session_id === null ? [] : [JSON.stringify([row.person_id, row.session_id])])))].map(
+      (pair) => JSON.parse(pair) as [string, string],
+    );
+    const sessions = new Map<string, OutcomeSession>();
+    for (let start = 0; start < pairs.length; start += 500) {
+      const chunk = JSON.stringify(pairs.slice(start, start + 500));
+      for (const row of sql
+        .exec<{ person_id: string; session_id: string; started_at: string | null }>(
+          `SELECT person_id, session_id, ${SESSION_STARTED} AS started_at FROM sessions
+           WHERE (person_id, session_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`,
+          chunk,
+        )
+        .toArray()) {
+        sessions.set(sessionKey(row.person_id, row.session_id), { started_at: row.started_at, billed_microusd: null, api_equivalent_microusd: null });
+      }
+      for (const row of sql
+        .exec<{ person_id: string; session_id: string; billed: number | null; api_equivalent: number | null }>(
+          `SELECT person_id, session_id,
+             SUM(CASE WHEN billing_mode = 'api_key' THEN COALESCE(json_extract(cost, '$.reported_microusd'), json_extract(cost, '$.estimated_microusd')) END) AS billed,
+             SUM(CASE WHEN billing_mode = 'subscription' THEN COALESCE(json_extract(cost, '$.estimated_microusd'), json_extract(cost, '$.reported_microusd')) END) AS api_equivalent
+           FROM events
+           WHERE kind = 'turn.usage' AND (person_id, session_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
+           GROUP BY person_id, session_id`,
+          chunk,
+        )
+        .toArray()) {
+        const key = sessionKey(row.person_id, row.session_id);
+        const held = sessions.get(key) ?? { started_at: null, billed_microusd: null, api_equivalent_microusd: null };
+        sessions.set(key, { ...held, billed_microusd: row.billed, api_equivalent_microusd: row.api_equivalent });
+      }
+    }
+    return outcomesOf(links, sessions, Date.parse(fromAt), Date.parse(toAt) + 1);
+  }
+
   /** The repositories table (#1433): every repository with usage in the range among `people`. */
   async repositoryUsage(
     orgId: string,
@@ -4000,6 +4262,66 @@ export class OrgTelemetry extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Seat ROI (Team Dashboard 17): each open seat's verdict over the rules' window ending `today`, from the same
+   * facts and settings as the nightly decision run, with what the seat's use would have cost at list API prices.
+   */
+  async seatRoi(orgId: string, today: string): Promise<SeatRoiRow[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const settings = this.decisionSettingsNow();
+    const seats = sql.exec<Seat>(`SELECT ${SEAT_COLUMNS} FROM seats WHERE ended_on IS NULL ORDER BY person_id, harness, seat_id`).toArray();
+    const seen = this.lastSeenMap(seats);
+    const harnessLast = harnessLastDays(sql);
+    const from = addDays(today, -(WINDOW_DAYS - 1));
+    return seats.map((seat) => {
+      const facts = factsFor(sql, seat, today, seen.has(`${seat.person_id}\u0000${seat.harness}`), harnessLast.get(seat.harness) ?? null);
+      const first = sql
+        .exec<{ day: string | null }>(
+          `SELECT MIN(day) AS day FROM (
+             SELECT MIN(day) AS day FROM rollup_daily WHERE person_id = ?1 AND harness = ?2
+             UNION ALL SELECT MIN(day) AS day FROM rollup_quota_daily WHERE person_id = ?1 AND harness = ?2
+             UNION ALL SELECT MIN(substr(at, 1, 10)) AS day FROM quota_latest WHERE person_id = ?1 AND harness = ?2
+           )`,
+          seat.person_id,
+          seat.harness,
+        )
+        .one().day;
+      const apiEquivalent = sql
+        .exec<{ cost: number | null }>(
+          `SELECT SUM(${SUBSCRIPTION_COST}) AS cost FROM rollup_daily WHERE person_id = ? AND harness = ? AND day BETWEEN ? AND ?`,
+          seat.person_id,
+          seat.harness,
+          from,
+          today,
+        )
+        .one().cost;
+      const seatCost = seatCostIn(seat, from, today, today);
+      const answer = seatRoi({
+        seat,
+        facts,
+        first_seen_day: first,
+        settings,
+        today,
+        price_of: (plan) => latestPrice(sql, seat.harness, plan),
+        api_equivalent_microusd: apiEquivalent,
+        seat_cost_microusd: seatCost,
+      });
+      return {
+        seat_id: seat.seat_id,
+        person_id: seat.person_id,
+        harness: seat.harness,
+        plan: seat.plan,
+        plan_label: seat.plan_label,
+        monthly_microusd: seat.monthly_microusd,
+        started_on: seat.started_on,
+        ...answer,
+        api_equivalent_microusd: apiEquivalent,
+        seat_cost_microusd: seatCost,
+      };
+    });
+  }
+
   /** What seats cost over the range, prorated by day (`seatCostIn`), in total, per harness and per person. */
   async seatCost(orgId: string, range: DayRange, today: string): Promise<SeatCost | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
@@ -4168,8 +4490,13 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (retention !== undefined) due.push(retention);
     const findings = this.ctx.storage.kv.get<number>(FINDINGS_NEXT_KEY);
     if (findings !== undefined) due.push(findings);
+    const playbooks = this.ctx.storage.kv.get<number>(PLAYBOOKS_NEXT_KEY);
+    if (playbooks !== undefined) due.push(playbooks);
     const sweep = this.ctx.storage.kv.get<ContentSweep>(CONTENT_SWEEP_KEY);
     if (sweep !== undefined) due.push(sweep.next_at);
+    // An unused playbook context goes when it expires, not when the next one is saved.
+    const context = sql.exec<{ at: number | null }>("SELECT MIN(expires_at) AS at FROM playbook_contexts").one().at;
+    if (context !== null) due.push(context);
     for (const [, job] of this.ctx.storage.kv.list<PersonDeleteJob>({ prefix: PERSON_DELETE_PREFIX })) due.push(job.next_at);
     if (this.ctx.storage.kv.get<number>(FTS_IDS_DONE) === undefined) due.push(nowMs + RETENTION_AGAIN_MS);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
@@ -4369,6 +4696,7 @@ export class OrgTelemetry extends DurableObject<Env> {
     if (orgId === undefined) return;
     const now = Date.now();
     this.mapFtsRows();
+    this.ctx.storage.sql.exec("DELETE FROM playbook_contexts WHERE expires_at <= ?", now);
     await this.ensureNightly(now);
     await this.ensureRetention(now);
     await this.ensureFindings(now);
@@ -4393,6 +4721,18 @@ export class OrgTelemetry extends DurableObject<Env> {
         console.log(JSON.stringify({ event: "findings", code: "run_failed" }));
         this.ctx.storage.kv.put(FINDINGS_NEXT_KEY, nextHour(now));
       }
+    }
+    await this.ensurePlaybookMeasure(now);
+    const playbooks = this.ctx.storage.kv.get<number>(PLAYBOOKS_NEXT_KEY);
+    if (playbooks !== undefined && playbooks <= now) {
+      try {
+        this.measurePlaybooks(orgId, now);
+      } catch {
+        // A failed run never stops the budget job; tomorrow's tries again.
+        console.log(JSON.stringify({ event: "playbooks", code: "measure_failed" }));
+      }
+      if (this.livePlaybooks()) this.ctx.storage.kv.put(PLAYBOOKS_NEXT_KEY, nextMeasureAt(now));
+      else this.ctx.storage.kv.delete(PLAYBOOKS_NEXT_KEY);
     }
     try {
       await this.sendInsightDeliveries(orgId, now);
@@ -5254,13 +5594,13 @@ export class OrgTelemetry extends DurableObject<Env> {
     const kinds = query.kinds === null ? null : JSON.stringify(query.kinds);
     const withText = query.textKinds.length > 0;
     const limit = withText ? EXPORT_LIMITS.textPage : EXPORT_LIMITS.eventPage;
-    type Row = Omit<ExportedEvent, "team_ids" | "tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "text" | "text_unavailable"> &
+    type Row = Omit<ExportedEvent, "team_ids" | "tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "rules" | "text" | "text_unavailable"> &
       Record<"team_ids", string> &
-      Record<"tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "text_inline" | "text_ref", string | null>;
+      Record<"tokens" | "cost" | "quota" | "tool" | "approval" | "pr" | "failure" | "rules" | "text_inline" | "text_ref", string | null>;
     const rows = this.ctx.storage.sql
       .exec<Row>(
         `SELECT event_id, kind, at, person_id, device_id, team_ids, session_id, turn_id, origin, harness, harness_version,
-           model, serving_model, billing_mode, repo, tokens, cost, quota, tool, approval, pr, failure, level,
+           model, serving_model, billing_mode, repo, tokens, cost, quota, tool, approval, pr, failure, rules, level,
            text_inline, text_ref
          FROM events
          WHERE at >= ? AND at <= ? AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))
@@ -5287,7 +5627,7 @@ export class OrgTelemetry extends DurableObject<Env> {
           query.textKinds.includes(row.kind) && (row.text_inline !== null || row.text_ref !== null) ? this.textOf(orgId, row) : undefined,
         ),
       );
-      for (const [at, { text_inline: _inline, text_ref: _ref, team_ids, tokens, cost, quota, tool, approval, pr, failure, ...row }] of chunk.entries()) {
+      for (const [at, { text_inline: _inline, text_ref: _ref, team_ids, tokens, cost, quota, tool, approval, pr, failure, rules, ...row }] of chunk.entries()) {
         const event: ExportedEvent = {
           ...row,
           team_ids: JSON.parse(team_ids) as string[],
@@ -5298,6 +5638,7 @@ export class OrgTelemetry extends DurableObject<Env> {
           approval: parsedColumn(approval),
           pr: parsedColumn(pr),
           failure: parsedColumn(failure),
+          rules: parsedColumn(rules),
         };
         const text = texts[at];
         if (text !== undefined) {
@@ -5422,8 +5763,14 @@ export class OrgTelemetry extends DurableObject<Env> {
     const at = iso(nowMs);
     forgetFindingAlerts(sql, personId);
     const removed = deletePersonRows(sql, personId);
+    // Playbook cards were counted from them too (#1440): computed afresh when next read.
+    sql.exec("DELETE FROM playbook_results");
+    this.playbookFigures.clear();
     let renamed = sql.exec("UPDATE seats SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
     renamed += sql.exec("UPDATE decisions SET person_id = ?, updated_at = ? WHERE person_id = ?", tombstone, at, personId).rowsWritten;
+    renamed += sql.exec("UPDATE playbooks SET author_person_id = ?, updated_at = ? WHERE author_person_id = ?", tombstone, at, personId).rowsWritten;
+    renamed += sql.exec("UPDATE playbooks SET decided_by = ? WHERE decided_by = ?", tombstone, personId).rowsWritten;
+    sql.exec(CONTEXTS_OF_PERSON, personId);
     const theirs = JSON.stringify(
       sql
         .exec<{ budget_id: string }>("SELECT budget_id FROM budgets WHERE target_kind = 'person' AND target_id = ?", personId)
@@ -5537,6 +5884,11 @@ export class OrgTelemetry extends DurableObject<Env> {
         forgetFindingAlerts(sql, next.person_id);
         if (next.scope === "all") next.rollup_rows += deletePersonRows(sql, next.person_id);
         else for (const table of CONTENT_TABLES) next.rollup_rows += sql.exec(`DELETE FROM ${table} WHERE person_id = ?`, next.person_id).rowsWritten;
+        // Playbook cards were counted from their sessions too (#1440), and
+        // a context may quote them (#1595 review).
+        sql.exec("DELETE FROM playbook_results");
+        sql.exec(CONTEXTS_OF_PERSON, next.person_id);
+        this.playbookFigures.clear();
         kv.put(`${STORE_AUDIT_PREFIX}${next.audit_id}`, personDeletionAuditOf(orgId, next, nowMs));
         kv.delete(key);
         return next;
@@ -5579,12 +5931,16 @@ export class OrgTelemetry extends DurableObject<Env> {
   private async eraseNow(orgId: string, cause: EraseCause, nowMs: number): Promise<{ events: number; bodies: number }> {
     const sql = this.ctx.storage.sql;
     const kv = this.ctx.storage.kv;
+    this.playbookFigures.clear();
     const events = this.ctx.storage.transactionSync(() => {
       kv.delete(DATA_KEY);
       const count = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM events").one().n;
       for (const table of TELEMETRY_TABLES) sql.exec(`DELETE FROM ${table}`);
       // Reports are read from telemetry: they go with it (#1437).
       for (const table of INSIGHT_TABLES) sql.exec(`DELETE FROM ${table}`);
+      // So are playbook cards (#1440); a card is computed afresh when next read.
+      sql.exec("DELETE FROM playbook_results");
+      for (const table of PLAYBOOK_TELEMETRY_TABLES) sql.exec(`DELETE FROM ${table}`);
       const running = kv.get<RetentionRun>(RETENTION_RUN_KEY);
       if (running && running.events > 0) {
         kv.put(`${STORE_AUDIT_PREFIX}retention_${running.due}`, retentionAuditOf(orgId, running, nowMs));
@@ -6173,6 +6529,912 @@ export class OrgTelemetry extends DurableObject<Env> {
       )
       .toArray();
     return { seats, requests: requests.map((row) => this.viewOf(row)) };
+  }
+
+  /**
+   * A new candidate playbook (Team Dashboard 16). A second open one with the
+   * same kind, target and text is a duplicate; a member has at most
+   * `MAX_OPEN_PROPOSALS` open proposals. A hand-written one published at
+   * once is created here, then published like any candidate.
+   */
+  async createPlaybook(
+    orgId: string,
+    playbookId: string,
+    input: PlaybookInput,
+    hash: string,
+    nowMs: number,
+  ): Promise<Playbook | { refusal: PlaybookRefusal; playbook_id?: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const refused = this.ctx.storage.transactionSync((): { refusal: PlaybookRefusal; playbook_id?: string } | null => {
+      const duplicate = duplicateOf(sql, hash);
+      if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      if (input.source === "member" && openProposalsOf(sql, input.author_person_id) >= MAX_OPEN_PROPOSALS) return { refusal: "too_many_proposals" };
+      insertPlaybook(sql, playbookId, input, hash, at);
+      return null;
+    });
+    if (refused !== null) return refused;
+    const row = playbookRow(sql, playbookId);
+    if (!row) throw new Error("a playbook just inserted is missing");
+    return playbookOf(row);
+  }
+
+  /** Which of `ids` are sessions in this store, of `people` when given (`null` is everyone). */
+  async knownSessions(orgId: string, ids: string[], people: string[] | null): Promise<string[] | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return this.ctx.storage.sql
+      .exec<{ session_id: string }>(
+        `SELECT DISTINCT session_id FROM sessions
+         WHERE session_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR person_id IN (SELECT value FROM json_each(?2)))`,
+        JSON.stringify(ids),
+        people === null ? null : JSON.stringify(people),
+      )
+      .toArray()
+      .map((row) => row.session_id);
+  }
+
+  // ------------------------------------------------- playbook drafts (#1440 P1, P2)
+
+  /**
+   * What a playbook context reads for one target since `fromDay`: counts,
+   * tool failures, turn failure reasons, merged against closed pull requests
+   * by repository, sample sessions, open findings about the target's people,
+   * its live rules and its declined proposals. Structured fields only. A
+   * team's people are those whose events named the team in the period.
+   */
+  async playbookRaw(
+    orgId: string,
+    input: {
+      target_owner_id: string;
+      target_kind: "team" | "org";
+      from_day: string;
+      detectors: FindingFilter["detectors"];
+      finding_id: string | null;
+      /** Whose activity it reads, by today's directory and the caller's scope; null is everyone. */
+      people: string[] | null;
+      /** The organization's level now: below Activity there are no tools, failures, pull requests or samples. */
+      level: number;
+    },
+    nowMs: number,
+  ): Promise<PlaybookRaw | { finding_not_found: true } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    // The figures are only reused for the same people at the same level.
+    const key = [input.target_owner_id, input.from_day, input.level, input.people === null ? "*" : input.people.join(",")].join("\u0000");
+    let cached = this.playbookFigures.get(key);
+    if (!cached || nowMs - cached.at >= PLAYBOOK_FIGURES_TTL_MS || nowMs < cached.at) {
+      cached = { at: nowMs, ...this.playbookTelemetry(input) };
+      this.playbookFigures.delete(key);
+      if (this.playbookFigures.size >= PLAYBOOK_FIGURES_MAX) this.playbookFigures.delete(this.playbookFigures.keys().next().value as string);
+      this.playbookFigures.set(key, cached);
+    }
+    const people = cached.scope;
+
+    const lastRun = this.ctx.storage.kv.get<string>(FINDINGS_LAST_RUN_KEY);
+    const open = listFindings(sql, { people, detectors: input.detectors, openOnly: true }, lastRun).filter((item) => item.firing || item.finding_id === input.finding_id);
+    if (input.finding_id !== null && !open.some((item) => item.finding_id === input.finding_id)) return { finding_not_found: true };
+    const findings = open.map((item) => ({ finding_id: item.finding_id, severity: item.severity, title: digestText(item, null, nowMs).title, asked: item.finding_id === input.finding_id }));
+
+    const live = sql
+      .exec<{ playbook_id: string; title: string; text: string; rule_kind: PlaybookRow["rule_kind"]; path_globs: string }>(
+        `SELECT playbook_id, title, text, rule_kind, path_globs FROM playbooks
+         WHERE target_owner_id = ? AND kind = 'rule' AND status IN ('active', 'flagged') ORDER BY published_at, playbook_id LIMIT 20`,
+        input.target_owner_id,
+      )
+      .toArray()
+      .map((row) => ({ ...row, path_globs: JSON.parse(row.path_globs) as string[] }));
+    const declined = sql
+      .exec<{ title: string; comment: string | null }>(
+        "SELECT title, comment FROM playbooks WHERE target_owner_id = ? AND status = 'dismissed' ORDER BY decided_at DESC, playbook_id LIMIT 10",
+        input.target_owner_id,
+      )
+      .toArray();
+
+    return { ...cached.telemetry, findings, live, declined };
+  }
+
+  /** The people in scope, and the sessions, tool failures, failed turns, outcomes and samples of a playbook context. */
+  private playbookTelemetry(input: { from_day: string; people: string[] | null; level: number }): {
+    scope: string[] | null;
+    telemetry: PlaybookTelemetry;
+  } {
+    const sql = this.ctx.storage.sql;
+    const from = input.from_day;
+    const people = input.people;
+    const who = people === null ? null : JSON.stringify(people);
+    const among = "(?2 IS NULL OR person_id IN (SELECT value FROM json_each(?2)))";
+
+    const activity = sql
+      .exec<{ sessions: number; people: number }>(
+        `SELECT COUNT(*) AS sessions, COUNT(DISTINCT person_id) AS people FROM sessions WHERE COALESCE(started_at, first_at) >= ?1 AND ${among}`,
+        from,
+        who,
+      )
+      .one();
+    // Tools, failures, pull requests and the sessions behind them are Activity (#1595 review).
+    if (input.level < 2) return { scope: people, telemetry: { sessions: activity.sessions, people: activity.people, tools: [], turn_failures: [], repos: [], samples: [] } };
+
+    const failing = sql
+      .exec<{ tool: string | null; harness: string | null; error_class: string | null; failures: number }>(
+        `SELECT json_extract(tool, '$.name') AS tool, harness, json_extract(tool, '$.error_class') AS error_class, COUNT(*) AS failures
+         FROM events WHERE kind = 'tool.completed' AND at >= ?1 AND ${among} AND json_extract(tool, '$.success') = 0
+         GROUP BY 1, 2, 3 ORDER BY failures DESC, tool, harness, error_class LIMIT ?3`,
+        from,
+        who,
+        8,
+      )
+      .toArray();
+    const calls = new Map(
+      sql
+        .exec<{ tool: string | null; harness: string | null; calls: number }>(
+          `SELECT json_extract(tool, '$.name') AS tool, harness, COUNT(*) AS calls FROM events
+           WHERE kind = 'tool.completed' AND at >= ?1 AND ${among} AND json_extract(tool, '$.name') IN (SELECT value FROM json_each(?3))
+           GROUP BY 1, 2`,
+          from,
+          who,
+          JSON.stringify([...new Set(failing.map((row) => row.tool))]),
+        )
+        .toArray()
+        .map((row) => [`${row.tool}\u0000${row.harness}`, row.calls]),
+    );
+    const tools = failing.map((row) => ({ ...row, calls: calls.get(`${row.tool}\u0000${row.harness}`) ?? row.failures }));
+
+    const turnFailures = sql
+      .exec<{ reason: string | null; count: number }>(
+        `SELECT json_extract(failure, '$.reason') AS reason, COUNT(*) AS count FROM events
+         WHERE kind = 'turn.failed' AND at >= ?1 AND ${among} GROUP BY 1 ORDER BY count DESC, reason`,
+        from,
+        who,
+      )
+      .toArray();
+
+    const linked = `linked AS (
+      SELECT person_id, session_id, MAX(json_extract(pr, '$.state') = 'merged') AS merged FROM events
+      WHERE kind = 'pr.linked' AND at >= ?1 AND ${among} AND session_id IS NOT NULL AND json_extract(pr, '$.state') IN ('merged', 'closed')
+      GROUP BY person_id, session_id)`;
+    const outcomes = sql
+      .exec<{ repo: string; merged: number; sessions: number; turns: number; tool_failures: number }>(
+        `WITH ${linked}
+         SELECT s.repo AS repo, l.merged AS merged, COUNT(*) AS sessions, AVG(s.turns) AS turns, AVG(s.tool_failures) AS tool_failures
+         FROM linked l JOIN sessions s ON s.person_id = l.person_id AND s.session_id = l.session_id
+         WHERE s.repo IS NOT NULL GROUP BY s.repo, l.merged`,
+        from,
+        who,
+      )
+      .toArray();
+    const byRepo = new Map<string, PlaybookRaw["repos"][number]>();
+    for (const row of outcomes) {
+      const entry = byRepo.get(row.repo) ?? { repo: row.repo, merged: { sessions: 0, turns: 0, tool_failures: 0 }, closed: { sessions: 0, turns: 0, tool_failures: 0 } };
+      entry[row.merged === 1 ? "merged" : "closed"] = { sessions: row.sessions, turns: row.turns, tool_failures: row.tool_failures };
+      byRepo.set(row.repo, entry);
+    }
+    const repos = [...byRepo.values()]
+      .filter((row) => row.merged.sessions > 0 && row.closed.sessions > 0)
+      .toSorted((a, b) => b.merged.sessions + b.closed.sessions - (a.merged.sessions + a.closed.sessions) || a.repo.localeCompare(b.repo))
+      .slice(0, 5);
+
+    const samples: PlaybookRaw["samples"] = [];
+    for (const row of tools.slice(0, 3)) {
+      const found = sql
+        .exec<{ session_id: string; harness: string | null; repo: string | null; turns: number; tool_failures: number }>(
+          `SELECT e.session_id AS session_id, s.harness AS harness, s.repo AS repo, s.turns AS turns, s.tool_failures AS tool_failures
+           FROM events e JOIN sessions s ON s.person_id = e.person_id AND s.session_id = e.session_id
+           WHERE e.kind = 'tool.completed' AND e.at >= ?1 AND (?2 IS NULL OR e.person_id IN (SELECT value FROM json_each(?2)))
+             AND json_extract(e.tool, '$.success') = 0 AND json_extract(e.tool, '$.name') IS ?3 AND e.harness IS ?4
+           GROUP BY e.person_id, e.session_id ORDER BY COUNT(*) DESC, e.session_id LIMIT 1`,
+          from,
+          who,
+          row.tool,
+          row.harness,
+        )
+        .toArray()[0];
+      if (found) samples.push({ ...found, outcome: null, why: "the most failures of a listed tool" });
+    }
+    if (repos.length > 0) {
+      const picked = sql
+        .exec<{ session_id: string; harness: string | null; repo: string; turns: number; tool_failures: number; merged: number }>(
+          `WITH ${linked}, ranked AS (
+             SELECT s.session_id, s.harness, s.repo, s.turns, s.tool_failures, l.merged,
+               ROW_NUMBER() OVER (PARTITION BY s.repo, l.merged ORDER BY s.tool_failures DESC, s.turns DESC, s.session_id) AS rank
+             FROM linked l JOIN sessions s ON s.person_id = l.person_id AND s.session_id = l.session_id
+             WHERE s.repo IN (SELECT value FROM json_each(?3)))
+           SELECT session_id, harness, repo, turns, tool_failures, merged FROM ranked WHERE rank = 1`,
+          from,
+          who,
+          JSON.stringify(repos.map((row) => row.repo)),
+        )
+        .toArray();
+      for (const repo of repos) {
+        for (const merged of [0, 1]) {
+          const row = picked.find((item) => item.repo === repo.repo && item.merged === merged);
+          if (row) samples.push({ ...row, outcome: merged === 1 ? "merged" : "closed", why: "the most tool failures of its outcome in that repository" });
+        }
+      }
+    }
+
+    return { scope: people, telemetry: { sessions: activity.sessions, people: activity.people, tools, turn_failures: turnFailures, repos, samples } };
+  }
+
+  /** Keep a playbook context for its fetcher, for `ttlMs`. Expired contexts go first. */
+  async savePlaybookContext(
+    orgId: string,
+    input: {
+      target_owner_id: string;
+      target_kind: "team" | "org";
+      digest: string;
+      labels: Record<string, ContextLabel>;
+      untrusted: string[];
+      created_by: string;
+      level: number;
+      people: string[] | null;
+      tools: string[];
+    },
+    nowMs: number,
+    ttlMs: number,
+  ): Promise<{ context_id: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const contextId = `pctx_${toHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM playbook_contexts WHERE expires_at <= ?", nowMs);
+      sql.exec(
+        `INSERT INTO playbook_contexts (context_id, target_owner_id, target_kind, digest, labels, untrusted, created_by, created_at, expires_at, level, scope, tools)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        contextId,
+        input.target_owner_id,
+        input.target_kind,
+        input.digest,
+        JSON.stringify(input.labels),
+        JSON.stringify(input.untrusted),
+        input.created_by,
+        iso(nowMs),
+        nowMs + ttlMs,
+        input.level,
+        input.people === null ? null : JSON.stringify(input.people),
+        JSON.stringify(input.tools),
+      );
+    });
+    await this.scheduleJobs(nowMs);
+    return { context_id: contextId };
+  }
+
+  /** The target of a context `personId` fetched and may still draft from; null when there is none. */
+  async playbookContextTarget(orgId: string, contextId: string, personId: string, nowMs: number): Promise<string | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    return (
+      this.ctx.storage.sql
+        .exec<{ target_owner_id: string }>(
+          "SELECT target_owner_id FROM playbook_contexts WHERE context_id = ? AND created_by = ? AND expires_at > ?",
+          contextId,
+          personId,
+          nowMs,
+        )
+        .toArray()[0]?.target_owner_id ?? null
+    );
+  }
+
+  /**
+   * An agent's draft: judged against the context its fetcher was given, then
+   * kept as a candidate with a snapshot of what each cited label stood for
+   * and the live rule it suggests replacing. The context is used up. Nothing
+   * is stored when the judge refuses it.
+   */
+  async draftPlaybook(
+    orgId: string,
+    input: {
+      context_id: string;
+      person_id: string;
+      harness: string;
+      model: string;
+      proposal: PlaybookProposal;
+      hash: string;
+      /** The caller's level and people now: a context built for more than that is not drafted from. */
+      level: number;
+      people: string[] | null;
+    },
+    nowMs: number,
+  ): Promise<Playbook | { unsupported: ProposalVerdict } | { refusal: PlaybookRefusal; playbook_id?: string } | "context_not_found" | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const playbookId = `pbk_${crypto.randomUUID().replaceAll("-", "")}`;
+    const outcome = this.ctx.storage.transactionSync((): { unsupported: ProposalVerdict } | { refusal: PlaybookRefusal; playbook_id?: string } | "context_not_found" | null => {
+      const context = sql
+        .exec<{
+          target_owner_id: string;
+          target_kind: "team" | "org";
+          labels: string;
+          untrusted: string;
+          created_by: string;
+          expires_at: number;
+          level: number;
+          scope: string | null;
+          tools: string;
+        }>(
+          "SELECT target_owner_id, target_kind, labels, untrusted, created_by, expires_at, level, scope, tools FROM playbook_contexts WHERE context_id = ?",
+          input.context_id,
+        )
+        .toArray()[0];
+      if (!context || context.created_by !== input.person_id || context.expires_at <= nowMs) return "context_not_found";
+      // A context built at a higher level, or over people the caller no longer sees, is not drafted from.
+      if (context.level > input.level) return "context_not_found";
+      if (input.people !== null) {
+        if (context.scope === null) return "context_not_found";
+        const now = new Set(input.people);
+        if ((JSON.parse(context.scope) as string[]).some((person) => !now.has(person))) return "context_not_found";
+      }
+      const labels = JSON.parse(context.labels) as Record<string, ContextLabel>;
+      const names = Object.keys(labels);
+      const verdict = judgeProposal(input.proposal, {
+        evidence: names.filter((name) => name.startsWith("E")),
+        live: names.filter((name) => name.startsWith("L")),
+        untrusted: JSON.parse(context.untrusted) as string[],
+        tools: JSON.parse(context.tools) as string[],
+      });
+      if (!verdict.ok) return { unsupported: verdict };
+      // What it cites must still be here: a deleted person's finding or session is not written back.
+      const gone = input.proposal.evidence.some((name) => {
+        const item = labels[name];
+        if (item?.kind === "finding") return sql.exec("SELECT 1 FROM findings WHERE finding_id = ?", item.id).toArray().length === 0;
+        if (item?.kind === "session") return sql.exec("SELECT 1 FROM sessions WHERE session_id = ?", item.id).toArray().length === 0;
+        return false;
+      });
+      if (gone) return "context_not_found";
+      const duplicate = duplicateOf(sql, input.hash);
+      if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      const evidence = input.proposal.evidence.flatMap((label) => {
+        const item = labels[label];
+        return item && item.kind !== "playbook" ? [{ label, kind: item.kind, id: item.id, text: item.text }] : [];
+      });
+      const replaced = input.proposal.replaces === null ? undefined : labels[input.proposal.replaces];
+      const stillLive =
+        replaced?.kind === "playbook" &&
+        sql.exec("SELECT 1 FROM playbooks WHERE playbook_id = ? AND status IN ('active', 'flagged')", replaced.id).toArray().length > 0;
+      insertPlaybook(
+        sql,
+        playbookId,
+        {
+          kind: "rule",
+          source: "agent",
+          target_owner_id: context.target_owner_id,
+          target_kind: context.target_kind,
+          title: input.proposal.title,
+          text: input.proposal.text,
+          rule_kind: input.proposal.rule_kind,
+          path_globs: input.proposal.path_globs,
+          required: false,
+          reason: input.proposal.reason,
+          primary_metric: input.proposal.primary_metric,
+          harness: input.harness,
+          model: input.model,
+          evidence,
+          author_person_id: input.person_id,
+          replaces_suggested: stillLive ? replaced.id : null,
+        },
+        input.hash,
+        iso(nowMs),
+      );
+      sql.exec("DELETE FROM playbook_contexts WHERE context_id = ?", input.context_id);
+      return null;
+    });
+    if (outcome !== null) return outcome;
+    const row = playbookRow(sql, playbookId);
+    if (!row) throw new Error("a playbook just inserted is missing");
+    return playbookOf(row);
+  }
+
+  async playbook(orgId: string, playbookId: string): Promise<Playbook | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = playbookRow(this.ctx.storage.sql, playbookId);
+    return row ? playbookOf(row) : null;
+  }
+
+  /**
+   * Playbooks in `statuses`, for every target or only `targets`: open and
+   * live ones oldest first, closed ones the newest `CLOSED_PLAYBOOKS_LISTED`.
+   */
+  async listPlaybooks(orgId: string, statuses: PlaybookStatus[], targets: string[] | null): Promise<{ playbooks: Playbook[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const closed = statuses.every((status) => status === "dismissed" || status === "withdrawn" || status === "retired");
+    const rows = this.ctx.storage.sql
+      .exec<PlaybookRow>(
+        `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks
+         WHERE status IN (SELECT value FROM json_each(?1))
+           AND (?2 IS NULL OR target_owner_id IN (SELECT value FROM json_each(?2)))
+         ORDER BY ${closed ? "updated_at DESC, playbook_id DESC" : "created_at ASC, playbook_id ASC"}
+         LIMIT ${closed ? CLOSED_PLAYBOOKS_LISTED : 1000}`,
+        JSON.stringify(statuses),
+        targets === null ? null : JSON.stringify(targets),
+      )
+      .toArray();
+    return { playbooks: rows.map(playbookOf) };
+  }
+
+  /**
+   * A member's own proposals (every open one and the 50 newest closed), and
+   * the live playbooks on the owners that reach them.
+   */
+  async myPlaybooks(orgId: string, personId: string, reaching: string[]): Promise<{ proposals: Playbook[]; active: ReachingPlaybook[] } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const proposals = sql
+      .exec<PlaybookRow>(
+        `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks WHERE playbook_id IN (
+           SELECT playbook_id FROM playbooks WHERE author_person_id = ?1 AND status = 'candidate'
+           UNION ALL
+           SELECT playbook_id FROM (
+             SELECT playbook_id FROM playbooks WHERE author_person_id = ?1 AND status <> 'candidate'
+             ORDER BY updated_at DESC, playbook_id DESC LIMIT 50))
+         ORDER BY created_at DESC, playbook_id DESC`,
+        personId,
+      )
+      .toArray();
+    const active = sql
+      .exec<PlaybookRow>(
+        `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks
+         WHERE status IN ('active', 'flagged') AND target_owner_id IN (SELECT value FROM json_each(?))
+         ORDER BY published_at DESC, playbook_id DESC`,
+        JSON.stringify(reaching),
+      )
+      .toArray();
+    // Live ones are someone else's work: what reaches the person, not the evidence behind it.
+    return { proposals: proposals.map(playbookOf), active: active.map((row) => reachingView(playbookOf(row))) };
+  }
+
+  /** The publish holding `playbookId` now, if one does. */
+  private publishHold(playbookId: string, nowMs: number): { token: string; at: number } | null {
+    const hold = this.ctx.storage.kv.get<{ token: string; at: number }>(publishHoldKey(playbookId));
+    return hold && nowMs - hold.at < PUBLISH_HOLD_MS && nowMs >= hold.at ? hold : null;
+  }
+
+  /**
+   * Hold a candidate for one publish, before it writes anything: refused when
+   * it is no longer a candidate, another publish holds it, or the edited text
+   * is a duplicate. Only the holder writes the rule record, finishes the
+   * publish, or takes the record back.
+   */
+  async holdForPublish(orgId: string, playbookId: string, hash: string, token: string, nowMs: number): Promise<{ held: true } | { refusal: PlaybookRefusal; playbook_id?: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    return this.ctx.storage.transactionSync((): { held: true } | { refusal: PlaybookRefusal; playbook_id?: string } => {
+      const row = playbookRow(sql, playbookId);
+      if (!row) return { refusal: "not_found" };
+      if (row.status !== "candidate") return { refusal: "playbook_closed" };
+      if (this.publishHold(playbookId, nowMs) !== null) return { refusal: "playbook_busy" };
+      const duplicate = duplicateOf(sql, hash, playbookId);
+      if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      this.ctx.storage.kv.put(publishHoldKey(playbookId), { token, at: nowMs });
+      return { held: true };
+    });
+  }
+
+  /** Let go of a hold this publish took, when it could not finish. */
+  async releasePublish(orgId: string, playbookId: string, token: string): Promise<{ released: boolean } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const hold = this.ctx.storage.kv.get<{ token: string; at: number }>(publishHoldKey(playbookId));
+    if (hold?.token !== token) return { released: false };
+    this.ctx.storage.kv.delete(publishHoldKey(playbookId));
+    return { released: true };
+  }
+
+  /**
+   * Publish a candidate this publish holds, with the publisher's edits: it
+   * becomes active and names the record publishing wrote (null for a
+   * recommendation). Refused when the hold is not this publish's any more,
+   * it is no longer a candidate, or the edits make it a duplicate.
+   */
+  async publishPlaybook(
+    orgId: string,
+    playbookId: string,
+    edits: PlaybookEdits,
+    hash: string,
+    publishedBy: string,
+    recordId: string | null,
+    comment: string | null,
+    nowMs: number,
+    token: string,
+  ): Promise<Playbook | { refusal: PlaybookRefusal; playbook_id?: string } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): { refusal: PlaybookRefusal; playbook_id?: string } | null => {
+      const row = playbookRow(sql, playbookId);
+      if (!row) return { refusal: "not_found" };
+      if (row.status !== "candidate") return { refusal: "playbook_closed" };
+      const hold = this.ctx.storage.kv.get<{ token: string; at: number }>(publishHoldKey(playbookId));
+      if (hold?.token !== token) return { refusal: "playbook_busy" };
+      const duplicate = duplicateOf(sql, hash, playbookId);
+      if (duplicate !== null) return { refusal: "playbook_duplicate", playbook_id: duplicate };
+      this.ctx.storage.kv.delete(publishHoldKey(playbookId));
+      const next = withEdits(row, edits);
+      sql.exec(
+        `UPDATE playbooks SET status = 'active', title = ?, text = ?, rule_kind = ?, path_globs = ?, required = ?, primary_metric = ?,
+           content_hash = ?, decided_by = ?, decided_at = ?, comment = ?, published_at = ?, published_record_id = ?, updated_at = ?
+         WHERE playbook_id = ?`,
+        next.title,
+        next.text,
+        next.rule_kind,
+        next.path_globs,
+        next.required,
+        next.primary_metric,
+        hash,
+        publishedBy,
+        at,
+        comment,
+        at,
+        recordId,
+        at,
+        playbookId,
+      );
+      return null;
+    });
+    if (done !== null) return done;
+    const row = playbookRow(sql, playbookId);
+    if (!row) return { refusal: "not_found" };
+    return playbookOf(row);
+  }
+
+  /**
+   * Close a playbook: dismiss a candidate, withdraw the author's own
+   * candidate (`author` names them; anyone else's is not found), or retire a
+   * live one.
+   */
+  async closePlaybook(
+    orgId: string,
+    playbookId: string,
+    to: "dismissed" | "withdrawn" | "retired",
+    by: string,
+    comment: string | null,
+    nowMs: number,
+    author: string | null = null,
+  ): Promise<Playbook | { refusal: PlaybookRefusal } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const at = iso(nowMs);
+    const done = this.ctx.storage.transactionSync((): PlaybookRefusal | null => {
+      const row = playbookRow(sql, playbookId);
+      if (!row || (author !== null && row.author_person_id !== author)) return "not_found";
+      const from: readonly PlaybookStatus[] = to === "retired" ? ["active", "flagged"] : ["candidate"];
+      if (!from.includes(row.status)) return "playbook_closed";
+      // A candidate being published is decided by that publish.
+      if (to !== "retired" && this.publishHold(playbookId, nowMs) !== null) return "playbook_busy";
+      sql.exec(
+        `UPDATE playbooks SET status = ?, decided_by = CASE WHEN ? = 'withdrawn' THEN decided_by ELSE ? END,
+           decided_at = CASE WHEN ? = 'withdrawn' THEN decided_at ELSE ? END, comment = COALESCE(?, comment),
+           retired_at = CASE WHEN ? = 'retired' THEN ? ELSE retired_at END, updated_at = ?
+         WHERE playbook_id = ?`,
+        to,
+        to,
+        by,
+        to,
+        at,
+        comment,
+        to,
+        at,
+        at,
+        playbookId,
+      );
+      return null;
+    });
+    if (done !== null) return { refusal: done };
+    const row = playbookRow(sql, playbookId);
+    if (!row) return { refusal: "not_found" };
+    return playbookOf(row);
+  }
+
+  /** Whether any playbook is live (active or flagged), so the daily measurement has work. */
+  private livePlaybooks(): boolean {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM playbooks WHERE status IN ('active', 'flagged') LIMIT 1").toArray().length > 0;
+  }
+
+  /** Schedule the daily measurement (#1440) when something is live and nothing is scheduled. */
+  private async ensurePlaybookMeasure(nowMs: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get<number>(PLAYBOOKS_NEXT_KEY) !== undefined || !this.livePlaybooks()) return;
+    kv.put(PLAYBOOKS_NEXT_KEY, nextMeasureAt(nowMs));
+    await this.scheduleJobs(nowMs);
+  }
+
+  /** The people whose work a playbook reaches: its team's, or everyone's for the organization. */
+  private playbookPeople(row: Pick<PlaybookRow, "target_kind" | "target_owner_id">, fromDay: string, toDay: string): { treatment: string[]; comparison: string[] | null } {
+    const sql = this.ctx.storage.sql;
+    const everyone = sql
+      .exec<{ person_id: string }>("SELECT DISTINCT person_id FROM rollup_daily WHERE day >= ? AND day < ?", fromDay, toDay)
+      .toArray()
+      .map((item) => item.person_id);
+    if (row.target_kind === "org") return { treatment: everyone, comparison: null };
+    const treatment = sql
+      .exec<{ person_id: string }>("SELECT DISTINCT person_id FROM rollup_team_person_daily WHERE team_id = ? AND day >= ? AND day < ?", row.target_owner_id, fromDay, toDay)
+      .toArray()
+      .map((item) => item.person_id);
+    const inTeam = new Set(treatment);
+    return { treatment, comparison: everyone.filter((person) => !inTeam.has(person)) };
+  }
+
+  /** One group's metric over the days `[fromDay, toDay)`. */
+  private windowStats(people: string[], metric: PlaybookMetricRow, fromDay: string, toDay: string): WindowStats {
+    const sql = this.ctx.storage.sql;
+    const who = JSON.stringify(people);
+    const totals = sql
+      .exec<{ sessions: number | null; people: number }>(
+        `SELECT SUM(sessions) AS sessions, COUNT(DISTINCT CASE WHEN sessions > 0 THEN person_id END) AS people
+         FROM rollup_daily WHERE day >= ? AND day < ? AND person_id IN (SELECT value FROM json_each(?))`,
+        fromDay,
+        toDay,
+        who,
+      )
+      .one();
+    const byDay = new Map<string, { num: number; den: number }>();
+    const add = (day: string, num: number, den: number) => {
+      const entry = byDay.get(day) ?? { num: 0, den: 0 };
+      entry.num += num;
+      entry.den += den;
+      byDay.set(day, entry);
+    };
+    const rows = (query: string, ...binds: unknown[]) => sql.exec<{ day: string; num: number | null; den: number | null }>(query, ...binds).toArray();
+    const among = `person_id IN (SELECT value FROM json_each(?))`;
+    if (metric === null || metric.kind === "cost_per_session") {
+      for (const row of rows(`SELECT day, SUM(COALESCE(cost_microusd, 0)) AS num, SUM(sessions) AS den FROM rollup_daily WHERE day >= ? AND day < ? AND ${among} GROUP BY day`, fromDay, toDay, who)) {
+        add(row.day, row.num ?? 0, row.den ?? 0);
+      }
+    } else if (metric.kind === "tool_failure_rate") {
+      for (const row of rows(`SELECT day, SUM(failures) AS num, SUM(calls) AS den FROM rollup_tool_daily WHERE name = ? AND day >= ? AND day < ? AND ${among} GROUP BY day`, metric.tool, fromDay, toDay, who)) {
+        add(row.day, row.num ?? 0, row.den ?? 0);
+      }
+    } else if (metric.kind === "turn_failure_rate") {
+      // Both sides from rollups, which retention leaves: the events behind a
+      // before window are often gone by the time its after window is full.
+      for (const row of rows(`SELECT day, 0 AS num, SUM(turns) AS den FROM rollup_daily WHERE day >= ? AND day < ? AND ${among} GROUP BY day`, fromDay, toDay, who)) add(row.day, 0, row.den ?? 0);
+      for (const row of rows(`SELECT day, SUM(turn_failures) AS num, 0 AS den FROM rollup_outcome_daily WHERE day >= ? AND day < ? AND ${among} GROUP BY day`, fromDay, toDay, who)) {
+        add(row.day, row.num ?? 0, 0);
+      }
+    } else {
+      for (const row of rows(`SELECT day, SUM(denials) AS num, SUM(approvals) AS den FROM rollup_outcome_daily WHERE day >= ? AND day < ? AND ${among} GROUP BY day`, fromDay, toDay, who)) {
+        add(row.day, row.num ?? 0, row.den ?? 0);
+      }
+    }
+    let num = 0;
+    let den = 0;
+    const daily: number[] = [];
+    for (const entry of byDay.values()) {
+      num += entry.num;
+      den += entry.den;
+      if (entry.den > 0) daily.push(entry.num / entry.den);
+    }
+    return { sessions: totals.sessions ?? 0, people: totals.people, num, den, daily };
+  }
+
+  /** Pull requests the people linked in `[fromDay, toDay)`, merged and closed unmerged, each counted once. */
+  private pullRequestsOf(people: string[], fromDay: string, toDay: string): { merged: number; closed: number } {
+    const rows = this.ctx.storage.sql
+      .exec<{ state: string; n: number }>(
+        `SELECT json_extract(pr, '$.state') AS state, COUNT(DISTINCT json_extract(pr, '$.repo') || '#' || json_extract(pr, '$.number')) AS n
+         FROM events WHERE kind = 'pr.linked' AND at >= ? AND at < ? AND person_id IN (SELECT value FROM json_each(?))
+           AND json_extract(pr, '$.state') IN ('merged', 'closed') GROUP BY 1`,
+        fromDay,
+        toDay,
+        JSON.stringify(people),
+      )
+      .toArray();
+    return { merged: rows.find((row) => row.state === "merged")?.n ?? 0, closed: rows.find((row) => row.state === "closed")?.n ?? 0 };
+  }
+
+  /** The before and after card of one published playbook, computed now from the store. */
+  private measurePlaybook(row: PlaybookRow, nowMs: number): MeasureResult {
+    const published = row.published_at ?? row.created_at;
+    const day = (offset: number) => dayOfMs(Date.parse(published) + offset * DAY_MS);
+    const metric: PlaybookMetricRow = row.primary_metric === null ? null : (JSON.parse(row.primary_metric) as NonNullable<PlaybookMetricRow>);
+    const { treatment, comparison } = this.playbookPeople(row, day(-2 * MEASURE_WINDOW_DAYS), dayOfMs(nowMs + DAY_MS));
+    const group = (people: string[], afterDays: number): GroupStats => ({
+      prior: this.windowStats(people, metric, day(-2 * MEASURE_WINDOW_DAYS), day(-MEASURE_WINDOW_DAYS)),
+      before: this.windowStats(people, metric, day(-MEASURE_WINDOW_DAYS), day(0)),
+      after: this.windowStats(people, metric, day(0), day(Math.max(afterDays, 1))),
+    });
+    let afterDays = afterDaysFor(published, nowMs, false);
+    let treated = group(treatment, afterDays);
+    let compared = comparison === null ? null : group(comparison, afterDays);
+    const short = shortfall([treated.before, treated.after, ...(compared ? [compared.before, compared.after] : [])]) !== null;
+    if (short && afterDaysFor(published, nowMs, true) !== afterDays) {
+      afterDays = afterDaysFor(published, nowMs, true);
+      treated = group(treatment, afterDays);
+      compared = comparison === null ? null : group(comparison, afterDays);
+    }
+    const sql = this.ctx.storage.sql;
+    const isRule = row.kind === "rule" && row.published_record_id !== null;
+    const deliveredTo = `FROM events, json_each(events.rules) AS delivered
+       WHERE events.kind = 'rule.delivered' AND json_extract(delivered.value, '$.record_id') = ? AND json_extract(delivered.value, '$.owner_id') = ?`;
+    const lastUsed = isRule ? sql.exec<{ at: string | null }>(`SELECT MAX(events.at) AS at ${deliveredTo}`, row.published_record_id, row.target_owner_id).one().at : null;
+    let adherence: { in_scope: number; reporting: number; delivered: number } | null = null;
+    if (isRule) {
+      // One set of sessions for both sides: the team's since publishing and
+      // since the oldest event retention left. Of those, the ones that sent
+      // anything at Activity or above could report a delivery; a delivery
+      // counts only in its own session, by person, session, owner and record.
+      const oldest = sql.exec<{ at: string | null }>("SELECT MIN(at) AS at FROM events").one().at;
+      const since = oldest !== null && oldest > published ? oldest : published;
+      const counted = sql
+        .exec<{ in_scope: number; reporting: number | null; delivered: number | null }>(
+          `SELECT COUNT(*) AS in_scope,
+             SUM(EXISTS (SELECT 1 FROM events WHERE events.person_id = s.person_id AND events.session_id = s.session_id AND events.level >= 2)) AS reporting,
+             SUM(EXISTS (SELECT 1 FROM events, json_each(events.rules) AS delivered
+               WHERE events.person_id = s.person_id AND events.session_id = s.session_id AND events.kind = 'rule.delivered'
+                 AND json_extract(delivered.value, '$.record_id') = ? AND json_extract(delivered.value, '$.owner_id') = ?)) AS delivered
+           FROM sessions AS s WHERE COALESCE(s.started_at, s.first_at) >= ? AND s.person_id IN (SELECT value FROM json_each(?))`,
+          row.published_record_id,
+          row.target_owner_id,
+          since,
+          JSON.stringify(treatment),
+        )
+        .one();
+      adherence = { in_scope: counted.in_scope, reporting: counted.reporting ?? 0, delivered: counted.delivered ?? 0 };
+    }
+    const cost = (fromDay: string, toDay: string) => {
+      const stats = this.windowStats(treatment, null, fromDay, toDay);
+      return stats.den > 0 ? Math.round(stats.num / stats.den) : null;
+    };
+    return measure({
+      metric: metric ?? null,
+      published_at: published,
+      now_ms: nowMs,
+      after_days: afterDays,
+      treatment: treated,
+      comparison: compared,
+      adherence,
+      last_used: lastUsed,
+      novelty: {
+        weeks_1_2: this.windowStats(treatment, metric, day(0), day(14)),
+        weeks_3_4: this.windowStats(treatment, metric, day(14), day(MEASURE_WINDOW_DAYS)),
+      },
+      guardrails: {
+        cost_per_session: { before: cost(day(-MEASURE_WINDOW_DAYS), day(0)), after: cost(day(0), day(Math.max(afterDays, 1))) },
+        prs: { before: this.pullRequestsOf(treatment, day(-MEASURE_WINDOW_DAYS), day(0)), after: this.pullRequestsOf(treatment, day(0), day(Math.max(afterDays, 1))) },
+      },
+    });
+  }
+
+  /**
+   * The daily measurement (#1440): every live playbook, newest first, at most
+   * 50, its card stored, and an active one flagged when it hurt or nobody got
+   * it. Nothing is ever retired here. Returns how many were measured and
+   * flagged.
+   */
+  private measurePlaybooks(orgId: string, nowMs: number): { measured: number; flagged: number } {
+    const sql = this.ctx.storage.sql;
+    // Never measured first, then the longest since measured, so the cap
+    // rotates: every live playbook is measured within a few days.
+    const rows = sql
+      .exec<PlaybookRow>(
+        `SELECT ${PLAYBOOK_COLUMNS} FROM playbooks WHERE status IN ('active', 'flagged') AND published_at IS NOT NULL
+         ORDER BY (SELECT computed_at FROM playbook_results AS r WHERE r.playbook_id = playbooks.playbook_id) IS NOT NULL,
+           (SELECT computed_at FROM playbook_results AS r WHERE r.playbook_id = playbooks.playbook_id), published_at DESC, playbook_id LIMIT ?`,
+        MAX_MEASURED,
+      )
+      .toArray();
+    let flagged = 0;
+    for (const row of rows) {
+      const result = this.measurePlaybook(row, nowMs);
+      const reason = row.status === "active" ? flagReasonOf(result, row.kind, row.published_at ?? row.created_at, nowMs) : null;
+      this.ctx.storage.transactionSync(() => {
+        sql.exec(
+          `INSERT INTO playbook_results (playbook_id, computed_at, result, flag_reason) VALUES (?, ?, ?, ?)
+           ON CONFLICT (playbook_id) DO UPDATE SET computed_at = excluded.computed_at, result = excluded.result,
+             flag_reason = COALESCE(excluded.flag_reason, playbook_results.flag_reason)`,
+          row.playbook_id,
+          result.computed_at,
+          JSON.stringify(result),
+          reason,
+        );
+        if (reason === null) return;
+        sql.exec("UPDATE playbooks SET status = 'flagged', updated_at = ? WHERE playbook_id = ? AND status = 'active'", iso(nowMs), row.playbook_id);
+        const id = `playbook_flag_${row.playbook_id}_${dayOfMs(nowMs)}`;
+        this.ctx.storage.kv.put(`${STORE_AUDIT_PREFIX}${id}`, {
+          id,
+          org_id: orgId,
+          action: "playbook.flag",
+          detail: JSON.stringify({ playbook_id: row.playbook_id, reason, verdict: result.verdict }),
+          at: iso(nowMs),
+        } satisfies StoreAudit);
+        flagged += 1;
+      });
+    }
+    return { measured: rows.length, flagged };
+  }
+
+  /** One run of the daily measurement, for tests with a fake clock. */
+  async runPlaybookMeasure(orgId: string, nowMs: number): Promise<{ measured: number; flagged: number } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const run = this.measurePlaybooks(orgId, nowMs);
+    await this.sendStoreAudits(nowMs);
+    await this.scheduleJobs(nowMs);
+    return run;
+  }
+
+  /** A live playbook's card: the one the daily job stored, else one computed now. Null before it is published. */
+  async playbookResults(orgId: string, playbookId: string, nowMs: number): Promise<{ result: MeasureResult | null; flag_reason: string | null } | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const row = playbookRow(this.ctx.storage.sql, playbookId);
+    if (!row) return null;
+    const stored = this.ctx.storage.sql
+      .exec<{ result: string; flag_reason: string | null }>("SELECT result, flag_reason FROM playbook_results WHERE playbook_id = ?", playbookId)
+      .toArray()[0];
+    if (stored) return { result: JSON.parse(stored.result) as MeasureResult, flag_reason: stored.flag_reason };
+    if (row.published_at === null) return { result: null, flag_reason: null };
+    return { result: this.measurePlaybook(row, nowMs), flag_reason: null };
+  }
+
+  /**
+   * What a reviewer weighs before publishing (#1440): who it would have
+   * reached in the last 28 days, what it costs every chat against the
+   * target's budget of always-on rules, and the live rules it overlaps.
+   */
+  async reviewPlaybook(orgId: string, playbookId: string, nowMs: number, ownerNames: Record<string, string> = {}): Promise<PlaybookReview | null | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const row = playbookRow(sql, playbookId);
+    if (!row) return null;
+    const fromDay = dayOfMs(nowMs - MEASURE_WINDOW_DAYS * DAY_MS);
+    const toDay = dayOfMs(nowMs + DAY_MS);
+    const { treatment } = this.playbookPeople(row, fromDay, toDay);
+    const reach = this.windowStats(treatment, null, fromDay, toDay);
+    const live = sql
+      .exec<{ playbook_id: string; title: string; text: string; target_owner_id: string; target_kind: string; rule_kind: string | null; path_globs: string; required: number }>(
+        `SELECT playbook_id, title, text, target_owner_id, target_kind, rule_kind, path_globs, required FROM playbooks
+         WHERE status IN ('active', 'flagged') AND kind = 'rule' AND playbook_id <> ? AND (target_owner_id = ? OR target_kind = 'org')`,
+        playbookId,
+        row.target_owner_id,
+      )
+      .toArray();
+    return {
+      reach: { sessions: reach.sessions, people: reach.people, days: MEASURE_WINDOW_DAYS },
+      context: {
+        tokens: row.kind === "rule" ? tokensOf(row.text) : 0,
+        live_tokens: live.reduce((sum, item) => sum + tokensOf(item.text), 0),
+        budget: CONTEXT_BUDGET_TOKENS,
+      },
+      section: {
+        bytes:
+          bytesOf(TEAM_HEADING) +
+          live.reduce(
+            (sum, item) =>
+              sum +
+              bytesOf(
+                teamLine({
+                  id: item.playbook_id,
+                  required: item.required === 1,
+                  owner_name: ownerNames[item.target_owner_id] ?? null,
+                  path_globs: JSON.parse(item.path_globs) as string[],
+                  rule_kind: item.rule_kind,
+                  text: item.text,
+                }),
+              ) +
+              1,
+            0,
+          ),
+        budget: TEAM_RULES_MAX_BYTES,
+        owner_name: ownerNames[row.target_owner_id] ?? null,
+      },
+      conflicts: live
+        .map((item) => ({ playbook_id: item.playbook_id, title: item.title, target_owner_id: item.target_owner_id, overlap: overlap(row.text, item.text) }))
+        .filter((item) => row.kind === "rule" && item.overlap >= CONFLICT_OVERLAP)
+        .toSorted((a, b) => b.overlap - a.overlap),
+    };
+  }
+
+  /** An admin keeps a flagged playbook: it is active again until the job flags it anew. */
+  async keepPlaybook(orgId: string, playbookId: string, by: string, nowMs: number): Promise<Playbook | { refusal: PlaybookRefusal } | OtherOrganization> {
+    if (!this.claim(orgId)) return otherOrganization;
+    const sql = this.ctx.storage.sql;
+    const refusal = this.ctx.storage.transactionSync((): PlaybookRefusal | null => {
+      const row = playbookRow(sql, playbookId);
+      if (!row) return "not_found";
+      if (row.status !== "flagged") return "playbook_closed";
+      sql.exec("UPDATE playbooks SET status = 'active', decided_by = ?, decided_at = ?, updated_at = ? WHERE playbook_id = ?", by, iso(nowMs), iso(nowMs), playbookId);
+      sql.exec("UPDATE playbook_results SET flag_reason = NULL WHERE playbook_id = ?", playbookId);
+      return null;
+    });
+    if (refusal !== null) return { refusal };
+    const row = playbookRow(sql, playbookId);
+    return row ? playbookOf(row) : { refusal: "not_found" };
   }
 
   /**

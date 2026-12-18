@@ -46,16 +46,27 @@ pub(super) struct State {
 pub(super) struct FakeIngest {
     pub config: Config,
     pub state: Arc<Mutex<State>>,
+    server: Arc<tiny_http::Server>,
+}
+
+/// Stops the server when the test ends: tiny_http keeps an accept thread and
+/// idle workers alive for as long as the server lives, and a whole test run
+/// that never stops them runs out of threads on macOS.
+impl Drop for FakeIngest {
+    fn drop(&mut self) {
+        self.server.unblock();
+    }
 }
 
 impl FakeIngest {
     pub fn start() -> Self {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let serving = server.clone();
         let port = server.server_addr().to_ip().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
         std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
+            for mut request in serving.incoming_requests() {
                 let mut body = String::new();
                 request.as_reader().read_to_string(&mut body).ok();
                 let line = format!("{} {}", request.method().as_str(), request.url());
@@ -94,7 +105,7 @@ impl FakeIngest {
                 });
             }
         });
-        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
+        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state, server }
     }
 
     pub fn reply_next(&self, reply: Reply) {

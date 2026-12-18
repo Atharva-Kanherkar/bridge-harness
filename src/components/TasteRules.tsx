@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Radio } from "@base-ui/react/radio";
-import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Share2, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, FileText, Lock, Pause, Pencil, Play, Plus, Send, Share2, Trash2, X } from "lucide-react";
 import { Pin, PinOff } from "./pinIcons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
+import { ProposeDialog, proposeTargets, TeamPlaybooks } from "./TeamPlaybooks";
 import type { CloudOwner, ExportTasteRulesResult, ImportTasteRulesResult, MemoryRecord, PermissionSuggestion, TasteEvidence } from "../protocol/generated/protocol";
 
 // The Memory app's Taste tab: rules learned from what you keep, edit and drop
@@ -62,7 +63,7 @@ function Evidence({ recordId, onError }: { recordId: string; onError: (message: 
 /** A rule's trust, signed, one decimal. */
 const trust = (score: number) => `${score > 0 ? "+" : score < 0 ? "−" : ""}${Math.abs(score).toFixed(1)}`;
 
-function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, onDelete, onPause, onResume, onPin, onEdit, onShare, onError }: {
+function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, onDelete, onPause, onResume, onPin, onEdit, onShare, onPropose, onError }: {
   rule: MemoryRecord;
   busy: boolean;
   neverUsed?: boolean;
@@ -71,6 +72,8 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
   onPin?: (pinned: boolean) => void;
   onEdit?: (body: string) => void;
   onShare?: () => void;
+  /** Propose it to a team or the organization, for an admin to decide (#1440). */
+  onPropose?: () => void;
   /** Name the repository on the row, where rules of several are mixed. */
   showRepository?: boolean;
   onApprove?: () => void;
@@ -105,6 +108,7 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
           </span>}
       <span className="flex shrink-0 gap-1">
         {!isReadOnly && !isShared && onShare && editing === undefined && <Button variant="ghost" size="compact" disabled={busy} aria-label={`Share with team: ${rule.body}`} onClick={onShare}><Share2 className="size-3" aria-hidden="true" /> Share with team</Button>}
+        {!isReadOnly && !isShared && onPropose && editing === undefined && <Button variant="ghost" size="compact" disabled={busy} aria-label={`Propose to my team: ${rule.body}`} onClick={onPropose}><Send className="size-3" aria-hidden="true" /> Propose to my team</Button>}
         {!isReadOnly && onEdit && editing === undefined && <Button variant="ghost" size="compact" disabled={busy} aria-label={`Edit rule: ${rule.body}`} onClick={() => setEditing(rule.body)}><Pencil className="size-3" aria-hidden="true" /></Button>}
         {!isReadOnly && onPin && learned && <Button variant="ghost" size="compact" disabled={busy} aria-pressed={Boolean(rule.pinned)} aria-label={rule.pinned ? `Unpin rule: ${rule.body}` : `Pin rule: ${rule.body}`} onClick={() => onPin(!rule.pinned)}>
           {rule.pinned ? <PinOff className="size-3" aria-hidden="true" /> : <Pin className="size-3" aria-hidden="true" />}
@@ -257,6 +261,10 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   const [paused, setPaused] = useState<MemoryRecord[]>([]);
   const [neverUsed, setNeverUsed] = useState<ReadonlySet<string>>(new Set());
   const [owners, setOwners] = useState<CloudOwner[]>([]);
+  // Sharing copies through Taste rules sync; proposing does not need it.
+  const [tasteSync, setTasteSync] = useState(false);
+  const [proposingRule, setProposingRule] = useState<MemoryRecord>();
+  const [proposed, setProposed] = useState(0);
   // The repository whose files panel is open.
   const [files, setFiles] = useState<string>();
   const [suggested, setSuggested] = useState<PermissionSuggestion[]>([]);
@@ -269,7 +277,8 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   const [shareFailure, setShareFailure] = useState<string>();
   const [shareNotice, setShareNotice] = useState<string>();
 
-  const teams = owners.filter(owner => owner.kind === "team");
+  const teams = tasteSync ? owners.filter(owner => owner.kind === "team") : [];
+  const canPropose = proposeTargets(owners).length > 0;
 
   const load = async () => {
     const [proposed, current, resting, hints] = await Promise.all([
@@ -290,10 +299,10 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       try {
         const status = await bridgeApi.syncStatus();
         if (request !== ticket) return;
-        const next = status.available && status.collections.some(entry => entry.collection === "taste_rule" && entry.enabled)
-          ? (await bridgeApi.listCloudOwners()).owners
-          : [];
-        if (request === ticket) setOwners(next);
+        const next = status.available ? (await bridgeApi.listCloudOwners()).owners : [];
+        if (request !== ticket) return;
+        setOwners(next);
+        setTasteSync(status.collections.some(entry => entry.collection === "taste_rule" && entry.enabled));
       } catch {
         if (request === ticket) setOwners([]);
       }
@@ -411,6 +420,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
               <ul aria-label={`Taste rules for ${repositoryLabel(scope)}`} className="divide-y divide-foreground/8 border-y border-foreground/8">
                 {rules.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} neverUsed={neverUsed.has(rule.id)}
                   onShare={teams.length > 0 ? () => openShare(rule) : undefined}
+                  onPropose={canPropose ? () => { setShareNotice(undefined); setProposingRule(rule); } : undefined}
                   onDelete={() => void act(() => bridgeApi.deleteMemoryRecord(rule.id), "Couldn't delete that rule.")}
                   onPause={() => void act(() => bridgeApi.setTasteRuleState(rule.id, { state: "paused" }), "Couldn't pause that rule.")}
                   onPin={pinned => void act(() => bridgeApi.setTasteRuleState(rule.id, { pinned }), "Couldn't pin that rule.")}
@@ -419,6 +429,7 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
             </div>)}
           </div>}
     </section>
+    <TeamPlaybooks owners={owners} refresh={proposed} onError={onError} />
     <Suggestions items={suggested} busy={busy}
       onDismiss={key => void act(() => bridgeApi.dismissPermissionSuggestion(key), "Couldn't dismiss that suggestion.")}
       onRule={item => void act(async () => {
@@ -434,11 +445,14 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
       <ul aria-label="Paused taste rules" className="divide-y divide-foreground/8 border-y border-foreground/8">
         {paused.map(rule => <RuleRow key={rule.id} rule={rule} busy={busy} onError={onError} showRepository
           onShare={teams.length > 0 ? () => openShare(rule) : undefined}
+          onPropose={canPropose ? () => { setShareNotice(undefined); setProposingRule(rule); } : undefined}
           onResume={() => void act(() => bridgeApi.setTasteRuleState(rule.id, { state: "active" }), "Couldn't resume that rule.")}
           onDelete={() => void act(() => bridgeApi.deleteMemoryRecord(rule.id), "Couldn't delete that rule.")} />)}
       </ul>
       <p className="mt-2 px-0.5 text-meta text-faint">A learned rule pauses itself when what it shapes keeps getting dropped. Paused rules reach no review and no chat.</p>
     </section>}
+    <ProposeDialog rule={proposingRule} owners={owners} onClose={() => setProposingRule(undefined)}
+      onDone={message => { setProposingRule(undefined); setShareNotice(message); setProposed(count => count + 1); }} />
     <Dialog open={Boolean(sharingRule)} onOpenChange={open => { if (!open && !sharing) closeShare(); }}>
       <DialogContent aria-label="Share rule with team" className="max-w-md" showCloseButton={false}>
         <DialogHeader>

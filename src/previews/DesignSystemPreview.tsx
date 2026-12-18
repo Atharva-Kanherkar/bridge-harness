@@ -1,6 +1,6 @@
 /* oxlint-disable bridge/button-standard -- the table below walks every variant by name */
 import { useState, type ReactNode } from "react";
-import { Bell, Blocks, CircleCheck, Copy, Download, Filter, FolderGit2, Inbox, Pause, Pencil, Play, Plus, Rocket, SlidersHorizontal, Trash2, TriangleAlert, Workflow } from "lucide-react";
+import { Bell, CircleCheck, Copy, Download, Filter, FolderGit2, Grid2X2, Inbox, Pause, Pencil, Play, Plus, Rocket, SlidersHorizontal, Trash2, TriangleAlert, Waypoints } from "lucide-react";
 import { useThemePreference } from "../theme";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AppPage, Count, MetaLine, SectionHeading } from "@/components/ui/app-page";
@@ -35,7 +35,7 @@ export function DesignSystemPreview() {
   const [tab, setTab] = useState<"parts" | "page" | "states">("parts");
   const [query, setQuery] = useState("");
   return <TooltipProvider><div className="@container/main h-dvh bg-background text-foreground">
-    <AppPage lead="tabs" toolbar={<AppToolbar icon={Blocks} name="Design system">
+    <AppPage lead="tabs" toolbar={<AppToolbar icon={Grid2X2} name="Design system">
       <SearchReveal label="Search parts" value={query} onChange={setQuery} />
       <Button variant="outline" onClick={() => setPreference(dark ? "light" : "dark")}>{dark ? "Light" : "Dark"}</Button>
       <ToolbarSeparator />
@@ -126,7 +126,7 @@ function Page() {
   return <>
     <section>
       <ScreenHeading title="Workflows" description="Jobs your agents run on a schedule or when something happens." action={<><Button variant="outline"><Play aria-hidden="true" />Run now</Button><MoreMenu label="More for workflows" actions={[{ label: "Pause all", icon: Pause, onSelect: noop }]} /></>} />
-      <MetaLine spread className="mb-2"><span className="flex items-center gap-1.5"><Workflow aria-hidden="true" />3 workflows</span><span className="flex items-center gap-1.5"><CircleCheck aria-hidden="true" />41 runs this week</span></MetaLine>
+      <MetaLine spread className="mb-2"><span className="flex items-center gap-1.5"><Waypoints aria-hidden="true" />3 workflows</span><span className="flex items-center gap-1.5"><CircleCheck aria-hidden="true" />41 runs this week</span></MetaLine>
       {JOBS.map(job => <ListRow key={job.title} icon={job.icon} title={job.title} badge={job.state} description={job.detail} tone={job.danger ? "danger" : "default"} onOpen={noop} />)}
     </section>
     <section>
@@ -147,7 +147,7 @@ function Page() {
 function States() {
   return <>
     <Part title="Waiting on you" description="An outlined row, with the one thing to do at its end.">
-      <ListRow rule="box" icon={Workflow} title="Ship the release notes" description="Waiting 12 minutes for approval" end={<Button variant="outline">Review run</Button>} />
+      <ListRow rule="box" icon={Waypoints} title="Ship the release notes" description="Waiting 12 minutes for approval" end={<Button variant="outline">Review run</Button>} />
     </Part>
     <Part title="Notice" description="A row of its own under the toolbar, never over an action.">
       <Alert variant="warning"><TriangleAlert aria-hidden="true" /><AlertTitle>GitHub is not answering</AlertTitle><AlertDescription>Bridge shows what it read 12 minutes ago.</AlertDescription></Alert>

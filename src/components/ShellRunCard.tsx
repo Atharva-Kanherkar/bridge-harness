@@ -1,5 +1,6 @@
 import { memo, useState } from "react";
-import { Square, SquareTerminal } from "lucide-react";
+import { Square } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { SkeletonDot } from "./ui/skeleton";
@@ -38,7 +39,7 @@ export const ShellRunCard = memo(function ShellRunCard({ item, onStop }: {
     className="ml-auto w-full max-w-[85%] min-w-0 overflow-hidden rounded-card border border-border bg-card"
   >
     <header className="flex min-w-0 items-center gap-2 px-3 py-2">
-      <SquareTerminal aria-hidden className="size-4 shrink-0 text-muted-foreground"/>
+      <APP_GLYPHS.terminals aria-hidden className="size-4 shrink-0 text-muted-foreground"/>
       <code className="min-w-0 flex-1 truncate font-mono text-ui text-foreground"><span aria-hidden className="text-muted-foreground">$ </span>{run.command}</code>
       {running ? <>
         <SkeletonDot label="Command running"/>

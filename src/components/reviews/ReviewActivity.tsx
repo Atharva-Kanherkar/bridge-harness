@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Ban, ChevronRight, CircleAlert, FileSearch, SquareTerminal } from "lucide-react";
+import { Ban, ChevronRight, CircleAlert, FileSearch } from "lucide-react";
+import { APP_GLYPHS } from "../../apps/registry";
 import { SkeletonDot, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { bridgeApi } from "../../api";
@@ -39,7 +40,7 @@ function PromptBubble({ entry }: { entry: ReviewActivityEntry }) {
 }
 
 function Step({ entry }: { entry: ReviewActivityEntry }) {
-  const Icon = entry.kind === "command" ? SquareTerminal : entry.kind === "denied" ? Ban : entry.kind === "error" ? CircleAlert : FileSearch;
+  const Icon = entry.kind === "command" ? APP_GLYPHS.terminals : entry.kind === "denied" ? Ban : entry.kind === "error" ? CircleAlert : FileSearch;
   // An error step carries the provider's raw failure; a command its own text.
   const text = entry.kind === "error" && entry.text ? friendlyError(entry.text, "The reviewer hit an error.") : entry.text;
   return <li className={cn("flex min-w-0 items-baseline gap-2 border-l border-border/70 py-0.5 pl-3 text-meta",

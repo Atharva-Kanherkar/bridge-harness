@@ -236,6 +236,11 @@ methods![
     (GetDreamReport, "memory", "get_dream_report"),
     (UndoDreamOperation, "memory", "undo_dream_operation"),
     (UndoDream, "memory", "undo_dream"),
+    // memories not worth keeping, which only the person clears, and the topics
+    // a dream sorts the rest into
+    (GetCleanupSuggestions, "memory", "get_cleanup_suggestions"),
+    (CleanUp, "memory", "clean_up"),
+    (GetTopics, "memory", "get_topics"),
     // taste — rules learned from what a person keeps, edits and drops; they
     // are memory records, approved and edited through the memory methods
     (ListTasteRules, "taste", "list_taste_rules"),
@@ -374,6 +379,12 @@ methods![
     (SaveView, "notes", "save_view"),
     (DeleteView, "notes", "delete_view"),
     (QueryDatabase, "notes", "query_database"),
+    (SetActivePage, "notes", "set_active_page"),
+    (ListPageComments, "notes", "list_page_comments"),
+    (AddPageComment, "notes", "add_page_comment"),
+    (ResolvePageComment, "notes", "resolve_page_comment"),
+    (DispatchCommentToAgent, "notes", "dispatch_comment_to_agent"),
+    (DecideCommentDispatch, "notes", "decide_comment_dispatch"),
     // artifacts: notes pages shared with people, teams, organizations or the web
     (PublishArtifact, "artifacts", "publish_artifact"),
     (ShareArtifact, "artifacts", "share_artifact"),
@@ -409,6 +420,7 @@ methods![
     (UsageInsights, "usage", "insights"),
     (UsageRunOrgInsight, "usage", "run_org_insight"),
     (UsageListOrgInsights, "usage", "list_org_insights"),
+    (UsageDraftOrgPlaybook, "usage", "draft_org_playbook"),
     (UsageRecordPresence, "usage", "record_presence"),
     (UsageScreenTime, "usage", "screen_time"),
     // menu-bar meter (CodexBar port)
@@ -471,12 +483,25 @@ methods![
     (ListCloudOwners, "sync", "list_cloud_owners"),
     (LeaveCloudOwner, "sync", "leave_cloud_owner"),
     (ShareTasteRule, "sync", "share_taste_rule"),
+    (ProposePlaybook, "sync", "propose_playbook"),
+    (ListMyPlaybooks, "sync", "list_my_playbooks"),
+    (ListPlaybookDrafts, "sync", "list_playbook_drafts"),
+    (ResolvePlaybookDraft, "sync", "resolve_playbook_draft"),
     // companion — a paired iPhone; no method carries a token or a push token
     (ListCompanions, "companion", "list_companions"),
     (BeginCompanionPairing, "companion", "begin_companion_pairing"),
     (RemoveCompanion, "companion", "remove_companion"),
     (SaveCompanionSettings, "companion", "save_companion_settings"),
     (SendCompanionTest, "companion", "send_companion_test"),
+    // phone: the Bridge phone app on the local network. Managed from the
+    // Mac only: none of these is on the phone's own allowlist.
+    (PhoneLinkStatus, "phone", "phone_link_status"),
+    (SavePhoneLinkSettings, "phone", "save_phone_link_settings"),
+    (CreatePhoneOffer, "phone", "create_phone_offer"),
+    (CancelPhoneOffer, "phone", "cancel_phone_offer"),
+    (RenamePhoneDevice, "phone", "rename_phone_device"),
+    (RevokePhoneDevice, "phone", "revoke_phone_device"),
+    (ResetPhoneLink, "phone", "reset_phone_link"),
     // configuration
     (GetConfigState, "config", "get_config_state"),
     (SaveHarnessConfig, "config", "save_harness_config"),
@@ -616,6 +641,14 @@ methods![
     (PostReview, "reviews", "post_review"),
     (GetReviewJobSettings, "reviews", "get_review_job_settings"),
     (SaveReviewJobSettings, "reviews", "save_review_job_settings"),
+    // bench: the person's own chats replayed against a model and graded
+    (BenchCandidates, "bench", "bench_candidates"),
+    (BenchEstimate, "bench", "bench_estimate"),
+    (StartBench, "bench", "start_bench"),
+    (CancelBench, "bench", "cancel_bench"),
+    (BenchRun, "bench", "bench_run"),
+    (BenchResult, "bench", "bench_result"),
+    (ListBenchRuns, "bench", "list_bench_runs"),
 ];
 
 impl MethodName {

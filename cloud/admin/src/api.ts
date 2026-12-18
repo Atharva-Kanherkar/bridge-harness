@@ -624,6 +624,64 @@ export interface RepositoryList {
   next_cursor: string | null;
 }
 
+/** What a set of linked pull requests turned into (Team Dashboard 17). Billed and API-equivalent are never added. */
+export interface OutcomeFigures {
+  prs: number;
+  merged: number;
+  closed: number;
+  open: number;
+  merge_rate: number | null;
+  median_hours_to_merge: number | null;
+  billed_per_merged_microusd: number | null;
+  api_equivalent_per_merged_microusd: number | null;
+  reviewed: number;
+  findings_per_reviewed: number | null;
+}
+
+/** Outcomes: pull requests first linked in the range, below Activity only the level. */
+export type Outcomes =
+  | { state: "needs_activity"; level: TelemetryLevel; from: string; to: string }
+  | {
+      state: "ready";
+      level: TelemetryLevel;
+      from: string;
+      to: string;
+      totals: OutcomeFigures;
+      by_team: (OutcomeFigures & { team_id: string; name: string | null })[];
+      by_repo: (OutcomeFigures & { repo: string })[];
+      by_harness: (OutcomeFigures & { harness: string })[];
+    };
+
+export type RoiVerdict = "thin_data" | "barely_used" | "needs_more" | "at_limit" | "could_downgrade" | "right_sized";
+
+/** One open seat's ROI (Team Dashboard 17). */
+export interface SeatRoiRow {
+  seat_id: string;
+  person_id: string;
+  name: string | null;
+  email: string | null;
+  harness: string;
+  plan: string;
+  plan_label: string | null;
+  monthly_microusd: number;
+  started_on: string;
+  verdict: RoiVerdict;
+  reason: string;
+  best_guess: Exclude<RoiVerdict, "thin_data">;
+  suggested_plan: string | null;
+  monthly_impact_microusd: number | null;
+  api_equivalent_microusd: number | null;
+  seat_cost_microusd: number;
+  value_multiple: number | null;
+}
+
+export interface SeatRoi {
+  today: string;
+  window_days: number;
+  seats: SeatRoiRow[];
+  totals: { seats: number; monthly_microusd: number; monthly_impact_microusd: number };
+}
+
 export interface RepositoryPage {
   from: string;
   to: string;
@@ -1021,6 +1079,109 @@ export interface Invitation {
   created_at: string;
 }
 
+/** Playbooks (#1440): rules and recommendations admins publish to a team or the organization. */
+export type PlaybookKind = "rule" | "mcp_setup" | "model_default";
+export type PlaybookStatus = "candidate" | "active" | "flagged" | "dismissed" | "withdrawn" | "retired";
+export type PlaybookRuleKind = "code_prefer" | "review_prefer" | "review_avoid";
+export type PlaybookMetric = { kind: "tool_failure_rate"; tool: string } | { kind: "turn_failure_rate" | "denial_rate" | "cost_per_session" };
+
+export interface Playbook {
+  playbook_id: string;
+  kind: PlaybookKind;
+  source: "manual" | "member" | "agent";
+  status: PlaybookStatus;
+  target_owner_id: string;
+  target_kind: "org" | "team";
+  title: string;
+  text: string;
+  rule_kind: PlaybookRuleKind | null;
+  path_globs: string[];
+  required: boolean;
+  reason: string | null;
+  primary_metric: PlaybookMetric | null;
+  /** A model default's harness and model, or the harness and model that drafted an agent's draft (#1440); else null. */
+  harness: string | null;
+  model: string | null;
+  author_person_id: string;
+  created_at: string;
+  decided_by: string | null;
+  decided_at: string | null;
+  comment: string | null;
+  published_at: string | null;
+  published_record_id: string | null;
+  /** Sessions a playbook points to; an agent's draft keeps what each cited label stood for. */
+  evidence?: PlaybookEvidence[];
+  /** The live playbook an agent's draft suggests it replaces. */
+  replaces_suggested?: string | null;
+}
+
+export interface PlaybookEvidence {
+  kind: "session" | "finding";
+  id: string;
+  label?: string;
+  text?: string;
+}
+
+export type PlaybookPeople = Record<string, { name: string | null; email: string | null }>;
+
+export interface PlaybookInput {
+  kind: PlaybookKind;
+  target_owner_id: string;
+  title: string;
+  text: string;
+  rule_kind?: PlaybookRuleKind;
+  path_globs?: string[];
+  required?: boolean;
+  reason?: string;
+  primary_metric?: PlaybookMetric | null;
+  /** Both required for a model default, and refused on any other kind. */
+  harness?: string;
+  model?: string;
+}
+
+/** A live playbook as a member is shown it: what reaches them, not who asked for it or why. */
+export type ReachingPlaybook = Pick<
+  Playbook,
+  "playbook_id" | "kind" | "status" | "target_owner_id" | "target_kind" | "title" | "text" | "rule_kind" | "path_globs" | "required" | "harness" | "model" | "created_at" | "published_at"
+>;
+
+export interface PlaybookPublishInput {
+  title?: string;
+  text?: string;
+  required?: boolean;
+  comment?: string;
+  replaces?: string;
+}
+
+export interface PlaybookReview {
+  reach: { sessions: number; people: number; days: number };
+  context: { tokens: number; live_tokens: number; budget: number };
+  /** The desktop's team section without this rule, in UTF-8 bytes, against its cap; and the owner name its line carries. */
+  section: { bytes: number; budget: number; owner_name: string | null };
+  conflicts: { playbook_id: string; title: string; target_owner_id: string; overlap: number }[];
+}
+
+type PlaybookCounts = { sessions: number; people: number };
+
+export interface PlaybookResult {
+  computed_at: string;
+  adherence: number | null;
+  adoption: "adopted" | "not_adopted" | "unknown" | null;
+  last_used: string | null;
+  never_used: boolean;
+  verdict: "measuring" | "likely_helped" | "no_detectable_change" | "likely_hurt" | "not_enough_data";
+  reason?: "too_few_sessions" | "too_few_people" | "too_few_observations" | "no_comparison" | "no_metric" | "pretrend" | "not_adopted" | "delivery_unknown";
+  estimate?: number;
+  interval?: [number, number];
+  windows: { before_days: number; after_days: number };
+  counts: { treatment: { before: PlaybookCounts; after: PlaybookCounts }; comparison: { before: PlaybookCounts; after: PlaybookCounts } | null };
+  novelty?: { weeks_1_2: number | null; weeks_3_4: number | null };
+  guardrails: {
+    cost_per_session: { before: number | null; after: number | null };
+    prs: { before: { merged: number; closed: number }; after: { merged: number; closed: number } };
+  };
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -1237,6 +1398,11 @@ export class Api {
     return answer.deleted_owner_ids;
   }
 
+  /** Each open seat's ROI verdict over the last 30 days (Team Dashboard 17). */
+  seatRoi(orgId: string): Promise<SeatRoi> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/seats/roi`);
+  }
+
   /** One page of the seat ledger: open, ended or all seats, newest start first. */
   seats(orgId: string, status: "open" | "ended" | "all", cursor?: string): Promise<SeatList> {
     const params = new URLSearchParams({ status });
@@ -1336,6 +1502,44 @@ export class Api {
   }
 
   /** What needs attention, as far as the caller may see it. `all` adds what was acknowledged or is over. */
+  /** Playbooks (#1440) in one tab of the queue: `candidates`, `active` (with flagged), `flagged` or `closed`. */
+  playbooks(orgId: string, status: "candidates" | "active" | "flagged" | "closed"): Promise<{ playbooks: Playbook[]; people: PlaybookPeople; scope: "organization" | "teams" }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks?status=${status}`);
+  }
+
+  /** The caller's own proposals and the live playbooks that reach them. */
+  myPlaybooks(orgId: string): Promise<{ proposals: Playbook[]; active: ReachingPlaybook[]; max_open_proposals: number }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/mine`);
+  }
+
+  /** An admin writes one by hand; `publish` publishes it at once. */
+  async createPlaybook(orgId: string, input: PlaybookInput, publish: boolean): Promise<Playbook> {
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks`, { ...input, publish, via: "web" })).playbook;
+  }
+
+  /** A member proposes one for an admin to decide. */
+  async proposePlaybook(orgId: string, input: PlaybookInput): Promise<Playbook> {
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/proposals`, { ...input, via: "web" })).playbook;
+  }
+
+  async publishPlaybook(orgId: string, playbookId: string, input: PlaybookPublishInput): Promise<Playbook> {
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}:publish`, { ...input, via: "web" })).playbook;
+  }
+
+  /** Dismiss, withdraw, retire or keep one; `comment` is what its author sees. */
+  async decidePlaybook(orgId: string, playbookId: string, verb: "dismiss" | "withdraw" | "retire" | "keep", comment: string | null): Promise<Playbook> {
+    const body = verb === "withdraw" || comment === null ? { via: "web" } : { comment, via: "web" };
+    return (await this.request<{ playbook: Playbook }>("POST", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}:${verb}`, body)).playbook;
+  }
+
+  reviewPlaybook(orgId: string, playbookId: string): Promise<PlaybookReview> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}/review`);
+  }
+
+  playbookResults(orgId: string, playbookId: string): Promise<{ result: PlaybookResult | null; flag_reason: "hurt" | "unused" | null }> {
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/playbooks/${enc(playbookId)}/results`);
+  }
+
   findings(orgId: string, query: { status: "open" | "all"; person?: string }): Promise<FindingList> {
     const params = new URLSearchParams({ status: query.status });
     if (query.person) params.set("person", query.person);
@@ -1576,6 +1780,12 @@ export class Api {
     const params = new URLSearchParams({ from: query.from, to: query.to, sort: query.sort, limit: String(query.limit ?? 50) });
     if (query.cursor) params.set("cursor", query.cursor);
     return this.request("GET", `/v1/organizations/${enc(orgId)}/telemetry/repository-usage?${params.toString()}`);
+  }
+
+  /** Outcomes (Team Dashboard 17): the pull requests first linked in the range and what became of them. */
+  outcomes(orgId: string, query: { from: string; to: string }): Promise<Outcomes> {
+    const params = new URLSearchParams({ from: query.from, to: query.to });
+    return this.request("GET", `/v1/organizations/${enc(orgId)}/outcomes?${params.toString()}`);
   }
 
   /** One repository's page; `repo` is `owner/name`, and `cursor` pages its people. */

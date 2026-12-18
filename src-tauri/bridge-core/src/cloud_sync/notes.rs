@@ -179,6 +179,8 @@ pub(crate) struct SpaceReport {
     /// push: this person can no longer edit them. A shared page's copy
     /// (A5b) is wiped or locked on this.
     pub ended: Vec<String>,
+    /// Pages the feed says have requests for the agent open (A8).
+    pub pending_dispatches: Vec<String>,
 }
 
 impl SpaceReport {
@@ -298,6 +300,9 @@ fn pull_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
             continue;
         }
         for head in &answer.changes {
+            if head.pending_dispatches > 0 {
+                report.pending_dispatches.push(head.page_id.clone());
+            }
             if !release_mirror(notes, cloud, target, &head.page_id, report)? {
                 continue;
             }
@@ -911,3 +916,126 @@ fn download_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Spa
 #[cfg(test)]
 #[path = "tests/notes.rs"]
 mod tests;
+
+// ---------------------------------------------------------------- live lane (A7)
+
+/// A page's place for its live socket (`notes/realtime.rs`): the space its
+/// rows apply to, the room's owner, how far it has pulled and pushed, and
+/// whether its history still names local links. Such a page's rows wait for
+/// the pass, which sends it once as a clean baseline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveStart {
+    pub space: String,
+    pub owner_id: String,
+    pub pulled_seq: u64,
+    pub pushed_n: i64,
+    pub legacy: bool,
+}
+
+/// Where a live socket for `page_id` starts, or `None` for a page that may
+/// not have one: never synced, or a shared page's copy whose access ended.
+pub(crate) fn live_start(notes: &NotesService, page_id: &str) -> Result<Option<LiveStart>, BridgeError> {
+    let found: Option<(String, String, i64, i64, bool, bool)> = notes.with_db(|db| {
+        Ok(db
+            .query_row(
+                "SELECT p.space_id, ps.owner_id, ps.pulled_seq, ps.pushed_n, ps.scrubbed_v6, ps.access_revoked_at IS NOT NULL
+                 FROM page_sync ps JOIN pages p ON p.id = ps.page_id
+                 WHERE ps.page_id=?1 AND p.deleted_at IS NULL",
+                params![page_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get::<_, i64>(4)? == 1, row.get(5)?)),
+            )
+            .optional()?)
+    })?;
+    let Some((space, owner_id, pulled_seq, pushed_n, scrubbed, revoked)) = found else { return Ok(None) };
+    if revoked || (pulled_seq <= 0 && pushed_n <= 0) {
+        return Ok(None);
+    }
+    let legacy = !scrubbed && notes.with_db(|db| has_legacy_rows(db, page_id))?;
+    Ok(Some(LiveStart { space, owner_id, pulled_seq: pulled_seq.max(0) as u64, pushed_n, legacy }))
+}
+
+/// Whether the page names an image Cloud does not have yet. Its rows wait
+/// for the pass, which sends images before the text that names them.
+pub(crate) fn live_images_pending(notes: &NotesService, start: &LiveStart, page_id: &str) -> bool {
+    let target = SpaceTarget { space: start.space.clone(), owner_id: start.owner_id.clone() };
+    has_unsent_asset(notes, &target, page_id).unwrap_or(true)
+}
+
+/// One local row the live socket sends on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveRow {
+    pub n: i64,
+    pub update_id: String,
+    pub bytes: Vec<u8>,
+    pub actor: String,
+    pub hlc: String,
+}
+
+/// This device's shared rows of `page_id` after `after_n`, oldest first,
+/// stopping before a row too large for one update (the pass reports it).
+pub(crate) fn live_rows(notes: &NotesService, page_id: &str, after_n: i64) -> Result<Vec<LiveRow>, BridgeError> {
+    let rows: Vec<LocalRow> = notes.with_db(|db| {
+        let mut statement = db.prepare(
+            "SELECT n, update_bytes, actor, hlc FROM page_updates
+             WHERE page_id=?1 AND scope='shared' AND device_id=?2 AND n > ?3 ORDER BY n LIMIT 200",
+        )?;
+        let rows = statement
+            .query_map(params![page_id, notes.device(), after_n], |row| Ok(LocalRow { n: row.get(0)?, bytes: row.get(1)?, actor: row.get(2)?, hlc: row.get(3)? }))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    })?;
+    Ok(rows
+        .into_iter()
+        .take_while(|row| row.bytes.len() <= MAX_UPDATE_BYTES)
+        .map(|row| LiveRow { n: row.n, update_id: doc::update_id(&row.bytes), actor: cloud_actor(&row.actor), hlc: row.hlc, bytes: row.bytes })
+        .collect())
+}
+
+/// Record what the room confirmed: rows through `pushed_n` are in Cloud,
+/// and the page has every room seq through `pulled_seq`. Neither moves back.
+pub(crate) fn live_progress(notes: &NotesService, page_id: &str, pushed_n: Option<i64>, pulled_seq: Option<u64>) -> Result<(), BridgeError> {
+    notes.with_db(|db| {
+        db.execute(
+            &format!(
+                "UPDATE page_sync SET pushed_n=max(pushed_n, coalesce(?2, pushed_n)), pulled_seq=max(pulled_seq, coalesce(?3, pulled_seq)),
+                 last_synced_at=?4, {} WHERE page_id=?1",
+                clear_error()
+            ),
+            params![page_id, pushed_n, pulled_seq.map(|seq| seq as i64), now()],
+        )?;
+        Ok(())
+    })
+}
+
+/// One room row the socket brought.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveUpdate {
+    pub seq: u64,
+    pub update_id: String,
+    pub hlc: String,
+    pub person_id: Option<String>,
+    pub actor: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Apply room rows to the page, logged under [`CLOUD_DEVICE`] as a pull
+/// does. An error names why the page refused them.
+pub(crate) fn live_apply(notes: &NotesService, space: &str, page_id: &str, updates: &[LiveUpdate]) -> Result<(), String> {
+    let rows: Vec<SyncUpdate> = updates
+        .iter()
+        .map(|update| SyncUpdate {
+            update_id: update.update_id.clone(),
+            page_id: page_id.to_owned(),
+            hlc: update.hlc.clone(),
+            actor: update.actor.clone(),
+            device_id: CLOUD_DEVICE.into(),
+            person_id: update.person_id.clone(),
+            bytes: update.bytes.clone(),
+        })
+        .collect();
+    let result = notes.apply_remote(space, &rows).map_err(|error| error.to_string())?;
+    match result.refused.first() {
+        Some(refused) => Err(refused.reason.clone()),
+        None => Ok(()),
+    }
+}

@@ -534,6 +534,45 @@ pub struct UsageRunOrgInsightResult {
     pub detail: Option<String>,
 }
 
+/// Params for `usage/draft_org_playbook` (#1440): fetch a playbook context
+/// for a team or the organization the caller may write for, have the
+/// briefing harness draft one rule from it, check it and post it as a
+/// candidate for an admin to review. `findingId` puts that open finding
+/// first in the context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftOrgPlaybookParams {
+    pub org_id: String,
+    pub target_owner_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_id: Option<String>,
+}
+
+/// How a playbook draft ended. `nothing` means the model found nothing worth
+/// proposing; `unavailable` means nothing was asked (signed out, no harness,
+/// a target the caller may not write for, or telemetry off); `failed` means a
+/// run started and no candidate was kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgPlaybookDraftStatus {
+    Ready,
+    Nothing,
+    Failed,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDraftOrgPlaybookResult {
+    pub status: OrgPlaybookDraftStatus,
+    /// The candidate Bridge Cloud kept, when `ready`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook: Option<super::sync::Playbook>,
+    /// Why there is no candidate, or the model's reason for `nothing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Which scopes the caller may generate: `teams` is absent when any team is
 /// theirs to use (an org owner or admin).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

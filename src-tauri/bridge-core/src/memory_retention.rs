@@ -292,6 +292,8 @@ pub fn restore(db: &Connection, record_id: &str) -> Result<MemoryRecord, BridgeE
         "UPDATE memory_records SET status='superseded', superseded_by=?1 WHERE id=?2",
         params![id, old.id],
     )?;
+    // The person wants this one: neither a dream nor a clean-up asks again.
+    crate::memory_dream::hold(&transaction, &id, crate::memory_cleanup::HOLD_KEPT, &now)?;
     // A group that gained an active member since keeps one, chosen as a pull would.
     memory_ledger::settle_conflict_group(&transaction, &id, &now)?;
     transaction.commit()?;

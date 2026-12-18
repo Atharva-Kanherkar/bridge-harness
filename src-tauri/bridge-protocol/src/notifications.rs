@@ -126,6 +126,12 @@ notifications![
     // A Structure or Turn into tasks reply so far, while it streams. Transient:
     // the settled job and its stored result are the truth.
     (NotesPassProgress, "notes/pass_progress", Transient),
+    // Who else is editing the open page and where their carets are, and the
+    // page's live lane. Transient: presence is only ever now.
+    (NotesPresenceChanged, "notes/presence_changed", Transient),
+    // Refetch hint: a page's comment threads or agent requests moved. A
+    // client that missed it rereads `notes/list_page_comments`.
+    (NotesCommentsChanged, "notes/comments_changed", Transient),
     // Refetch hint: an artifact was published, shared, unpublished, deleted or
     // taken down, or a version changed. Transient: a client that missed it
     // rereads `artifacts/get_artifact`, whose answer is the truth.
@@ -185,6 +191,9 @@ notifications![
     // refused. Payload `{"jobId": "...", "entry": ReviewActivityEntry}`.
     // Transient: a client that missed it rereads `reviews/review_activity`.
     (ReviewActivity, "reviews/activity", Transient),
+    // A benchmark run or one of its tasks moved. Payload `BenchProgress`.
+    // Transient: a client that missed it rereads `bench/bench_run`.
+    (BenchProgress, "bench/progress", Transient),
     // Host-synthesized: the live channel dropped events for this connection.
     // Durable history is intact — replay every watched session from its last
     // cursor via `sessions/replay_session_events`; refetch hints are resent
@@ -252,6 +261,7 @@ mod tests {
             NotificationName::SyncChanged,
             NotificationName::ReviewJobUpdated,
             NotificationName::ReviewActivity,
+            NotificationName::BenchProgress,
         ] {
             assert_eq!(
                 transient.delivery(),

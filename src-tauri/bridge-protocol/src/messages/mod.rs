@@ -31,11 +31,14 @@ mod attention;
 mod auth;
 mod auto;
 mod automations;
+mod bench;
 mod workflows;
 mod limit_recovery;
+mod live_pages;
 mod browser;
 mod clones;
 mod companion;
+mod phone;
 mod keys;
 mod common;
 mod completion;
@@ -79,6 +82,7 @@ mod worktrees;
 
 pub use account::*;
 pub use agents::*;
+pub use live_pages::*;
 pub use apps::*;
 pub use chat_layout::*;
 pub use project_layout::*;
@@ -86,10 +90,12 @@ pub use app_preferences::*;
 pub use approvals::*;
 pub use artifacts::*;
 pub use companion::*;
+pub use phone::*;
 pub use attention::*;
 pub use auth::*;
 pub use auto::*;
 pub use automations::*;
+pub use bench::*;
 pub use workflows::*;
 pub use limit_recovery::*;
 pub use browser::*;
@@ -381,6 +387,9 @@ typed_methods![
     (GetDreamReport, GetDreamReportParams, MemoryDreamReport),
     (UndoDreamOperation, UndoDreamOperationParams, MemoryDreamUndoResult),
     (UndoDream, UndoDreamParams, MemoryDreamUndoResult),
+    (GetCleanupSuggestions, _, MemoryCleanupSuggestions),
+    (CleanUp, CleanUpParams, MemoryCleanUpResult),
+    (GetTopics, _, MemoryTopics),
     // taste
     (ListTasteRules, ListTasteRulesParams, ListTasteRulesResult),
     (GetTasteEvidence, GetTasteEvidenceParams, TasteEvidence),
@@ -515,6 +524,13 @@ typed_methods![
     (SaveView, SaveViewParams, NoteDatabaseView),
     (DeleteView, DeleteViewParams, UnitResult),
     (QueryDatabase, QueryDatabaseParams, DatabaseQueryResult),
+    // notes: live co-editing and comments on synced pages (A7, A8)
+    (SetActivePage, SetActivePageParams, ActivePage),
+    (ListPageComments, ListPageCommentsParams, PageComments),
+    (AddPageComment, AddPageCommentParams, PageComments),
+    (ResolvePageComment, ResolvePageCommentParams, PageComments),
+    (DispatchCommentToAgent, DispatchCommentToAgentParams, PageComments),
+    (DecideCommentDispatch, DecideCommentDispatchParams, PageComments),
     // artifacts: shared pages (stubs until each slice of epic #1455 lands)
     (PublishArtifact, PublishArtifactParams, PublishArtifactResult),
     (ShareArtifact, ShareArtifactParams, Artifact),
@@ -567,11 +583,22 @@ typed_methods![
     (ListCloudOwners, _, CloudOwners),
     (LeaveCloudOwner, LeaveCloudOwnerParams, CloudOwners),
     (ShareTasteRule, ShareTasteRuleParams, ShareTasteRuleResult),
+    (ProposePlaybook, ProposePlaybookParams, Playbook),
+    (ListMyPlaybooks, ListMyPlaybooksParams, MyPlaybooks),
+    (ListPlaybookDrafts, _, PlaybookDrafts),
+    (ResolvePlaybookDraft, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult),
     (ListCompanions, _, CompanionList),
     (BeginCompanionPairing, _, CompanionPairing),
     (RemoveCompanion, RemoveCompanionParams, CompanionList),
     (SaveCompanionSettings, SaveCompanionSettingsParams, CompanionSettings),
     (SendCompanionTest, _, CompanionTestResult),
+    (PhoneLinkStatus, _, PhoneLinkStatus),
+    (SavePhoneLinkSettings, SavePhoneLinkSettingsParams, PhoneLinkStatus),
+    (CreatePhoneOffer, _, PhoneOffer),
+    (CancelPhoneOffer, CancelPhoneOfferParams, PhoneLinkStatus),
+    (RenamePhoneDevice, RenamePhoneDeviceParams, PhoneLinkStatus),
+    (RevokePhoneDevice, RevokePhoneDeviceParams, PhoneLinkStatus),
+    (ResetPhoneLink, _, PhoneLinkStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
@@ -615,6 +642,7 @@ typed_methods![
     (UsageInsights, InsightsParams, UsageInsightsResult),
     (UsageRunOrgInsight, RunOrgInsightParams, UsageRunOrgInsightResult),
     (UsageListOrgInsights, ListOrgInsightsParams, UsageListOrgInsightsResult),
+    (UsageDraftOrgPlaybook, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult),
     (UsageRecordPresence, RecordPresenceParams, UsageRecordPresenceResult),
     (UsageScreenTime, ScreenTimeParams, UsageScreenTimeResult),
     (GetMeterSnapshot, _, MeterRegistry),
@@ -783,6 +811,14 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
+    // bench
+    (BenchCandidates, BenchCandidatesParams, BenchCandidates),
+    (BenchEstimate, BenchEstimateParams, BenchEstimate),
+    (StartBench, StartBenchParams, BenchRunResult),
+    (CancelBench, CancelBenchParams, BenchRunResult),
+    (BenchRun, BenchRunParams, BenchRunDetail),
+    (BenchResult, BenchResultParams, BenchResultDetail),
+    (ListBenchRuns, ListBenchRunsParams, BenchRunList),
 ];
 
 /// The documented exceptions to result typing: every method whose result is

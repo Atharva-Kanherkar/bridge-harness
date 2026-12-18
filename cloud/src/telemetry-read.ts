@@ -180,7 +180,7 @@ function sessionFor(access: TelemetryAccess, session: SessionView) {
 /** The kinds a timeline shows at `level`; text kinds only to a caller who may read them. */
 function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
   const kinds: EventKind[] = ["session.started", "session.ended", "turn.usage"];
-  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed");
+  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed", "rule.delivered");
   if (content) {
     for (const [kind, needs] of Object.entries(TEXT_LEVEL)) if (needs <= level) kinds.push(kind as EventKind);
   }
@@ -189,10 +189,10 @@ function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
 
 /** A timeline row as the caller may see it: Activity details only from level 2, `has_text` only on text kinds. */
 function eventFor(level: TelemetryLevel, event: TimelineEvent) {
-  const { tool, approval, pr, failure, has_text: hasText, ...rest } = event;
+  const { tool, approval, pr, failure, rules, has_text: hasText, ...rest } = event;
   return {
     ...rest,
-    ...(level >= 2 ? { tool, approval, pr, failure } : {}),
+    ...(level >= 2 ? { tool, approval, pr, failure, rules } : {}),
     ...(TEXT_LEVEL[event.kind] === undefined ? {} : { has_text: hasText }),
   };
 }
@@ -866,6 +866,34 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
     ...range,
     repositories: page.rows,
     next_cursor: page.next === null ? null : encodeCursor("repositories", page.next),
+  });
+}
+
+// ------------------------------------------------- outcomes (Team Dashboard 17)
+
+/**
+ * What the agent work turned into: the pull requests the caller's people first linked in the range, merged,
+ * closed and open, with time to merge, cost per merged PR (billed and API-equivalent apart) and review findings.
+ * Pull requests are linked at Activity, so below it the answer says so instead of showing zeros.
+ */
+export async function outcomesHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to"]);
+  const range = parseRange(query, ctx.now);
+  const { access, orgId, store } = await runnerStore(ctx);
+  if (access.level < 2) return json(200, { state: "needs_activity", level: access.level, ...range });
+  const counts = answered(await store.pullRequestOutcomes(orgId, range, access.people));
+  const allowed = access.teams === null ? null : new Set(access.teams);
+  const teams = counts.by_team.filter((group) => allowed === null || allowed.has(group.key));
+  const names = await teamNames(ctx.env.DB, orgId, teams.map((group) => group.key));
+  return json(200, {
+    state: "ready",
+    level: access.level,
+    ...range,
+    totals: counts.totals,
+    // A team deleted since its people linked the PR keeps its row, unnamed.
+    by_team: teams.map(({ key, ...figures }) => ({ team_id: key, name: names.get(key) ?? null, ...figures })),
+    by_repo: counts.by_repo.map(({ key, ...figures }) => ({ repo: key, ...figures })),
+    by_harness: counts.by_harness.map(({ key, ...figures }) => ({ harness: key, ...figures })),
   });
 }
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ArrowUp, Route } from "lucide-react";
+import { ArrowUp } from "lucide-react";
+import { APP_GLYPHS } from "@/apps/registry";
 import type { PreviewTrailBriefResult, TrailSummary } from "@/protocol/generated/protocol";
 import { bridgeApi } from "@/api";
 import { friendlyError } from "@/errors";
@@ -82,7 +83,7 @@ export function TrailStartDialog({ trail, harnesses, defaultHarness, initialText
       <DialogPopup aria-label={`New chat on ${trail.title}`} className="max-w-xl">
         <form onSubmit={submit} className="flex min-h-0 flex-col gap-4 p-5">
           <div className="flex items-center gap-2 pr-8">
-            <Route className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <APP_GLYPHS.trails className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <h2 className="truncate text-ui font-medium text-foreground">New chat on “{trail.title}”</h2>
           </div>
           <div className="rounded-panel bg-card p-3 text-message">

@@ -1,5 +1,6 @@
-import { Route } from "lucide-react";
+
 import type { TrailSummary } from "@/protocol/generated/protocol";
+import { APP_GLYPHS } from "@/apps/registry";
 import { TrailPeek } from "./TrailPeek";
 import { Button } from "@/components/ui/button";
 
@@ -21,7 +22,7 @@ export function SidebarTrailButton({ trail, onOpenTrail }: { trail: TrailSummary
         aria-label={`Trail: ${trail.title}`}
         data-sidebar-trail={trail.id}
       >
-        <Route size={13} strokeWidth={1.7} aria-hidden="true" />
+        <APP_GLYPHS.trails size={13} strokeWidth={1.7} aria-hidden="true" />
       </Button>}
     />
   );

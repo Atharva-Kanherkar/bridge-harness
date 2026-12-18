@@ -142,6 +142,8 @@ impl Access {
                 .chain(WRITE_TOOLS.iter())
                 .chain(crate::artifacts_agent::READ_TOOLS.iter())
                 .chain(crate::artifacts_agent::WRITE_TOOLS.iter())
+                .chain(crate::cloud_sync::comments::READ_TOOLS.iter())
+                .chain(crate::cloud_sync::comments::WRITE_TOOLS.iter())
                 .chain(memory)
                 .chain(crate::memory_tools::WRITE_TOOLS.iter())
                 .chain(crate::outgoing_tools::WRITE_TOOLS.iter())
@@ -153,7 +155,13 @@ impl Access {
                 .chain(["apps_draft", "apps_open"].iter())
                 .copied()
                 .collect(),
-            Access::ReadOnly => READ_TOOLS.iter().chain(crate::artifacts_agent::READ_TOOLS.iter()).chain(memory).copied().collect(),
+            Access::ReadOnly => READ_TOOLS
+                .iter()
+                .chain(crate::artifacts_agent::READ_TOOLS.iter())
+                .chain(crate::cloud_sync::comments::READ_TOOLS.iter())
+                .chain(memory)
+                .copied()
+                .collect(),
         }
     }
 }
@@ -670,7 +678,7 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
         };
     }
     if let Some(org_tool) = tool.strip_prefix(crate::org_tools::ROUTE_PREFIX) {
-        let (status, value) = org_call(core, access, org_tool, body);
+        let (status, value) = org_call(core, access, session_id, org_tool, body);
         return reply(status, value);
     }
     // An app that is off refuses its tools at once, even in a chat that
@@ -749,10 +757,8 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(error.status, json!({"error": error.message})),
         };
     }
-    if crate::artifacts_agent::READ_TOOLS.contains(&tool) || crate::artifacts_agent::WRITE_TOOLS.contains(&tool) {
-        let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
-        let caller = crate::artifacts_agent::Caller { session_id, harness, write: access == Access::Write };
-        return match crate::artifacts_agent::run(core, &caller, tool, &args) {
+    if let Some(outcome) = shared_page_call(core, access, session_id, &actor, tool, &args) {
+        return match outcome {
             Ok(result) => reply(200, result),
             Err(error) => reply(error.status, error_body(&error)),
         };
@@ -763,9 +769,23 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
     }
 }
 
+/// A shared page's tools: its comments (A8) and its artifact (A10), run as
+/// the chat's harness. None for any other tool.
+fn shared_page_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, actor: &str, tool: &str, args: &Value) -> Option<Result<Value, ToolError>> {
+    let harness = actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()).unwrap_or("agent");
+    if crate::cloud_sync::comments::READ_TOOLS.contains(&tool) || crate::cloud_sync::comments::WRITE_TOOLS.contains(&tool) {
+        return Some(crate::cloud_sync::comments::run_tool(core, harness, access == Access::Write, tool, args));
+    }
+    if crate::artifacts_agent::READ_TOOLS.contains(&tool) || crate::artifacts_agent::WRITE_TOOLS.contains(&tool) {
+        let caller = crate::artifacts_agent::Caller { session_id, harness, write: access == Access::Write };
+        return Some(crate::artifacts_agent::run(core, &caller, tool, args));
+    }
+    None
+}
+
 /// A `bridge-org` request (#1438): its listing or one of its tools, for the
 /// person's own top-level chats only.
-fn org_call(core: &Arc<BridgeCore>, access: Access, org_tool: &str, body: &[u8]) -> (u16, Value) {
+fn org_call(core: &Arc<BridgeCore>, access: Access, session_id: &str, org_tool: &str, body: &[u8]) -> (u16, Value) {
     if access != Access::Write {
         return (403, json!({"error": "only a top-level chat reads the organization's data"}));
     }
@@ -781,6 +801,9 @@ fn org_call(core: &Arc<BridgeCore>, access: Access, org_tool: &str, body: &[u8])
             Err(_) => return (400, json!({"error": "the request body must be a JSON object"})),
         }
     };
+    if org_tool == crate::playbooks::PROPOSE_TOOL {
+        return crate::playbooks::propose_from_chat(core, session_id, &args);
+    }
     crate::org_tools::run(core, org_tool, &args)
 }
 
@@ -922,7 +945,9 @@ mod tests {
         }
         let (status, listing) = listed("chat");
         assert_eq!(status, 200);
-        assert_eq!(listing["tools"], json!(crate::org_tools::TOOLS));
+        let mut tools = crate::org_tools::TOOLS.to_vec();
+        tools.push(crate::playbooks::PROPOSE_TOOL);
+        assert_eq!(listing["tools"], json!(tools));
         assert_eq!(listing["orgs"], json!([{"orgId": "org_0123456789abcdef0123456789abcdef", "name": "Acme", "role": "org_admin"}]));
         let (status, _) = serve_for(&core, "worker", "org/tools", b"");
         assert_eq!(status, 403, "a worker never reads the organization's data");
@@ -1013,7 +1038,7 @@ mod tests {
         assert_eq!(found["pages"].as_array().unwrap().len(), 1);
         let read = run(&notes, Access::ReadOnly, actor, "notes_read", &json!({"id": page.id})).unwrap();
         assert_eq!(read["markdown"], "keep me as I am");
-        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "artifacts_list", "artifacts_open", "memory_search"]);
+        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "artifacts_list", "artifacts_open", "notes_comments_read", "memory_search"]);
         for tool in crate::history_tools::TOOLS {
             assert!(Access::Write.tools().contains(&tool), "{tool}");
             assert!(!Access::ReadOnly.tools().contains(&tool), "a worker never reads other chats: {tool}");
@@ -1390,7 +1415,7 @@ mod tests {
             assert_eq!(run(&notes, Access::ReadOnly, actor, tool, &args).unwrap_err().status, 403, "{tool}");
         }
         assert_eq!(notes.query_database(&id, &QuerySpec::default()).unwrap().total, 3);
-        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "artifacts_list", "artifacts_open", "memory_search"], "the matrix is unchanged");
+        assert_eq!(Access::ReadOnly.tools(), vec!["notes_search", "notes_read", "artifacts_list", "artifacts_open", "notes_comments_read", "memory_search"], "the matrix is unchanged");
     }
 
     #[test]

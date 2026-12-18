@@ -963,9 +963,9 @@ pub(crate) fn with_savepoint(db: &Connection, work: impl FnOnce() -> Result<(), 
 }
 
 /// What a successor carries over besides its text: its sources' layer, path
-/// globs, trust and visibility, and the union of their evidence. An edit or a
-/// merge of a taste rule stays a rule with its history; for a memory, which has
-/// none of these, nothing changes. The widest paths win (a source with none
+/// globs, trust and visibility, the union of their evidence, and the topic they
+/// sit in. An edit or a merge of a taste rule stays a rule with its history;
+/// for a memory only the topic carries over. The widest paths win (a source with none
 /// means every path), and so does the highest trust. Sources from different
 /// layers are refused: merging them would turn a memory into a rule.
 pub(crate) fn inherit_from(db: &Connection, successor: &str, sources: &[&str]) -> Result<(), BridgeError> {
@@ -986,6 +986,7 @@ pub(crate) fn inherit_from(db: &Connection, successor: &str, sources: &[&str]) -
              SELECT ?1, signal_id, weight, added_at FROM memory_evidence WHERE record_id=?2",
             params![successor, source],
         )?;
+        crate::memory_topics::inherit(db, successor, source)?;
     }
     let Some((layer, _, _, _, visibility)) = carried.first().cloned() else {
         return Ok(());

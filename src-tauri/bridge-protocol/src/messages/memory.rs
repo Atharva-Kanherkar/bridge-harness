@@ -565,6 +565,12 @@ pub struct MemoryDreamTally {
     pub rejected: i64,
     pub kept: i64,
     pub undone: i64,
+    /// Memories that had no topic and got one. 0 from a pre-1.112 daemon.
+    #[serde(default)]
+    pub sorted: i64,
+    /// Topics those memories went into.
+    #[serde(default)]
+    pub topics: i64,
 }
 
 fn default_dream_hour() -> i64 {
@@ -662,6 +668,87 @@ pub struct MemoryDreamSkip {
 pub struct MemoryDreamUndoResult {
     pub report: MemoryDreamReport,
     pub skipped: Vec<MemoryDreamSkip>,
+}
+
+/// One saved memory that may not be worth keeping.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCleanupSuggestion {
+    pub record: MemoryRecord,
+    /// `agent_reply`: an agent's message saved word for word as the person's
+    /// own. `duplicate`: it repeats `duplicateOf`.
+    pub reason: String,
+    /// The memory that stays, for a repeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+}
+
+/// What the person could clear. Reading it calls no model and changes nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCleanupSuggestions {
+    pub scope_key: String,
+    pub suggestions: Vec<MemoryCleanupSuggestion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CleanUpParams {
+    /// Suggested memories to move to Retired. Restorable.
+    #[serde(default)]
+    pub retire: Vec<String>,
+    /// Suggested memories to keep and not suggest again.
+    #[serde(default)]
+    pub keep: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCleanUpResult {
+    pub retired: Vec<String>,
+    pub kept: Vec<String>,
+    /// Ids that are no longer suggested, left as they are.
+    pub refused: Vec<MemoryReviewRefusal>,
+}
+
+/// A memory as a topic lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTopicRecord {
+    pub id: String,
+    /// `active`, or `proposed` while it waits for review.
+    pub status: String,
+    pub kind: String,
+    pub body: String,
+}
+
+/// One subject the person's memories are about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTopic {
+    /// Stays the same from one night to the next.
+    pub id: String,
+    pub name: String,
+    /// One sentence on what the memories in it say. Absent when the model's
+    /// sentence held something they do not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub records: Vec<MemoryTopicRecord>,
+}
+
+/// Every active and waiting memory by topic. Memories a clean-up suggests as
+/// `agent_reply` are in neither list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTopics {
+    pub scope_key: String,
+    /// The topic with the most memories first.
+    pub topics: Vec<MemoryTopic>,
+    /// Memories the next dream will place.
+    pub unsorted: Vec<MemoryTopicRecord>,
+    /// When a dream last placed anything. Absent before the first time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sorted_at: Option<String>,
 }
 
 /// Settled runs, newest first.
@@ -859,6 +946,34 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_and_topic_shapes_are_camel_case() {
+        let params: CleanUpParams = serde_json::from_value(json!({ "retire": ["a"] })).unwrap();
+        assert_eq!((params.retire.len(), params.keep.len()), (1, 0));
+        assert!(serde_json::from_value::<CleanUpParams>(json!({ "remove": ["a"] })).is_err());
+        let topics = MemoryTopics {
+            scope_key: "account:local".into(),
+            topics: vec![MemoryTopic {
+                id: "t".into(),
+                name: "Shipping code".into(),
+                summary: None,
+                records: vec![MemoryTopicRecord { id: "m".into(), status: "active".into(), kind: "fact".into(), body: "b".into() }],
+            }],
+            unsorted: Vec::new(),
+            sorted_at: None,
+        };
+        assert_eq!(
+            serde_json::to_value(topics).unwrap(),
+            json!({ "scopeKey": "account:local", "unsorted": [], "topics": [{ "id": "t", "name": "Shipping code",
+                "records": [{ "id": "m", "status": "active", "kind": "fact", "body": "b" }] }] })
+        );
+        let tally: MemoryDreamTally = serde_json::from_value(json!({
+            "merged": 1, "corrected": 0, "expired": 0, "grouped": 0, "retired": 0, "approved": 0, "rejected": 0, "kept": 0, "undone": 0
+        }))
+        .unwrap();
+        assert_eq!((tally.sorted, tally.topics), (0, 0), "a pre-1.112 daemon never sorted");
+    }
+
+    #[test]
     fn dream_shapes_are_camel_case_and_default_from_an_older_daemon() {
         let entry: MemoryActivityEntry = serde_json::from_value(json!({
             "source": "consolidation", "status": "completed", "applied": 2, "refused": 0, "at": "now"
@@ -868,7 +983,7 @@ mod tests {
         let wire = serde_json::to_value(MemoryActivityEntry {
             run_id: Some("r".into()),
             spend_microusd: 40_000,
-            dream: Some(MemoryDreamTally { merged: 6, approved: 4, ..MemoryDreamTally::default() }),
+            dream: Some(MemoryDreamTally { merged: 6, approved: 4, sorted: 12, topics: 5, ..MemoryDreamTally::default() }),
             ..entry
         })
         .unwrap();

@@ -528,16 +528,62 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.111 adds `history` to the GitHub connect result**: whether the
 /// repository's files arrived in a folder that had no commits. Additive: an
 /// older client ignores it.
+/// **1.112 adds the personal benchmark**: the `bench` methods and the
+/// `bench/progress` hint. Additive: a 1.111 client still pairs and never calls
+/// them; a 1.111 daemon refuses a 1.112 client.
+/// **1.113 lets the Bridge phone app in on the local network**:
+/// `phone/phone_link_status`, `save_phone_link_settings`,
+/// `create_phone_offer`, `cancel_phone_offer`, `rename_phone_device`,
+/// `revoke_phone_device` and `reset_phone_link`. A phone itself handshakes with no token: its signed-in
+/// device stands in for it, on the phone listener only. Additive: a 1.112
+/// client pairs and never calls them; a 1.112 daemon refuses a 1.113 client.
+/// **1.114 makes synced pages live and commentable** (artifacts A7, A8):
+/// `notes/set_active_page`, `notes/list_page_comments`,
+/// `notes/add_page_comment`, `notes/resolve_page_comment`,
+/// `notes/dispatch_comment_to_agent`, `notes/decide_comment_dispatch`, and the
+/// `notes/presence_changed` and `notes/comments_changed` events. Additive: a
+/// 1.113 client still pairs and never calls them; a 1.113 daemon refuses a
+/// 1.114 client.
+/// **1.115 cleans up and sorts memory**: `memory/get_cleanup_suggestions`,
+/// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
+/// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
+/// 1.114 daemon refuses a 1.115 client.
+/// **1.116 lets a person propose a team playbook (#1440)**:
+/// `sync/propose_playbook`, `sync/list_my_playbooks`,
+/// `sync/list_playbook_drafts` and `sync/resolve_playbook_draft`. Additive: a
+/// 1.115 client still pairs and never calls them; a 1.115 daemon refuses a
+/// 1.116 client.
+/// **1.117 lets an admin draft a team playbook with an agent (#1440)**:
+/// `usage/draft_org_playbook`. Additive: a 1.116 client still pairs and never
+/// calls it; a 1.116 daemon refuses a 1.117 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: CONNECT_HISTORY_MINOR,
+    minor: PLAYBOOK_DRAFTS_MINOR,
 };
+
+/// The minor that added memory clean-up suggestions and topics.
+pub const MEMORY_TOPICS_MINOR: u32 = 115;
+
+/// The first minor with live pages and comments.
+pub const LIVE_PAGES_MINOR: u32 = 114;
+
+/// The first minor with the phone listener.
+pub const PHONE_LINK_MINOR: u32 = 113;
+
+/// The first minor with the benchmark methods.
+pub const BENCH_MINOR: u32 = 112;
 
 /// The first minor where connecting a repository reports on its files.
 pub const CONNECT_HISTORY_MINOR: u32 = 111;
 
 /// The first minor with the tool calls display preference.
 pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
+
+/// The minor that adds proposing team playbooks. See [`PROTOCOL_VERSION`].
+pub const PLAYBOOK_PROPOSALS_MINOR: u32 = 116;
+
+/// The minor that adds drafting team playbooks with an agent. See [`PROTOCOL_VERSION`].
+pub const PLAYBOOK_DRAFTS_MINOR: u32 = 117;
 
 /// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
@@ -1802,6 +1848,27 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_link_is_additive_over_1_112() {
+        let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        let phone = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
+        assert_eq!(PHONE_LINK_MINOR, BENCH_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(phone));
+        assert!(phone.accepts(before), "a 1.112 client never calls phone/*");
+        assert!(!before.accepts(phone), "a 1.113 client needs phone/phone_link_status");
+        for method in [
+            "phone/phone_link_status",
+            "phone/save_phone_link_settings",
+            "phone/create_phone_offer",
+            "phone/cancel_phone_offer",
+            "phone/rename_phone_device",
+            "phone/revoke_phone_device",
+            "phone/reset_phone_link",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
     fn artifact_reading_is_additive_over_1_101() {
         let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         let reading = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
@@ -1883,6 +1950,69 @@ mod tests {
     }
 
     #[test]
+    fn live_pages_are_additive_over_1_113() {
+        let before = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
+        let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
+        assert_eq!(LIVE_PAGES_MINOR, PHONE_LINK_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(live));
+        assert!(live.accepts(before), "a 1.113 client never calls the live page or comment methods");
+        assert!(!before.accepts(live), "a 1.114 client opens live pages and comments");
+        for method in [
+            "notes/set_active_page",
+            "notes/list_page_comments",
+            "notes/add_page_comment",
+            "notes/resolve_page_comment",
+            "notes/dispatch_comment_to_agent",
+            "notes/decide_comment_dispatch",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn playbook_drafts_are_additive_over_1_116() {
+        let before = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
+        let drafts = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
+        assert_eq!(PLAYBOOK_DRAFTS_MINOR, PLAYBOOK_PROPOSALS_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, drafts);
+        assert!(drafts.accepts(before), "a 1.116 client never drafts playbooks");
+        assert!(!before.accepts(drafts), "a 1.117 client drafts playbooks");
+        assert!(MethodName::parse("usage/draft_org_playbook").is_some());
+        let params: crate::messages::DraftOrgPlaybookParams =
+            serde_json::from_value(serde_json::json!({ "orgId": "org_1", "targetOwnerId": "own_team", "findingId": "fnd_1" })).unwrap();
+        assert_eq!(params.finding_id.as_deref(), Some("fnd_1"));
+        assert_eq!(serde_json::to_value(&params).unwrap()["targetOwnerId"], "own_team");
+        let bare: crate::messages::DraftOrgPlaybookParams = serde_json::from_value(serde_json::json!({ "orgId": "org_1", "targetOwnerId": "own_team" })).unwrap();
+        assert_eq!(bare.finding_id, None);
+        assert!(serde_json::from_value::<crate::messages::DraftOrgPlaybookParams>(serde_json::json!({ "orgId": "o", "targetOwnerId": "t", "extra": 1 })).is_err());
+        let nothing = crate::messages::UsageDraftOrgPlaybookResult { status: crate::messages::OrgPlaybookDraftStatus::Nothing, playbook: None, detail: Some("quiet".into()) };
+        assert_eq!(serde_json::to_value(&nothing).unwrap(), serde_json::json!({ "status": "nothing", "detail": "quiet" }));
+    }
+
+    #[test]
+    fn playbook_proposals_are_additive_over_1_115() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        let proposals = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
+        assert_eq!(PLAYBOOK_PROPOSALS_MINOR, MEMORY_TOPICS_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(proposals));
+        assert!(proposals.accepts(before), "a 1.115 client never calls the playbook methods");
+        assert!(!before.accepts(proposals), "a 1.116 client proposes playbooks");
+        for method in ["sync/propose_playbook", "sync/list_my_playbooks", "sync/list_playbook_drafts", "sync/resolve_playbook_draft"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn bench_is_additive_over_1_111() {
+        let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
+        let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
+        assert_eq!(BENCH_MINOR, CONNECT_HISTORY_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(bench));
+        assert!(bench.accepts(before), "a 1.111 client never calls the bench methods");
+        assert!(!before.accepts(bench), "a 1.112 client calls methods a 1.111 daemon does not have");
+    }
+
+    #[test]
     fn tool_calls_in_chat_is_additive_over_1_109() {
         let before = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
         let preference = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
@@ -1897,8 +2027,21 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
         let history = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, history);
+        assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.110 client ignores the field");
+    }
+
+    #[test]
+    fn memory_topics_is_additive_over_1_114() {
+        let before = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
+        let topics = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        assert_eq!(MEMORY_TOPICS_MINOR, LIVE_PAGES_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(topics));
+        assert!(topics.accepts(before), "a 1.114 client never calls the clean-up or topic methods");
+        assert!(!before.accepts(topics), "a 1.115 client reads memory/get_cleanup_suggestions");
+        for method in ["memory/get_cleanup_suggestions", "memory/clean_up", "memory/get_topics"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]

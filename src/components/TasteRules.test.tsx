@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
-import type { CloudOwner, MemoryRecord } from "../protocol/generated/protocol";
+import type { CloudOwner, MemoryRecord, Playbook, PlaybookDraft } from "../protocol/generated/protocol";
 import { TasteRules } from "./TasteRules";
 
 let root: Root | undefined;
@@ -15,7 +15,7 @@ const rule = (id: string, over: Partial<MemoryRecord>): MemoryRecord => ({
   validFrom: "2026-11-01T00:00:00Z", createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", layer: "taste", ...over,
 });
 
-function mockRules(options?: { owners?: CloudOwner[]; extraActive?: MemoryRecord[] }) {
+function mockRules(options?: { owners?: CloudOwner[]; extraActive?: MemoryRecord[]; tasteSync?: boolean; drafts?: PlaybookDraft[]; mine?: Playbook[] }) {
   let proposed = [rule("learned", { status: "proposed", body: "Don't ask for a doc comment on `helper`.", evidenceCount: 5, rationale: "Dropped on every PR." })];
   let active = [
     rule("mine", { scopeKey: "account:local", kind: "code_prefer", body: "No `unwrap()` outside tests", provenance: "user_explicit" }),
@@ -30,7 +30,7 @@ function mockRules(options?: { owners?: CloudOwner[]; extraActive?: MemoryRecord
   vi.spyOn(bridgeApi, "syncStatus").mockResolvedValue({
     available: true,
     syncing: false,
-    collections: [{ collection: "taste_rule", enabled: Boolean(options?.owners), pending: 0 }],
+    collections: [{ collection: "taste_rule", enabled: options?.tasteSync ?? Boolean(options?.owners), pending: 0 }],
   });
   const listOwners = vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: options?.owners ?? [] });
   const share = vi.spyOn(bridgeApi, "shareTasteRule").mockResolvedValue({ recordId: "shared-1", teamOwnerId: "team:eng", teamName: "Engineering" });
@@ -70,7 +70,24 @@ function mockRules(options?: { owners?: CloudOwner[]; extraActive?: MemoryRecord
     active = active.filter(item => item.id !== id);
     return rule(id, { status: "deleted" });
   });
-  return { review, add, remove, state, supersede, listOwners, share };
+  let mine = options?.mine ?? [];
+  let drafts = options?.drafts ?? [];
+  const listMine = vi.spyOn(bridgeApi, "listMyPlaybooks").mockImplementation(async () => ({ proposals: mine, active: [], maxOpenProposals: 5 }));
+  vi.spyOn(bridgeApi, "listPlaybookDrafts").mockImplementation(async () => ({ drafts }));
+  const propose = vi.spyOn(bridgeApi, "proposePlaybook").mockImplementation(async params => {
+    const made: Playbook = { playbookId: `pb_${mine.length + 1}`, status: "candidate", targetOwnerId: params.targetOwnerId, title: params.title, text: params.text };
+    mine = [made, ...mine];
+    return made;
+  });
+  const resolve = vi.spyOn(bridgeApi, "resolvePlaybookDraft").mockImplementation(async params => {
+    const draft = drafts.find(item => item.draftId === params.draftId)!;
+    drafts = drafts.filter(item => item.draftId !== params.draftId);
+    if (params.action === "discard") return { drafts };
+    const made: Playbook = { playbookId: `pb_${mine.length + 1}`, status: "candidate", targetOwnerId: params.targetOwnerId ?? draft.targetOwnerId ?? "", title: draft.title };
+    mine = [made, ...mine];
+    return { drafts, proposed: made };
+  });
+  return { review, add, remove, state, supersede, listOwners, share, listMine, propose, resolve };
 }
 
 async function mount(onError = vi.fn(), onCount = vi.fn()) {
@@ -321,5 +338,104 @@ describe("TasteRules", () => {
     expect(share).toHaveBeenLastCalledWith("mine", "team:core");
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(host!.querySelector('[role="status"]')?.textContent).toContain("Shared rule with Core.");
+  });
+  describe("team playbooks", () => {
+    const ORGS: CloudOwner[] = [
+      { id: "own_acme", kind: "org", name: "Acme", role: "member", orgId: "org_1" },
+      { id: "own_platform", kind: "team", name: "Platform", role: "member", orgId: "org_1", parentOwnerId: "own_acme" },
+    ];
+    const draft = (id: string, over: Partial<PlaybookDraft> = {}): PlaybookDraft => ({
+      draftId: id, orgId: "org_1", orgName: "Acme", title: `Draft ${id}`, text: `Text of ${id}`, ruleKind: "code_prefer", sessionId: "chat_1", createdAt: "2026-12-17T00:00:00Z", ...over,
+    });
+    const dialogButton = (name: string) => [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(item => item.textContent?.trim() === name)!;
+
+    it("proposes a personal rule for an admin to decide, even with Taste rules sync off", async () => {
+      const { propose, listMine } = mockRules({ owners: ORGS, tasteSync: false });
+      await mount();
+      expect(button(row("mine"), "Share with team")).toBeUndefined();
+      await act(async () => { button(row("mine"), "Propose to my team").click(); await flush(); });
+      expect(document.body.textContent).toContain("An admin of the team reviews it");
+      expect(document.body.querySelector<HTMLInputElement>('[aria-label="Title"]')?.value).toBe("No `unwrap()` outside tests");
+      const platform = [...document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent?.includes("Platform"))!;
+      expect(platform.getAttribute("aria-checked")).toBe("true");
+      const org = [...document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.textContent?.includes("whole organization"))!;
+      await act(async () => { org.click(); await flush(); });
+      await act(async () => { dialogButton("Propose").click(); await flush(); });
+      expect(propose).toHaveBeenCalledWith({ orgId: "org_1", targetOwnerId: "own_acme", title: "No `unwrap()` outside tests", text: "No `unwrap()` outside tests", ruleKind: "code_prefer", pathGlobs: [] });
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+      expect(host!.querySelector('[role="status"]')?.textContent).toContain("Proposed to Acme. An admin decides it");
+      expect(listMine.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(host!.querySelector('[aria-label="My proposals"] [data-status]')?.textContent).toBe("Waiting for an admin");
+    });
+
+    it("shows an admin's reason on a declined proposal", async () => {
+      mockRules({ owners: ORGS, mine: [{ playbookId: "pb_9", status: "dismissed", comment: "Covered by CI", title: "Lint", targetOwnerId: "own_platform" }] });
+      await mount();
+      expect(host!.querySelector('[data-playbook="pb_9"]')?.textContent).toContain("Declined: Covered by CI");
+      expect(host!.querySelector('[data-playbook="pb_9"]')?.textContent).toContain("Platform");
+    });
+
+    it("sends nothing a chat drafted until the person sends it, and discards on request", async () => {
+      const { resolve, propose } = mockRules({ owners: ORGS, drafts: [draft("pd_1", { targetOwnerId: "own_platform", targetName: "Platform" }), draft("pd_2")] });
+      await mount();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(propose).not.toHaveBeenCalled();
+      const drafts = host!.querySelector<HTMLElement>('[aria-label="Playbook drafts"]')!;
+      expect(drafts.textContent).toContain("For Platform · drafted in a chat");
+      const unpicked = host!.querySelector<HTMLElement>('[data-playbook-draft="pd_2"]')!;
+      expect(button(unpicked, "Send draft").disabled).toBe(true);
+      await act(async () => { button(host!.querySelector<HTMLElement>('[data-playbook-draft="pd_1"]')!, "Send draft").click(); await flush(); });
+      expect(resolve).toHaveBeenLastCalledWith({ draftId: "pd_1", action: "send", targetOwnerId: "own_platform" });
+      expect(host!.textContent).toContain("Sent: Draft pd_1. An admin decides it.");
+      await act(async () => { button(host!.querySelector<HTMLElement>('[data-playbook-draft="pd_2"]')!, "Discard draft").click(); await flush(); });
+      expect(resolve).toHaveBeenLastCalledWith({ draftId: "pd_2", action: "discard", targetOwnerId: null });
+      expect(host!.querySelector('[aria-label="Playbook drafts"]')).toBeNull();
+    });
+
+    const draftButton = () => [...host!.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === "Draft with an agent");
+
+    it("offers Draft with an agent to admins only", async () => {
+      mockRules({ owners: ORGS });
+      await mount();
+      expect(draftButton()).toBeUndefined();
+      act(() => root?.unmount());
+      host?.remove();
+      vi.restoreAllMocks();
+
+      mockRules({ owners: [ORGS[0]!, { ...ORGS[1]!, role: "team_admin" }, { id: "own_infra", kind: "team", name: "Infra", role: "member", orgId: "org_1", parentOwnerId: "own_acme" }] });
+      await mount();
+      expect(draftButton()).toBeDefined();
+      await act(async () => { draftButton()!.click(); await flush(); });
+      // A team admin drafts for their own team only, not the organization or another team.
+      const choices = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] [role="radio"]')].map(item => item.textContent);
+      expect(choices).toEqual(["Platform · Acme"]);
+    });
+
+    it("drafts for the chosen target and reports each outcome", async () => {
+      mockRules({ owners: [{ ...ORGS[0]!, role: "org_admin" }, ORGS[1]!] });
+      const run = vi.spyOn(bridgeApi, "draftOrgPlaybook")
+        .mockResolvedValueOnce({ status: "ready", playbook: { playbookId: "pbk_1", status: "candidate", targetOwnerId: "own_platform", title: "Read tool errors first" } })
+        .mockResolvedValueOnce({ status: "nothing", detail: "Nothing stands out this month." })
+        .mockResolvedValueOnce({ status: "failed", detail: "The model's rule was refused twice. A playbook may not hold a URL." });
+      await mount();
+      await act(async () => { draftButton()!.click(); await flush(); });
+      expect(document.body.textContent).toContain("figures only: no prompts, no code, no names");
+      const choices = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] [role="radio"]')];
+      expect(choices.map(item => item.textContent)).toEqual(["Acme (whole organization)", "Platform · Acme"]);
+      expect(choices[1]!.getAttribute("aria-checked")).toBe("true");
+      await act(async () => { dialogButton("Draft").click(); await flush(); });
+      expect(run).toHaveBeenLastCalledWith({ orgId: "org_1", targetOwnerId: "own_platform" });
+      const outcome = () => document.body.querySelector<HTMLElement>('[role="dialog"] [data-outcome]');
+      expect(outcome()?.dataset.outcome).toBe("done");
+      expect(outcome()?.textContent).toBe("Drafted for Platform: Read tool errors first. Review it in the console under Playbooks; nothing reaches the team until an admin publishes it.");
+      await act(async () => { choices[0]!.click(); await flush(); });
+      await act(async () => { dialogButton("Draft again").click(); await flush(); });
+      expect(run).toHaveBeenLastCalledWith({ orgId: "org_1", targetOwnerId: "own_acme" });
+      expect(outcome()?.textContent).toBe("Nothing worth proposing for Acme. Nothing stands out this month.");
+      await act(async () => { dialogButton("Draft again").click(); await flush(); });
+      expect(outcome()?.dataset.outcome).toBe("failed");
+      expect(outcome()?.getAttribute("role")).toBe("alert");
+      expect(outcome()?.textContent).toContain("A playbook may not hold a URL.");
+    });
   });
 });

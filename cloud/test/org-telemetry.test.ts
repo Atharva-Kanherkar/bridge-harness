@@ -236,6 +236,12 @@ const PAIRS: [string, string][] = [
      FROM events WHERE kind = 'tool.completed' AND tool IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
   ],
   [
+    "SELECT day, person_id, turn_failures, approvals, denials FROM rollup_outcome_daily ORDER BY 1, 2",
+    `SELECT substr(at, 1, 10) AS day, person_id, SUM(kind = 'turn.failed') AS turn_failures, SUM(kind = 'approval.decided') AS approvals,
+       SUM(kind = 'approval.decided' AND json_extract(approval, '$.decision') = 'deny') AS denials
+     FROM events WHERE kind = 'turn.failed' OR (kind = 'approval.decided' AND approval IS NOT NULL) GROUP BY 1, 2 ORDER BY 1, 2`,
+  ],
+  [
     `SELECT day, person_id, harness, "window", readings, peak FROM rollup_quota_daily ORDER BY 1, 2, 3, 4`,
     `SELECT substr(at, 1, 10) AS day, person_id, COALESCE(harness, '') AS harness, json_extract(quota, '$.window') AS "window",
        COUNT(*) AS readings, MAX(json_extract(quota, '$.used_percent')) AS peak
@@ -274,7 +280,7 @@ async function sha256(text: string): Promise<string> {
 
 describe("the store's schema", () => {
   // Additive only. A change here is deliberate: add, never alter, then update the pin.
-  const ORG_TELEMETRY_SCHEMA_SHA256 = "d1cb1727a6f0bb12c2412f13ae9e2a27e60f0dd44b6a1922ddb93f800524453b";
+  const ORG_TELEMETRY_SCHEMA_SHA256 = "fc97473c3a91bb74cd72157601412a9ded9377fd4804161f39e61b8bfcd6fe38";
 
   it("is pinned", async () => {
     expect(await sha256(SCHEMA.join("\n"))).toBe(ORG_TELEMETRY_SCHEMA_SHA256);
@@ -1775,6 +1781,29 @@ describe("two cost ledgers: Bridge, and all agents with those run outside Bridge
     });
     await expectRollupsMatchEvents(orgId);
     expect(await boardOf(orgId)).toEqual(before);
+  });
+});
+
+describe("failed turns and approvals by day (#1440 review)", () => {
+  it("a store from before the rollup fills it once from its events, and ingest keeps it", async () => {
+    const orgId = newOrg();
+    const when = "2026-12-01T10:00:00.000Z";
+    const failed: TelemetryEvent = { event_id: eventId(1_440_001), kind: "turn.failed", at: when, session_id: "s", failure: { reason: "auth" } };
+    const denied: TelemetryEvent = { event_id: eventId(1_440_002), kind: "approval.decided", at: when, session_id: "s", approval: { decision: "deny" } } as TelemetryEvent;
+    await storeOf(orgId).ingest(source(orgId), [failed, denied]);
+    const rows = () =>
+      runInDurableObject(storeOf(orgId), (_instance: OrgTelemetry, state) =>
+        state.storage.sql.exec("SELECT day, turn_failures, approvals, denials FROM rollup_outcome_daily").toArray(),
+      );
+    expect(await rows()).toEqual([{ day: "2026-12-01", turn_failures: 1, approvals: 1, denials: 1 }]);
+    await runInDurableObject(storeOf(orgId), (instance: OrgTelemetry, state) => {
+      state.storage.sql.exec("DELETE FROM rollup_outcome_daily");
+      state.storage.kv.delete("rollup_outcome_v1");
+      const fill = () => (instance as unknown as { fillOutcomes(): void }).fillOutcomes();
+      fill();
+      fill();
+    });
+    expect(await rows()).toEqual([{ day: "2026-12-01", turn_failures: 1, approvals: 1, denials: 1 }]);
   });
 });
 

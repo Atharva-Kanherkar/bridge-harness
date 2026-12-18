@@ -4,10 +4,12 @@ import {
   EVENT_KINDS,
   FAILURE_REASONS,
   INLINE_TEXT_BYTES,
+  MAX_DELIVERED_RULES,
   TOKEN_FIELDS,
   type Account,
   type Approval,
   type Cost,
+  type DeliveredRule,
   type PullRequest,
   type Quota,
   type TelemetryEvent,
@@ -64,6 +66,7 @@ const EVENT_KEYS = new Set([
   "approval",
   "pr",
   "failure",
+  "rules",
   "text",
 ]);
 
@@ -232,8 +235,11 @@ function parseApproval(value: unknown, where: string): Approval {
   return approval;
 }
 
+/** The most distinct findings a pull request's finished Bridge reviews can report (Team Dashboard 17). */
+const MAX_PR_FINDINGS = 10_000;
+
 function parsePullRequest(value: unknown, where: string): PullRequest {
-  const raw = fields(value, where, ["repo", "number", "state"]);
+  const raw = fields(value, where, ["repo", "number", "state", "findings"]);
   const pr: PullRequest = {};
   if (raw.repo !== undefined) pr.repo = repository(raw.repo, `${where}.repo`);
   if (raw.number !== undefined) {
@@ -242,12 +248,32 @@ function parsePullRequest(value: unknown, where: string): PullRequest {
     pr.number = number;
   }
   if (raw.state !== undefined) pr.state = shortText(raw.state, `${where}.state`, 32);
+  if (raw.findings !== undefined) {
+    const findings = raw.findings;
+    if (typeof findings !== "number" || !Number.isSafeInteger(findings) || findings < 0 || findings > MAX_PR_FINDINGS) {
+      throw badRequest(`${where}.findings: a whole number from 0 to ${MAX_PR_FINDINGS}`);
+    }
+    pr.findings = findings;
+  }
   return pr;
 }
 
 function parseFailure(value: unknown, where: string): TurnFailure {
   const raw = fields(value, where, ["reason"]);
   return { reason: oneOf(raw.reason, `${where}.reason`, FAILURE_REASONS) };
+}
+
+function parseRules(value: unknown, where: string): DeliveredRule[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_DELIVERED_RULES) {
+    throw badRequest(`${where}: 1 to ${MAX_DELIVERED_RULES} rules`);
+  }
+  return value.map((item, index) => {
+    const raw = fields(item, `${where}[${index}]`, ["owner_id", "record_id"]);
+    return {
+      owner_id: bridgeId(raw.owner_id, `${where}[${index}].owner_id`),
+      record_id: bridgeId(raw.record_id, `${where}[${index}].record_id`),
+    };
+  });
 }
 
 function parseAccount(value: unknown, where: string): Account | undefined {
@@ -298,6 +324,7 @@ export function parseEvent(raw: unknown, where: string, deviceId: string, now: n
   if (raw.approval !== undefined) event.approval = parseApproval(raw.approval, `${where}.approval`);
   if (raw.pr !== undefined) event.pr = parsePullRequest(raw.pr, `${where}.pr`);
   if (raw.failure !== undefined) event.failure = parseFailure(raw.failure, `${where}.failure`);
+  if (raw.rules !== undefined) event.rules = parseRules(raw.rules, `${where}.rules`);
   if (raw.text !== undefined) {
     if (typeof raw.text !== "string" || utf8Bytes(raw.text) > INGEST_LIMITS.maxTextBytes) {
       throw badRequest(`${where}.text: a string of at most 16384 bytes`);
@@ -338,7 +365,8 @@ export function parseBatch(body: unknown, deviceId: string, now: number): Parsed
 
 /**
  * The event as the organization may keep it (#1424 rule 2). Tool, approval
- * and pull request details, and why a turn failed, need Activity; a prompt's text needs Prompts; a
+ * and pull request details, why a turn failed, and the team rules a chat was
+ * given, need Activity; a prompt's text needs Prompts; a
  * reply's or tool output's text needs Transcripts. At Activity and above, an
  * event outside the repository scope keeps only what Usage allows. The event
  * itself always stays, so totals stay complete.
@@ -348,7 +376,7 @@ export function filterEvent(
   level: TelemetryLevel,
   repositories: string[] | null,
 ): { event: TelemetryEvent; dropped: number } {
-  const { tool, approval, pr, failure, text: body, ...kept } = event;
+  const { tool, approval, pr, failure, rules, text: body, ...kept } = event;
   const inScope = repositoryMatches(repositories, event.repo);
   const activity = level >= 2 && inScope;
   const content =
@@ -356,7 +384,7 @@ export function filterEvent(
     ((event.kind === "prompt" && level >= 3) || ((event.kind === "reply" || event.kind === "tool.io") && level >= 4));
   const out: TelemetryEvent = kept;
   let dropped = 0;
-  for (const [key, value] of [["tool", tool], ["approval", approval], ["pr", pr], ["failure", failure]] as const) {
+  for (const [key, value] of [["tool", tool], ["approval", approval], ["pr", pr], ["failure", failure], ["rules", rules]] as const) {
     if (value === undefined) continue;
     if (activity) Object.assign(out, { [key]: value });
     else dropped += 1;

@@ -3,6 +3,7 @@ import { PAGE_ID } from "./artifact-ids";
 import { fromBase64, iso, toBase64, updateIdOf } from "./bytes";
 import { ownerAccess } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
+import { peerColor } from "./live-frames";
 import { MAX_CHANGES_LIMIT } from "./owner-catalog";
 import {
   enforceNotesPolicy,
@@ -14,7 +15,7 @@ import {
   registerPage,
   type CloudPage,
 } from "./page-access";
-import type { PushUpdate } from "./page-room";
+import { LIVE_IDENTITY_HEADER, type LiveIdentity, type PushUpdate } from "./page-room";
 import type { Context } from "./routes";
 import { LIMITS, OWNER_ID, queryInt, readJson, strictObject, strictQuery } from "./validate";
 
@@ -206,4 +207,65 @@ export async function pageChangesHandler(ctx: Context): Promise<Response> {
   notesPolicyCheck(owner);
   const catalog = ctx.env.OWNER_CATALOG.get(ctx.env.OWNER_CATALOG.idFromName(ownerId));
   return json(200, await catalog.changes(after, Math.max(1, limit)));
+}
+
+/** How a person is named on someone else's screen: their name, else their address's local part. */
+export function displayName(row: { name: string | null; email: string | null } | null): string {
+  const name = row?.name?.trim();
+  if (name) return name.slice(0, 80);
+  const local = row?.email?.split("@")[0]?.trim();
+  return local ? local.slice(0, 80) : "Someone";
+}
+
+/**
+ * GET /v1/pages/:page_id/ws: the page's live lane (A7). Only an editor or
+ * owner of a registered page gets through, checked on the primary before the
+ * room is touched; the room takes the verified identity from this handler
+ * alone.
+ */
+export async function liveSocketHandler(ctx: Context): Promise<Response> {
+  if (ctx.request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new HttpError(426, "upgrade_required");
+  const pageId = parsePageId(ctx.params[0]);
+  strictQuery(ctx.url, []);
+  const db = primary(ctx.env);
+  const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "editor");
+  await enforceNotesPolicy(db, access);
+  const facts = await db
+    .prepare(
+      `SELECT p.name, p.email, p.authz_epoch,
+         (SELECT grant_epoch FROM artifacts WHERE id = ?2) AS grant_epoch,
+         (SELECT policy_epoch FROM organizations WHERE id = ?3) AS policy_epoch
+       FROM persons p WHERE p.id = ?1`,
+    )
+    .bind(ctx.caller.personId, access.artifactId, access.page.org_id)
+    .first<{ name: string | null; email: string | null; authz_epoch: number; grant_epoch: number | null; policy_epoch: number | null }>();
+  const identity: LiveIdentity = {
+    personId: ctx.caller.personId,
+    displayName: displayName(facts),
+    color: peerColor(ctx.caller.personId),
+    deviceId: ctx.deviceId,
+    sessionId: ctx.caller.sessionId,
+    role: access.role === "owner" ? "owner" : "editor",
+    grantEpoch: facts?.grant_epoch ?? 0,
+    personEpoch: facts?.authz_epoch ?? 0,
+    policyEpoch: facts?.policy_epoch ?? 0,
+    pageId,
+    ownerId: access.page.owner_id,
+  };
+  const headers = new Headers({ upgrade: "websocket", [LIVE_IDENTITY_HEADER]: JSON.stringify(identity) });
+  return room(ctx, pageId).fetch(new Request("https://page-room/live", { headers }));
+}
+
+/**
+ * Check open live sockets on a page again after its access changed (A7):
+ * whoever lost editing is closed `4403`. Best effort: a room that cannot be
+ * reached is caught by its own 60 s recheck.
+ */
+export async function recheckLive(env: Pick<Context["env"], "PAGE_ROOM">, pageId: string | null, reason: string): Promise<void> {
+  if (!pageId) return;
+  try {
+    await env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId)).revoke({ recheckAll: true, reason });
+  } catch {
+    console.log(JSON.stringify({ event: "live", code: "recheck_failed" }));
+  }
 }

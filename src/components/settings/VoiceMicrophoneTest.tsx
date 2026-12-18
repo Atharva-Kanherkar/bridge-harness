@@ -85,7 +85,7 @@ export function VoiceMicrophoneTest({
   return <SettingsBlockRow label="Try your microphone" description="Click or hold the mic to test live transcription here.">
     <div
       ref={container}
-      className="u-surface rounded-card border border-border px-3 py-2.5 text-ui leading-relaxed has-focus-visible:border-ring"
+      className="u-surface rounded-card border border-border px-3 py-2.5 text-ui leading-relaxed"
       onKeyDownCapture={event => {
         if (!voice.active || event.nativeEvent.isComposing) return;
         if (event.key === "Escape" || (event.key === "Enter" && !(event.target instanceof Element && event.target.closest("button")))) {

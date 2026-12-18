@@ -12,7 +12,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::params;
 use serde_json::{json, Value};
 
-use super::event::{event_id, wire_harness, wire_id, Kind};
+use super::event::{event_id, wire_harness, wire_id, DeliveredRule, Event, Kind};
 use super::filter::{admits, clean_text, Paths, MAX_TEXT_BYTES};
 use super::outbox;
 use super::*;
@@ -212,6 +212,7 @@ fn level_of(event: &Value) -> u8 {
     [
         Kind::SessionStarted, Kind::SessionEnded, Kind::TurnUsage, Kind::QuotaReading, Kind::PresenceMinute,
         Kind::ToolCompleted, Kind::ApprovalDecided, Kind::PrLinked, Kind::TurnFailed, Kind::Prompt, Kind::Reply, Kind::ToolIo,
+        Kind::RuleDelivered,
     ]
     .into_iter()
     .find(|known| known.as_str() == kind)
@@ -711,6 +712,189 @@ fn a_linked_pull_request_is_sent_again_only_when_its_state_changes() {
     let prs: Vec<Value> = of_kind(&mac.outbox(), "pr.linked").into_iter().map(|event| event["pr"].clone()).collect();
     assert_eq!(prs, [json!({ "repo": "acme/api", "number": 7, "state": "open" }), json!({ "repo": "acme/api", "number": 7, "state": "merged" })]);
     assert!(!serde_json::to_string(&mac.outbox()).unwrap().contains("secret-branch"));
+}
+
+#[test]
+fn a_reviewed_pull_request_carries_its_findings_and_an_unreviewed_one_none() {
+    let mac = Mac::managed(2);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    let link = |number: i64, at: DateTime<Utc>| {
+        mac.sql(
+            "INSERT INTO session_pull_requests (session_id, workspace_id, repo_host, repo_owner, repo_name, number, url, title,
+               head_branch, head_sha, attribution, snapshot, fetched_at, created_at)
+             VALUES ('chat', 'w', 'github.com', 'Acme', 'API', ?1, 'u', 't', 'b', 'sha', 'opened', ?2, ?3, ?3)
+             ON CONFLICT DO UPDATE SET snapshot = excluded.snapshot, fetched_at = excluded.fetched_at",
+            params![number, json!({ "state": "open" }).to_string(), at.to_rfc3339()],
+        );
+    };
+    let job = |id: &str, number: i64, status: &str| {
+        mac.sql(
+            "INSERT INTO review_jobs (id, workspace_id, repo_owner, repo_name, pr_number, head_sha, trigger_kind, post_mode, harnesses,
+               dedupe_key, publication_key, status, created_at)
+             VALUES (?1, 'w', 'acme', 'api', ?2, 'sha', 'manual', 'draft', '[]', ?1, ?1, ?3, '2026-12-01T00:00:00Z')",
+            params![id, number, status],
+        );
+        mac.sql(
+            "INSERT INTO review_passes (id, job_id, harness, status, created_at) VALUES (?1 || '_pass', ?1, 'claude', 'done', '2026-12-01T00:00:00Z')",
+            params![id],
+        );
+    };
+    let finding = |id: &str, job: &str, fingerprint: &str, decision: &str| {
+        mac.sql(
+            "INSERT INTO review_findings (id, job_id, pass_id, path, line, side, severity, title, body, fingerprint, decision, created_at)
+             VALUES (?1, ?2, ?2 || '_pass', 'src/a.rs', 1, 'RIGHT', 'major', 't', 'b', ?3, ?4, '2026-12-01T00:00:00Z')",
+            params![id, job, fingerprint, decision],
+        );
+    };
+    // PR 7: two finished reviews; one finding was found by both, one was dropped.
+    job("j1", 7, "posted");
+    job("j2", 7, "drafted");
+    finding("f1", "j1", "same", "kept");
+    finding("f2", "j2", "same", "pending");
+    finding("f3", "j2", "other", "edited");
+    finding("f4", "j2", "noise", "dropped");
+    // PR 8: a review that never finished counts as no review.
+    job("j3", 8, "failed");
+    finding("f5", "j3", "x", "kept");
+    link(7, t(2));
+    link(8, t(2));
+    mac.tick(None, t(3));
+    let prs = |mac: &Mac| -> Vec<Value> { of_kind(&mac.outbox(), "pr.linked").into_iter().map(|event| event["pr"].clone()).collect() };
+    assert_eq!(
+        prs(&mac),
+        [
+            json!({ "repo": "acme/api", "number": 7, "state": "open", "findings": 2 }),
+            json!({ "repo": "acme/api", "number": 8, "state": "open" }),
+        ]
+    );
+    // A later review on PR 8 is a new event when Bridge next sees the PR.
+    job("j4", 8, "posted");
+    finding("f6", "j4", "y", "kept");
+    link(8, t(4));
+    mac.tick(None, t(5));
+    assert_eq!(prs(&mac).last(), Some(&json!({ "repo": "acme/api", "number": 8, "state": "open", "findings": 1 })));
+    assert_eq!(prs(&mac).len(), 3);
+}
+
+/// The person's directory: `owners` with the organization each belongs to.
+fn directory(mac: &Mac, owners: &[(&str, &str)]) {
+    let rows: Vec<crate::cloud_sync::store::CloudOwnerRow> = owners
+        .iter()
+        .map(|(owner, org)| crate::cloud_sync::store::CloudOwnerRow {
+            owner_id: (*owner).into(),
+            kind: "team".into(),
+            name: (*owner).into(),
+            org_id: Some((*org).into()),
+            parent_owner_id: None,
+            role: "member".into(),
+            workos_organization_id: None,
+        })
+        .collect();
+    let db = mac.core.db.lock().unwrap();
+    let tx = db.unchecked_transaction().unwrap();
+    crate::cloud_sync::store::replace_owners(&tx, PERSON, &rows, Utc::now()).unwrap();
+    tx.commit().unwrap();
+}
+
+/// A memory packet that went to `session`, as its retrieval audit records it:
+/// `team` rules an admin set, then one of the person's own.
+fn packet_audit(mac: &Mac, id: &str, session: &str, team: usize, at: DateTime<Utc>) {
+    let mut selected: Vec<Value> = (0..team)
+        .map(|n| json!({ "id": format!("pbk_{n:03}"), "body": format!("Secret team body {n}"), "kind": "code_prefer", "reason": "your team's rule", "owner_id": "own_team" }))
+        .collect();
+    selected.push(json!({ "id": "mem_own", "body": "Personal fact", "kind": "fact", "reason": "you pinned this" }));
+    let rules: Vec<Value> = (0..team).map(|n| json!({ "owner_id": "own_team", "record_id": format!("pbk_{n:03}") })).collect();
+    mac.sql(
+        "INSERT INTO memory_retrieval_audits (id, scope_key, recipient_session_id, objective_hash, candidate_count, selected_ids, exclusions,
+           token_estimate, created_at, team_rules) VALUES (?1, 'account:local', ?2, 'h', 1, ?3, '[]', 10, ?4, ?5)",
+        params![id, session, serde_json::to_string(&selected).unwrap(), at.to_rfc3339(), (team > 0).then(|| Value::Array(rules).to_string())],
+    );
+}
+
+#[test]
+fn a_packet_with_team_rules_sends_rule_delivered_at_level_two() {
+    let mac = Mac::managed(2);
+    directory(&mac, &[("own_team", ORG)]);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    packet_audit(&mac, "audit-1", "chat", 2, t(2));
+    packet_audit(&mac, "audit-none", "chat", 0, t(3));
+    mac.tick(None, t(4));
+    mac.tick(None, t(5));
+    let outbox = mac.outbox();
+    let delivered = of_kind(&outbox, "rule.delivered");
+    assert_eq!(delivered.len(), 1, "once per packet with team rules, never again: {delivered:?}");
+    let event = delivered[0];
+    assert_eq!(event["rules"], json!([{ "owner_id": "own_team", "record_id": "pbk_000" }, { "owner_id": "own_team", "record_id": "pbk_001" }]));
+    assert_eq!(event["session_id"], "chat");
+    assert_eq!(event["harness"], "claude");
+    assert_eq!(event["repo"], "acme/api");
+    assert!(!serde_json::to_string(&mac.outbox()).unwrap().contains("Secret team body"), "ids only, never the rule's words");
+}
+
+#[test]
+fn rule_delivered_names_only_this_organizations_rules_and_owners_still_in_the_directory() {
+    // Review of #1589: a person in two organizations got both's rules in one
+    // packet, and every id went to the managing organization's collector.
+    let mac = Mac::managed(2);
+    directory(&mac, &[("own_team", ORG), ("own_beta_team", "org_beta")]);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    let mut rules: Vec<Value> =
+        (0..40).map(|n| json!({ "owner_id": "own_beta_team", "record_id": format!("pbk_beta_{n:02}") })).collect();
+    rules.push(json!({ "owner_id": "own_team", "record_id": "pbk_ours" }));
+    rules.push(json!({ "owner_id": "own_left", "record_id": "pbk_left" }));
+    mac.sql(
+        "INSERT INTO memory_retrieval_audits (id, scope_key, recipient_session_id, objective_hash, candidate_count, selected_ids, exclusions,
+           token_estimate, created_at, team_rules) VALUES ('audit-mixed', 'account:local', 'chat', 'h', 1, '[]', '[]', 10, ?1, ?2)",
+        params![t(2).to_rfc3339(), Value::Array(rules).to_string()],
+    );
+    // Only another organization's rules, or an owner since left: nothing to send.
+    mac.sql(
+        "INSERT INTO memory_retrieval_audits (id, scope_key, recipient_session_id, objective_hash, candidate_count, selected_ids, exclusions,
+           token_estimate, created_at, team_rules) VALUES ('audit-theirs', 'account:local', 'chat', 'h', 1, '[]', '[]', 10, ?1, ?2)",
+        params![
+            t(3).to_rfc3339(),
+            json!([{ "owner_id": "own_beta_team", "record_id": "pbk_beta" }, { "owner_id": "own_left", "record_id": "pbk_left" }]).to_string()
+        ],
+    );
+    mac.tick(None, t(4));
+    let outbox = mac.outbox();
+    let delivered = of_kind(&outbox, "rule.delivered");
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert_eq!(delivered[0]["rules"], json!([{ "owner_id": "own_team", "record_id": "pbk_ours" }]), "the cap applies after the filter");
+    assert!(!serde_json::to_string(&outbox).unwrap().contains("beta"));
+}
+
+#[test]
+fn below_level_two_no_rule_delivered_is_sent() {
+    let mac = Mac::managed(1);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    packet_audit(&mac, "audit-1", "chat", 3, t(2));
+    mac.tick(None, t(3));
+    assert!(of_kind(&mac.outbox(), "rule.delivered").is_empty());
+    assert!(!of_kind(&mac.outbox(), "session.started").is_empty(), "usage still goes");
+}
+
+#[test]
+fn rule_delivered_carries_at_most_32_rules() {
+    let mac = Mac::managed(2);
+    directory(&mac, &[("own_team", ORG)]);
+    mac.tick(None, t(0));
+    mac.session("chat", "claude", Some(&mac.acme), t(1));
+    packet_audit(&mac, "audit-1", "chat", 40, t(2));
+    mac.tick(None, t(3));
+    let outbox = mac.outbox();
+    let delivered = of_kind(&outbox, "rule.delivered");
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["rules"].as_array().unwrap().len(), 32);
+    assert_eq!(level_of(delivered[0]), 2);
+
+    let mut odd = Event::new(Kind::RuleDelivered, "k", t(0));
+    odd.rules = Some(vec![DeliveredRule { owner_id: "own team".into(), record_id: "pbk_1".into() }]);
+    assert!(odd.conformed(t(0)).is_none(), "an id the server would refuse leaves nothing worth sending");
 }
 
 #[test]
@@ -1825,7 +2009,7 @@ fn a_field_the_server_would_refuse_is_left_out_not_sent() {
     assert_eq!((sent.model, sent.serving_model, sent.repo), (None, None, None));
     assert_eq!(sent.cost, Some(Cost { reported_microusd: Some(5), estimated_microusd: None, price_source: None }));
     let mut pr = Event::new(Kind::PrLinked, "k", t(0));
-    pr.pr = Some(PullRequest { repo: "acme/api".into(), number: 0, state: Some("open") });
+    pr.pr = Some(PullRequest { repo: "acme/api".into(), number: 0, state: Some("open"), findings: None });
     assert!(pr.conformed(t(0)).is_none(), "a pull request numbered 0 is not one");
     assert!(Event::new(Kind::TurnUsage, "k", t(0) + chrono::Duration::days(2)).conformed(t(0)).is_none());
 

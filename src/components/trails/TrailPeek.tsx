@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { PreviewCard } from "@base-ui/react/preview-card";
-import { ArrowRight, CircleAlert, Route } from "lucide-react";
+import { ArrowRight, CircleAlert } from "lucide-react";
+import { APP_GLYPHS } from "@/apps/registry";
 import type { TrailDetail, TrailSummary } from "@/protocol/generated/protocol";
 import { bridgeApi } from "@/api";
 import { latestEvents, stageLabel, whenLabel } from "@/trails";
@@ -63,7 +64,7 @@ export function TrailPeekCard({ trail, detail, failed, onOpen }: {
     <div data-trail-peek={trail.id} className="flex flex-col">
       <div className="px-3.5 pb-3 pt-3">
         <div className="flex items-center gap-1.5 text-caption text-faint">
-          <Route className="size-3" aria-hidden="true" />
+          <APP_GLYPHS.trails className="size-3" aria-hidden="true" />
           <span className="flex-1">Trail</span>
           {chats > 0 && (
             <span className="flex shrink-0 items-center gap-1 text-muted-foreground">

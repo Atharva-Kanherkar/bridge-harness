@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useLayoutEffect, type ReactNode } from "react";
-import { Archive, Brain, Check, ChevronRight, CircleAlert, ListFilter, PencilLine, Plus, Trash2 } from "lucide-react";
+import { Archive, Check, ChevronRight, CircleAlert, ListFilter, PencilLine, Plus, Trash2 } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import { cn } from "@/lib/utils";
 import { AppScreen } from "./AppScreen";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -24,6 +25,7 @@ import { friendlyError } from "../errors";
 import { searchRecords } from "../memoryStats";
 import { harnessLabel } from "../utils";
 import { relative } from "./UsageInsights";
+import { MemoryCleanup } from "./MemoryCleanup";
 import { MemoryInsights } from "./MemoryInsights";
 import { DreamRun } from "./MemoryDreams";
 import { TasteRules } from "./TasteRules";
@@ -31,6 +33,7 @@ import { MemorySessions } from "./MemorySessions";
 import type {
   AdapterDescriptor,
   MemoryCapabilities,
+  MemoryCleanupSuggestion,
   MemoryActivityEntry,
   MemoryExtractionSettings,
   MemoryModelSettings,
@@ -159,6 +162,8 @@ export function MemoryDialog({
   // Retired and expired memories a person can restore.
   const [retiredList, setRetiredList] = useState<MemoryList>();
   const [retention, setRetention] = useState<MemoryRetentionSettings>();
+  // Saved memories that may not be worth keeping.
+  const [suggestions, setSuggestions] = useState<MemoryCleanupSuggestion[]>([]);
   // Proposals ticked for one bulk decision. Pruned whenever the queue reloads.
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [loadingMore, setLoadingMore] = useState<MemoryStatus | null>(null);
@@ -253,6 +258,7 @@ export function MemoryDialog({
     setProposedList(undefined);
     setRetiredList(undefined);
     setRetention(undefined);
+    setSuggestions([]);
     setSelected(new Set());
     setLoadingMore(null);
     setSettings(undefined);
@@ -288,6 +294,10 @@ export function MemoryDialog({
     const load = () => {
       const generation = ++readGeneration.current;
       const revision = modelRevision.current;
+      // Only a hint to tidy up: a failed read shows no notice, not an error.
+      bridgeApi.memoryCleanupSuggestions()
+        .then(read => { if (active && generation === readGeneration.current) setSuggestions(read.suggestions); })
+        .catch(() => {});
       Promise.all([
         readMemoryPages("active", loadedCount.current.active, lastLoaded.current.active),
         readMemoryPages("proposed", loadedCount.current.proposed, lastLoaded.current.proposed),
@@ -517,6 +527,7 @@ export function MemoryDialog({
       </Alert>}
       {tab === "pins" && <div>
         {composing && composer}
+        <MemoryCleanup found={suggestions} onError={onError} />
         <ScreenHeading title="Saved memories" className="mb-4" action={<>
           <SearchReveal label="Search memory" placeholder="Search memories" value={query} onChange={setQuery} />
           <FilterMenu<string> label="Filter by type" icon={ListFilter} value={filter ?? "all"} onChange={next => setFilter(next === "all" ? null : next)}
@@ -528,7 +539,7 @@ export function MemoryDialog({
           ? searching
             ? <PaneState icon={ListFilter} title={query.trim() ? "No memories match your search" : `No ${KIND_PLURAL[filter as Kind].toLowerCase()} yet`}
               action={<Button variant="outline" onClick={() => { setQuery(""); setFilter(null); }}>Show all memories</Button>}>{memoryCount} saved {memoryCount === 1 ? "memory" : "memories"} in all.</PaneState>
-            : <PaneState icon={Brain} title="Nothing remembered yet" action={!composing && <Button variant="outline" onClick={() => setAdding(true)}><Plus aria-hidden="true" />Add a memory</Button>}>Add a preference, fact or decision here, or use /pin in any chat.</PaneState>
+            : <PaneState icon={APP_GLYPHS.memory} title="Nothing remembered yet" action={!composing && <Button variant="outline" onClick={() => setAdding(true)}><Plus aria-hidden="true" />Add a memory</Button>}>Add a preference, fact or decision here, or use /pin in any chat.</PaneState>
           : <DataGrid label="Saved memories" columns="grid-cols-[minmax(6rem,1.3fr)_minmax(0,5fr)_minmax(5rem,1.2fr)_24px]">
             <DataGridHead><DataGridLabel>Type</DataGridLabel><DataGridLabel>Memory</DataGridLabel><DataGridLabel>Recalled</DataGridLabel><DataGridLabel srOnly>Details</DataGridLabel></DataGridHead>
             {visible.map(record => {

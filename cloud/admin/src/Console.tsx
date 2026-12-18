@@ -21,8 +21,10 @@ import { SignInScreen } from "./screens/SignInScreen";
 import { TeamsScreen } from "./screens/TeamsScreen";
 import { BudgetsScreen } from "./screens/BudgetsScreen";
 import { InsightsScreen } from "./screens/InsightsScreen";
+import { PlaybooksScreen } from "./screens/PlaybooksScreen";
 import { DecisionsScreen } from "./screens/DecisionsScreen";
 import { RepositoriesScreen } from "./screens/RepositoriesScreen";
+import { OutcomesScreen } from "./screens/OutcomesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
 import { Notice } from "./ui";
 
@@ -59,7 +61,9 @@ export interface ScreenProps {
  * (#1432) is for everyone: a member sees their own. Team usage and
  * Repositories (#1433) are for those who run the organization's telemetry,
  * like People, and so are Budgets (#1434) and Insights (#1437); Teams manages
- * the teams themselves.
+ * the teams themselves. Playbooks (#1440) is for everyone: admins publish and
+ * decide, members propose. Outcomes (#1441) is for those who run the telemetry,
+ * like Repositories.
  */
 export const SCREENS = [
   { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
@@ -67,8 +71,10 @@ export const SCREENS = [
   { slug: "sessions", label: "Sessions", Screen: SessionsScreen, admin: false },
   { slug: "teams-usage", label: "Team usage", Screen: TeamsUsageScreen, admin: false },
   { slug: "repositories", label: "Repositories", Screen: RepositoriesScreen, admin: false },
+  { slug: "outcomes", label: "Outcomes", Screen: OutcomesScreen, admin: false },
   { slug: "budgets", label: "Budgets", Screen: BudgetsScreen, admin: false },
   { slug: "insights", label: "Insights", Screen: InsightsScreen, admin: false },
+  { slug: "playbooks", label: "Playbooks", Screen: PlaybooksScreen, admin: false },
   { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
   { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
   { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
@@ -89,7 +95,7 @@ const isAdminRole = (role: Role) => role === "org_owner" || role === "org_admin"
 const runsOverview = (org: OrgView) => isAdminRole(org.role) || org.teamAdmin === true;
 
 /** Screens that name people in teams: org owners, org admins and team admins only. */
-const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories", "budgets", "insights"]);
+const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories", "outcomes", "budgets", "insights"]);
 
 /**
  * The screens `org` offers this person. Overview (#1429) is for org owners,

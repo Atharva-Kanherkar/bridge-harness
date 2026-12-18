@@ -119,7 +119,7 @@ function StorageCopilotIntro({ selectedCount, starting, recent, onOpenRecent, on
         </ul>
       </>}
     </div>
-    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 mt-0 flex shrink-0 items-end gap-2 rounded-panel border border-border bg-background p-1.5 text-ui transition-shadow focus-within:border-ring/60 focus-within:ring-3 focus-within:ring-ring/20">
+    <form onSubmit={event => { event.preventDefault(); submit(question); }} className="m-3 mt-0 flex shrink-0 items-end gap-2 rounded-panel border border-border bg-background p-1.5 text-ui">
       <Textarea unstyled size="bare"
         aria-label="Ask about your storage"
         value={question}

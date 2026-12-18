@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useLayoutEffect, type ComponentType, type FormEvent } from "react";
-import { CircleDot, FileText, GitPullRequest, MessagesSquare, Plus, Route, Search, Send } from "lucide-react";
+import { CircleDot, FileText, GitPullRequest, MessagesSquare, Plus, Search, Send } from "lucide-react";
+import { APP_GLYPHS } from "@/apps/registry";
 import type { TrailCandidate, TrailMemberKind, TrailMemberRef, TrailSummary } from "@/protocol/generated/protocol";
 import { bridgeApi } from "@/api";
 import { friendlyError } from "@/errors";
@@ -170,7 +171,7 @@ export function TrailAddDialog({ trail, initialKind = "note", onAdd, onAddIssue,
       <DialogPopup aria-label={`Add to ${trail.title}`} className="max-w-lg">
         <div className="flex min-h-0 flex-col gap-4 p-5">
           <div className="flex items-center gap-2 pr-8">
-            <Route className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <APP_GLYPHS.trails className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <h2 className="truncate text-ui font-medium text-foreground">Add to “{trail.title}”</h2>
           </div>
           <SegmentedGroup tabs label="What to add" className="self-start">

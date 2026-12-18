@@ -106,6 +106,15 @@ pub struct State {
     pub insights: Vec<Value>,
     /// Every Slack message the digest sent.
     pub slack: Vec<String>,
+    /// Playbook proposals (#1440) as `(person, body)`, in order.
+    pub playbook_proposals: Vec<(String, Value)>,
+    /// The refusal every proposal gets, when set: `(status, code)`.
+    pub playbook_refusal: Option<(u16, String)>,
+    /// The playbook context every `GET .../playbooks/context` answers; none answers 404.
+    pub playbook_context: Option<Value>,
+    /// Each context request's query, and each posted draft as `(person, body)`.
+    pub playbook_context_queries: Vec<String>,
+    pub playbook_drafts: Vec<(String, Value)>,
     /// Shared pages (A5), by artifact id, in the cloud's keys. Only a
     /// person in `readers` reads one through `/v1/artifacts/:id`.
     pub artifacts: BTreeMap<String, Value>,
@@ -136,6 +145,16 @@ impl State {
 pub struct FakeCloud {
     pub config: Config,
     pub state: Arc<Mutex<State>>,
+    server: Arc<tiny_http::Server>,
+}
+
+/// Stops the server when the test ends: tiny_http keeps an accept thread and
+/// idle workers alive for as long as the server lives, and a whole test run
+/// that never stops them runs out of threads on macOS.
+impl Drop for FakeCloud {
+    fn drop(&mut self) {
+        self.server.unblock();
+    }
 }
 
 pub fn owner_of(person: &str) -> String {
@@ -144,12 +163,13 @@ pub fn owner_of(person: &str) -> String {
 
 impl FakeCloud {
     pub fn start() -> Self {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let serving = server.clone();
         let port = server.server_addr().to_ip().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
         std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
+            for mut request in serving.incoming_requests() {
                 let mut body = String::new();
                 request.as_reader().read_to_string(&mut body).ok();
                 let header = |name: &str| {
@@ -207,7 +227,7 @@ impl FakeCloud {
                 }
             }
         });
-        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
+        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state, server }
     }
 
     /// A WorkOS session for `person`, reachable with `token`.
@@ -372,6 +392,59 @@ fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u
     }
 }
 
+/// Playbooks (#1440) as a member reaches them: propose, and read their own.
+fn playbook_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
+    let playbook = |index: usize, body: &Value| {
+        json!({ "playbook_id": format!("pb_{index}"), "kind": body["kind"], "source": "member", "status": "candidate",
+            "target_owner_id": body["target_owner_id"], "target_kind": "team", "title": body["title"], "text": body["text"],
+            "rule_kind": body["rule_kind"], "path_globs": body.get("path_globs").cloned().unwrap_or_else(|| json!([])), "required": false,
+            "reason": body.get("reason").cloned().unwrap_or(Value::Null), "primary_metric": null, "author_person_id": person,
+            "created_at": "2026-12-17T00:00:00.000Z", "decided_by": null, "decided_at": null, "comment": null,
+            "published_at": null, "published_record_id": null })
+    };
+    match (call.method.as_str(), path) {
+        ("POST", "/v1/organizations/org_1/playbooks/proposals") => {
+            if let Some((status, code)) = &state.playbook_refusal {
+                return (*status, json!({ "error": code }));
+            }
+            if !state.team_owners.iter().any(|team| call.body["target_owner_id"] == json!(team)) {
+                return (404, json!({ "error": "not_found" }));
+            }
+            state.playbook_proposals.push((person.to_owned(), call.body.clone()));
+            (201, json!({ "playbook": playbook(state.playbook_proposals.len(), &call.body) }))
+        }
+        ("GET", "/v1/organizations/org_1/playbooks/context") => {
+            state.playbook_context_queries.push(call.url.split_once('?').map(|(_, query)| query.to_owned()).unwrap_or_default());
+            match &state.playbook_context {
+                Some(context) => (200, context.clone()),
+                None => (404, json!({ "error": "not_found" })),
+            }
+        }
+        ("POST", "/v1/organizations/org_1/playbooks/drafts") => {
+            if let Some((status, code)) = &state.playbook_refusal {
+                return (*status, json!({ "error": code, "kind": "copied", "reason": "A playbook may not copy text a device sent." }));
+            }
+            state.playbook_drafts.push((person.to_owned(), call.body.clone()));
+            let proposal = &call.body["proposal"];
+            let mut made = playbook(state.playbook_drafts.len(), proposal);
+            made["kind"] = json!("rule");
+            made["source"] = json!("agent");
+            made["target_owner_id"] = json!("own_team_eng");
+            made["harness"] = call.body["harness"].clone();
+            made["model"] = call.body["model"].clone();
+            (201, json!({ "playbook": made }))
+        }
+        ("GET", "/v1/organizations/org_1/playbooks/mine") => {
+            let proposals: Vec<Value> = state.playbook_proposals.iter().enumerate()
+                .filter(|(_, (author, _))| author == person)
+                .map(|(index, (_, body))| playbook(index + 1, body))
+                .collect();
+            (200, json!({ "proposals": proposals, "active": [], "max_open_proposals": 5 }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
 /// The routes `bridge-org` reads (#1438), as a member sees them: their own
 /// rows, and a refusal for a statement that is not one SELECT.
 fn org_data_route(call: &Call, person: &str, path: &str) -> (u16, Value) {
@@ -485,6 +558,13 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     if let Some(answer) = publish_route(state, call, &person, path) { return answer }
     match (call.method.as_str(), path) {
         ("GET", "/v1/me") => me_route(state, &person),
+        (
+            _,
+            "/v1/organizations/org_1/playbooks/proposals"
+            | "/v1/organizations/org_1/playbooks/mine"
+            | "/v1/organizations/org_1/playbooks/context"
+            | "/v1/organizations/org_1/playbooks/drafts",
+        ) => playbook_route(state, call, &person, path),
         (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
             insight_route(state, call, &person, path)
         }

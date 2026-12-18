@@ -14,9 +14,10 @@
 
 import { useEffect, useState } from "react";
 import {
-  Archive, ArrowDown, ArrowLeft, ArrowUp, Bell, Bot, ChevronRight, CircleUser, Code, CornerDownLeft, Cpu, Database, Download, Globe, HardDrive, KeyRound, Keyboard, MessagesSquare, Mic,
+  Archive, ArrowDown, ArrowLeft, ArrowUp, Bell, Box, ChevronRight, CircleUser, Code, CornerDownLeft, Cpu, Database, Download, Globe, HardDrive, KeyRound, Keyboard, MessagesSquare, Mic,
   Newspaper, PanelTopDashed, RefreshCw, ScrollText, Search, Settings2, ShieldCheck, SlidersHorizontal, Smartphone, Sparkles, type LucideIcon,
 } from "lucide-react";
+import { APP_GLYPHS } from "../../apps/registry";
 import { ALL_PAGES, PAGES, RAIL_GROUPS, type PageId, type RailGroupId } from "./sections";
 import { rankSettingsRows, searchDestination, type RankedSettings, type SearchableRow } from "./settingsSearch";
 import { Select } from "./kit";
@@ -43,8 +44,8 @@ const PAGE_ICONS: Record<PageId, LucideIcon> = {
   iphone: Smartphone,
   chatDefaults: MessagesSquare,
   codingAgents: Code,
-  models: Cpu,
-  agents: Bot,
+  models: Box,
+  agents: APP_GLYPHS.agents,
   permissions: ShieldCheck,
   keys: KeyRound,
   import: Download,
@@ -135,7 +136,7 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
       <div className="min-w-0 flex-1 md:hidden">
         <Select label="Settings section" value={section} options={PICKER_OPTIONS} onChange={value => onSelect(value as PageId)} width="w-full" />
       </div>
-      <div role="search" className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-control bg-foreground/6 px-3 text-ui focus-within:ring-2 focus-within:ring-ring">
+      <div role="search" className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-control bg-foreground/6 px-3 text-ui">
         <Search size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/68" />
         <Input unstyled size="bare" look="app-field" type="search" className="min-w-0 flex-1" value={query} aria-label="Search settings" placeholder="Search settings"
           role="combobox"

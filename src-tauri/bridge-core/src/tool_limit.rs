@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` and `bridge-org` servers and its class.
-const TABLE: [(&str, Class); 35] = [
+const TABLE: [(&str, Class); 38] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -120,7 +120,11 @@ const TABLE: [(&str, Class); 35] = [
     // tool itself, so one reply always stays under `BOUNDED_CEILING` with its
     // closing `<untrusted_artifact>` marker intact.
     ("artifacts_open", Class::Bounded),
+    // At most 1,000 threads of 200 replies: bounded by Cloud, not by size.
+    ("notes_comments_read", Class::Bounded),
+    ("notes_comment_reply", Class::Write),
     ("memory_propose", Class::Write),
+    ("playbook_propose", Class::Write),
     ("outgoing_draft", Class::Write),
     ("settings_change", Class::Write),
     ("notify_user", Class::Write),

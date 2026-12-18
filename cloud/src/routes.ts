@@ -84,7 +84,20 @@ import {
 } from "./orgs";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
-import { pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
+import {
+  addCommentHandler,
+  anchorCommentHandler,
+  claimDispatchHandler,
+  deleteCommentHandler,
+  dispatchCommentHandler,
+  editCommentHandler,
+  finishDispatchHandler,
+  heartbeatDispatchHandler,
+  listCommentsHandler,
+  listDispatchesHandler,
+  resolveCommentHandler,
+} from "./page-comments";
+import { liveSocketHandler, pageChangesHandler, pageStateHandler, pullUpdatesHandler, pushUpdatesHandler } from "./pages";
 import { policyRefusal } from "./policy";
 import {
   changeSeatHandler,
@@ -94,6 +107,7 @@ import {
   importSeatsHandler,
   listSeatsHandler,
   seatCostHandler,
+  seatRoiHandler,
 } from "./seats";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
 import { findingSettingsHandler, listFindingsHandler, updateFindingHandler, updateFindingSettingsHandler } from "./finding-routes";
@@ -117,6 +131,22 @@ import {
   updateDecisionSettingsHandler,
   withdrawDecisionHandler,
 } from "./decision-routes";
+import {
+  createPlaybookHandler,
+  dismissPlaybookHandler,
+  draftPlaybookHandler,
+  playbookContextHandler,
+  getPlaybookHandler,
+  listPlaybooksHandler,
+  myPlaybooksHandler,
+  proposePlaybookHandler,
+  publishPlaybookHandler,
+  retirePlaybookHandler,
+  keepPlaybookHandler,
+  playbookResultsHandler,
+  reviewPlaybookHandler,
+  withdrawPlaybookHandler,
+} from "./playbook-routes";
 import { telemetryEraseHandler, telemetryExportHandler, telemetryPersonDeleteHandler } from "./telemetry-admin";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
@@ -126,6 +156,7 @@ import {
   telemetryPersonHandler,
   telemetryQueryHandler,
   telemetryRepositoriesHandler,
+  outcomesHandler,
   telemetryRepositoryDetailHandler,
   telemetryRepositoryUsageHandler,
   telemetrySearchHandler,
@@ -632,6 +663,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/outcomes$/,
+    name: "/v1/organizations/:org_id/outcomes",
+    device: "registered",
+    handle: outcomesHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/seats$/,
     name: "/v1/organizations/:org_id/seats",
     device: "registered",
@@ -657,6 +695,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/seats/detected",
     device: "registered",
     handle: detectedSeatsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/roi$/,
+    name: "/v1/organizations/:org_id/seats/roi",
+    device: "registered",
+    handle: seatRoiHandler,
   },
   {
     method: "GET",
@@ -849,6 +894,104 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks$/,
+    name: "/v1/organizations/:org_id/playbooks",
+    device: "registered",
+    handle: listPlaybooksHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks$/,
+    name: "/v1/organizations/:org_id/playbooks",
+    device: "registered",
+    handle: createPlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/mine$/,
+    name: "/v1/organizations/:org_id/playbooks/mine",
+    device: "registered",
+    handle: myPlaybooksHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/context$/,
+    name: "/v1/organizations/:org_id/playbooks/context",
+    device: "registered",
+    handle: playbookContextHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/drafts$/,
+    name: "/v1/organizations/:org_id/playbooks/drafts",
+    device: "registered",
+    handle: draftPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/proposals$/,
+    name: "/v1/organizations/:org_id/playbooks/proposals",
+    device: "registered",
+    handle: proposePlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id",
+    device: "registered",
+    handle: getPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):publish$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:publish",
+    device: "registered",
+    handle: publishPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):dismiss$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:dismiss",
+    device: "registered",
+    handle: dismissPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):withdraw$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:withdraw",
+    device: "registered",
+    handle: withdrawPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):retire$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:retire",
+    device: "registered",
+    handle: retirePlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):keep$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:keep",
+    device: "registered",
+    handle: keepPlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})\/results$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id/results",
+    device: "registered",
+    handle: playbookResultsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})\/review$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id/review",
+    device: "registered",
+    handle: reviewPlaybookHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/me\/telemetry\/budget$/,
     name: "/v1/me/telemetry/budget",
     device: "registered",
@@ -984,6 +1127,90 @@ export const ROUTES: (Route | PublicRoute)[] = [
     device: "registered",
     pageToken: true,
     handle: pageStateHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments$/,
+    name: "/v1/pages/:page_id/comments",
+    device: "any",
+    handle: listCommentsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments$/,
+    name: "/v1/pages/:page_id/comments",
+    device: "any",
+    handle: addCommentHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)$/,
+    name: "/v1/pages/:page_id/comments/:id",
+    device: "any",
+    handle: editCommentHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)$/,
+    name: "/v1/pages/:page_id/comments/:id",
+    device: "any",
+    handle: deleteCommentHandler,
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)\/anchor$/,
+    name: "/v1/pages/:page_id/comments/:id/anchor",
+    device: "registered",
+    handle: anchorCommentHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)\/resolve$/,
+    name: "/v1/pages/:page_id/comments/:id/resolve",
+    device: "any",
+    handle: resolveCommentHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/comments\/([^/]+)\/dispatch$/,
+    name: "/v1/pages/:page_id/comments/:id/dispatch",
+    device: "any",
+    handle: dispatchCommentHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches$/,
+    name: "/v1/pages/:page_id/dispatches",
+    device: "registered",
+    handle: listDispatchesHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches\/([^/:]+):claim$/,
+    name: "/v1/pages/:page_id/dispatches/:id:claim",
+    device: "registered",
+    handle: claimDispatchHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches\/([^/:]+):heartbeat$/,
+    name: "/v1/pages/:page_id/dispatches/:id:heartbeat",
+    device: "registered",
+    handle: heartbeatDispatchHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/pages\/([^/]+)\/dispatches\/([^/:]+):finish$/,
+    name: "/v1/pages/:page_id/dispatches/:id:finish",
+    device: "registered",
+    handle: finishDispatchHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/ws$/,
+    name: "/v1/pages/:page_id/ws",
+    device: "registered",
+    handle: liveSocketHandler,
   },
   {
     method: "GET",

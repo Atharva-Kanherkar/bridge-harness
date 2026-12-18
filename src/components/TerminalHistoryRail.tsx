@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronRight, Search, TerminalSquare } from "lucide-react";
+import { ChevronRight, Search } from "lucide-react";
+import { APP_GLYPHS } from "../apps/registry";
 import type { Workspace } from "../types";
 import type { TerminalRecord, TerminalSearchHit } from "../terminal/types";
 import { isClosedTerminal, terminalActivity, terminalTitle, terminalsByWorkspace, useTerminalHistory, useTerminalSearch } from "../terminal/history";
@@ -195,7 +196,7 @@ function HistoryRow({ record, title, now, chatTitle, snippet, indent = "group", 
       <span className={cn("flex min-h-8 w-full min-w-0 items-center gap-2 py-1 pr-2", INDENT[indent])}>
         {record.agentId
           ? <HarnessMark harness={record.agentId} size={12} className={cn("shrink-0", tone)} />
-          : <TerminalSquare size={12} strokeWidth={1.6} className={cn("shrink-0", tone)} aria-hidden="true" />}
+          : <APP_GLYPHS.terminals size={12} strokeWidth={1.6} className={cn("shrink-0", tone)} aria-hidden="true" />}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className={cn("truncate text-meta", tone)}>{title}</span>
           {snippet && <span className="truncate font-mono text-caption text-faint">{snippet}</span>}
