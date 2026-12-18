@@ -25,6 +25,25 @@ use super::personal::{self, Manifest};
 use crate::notes::publish::{canonical, AppFence};
 use crate::BridgeError;
 
+/// Why an app block does not run on a page outside the personal space.
+pub const PERSONAL_PAGES_ONLY: &str = "App blocks run in your personal pages only";
+
+/// Whether `page_id` is a live page in this person's personal space: the
+/// only pages whose app fences they wrote themselves. A team, organization
+/// or shared page's fences can be anyone's, and name an app of anyone's.
+pub fn in_personal_space(notes: &crate::notes::service::NotesService, page_id: &str) -> Result<bool, BridgeError> {
+    notes.with_db(|db| {
+        Ok(db
+            .query_row(
+                "SELECT 1 FROM pages p JOIN spaces s ON s.id = p.space_id WHERE p.id=?1 AND p.deleted_at IS NULL AND s.kind='personal'",
+                [page_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    })
+}
+
 /// At most this many reads are kept per block; the oldest goes first.
 pub const MAX_SNAPSHOT_CALLS: usize = 32;
 /// At most this many bytes of canonical JSON are kept per block.

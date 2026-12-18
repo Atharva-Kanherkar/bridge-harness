@@ -228,7 +228,13 @@ fn push(notes: &NotesService, cloud: &mut Cloud<'_>, target: &SpaceTarget, page_
 /// What each app block of `page_id` publishes as: the author's latest locked
 /// version, stripped of their connection (A9).
 fn published_app<'a>(core: &'a BridgeCore, page_id: &'a str) -> impl Fn(&publish::AppFence) -> Option<Value> + 'a {
+    // Only a personal page's app blocks are the publisher's own (see
+    // `published::in_personal_space`); elsewhere none is published.
+    let personal = crate::apps::published::in_personal_space(&core.notes, page_id).unwrap_or(false);
     move |fence| {
+        if !personal {
+            return None;
+        }
         let db = core.try_db().ok()?;
         let block = crate::apps::published::published_block(&db, page_id, fence).ok()??;
         serde_json::to_value(block).ok()
@@ -814,6 +820,43 @@ mod tests {
         let artifact: wire::Artifact = parse(Some(&cloud)).unwrap();
         assert_eq!((artifact.owner_kind, artifact.inherited_role, artifact.viewer_role), (wire::ArtifactOwnerKind::Team, Some(wire::ArtifactRole::Editor), wire::ArtifactRole::Owner));
         assert_eq!(artifact.links.app_url, "bridge://a/1");
+    }
+
+    #[test]
+    fn only_a_personal_pages_app_blocks_are_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = BridgeCore::for_tests(dir.path());
+        let manifest = crate::apps::personal::Manifest {
+            name: "Triage".into(),
+            intent: "Sort".into(),
+            harness: "claude".into(),
+            account: None,
+            cwd: None,
+            server: "linear".into(),
+            reads: vec!["list_issues".into()],
+            writes: vec![],
+            view_html: "<p>board</p>".into(),
+            sample_args: None,
+        };
+        let app_id = {
+            let db = core.try_db().unwrap();
+            let draft = crate::apps::personal::create_draft(&db, None, &manifest, chrono::Utc::now()).unwrap();
+            crate::apps::personal::lock(&db, &draft.id, &draft.content_hash, None, chrono::Utc::now()).unwrap();
+            draft.app_id
+        };
+        let page = |title: &str| core.notes.create(crate::notes::service::CreatePage { title: Some(title.into()), ..Default::default() }, crate::notes::service::PERSON).unwrap().id;
+        let mine = page("Mine");
+        let team = page("Team");
+        core.notes
+            .with_db(|db| {
+                db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('team-1', 'Team', 'team', 'now')", [])?;
+                db.execute("UPDATE pages SET space_id='team-1' WHERE id=?1", [&team])?;
+                Ok(())
+            })
+            .unwrap();
+        let fence = publish::AppFence { block_id: "board".into(), app_id };
+        assert!(published_app(&core, &mine)(&fence).is_some());
+        assert!(published_app(&core, &team)(&fence).is_none(), "a team page's fence may name anyone's app");
     }
 
     #[test]

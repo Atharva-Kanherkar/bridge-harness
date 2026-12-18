@@ -403,7 +403,10 @@ criterion.
   `{"app":"<appId>"}`. Whether the author ticks **Include my data** is kept
   on their Mac for that block and app (`page_app_snapshot_choices`), never in
   the page, which collaborators can edit; an older `"snapshot"` key in the
-  body is ignored. Ids follow the same rule as HTML blocks, counted per kind
+  body is ignored. App blocks run and publish only from pages in the
+  personal space: a team, organization or shared page's fence may be
+  another editor's, and would run this person's app of that name. A shared
+  page's copy draws them as a card. Ids follow the same rule as HTML blocks, counted per kind
   (`app-<n>`), and one name is never used by both kinds. The author's Bridge
   runs their latest locked version of the app. Publishing embeds the
   stripped app (`PublishedAppBlock`: no harness, account or cwd) with its

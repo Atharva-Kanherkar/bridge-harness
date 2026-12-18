@@ -249,6 +249,11 @@ pub fn open_page_block(core: &Arc<BridgeCore>, p: &OpenPageAppBlockParams) -> Re
     if !id_like(&p.page_id) || !id_like(&p.block_id) {
         return Err(invalid("That page block does not exist"));
     }
+    // A team, organization or shared page's fences are other people's words:
+    // one naming an app would run this person's own app of that name.
+    if !super::published::in_personal_space(&core.notes, &p.page_id)? {
+        return Err(invalid(super::published::PERSONAL_PAGES_ONLY));
+    }
     let (version, generation) = openable(core, &p.app_id, Caller::Surface)?;
     let open_id = uuid::Uuid::new_v4().to_string();
     let db = core.try_db()?;

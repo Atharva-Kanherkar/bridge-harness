@@ -1,4 +1,5 @@
 use super::*;
+use super::super::published::PERSONAL_PAGES_ONLY;
 use crate::apps::control;
 use std::sync::Mutex;
 
@@ -53,6 +54,8 @@ struct Fixture {
     core: Arc<BridgeCore>,
     sent: Arc<Mutex<Vec<Value>>>,
     app_id: String,
+    /// A page in the personal space, where app blocks run.
+    page_id: String,
 }
 
 fn fixture() -> Fixture {
@@ -70,7 +73,12 @@ fn fixture() -> Fixture {
         personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
         draft.app_id
     };
-    Fixture { _dir: dir, core, sent, app_id }
+    let page_id = core
+        .notes
+        .create(crate::notes::service::CreatePage { title: Some("Board".into()), ..Default::default() }, crate::notes::service::PERSON)
+        .unwrap()
+        .id;
+    Fixture { _dir: dir, core, sent, app_id, page_id }
 }
 
 fn open(f: &Fixture) -> (String, String) {
@@ -497,7 +505,7 @@ fn page_block(f: &Fixture, block: &str, snapshot: bool) -> PersonalAppSurfaceOpe
 }
 
 fn page_block_choosing(f: &Fixture, block: &str, snapshot: Option<bool>) -> PersonalAppSurfaceOpen {
-    open_page_block(&f.core, &OpenPageAppBlockParams { page_id: "page-1".into(), block_id: block.into(), app_id: f.app_id.clone(), snapshot }).unwrap()
+    open_page_block(&f.core, &OpenPageAppBlockParams { page_id: f.page_id.clone(), block_id: block.into(), app_id: f.app_id.clone(), snapshot }).unwrap()
 }
 
 fn kept_calls(f: &Fixture, block: &str) -> Vec<bridge_protocol::messages::PublishedAppCall> {
@@ -506,7 +514,7 @@ fn kept_calls(f: &Fixture, block: &str) -> Vec<bridge_protocol::messages::Publis
         .db
         .lock()
         .unwrap()
-        .query_row("SELECT calls FROM page_app_snapshots WHERE page_id='page-1' AND block_id=?1", [block], |r| r.get(0))
+        .query_row("SELECT calls FROM page_app_snapshots WHERE page_id=?1 AND block_id=?2", [&f.page_id, block], |r| r.get(0))
         .optional()
         .unwrap();
     text.map(|text| serde_json::from_str(&text).unwrap()).unwrap_or_default()
@@ -592,4 +600,26 @@ fn the_snapshot_choice_is_kept_on_this_mac_and_bound_to_the_app() {
     assert_eq!(page_block_choosing(&f, "board", None).snapshot, Some(false));
     assert!(kept_calls(&f, "board").is_empty());
     assert_eq!(count(&f, "SELECT count(*) FROM page_app_snapshot_choices"), 0);
+}
+
+#[test]
+fn an_app_block_runs_only_on_a_page_in_the_personal_space() {
+    let (f, _warm) = surface_fixture();
+    let open = |page_id: &str| open_page_block(&f.core, &OpenPageAppBlockParams { page_id: page_id.into(), block_id: "board".into(), app_id: f.app_id.clone(), snapshot: None });
+    // A page that is not here, and a team page whose fence anyone could have written.
+    assert_eq!(open("no-such-page").unwrap_err().to_string(), PERSONAL_PAGES_ONLY);
+    let team = f
+        .core
+        .notes
+        .with_db(|db| {
+            db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('team-1', 'Team', 'team', 'now')", [])?;
+            Ok(())
+        })
+        .and_then(|()| f.core.notes.create(crate::notes::service::CreatePage { title: Some("Team board".into()), ..Default::default() }, crate::notes::service::PERSON))
+        .unwrap()
+        .id;
+    f.core.notes.with_db(|db| Ok(db.execute("UPDATE pages SET space_id='team-1' WHERE id=?1", [&team])?)).unwrap();
+    assert_eq!(open(&team).unwrap_err().to_string(), PERSONAL_PAGES_ONLY);
+    assert_eq!(count(&f, "SELECT count(*) FROM personal_app_page_opens"), 0);
+    assert!(open(&f.page_id).is_ok());
 }

@@ -1532,6 +1532,11 @@ the fix must show, with a regression test.
 - **No app runs on someone else's page.** A shared page's copy (`sharedCopy`)
   never opens a page app block from the local app store. Its app fences draw
   as a static card saying the app runs on its author's Bridge.
+  - Core goes further (added while fixing): `apps/open_page_app_block`
+    refuses any page outside the personal space, so a team or organization
+    page's fence, which another editor may have written, never runs this
+    person's app of that name. Publishing such a page includes no app
+    blocks.
 - **App blocks have no `shared` storage.** On every surface (Notes, the
   Shared with me reader, the web viewer), an app block's
   `window.bridge.storage("shared")` refuses. Its `personal` storage works as
