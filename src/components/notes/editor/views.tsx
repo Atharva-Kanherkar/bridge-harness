@@ -34,8 +34,10 @@ export interface EditorPages {
   /** A database's live table, for a `<database>` block. */
   renderDatabase?: (id: string, view: string | null) => ReactNode;
   /** Set once Bridge may run HTML blocks (A9): the page their state is kept
-   *  on, and who to ask before a `shared` write. Unset, they stay static. */
-  interactiveBlocks?: { pageId: string; consent: (blockId: string) => SharedConsent | null };
+   *  on, and who to ask before a `shared` write. Unset, they stay static.
+   *  `ownPage` is false on a shared page's copy: its app blocks name the
+   *  author's apps, so they never run from this Mac's own app store. */
+  interactiveBlocks?: { pageId: string; consent: (blockId: string) => SharedConsent | null; ownPage?: boolean };
 }
 export const EditorPagesContext = createContext<EditorPages>({ title: () => undefined, open: () => undefined });
 
@@ -309,8 +311,13 @@ function InteractiveFence({ html, blockId, blocks }: { html: string; blockId: st
   return <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
 }
 
+/** What an app block on a shared page's copy says instead of running. */
+export const APP_ON_AUTHORS_BRIDGE = "This app runs on its author's Bridge. Open the shared page to use it.";
+
 function AppFence({ app, blockId, blocks }: { app: { appId: string }; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]> }) {
   const dark = useDarkTheme();
+  if (blocks.ownPage === false)
+    return <div role="note" className="my-3 rounded-md border border-dashed border-border px-3 py-2 text-meta text-muted-foreground" data-app-block={blockId}>{APP_ON_AUTHORS_BRIDGE}</div>;
   return <PageAppBlock pageId={blocks.pageId} blockId={blockId} appId={app.appId} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} />;
 }
 

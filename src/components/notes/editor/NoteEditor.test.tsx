@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
 import { resetMockNotes } from "../../../notesMock";
 import { NoteEditor, HAND_OVER_MS, type NoteEditorHandle, type NoteEditorProps } from "./NoteEditor";
-import { imageWidthOf } from "./views";
+import { APP_ON_AUTHORS_BRIDGE, imageWidthOf } from "./views";
+import { bridgeApi } from "../../../api";
 import { BLOCK_CHOICES } from "./slash";
 
 // No core assets in jsdom: images draw from a fake url, which still exercises
@@ -527,6 +528,24 @@ describe("rich fences", () => {
     await typeAfter("Intro", "!");
     await commit();
     expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Intro", "Intro!"));
+  });
+
+  it("never runs an app block on a shared page's copy, and keeps the fence text", async () => {
+    const text = "Intro\n\n```app id=board\n{\"app\":\"slack-dm\"}\n```\n";
+    const open = vi.spyOn(bridgeApi, "openPageAppBlock");
+    try {
+      const { props, rerender } = await mount(text);
+      await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null, ownPage: false } } });
+      await settle();
+      expect(host.querySelector("[data-app-block=board]")?.textContent).toBe(APP_ON_AUTHORS_BRIDGE);
+      expect(open).not.toHaveBeenCalled();
+      // The author's own page runs it.
+      await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null, ownPage: true } } });
+      await settle();
+      expect(open).toHaveBeenCalledWith({ pageId: "pg_1", blockId: "board", appId: "slack-dm" });
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it("round-trips a mermaid fence unchanged", async () => {
