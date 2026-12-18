@@ -456,7 +456,7 @@ function ConfirmDialog({ confirming, busy, home, onCancel, onPermanent, onRemove
 
 function OutcomeToast({ outcome, busy, onEmptyTrash, onDismiss }: { outcome: Outcome; busy: boolean; onEmptyTrash: () => void; onDismiss: () => void }) {
   const failed = outcome.failures.length > 0;
-  return <div role={failed ? "alert" : "status"} aria-label="Result" className="pointer-events-auto w-full max-w-xl rounded-panel bg-popover py-3 pl-4 pr-2 text-meta shadow-lg ring-1 ring-border/60">
+  return <div role={failed ? "alert" : "status"} aria-label="Result" className="pointer-events-auto w-full max-w-xl u-glass-liquid rounded-glass-panel py-3 pl-4 pr-2 text-meta">
     <div className="flex items-start gap-2.5">
       {failed
         ? <CircleAlert size={16} aria-hidden="true" className="mt-px shrink-0 text-destructive" />
@@ -709,7 +709,7 @@ export function StoragePage({ onError, title = PAGES.data.label, extra, copilot 
         {/* Results and the selection stay in reach at the bottom of the list column. */}
         {(outcome || selection.length > 0) && <div className="pointer-events-none sticky bottom-4 z-10 -mt-2 flex flex-col items-center gap-2">
           {outcome && <OutcomeToast outcome={outcome} busy={busy} onEmptyTrash={() => setConfirming("empty-trash")} onDismiss={() => setOutcome(null)} />}
-          {selection.length > 0 && <div role="region" aria-label="Selection" className="pointer-events-auto flex w-fit items-center gap-2 rounded-panel bg-popover py-1.5 pl-4 pr-1.5 text-ui shadow-lg ring-1 ring-border/60">
+          {selection.length > 0 && <div role="region" aria-label="Selection" className="pointer-events-auto flex w-fit items-center gap-2 u-glass-liquid rounded-glass-panel py-1.5 pl-4 pr-1.5 text-ui">
             <span className="tabular-nums text-foreground">{selection.length} selected · {diskBytes(selectedBytes)}</span>
             <TextButton onClick={() => setSelected(new Map())}>Clear</TextButton>
             {copilot && <TextButton onClick={() => ask(`Tell me what the ${selection.length} item${selection.length === 1 ? "" : "s"} I selected are, and whether I can delete them.`)}>Ask the agent</TextButton>}

@@ -810,6 +810,36 @@ html[data-native-fullscreen] .u-traffic-inset {
     }
 }
 
+/* Scale the two chart corners with the active skin. */
+@utility rounded-glass-panel {
+  border-radius: calc(var(--radius) * 2.5);
+}
+
+@utility rounded-glass-tile {
+  border-radius: calc(var(--radius) * 1.625);
+}
+
+/* The storage charts layer reflected light over the data colour. The
+   coloured marks stay translucent without a separate blur per tile. */
+@utility storage-glass {
+  background-image:
+    radial-gradient(ellipse at 0% 0%, --alpha(var(--color-white) / 15%), transparent 64%),
+    linear-gradient(145deg, --alpha(var(--color-white) / 6%), transparent 50%, --alpha(var(--color-white) / 5%));
+  box-shadow:
+    inset 0 1px 0 --alpha(var(--color-white) / 38%),
+    inset 0 0 0 1px --alpha(var(--color-white) / 12%),
+    inset 0 -1px 0 --alpha(var(--color-white) / 10%),
+    0 0 0 1px --alpha(var(--color-black) / 7%),
+    0 5px 14px -6px --alpha(var(--color-black) / 19%);
+}
+
+@utility storage-halo {
+  background-image:
+    radial-gradient(ellipse 55% 140% at 5% 100%, --alpha(var(--color-ctx-1) / 32%), transparent 85%),
+    radial-gradient(ellipse 50% 130% at 30% 0%, --alpha(var(--color-ctx-3) / 20%), transparent 85%),
+    radial-gradient(ellipse 40% 140% at 100% 100%, --alpha(var(--color-ctx-2) / 13%), transparent);
+}
+
 /* ── Surface system ─────────────────────────────────────────────────────────
    Two tiers only. Resting surfaces are opaque and quiet; floating surfaces
    get a shadow because they genuinely sit above the page. Nothing blurs.
@@ -2637,6 +2667,20 @@ html[data-native-fullscreen] .u-traffic-inset {
    dead rules, and functions, JSX tags and attributes went uncoloured. */
 
 /* Accessibility preferences also apply to custom webview materials. */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .storage-halo { display: none; }
+  .storage-glass {
+    background: var(--color-card);
+    box-shadow: inset 0 0 0 1px var(--color-border);
+  }
+  .storage-glass.rounded-glass-tile {
+    background: color-mix(in srgb, currentColor 18%, var(--color-card));
+  }
+  .storage-glass.rounded-glass-tile:hover {
+    background: color-mix(in srgb, currentColor 28%, var(--color-card));
+  }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   html[data-tauri][data-skin="vibrancy"] .u-vibrancy-sidebar {
     background-color: var(--color-sidebar);
