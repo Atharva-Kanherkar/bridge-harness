@@ -14,7 +14,19 @@ pub enum VoiceAudioEncoding {
 #[serde(rename_all = "camelCase")]
 pub enum VoiceProviderId {
     Local,
+    Cloud,
     Codex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceCloudProviderId {
+    Deepgram,
+    Groq,
+    Openai,
+    Soniox,
+    Elevenlabs,
+    Mistral,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -82,6 +94,8 @@ pub struct VoiceStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub provider: VoiceProviderId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -152,13 +166,91 @@ pub struct VoiceLocalStatusResult {
 pub struct VoiceLocalSetupParams {
     /// Setup is a large explicit download; callers must affirm the user action.
     pub confirm_download: bool,
+    /// Optional local model id from the catalog; defaults to the active/default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VoiceLocalRemoveParams {
-    /// Removal deletes the installed runtime and model from Bridge's data dir.
+    /// Removal deletes the installed runtime and/or model from Bridge's data dir.
     pub confirm_removal: bool,
+    /// Optional specific local model id to remove. Omit to remove all local models and runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceLocalModelInfo {
+    pub id: String,
+    pub name: String,
+    pub family: String,
+    pub description: String,
+    pub streaming: bool,
+    pub languages: Vec<String>,
+    pub download_bytes: u64,
+    pub installed: bool,
+    pub active: bool,
+    pub license: String,
+    pub license_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCloudModelInfo {
+    pub id: String,
+    pub provider: VoiceCloudProviderId,
+    pub name: String,
+    pub description: String,
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCloudProviderInfo {
+    pub id: VoiceCloudProviderId,
+    pub name: String,
+    pub description: String,
+    pub has_api_key: bool,
+    pub streaming: bool,
+    pub models: Vec<VoiceCloudModelInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceConfigResult {
+    pub provider: VoiceProviderId,
+    pub local_model_id: String,
+    pub cloud_provider: VoiceCloudProviderId,
+    pub cloud_model_id: String,
+    pub language: String,
+    pub local_models: Vec<VoiceLocalModelInfo>,
+    pub cloud_providers: Vec<VoiceCloudProviderInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VoiceConfigSetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<VoiceProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_provider: Option<VoiceCloudProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VoiceCloudKeySetParams {
+    pub provider: VoiceCloudProviderId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

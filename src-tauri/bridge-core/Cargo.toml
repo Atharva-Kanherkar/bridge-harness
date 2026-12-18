@@ -56,7 +56,7 @@ base64 = "0.22"
 regex = "1"
 shell-words = "1.1"
 semver = "1"
-reqwest = { version = "0.13", features = ["blocking", "json"] }
+reqwest = { version = "0.13", features = ["blocking", "json", "multipart"] }
 zeroize = "1"
 cap-std = "4.0.2"
 # Archive handling for managed runtime payloads. Entries are validated before
@@ -69,9 +69,9 @@ tempfile = { workspace = true }
 # Notes pages are Yjs documents (CRDTs): concurrent edits from a person and an
 # agent merge, and the update log is what a later sync service exchanges.
 yrs = "0.28"
-# The live page socket (notes/realtime.rs): WebSocket framing over rustls with
-# the platform's trust store, as reqwest already builds into this tree.
-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Live sockets (notes/realtime.rs and voice/cloud.rs): WebSocket framing over
+# rustls with the platform's trust store, as reqwest already builds into this tree.
+tungstenite = { version = "0.30", features = ["handshake", "rustls-tls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "0.7"
 # Turns a person's full-text save into minimal text edits on the page doc.

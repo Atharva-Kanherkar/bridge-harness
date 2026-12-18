@@ -27,6 +27,8 @@ import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSu
 import { pickPath } from "./pathPicker";
 import { isTransportError } from "./webDaemon";
 import { useVoiceDictation } from "./useVoiceDictation";
+import { voiceProviderLabel } from "./voiceDictation";
+import type { VoiceConfigResult } from "./protocol/generated/protocol";
 import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "./pasteAttachments";
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
@@ -2049,10 +2051,19 @@ function AppContent() {
   );
   const activeTurnInput = useActiveTurnInput(currentChatConfiguration);
   const activeAction = activeTurnAction(adapters.find(adapter => adapter.id === session?.harness)?.capabilities, activeTurnInput);
+  const [voiceConfig, setVoiceConfig] = useState<VoiceConfigResult>();
+  const voiceProvider: "local" | "cloud" = voiceConfig?.provider === "cloud" ? "cloud" : "local";
+  const activeVoiceProviderLabel = voiceProviderLabel(voiceConfig);
+  const refreshVoiceConfig = useCallback(() => {
+    void bridgeApi.voiceConfigGet()
+      .then(cfg => setVoiceConfig(cfg))
+      .catch(() => {});
+  }, []);
+  useEffect(() => { refreshVoiceConfig(); }, [refreshVoiceConfig]);
   const voice = useVoiceDictation({
     ownerKey: composerOwnerRef.current,
     sessionId: session?.id,
-    provider: "local",
+    provider: voiceProvider,
     readDraft: () => {
       const draft = composerDraftRef.current;
       const textarea = composerRef.current;
@@ -4669,7 +4680,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -5046,19 +5057,21 @@ function AppContent() {
                     voiceAvailable={voice.available}
                     voiceState={voice.state}
                     voicePreview={voice.preview}
-      voiceDraftPreview={voice.draftPreview}
-      voiceAudioLevel={voice.audioLevel}
-      voiceStartingPhase={voice.startingPhase}
-      voiceNotice={voice.notice}
+                    voiceDraftPreview={voice.draftPreview}
+                    voiceSegments={voice.segments}
+                    voiceAudioLevel={voice.audioLevel}
+                    voiceStartingPhase={voice.startingPhase}
+                    voiceNotice={voice.notice}
                     voiceError={voice.error}
                     voiceUnavailableReason={voice.unavailableReason}
                     voiceRecovery={voice.recovery}
-                    voiceProviderLabel="Local dictation · audio stays on this Mac"
+                    voiceProviderLabel={activeVoiceProviderLabel}
                     onVoiceStart={() => void beginVoiceDictation()}
                     onVoiceStop={() => void voice.stop()}
                     onVoiceCancel={voice.cancel}
                     onVoiceRetry={voice.retry}
                     onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
+                    onVoicePrewarm={voice.prewarm}
                     inputRef={composerRef}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
@@ -5209,6 +5222,8 @@ function AppContent() {
         onSelectAutoMode={setDraftAutoMode}
         incognito={newChatDraft?.incognito ?? false}
         onLeaveIncognito={leaveIncognito}
+        voiceProvider={voiceProvider}
+        voiceProviderLabel={activeVoiceProviderLabel}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -5446,7 +5461,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
   onOpenAgents: () => void;
@@ -5501,6 +5516,8 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   incognito: boolean;
   /** Turns the incognito draft back into an ordinary new chat. */
   onLeaveIncognito: () => void;
+  voiceProvider?: "local" | "cloud";
+  voiceProviderLabel?: string;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5554,7 +5571,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   }, [guideAddProject, guidePlainFolder]);
   const voice = useVoiceDictation({
     ownerKey: NEW_CHAT_VOICE_OWNER,
-    provider: "local",
+    provider: voiceProvider,
     readDraft: () => {
       const current = draftRef.current;
       const textarea = inputRef.current;
@@ -5690,18 +5707,20 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       voiceState={voice.state}
       voicePreview={voice.preview}
       voiceDraftPreview={voice.draftPreview}
+      voiceSegments={voice.segments}
       voiceAudioLevel={voice.audioLevel}
       voiceStartingPhase={voice.startingPhase}
       voiceNotice={voice.notice}
       voiceError={voice.error}
       voiceUnavailableReason={voice.unavailableReason}
       voiceRecovery={voice.recovery}
-      voiceProviderLabel="Local dictation · audio stays on this Mac"
+      voiceProviderLabel={welcomeVoiceProviderLabel}
       onVoiceStart={beginVoice}
       onVoiceStop={() => void voice.stop()}
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
+      onVoicePrewarm={voice.prewarm}
       placeholder={canStartChat ? (incognito ? "Ask anything. Bridge keeps nothing of this chat once it ends" : autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and

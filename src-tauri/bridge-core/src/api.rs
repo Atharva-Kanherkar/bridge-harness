@@ -3855,15 +3855,29 @@ pub fn voice_stop(core: &Arc<BridgeCore>, params: wire::VoiceStopParams) -> Resu
 pub fn voice_cancel(core: &Arc<BridgeCore>, params: wire::VoiceCancelParams) -> Result<(), BridgeError> { crate::voice::cancel(core, params) }
 
 pub fn voice_local_status(core: &Arc<BridgeCore>) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
-    Ok(core.voice.local_install.status())
+    let cfg = core.voice.config.get();
+    Ok(core.voice.local_install.status(&cfg.local_model_id))
 }
 
 pub fn voice_local_setup(core: &Arc<BridgeCore>, params: wire::VoiceLocalSetupParams) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
     if !params.confirm_download {
         return Err(BridgeError::Invalid("Local dictation setup requires explicit download confirmation".into()));
     }
-    let _admission = core.voice.admission.lock().unwrap();
-    core.voice.local_install.start(&core.voice.local)
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cfg = core.voice.config.get();
+    let active_model_id = cfg.local_model_id.clone();
+    let model_id = params.model_id.unwrap_or_else(|| active_model_id.clone());
+    let weak_core = Arc::downgrade(core);
+    let on_ready: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Some(core) = weak_core.upgrade() {
+            core.voice.refresh_local_provider();
+        }
+    });
+    core.voice.local_install.start_setup(
+        &model_id,
+        &active_model_id,
+        on_ready,
+    )
 }
 
 pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemoveParams) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
@@ -3871,8 +3885,49 @@ pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemove
         return Err(BridgeError::Invalid("Local dictation removal requires explicit confirmation".into()));
     }
     // Serialize the busy check and file removal with admitting a new take.
-    let _admission = core.voice.admission.lock().unwrap();
-    core.voice.local_install.remove(&core.voice.local)
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cfg = core.voice.config.get();
+    core.voice.local_install.remove(
+        params.model_id.as_deref(),
+        &cfg.local_model_id,
+        &core.voice.local,
+    )
+}
+
+pub fn voice_local_prewarm(core: &Arc<BridgeCore>) -> Result<(), BridgeError> {
+    if core.voice.config.get().provider == wire::VoiceProviderId::Local {
+        core.voice.local.prewarm();
+    }
+    Ok(())
+}
+
+pub fn voice_config_get(core: &Arc<BridgeCore>) -> Result<wire::VoiceConfigResult, BridgeError> {
+    Ok(crate::voice::build_config_result(core))
+}
+
+pub fn voice_config_update(
+    core: &Arc<BridgeCore>,
+    params: wire::VoiceConfigSetParams,
+) -> Result<wire::VoiceConfigResult, BridgeError> {
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if core.voice.local.is_busy() || core.voice.cloud.is_busy() {
+        return Err(BridgeError::Invalid(
+            "Finish or cancel active dictation before changing voice settings".into(),
+        ));
+    }
+    core.voice.config.update(params)?;
+    core.voice.refresh_local_provider();
+    Ok(crate::voice::build_config_result(core))
+}
+
+pub fn voice_cloud_key_set(
+    core: &Arc<BridgeCore>,
+    params: wire::VoiceCloudKeySetParams,
+) -> Result<wire::VoiceConfigResult, BridgeError> {
+    core.voice
+        .config
+        .set_cloud_api_key(params.provider, params.api_key.as_deref())?;
+    Ok(crate::voice::build_config_result(core))
 }
 
 /// Submit user input and let Bridge decide what to do with it: start a turn,

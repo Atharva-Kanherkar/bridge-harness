@@ -1,13 +1,24 @@
-import type { VoiceStartResult, VoiceProviderId } from "./protocol/generated/protocol";
+import type { VoiceConfigResult, VoiceStartResult, VoiceProviderId } from "./protocol/generated/protocol";
 import type { VoiceTranscriptPayload as VoiceTranscriptEvent } from "./api";
 import { applyVoiceTranscriptDraft, type VoiceChunk, type VoiceDraftTranscript } from "./voiceCapture";
 import { friendlyError } from "./errors";
 
 export type VoiceState = "idle" | "starting" | "recording" | "stopping" | "error";
+/** Exact parts of `draftPreview` so the composer can style finalized vs provisional words separately. */
+export type VoiceDraftSegments = {
+  before: string;
+  lead: string;
+  finalized: string;
+  separator: string;
+  provisional: string;
+  trail: string;
+  after: string;
+};
 export type VoiceView = {
   state: VoiceState;
   preview: string;
   draftPreview?: string;
+  segments?: VoiceDraftSegments;
   audioLevel?: number;
   startingPhase?: "microphone" | "model";
   error?: string;
@@ -45,7 +56,20 @@ export const VOICE_PREROLL_BYTES = 640_000;
 export const VOICE_START_TIMEOUT_MS = 30_000;
 export const VOICE_RPC_TIMEOUT_MS = 10_000;
 export const VOICE_DRAIN_TIMEOUT_MS = 30_000;
+export const VOICE_FINALIZE_TIMEOUT_MS = 35_000;
 export const VOICE_MAX_DURATION_MS = 120_000;
+
+/** Derive the mic tooltip/description from loaded config so cloud mode never claims audio stays local. */
+export function voiceProviderLabel(
+  config?: Pick<VoiceConfigResult, "provider" | "cloudProvider" | "cloudProviders">,
+): string | undefined {
+  if (!config) return undefined;
+  if (config.provider === "cloud") {
+    const providerName = config.cloudProviders.find(p => p.id === config.cloudProvider)?.name ?? "Cloud";
+    return `Cloud dictation · ${providerName}`;
+  }
+  return "Local dictation · audio stays on this Mac";
+}
 const MAX_EARLY_EVENTS = 32;
 const MAX_TRANSCRIPT_CHARS = 64_000;
 
@@ -94,6 +118,24 @@ export function insertDictation(draft: VoiceDraft, transcript: string): { text: 
   const lead = before && !/[\s([{]$/.test(before) ? " " : "";
   const trail = after && !/^[\s,.;:!?)\]}]/.test(after) ? " " : "";
   return { text: before + lead + words + trail + after, caret: before.length + lead.length + words.length };
+}
+
+/** Build the exact draft segments (surrounding text + finalized + provisional) for live overlay rendering. */
+export function buildVoiceDraftSegments(
+  draft: VoiceDraft,
+  transcript: VoiceDraftTranscript,
+): VoiceDraftSegments | undefined {
+  const finalized = transcript.finalized.trim();
+  const provisional = transcript.provisional.trim();
+  if (!finalized && !provisional) return undefined;
+  const start = Math.max(0, Math.min(draft.text.length, draft.selectionStart));
+  const end = Math.max(start, Math.min(draft.text.length, draft.selectionEnd));
+  const before = draft.text.slice(0, start);
+  const after = draft.text.slice(end);
+  const lead = before && !/[\s([{]$/.test(before) ? " " : "";
+  const trail = after && !/^[\s,.;:!?)\]}]/.test(after) ? " " : "";
+  const separator = finalized && provisional ? " " : "";
+  return { before, lead, finalized, separator, provisional, trail, after };
 }
 
 /** A take object is its generation token. No continuation may act on a newer take. */
@@ -222,7 +264,7 @@ export class VoiceDictationController {
         if (!this.owns(take) || !take.id) return;
         clearTimeout(drainTimeout);
         take.timers.delete(drainTimeout);
-        this.timer(take, VOICE_RPC_TIMEOUT_MS, () => this.fail(take, "Dictation did not finish in time. Your draft is unchanged."));
+        this.timer(take, VOICE_FINALIZE_TIMEOUT_MS, () => this.fail(take, "Dictation did not finish in time. Your draft is unchanged."));
         await this.deps.transport.stop(take.id);
         // Completion is the terminal notification, not a pipe write.
       } catch (error) {
@@ -354,8 +396,13 @@ export class VoiceDictationController {
 
   private publish(take: Take): void {
     const preview = [take.transcript.finalized, take.transcript.provisional].filter(Boolean).join(" ");
+    const segments = buildVoiceDraftSegments(take.draft, take.transcript);
+    const draftPreview = segments
+      ? segments.before + segments.lead + segments.finalized + segments.separator + segments.provisional + segments.trail + segments.after
+      : undefined;
     this.deps.changed({ state: take.state, preview,
-      ...(preview ? { draftPreview: insertDictation(take.draft, preview).text } : {}),
+      ...(draftPreview !== undefined ? { draftPreview } : {}),
+      ...(segments ? { segments } : {}),
       ...(take.audioLevel !== undefined ? { audioLevel: take.audioLevel } : {}),
       ...(take.state === "starting" ? { startingPhase: take.startingPhase } : {}),
     });

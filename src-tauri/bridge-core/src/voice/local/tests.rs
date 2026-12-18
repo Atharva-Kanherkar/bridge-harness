@@ -106,6 +106,7 @@ fn params(owner: &str) -> wire::VoiceStartParams {
         owner_key: owner.into(),
         session_id: None,
         provider: wire::VoiceProviderId::Local,
+        language: None,
     }
 }
 fn audio(id: &str, sequence: u32) -> wire::VoiceAppendParams {
@@ -475,6 +476,7 @@ fn model_removal_waits_for_take_admission_and_preserves_an_active_engine() {
             &removing,
             wire::VoiceLocalRemoveParams {
                 confirm_removal: true,
+                model_id: None,
             },
         );
         sent.send(result).unwrap();
