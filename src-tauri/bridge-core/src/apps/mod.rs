@@ -25,6 +25,8 @@ pub mod router;
 pub mod runtimes;
 pub mod write;
 pub mod open;
+pub mod published;
+pub mod artifact_open;
 pub mod registry;
 
 use rusqlite::Connection;

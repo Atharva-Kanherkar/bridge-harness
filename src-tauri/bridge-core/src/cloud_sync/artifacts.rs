@@ -225,6 +225,16 @@ fn push(notes: &NotesService, cloud: &mut Cloud<'_>, target: &SpaceTarget, page_
 
 /// The artifact id of another page published by the same owner, so a link
 /// to it may stay a link.
+/// What each app block of `page_id` publishes as: the author's latest locked
+/// version, stripped of their connection (A9).
+fn published_app<'a>(core: &'a BridgeCore, page_id: &'a str) -> impl Fn(&publish::AppFence) -> Option<Value> + 'a {
+    move |fence| {
+        let db = core.try_db().ok()?;
+        let block = crate::apps::published::published_block(&db, page_id, fence).ok()??;
+        serde_json::to_value(block).ok()
+    }
+}
+
 fn published_link<'a>(notes: &'a NotesService, owner_id: &str) -> impl Fn(&str) -> Option<String> + 'a {
     let owner_id = owner_id.to_owned();
     move |page_id| {
@@ -286,7 +296,7 @@ pub fn publish_as(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams, 
     let target = page_target(&notes, &mut cloud, &page_id)?;
     let room_seq = push(&notes, &mut cloud, &target, &page_id)?;
     let shared = shared_state(&notes, &mut cloud, &page_id);
-    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref())?;
+    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref(), Some(&published_app(core, &page_id)))?;
     let answer = cloud.expect(Method::POST, &format!("/v1/pages/{page_id}/artifact"), Some(json!({})), 0)?;
     let artifact: wire::Artifact = parse(answer.get("artifact"))?;
     remember_artifact(&notes, &page_id, Some(&artifact.id))?;
@@ -351,7 +361,7 @@ pub(crate) fn publish_latest(core: &BridgeCore, config: &Config, auth: &dyn supe
         return Ok(LatestOutcome::RetryAt(next));
     }
     let shared = shared_state(&notes, &mut cloud, &page_id);
-    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref())?;
+    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref(), Some(&published_app(core, &page_id)))?;
     if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) {
         return Ok(LatestOutcome::Skipped("the link is current"));
     }

@@ -489,3 +489,83 @@ fn a_write_that_fails_after_it_was_written_is_unknown() {
     assert_eq!(warm.lock().unwrap().iter().filter(|r| r["kind"] == "write").count(), 1);
     assert_eq!(last_write_outcome(&f), "unknown");
 }
+
+// ---------------------------------------------------------------- page blocks (A9)
+
+fn page_block(f: &Fixture, block: &str, snapshot: bool) -> PersonalAppSurfaceOpen {
+    open_page_block(&f.core, &OpenPageAppBlockParams { page_id: "page-1".into(), block_id: block.into(), app_id: f.app_id.clone(), snapshot }).unwrap()
+}
+
+fn kept_calls(f: &Fixture, block: &str) -> Vec<bridge_protocol::messages::PublishedAppCall> {
+    let text: Option<String> = f
+        .core
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT calls FROM page_app_snapshots WHERE page_id='page-1' AND block_id=?1", [block], |r| r.get(0))
+        .optional()
+        .unwrap();
+    text.map(|text| serde_json::from_str(&text).unwrap()).unwrap_or_default()
+}
+
+#[test]
+fn a_page_block_open_lives_beside_the_store_surface_and_replaces_only_its_own_block() {
+    let (f, _warm) = surface_fixture();
+    let first = page_block(&f, "board", false);
+    let surface = open_surface(&f.core, &f.app_id).unwrap();
+    // Opening the app in the Store left the block's open alone, and the reverse.
+    call(&f.core, &surface_params(&first.open_id, &first.content_hash, "search_people", json!({}), None)).unwrap();
+    let other = page_block(&f, "other", false);
+    call(&f.core, &surface_params(&surface.open_id, &surface.content_hash, "search_people", json!({}), None)).unwrap();
+    let token = approval(call(&f.core, &surface_params(&first.open_id, &first.content_hash, "send_note", json!({"text": "a"}), None)).unwrap());
+    let again = page_block(&f, "board", false);
+    assert!(call(&f.core, &surface_params(&first.open_id, &first.content_hash, "send_note", json!({}), Some(&token))).is_err(), "the block's earlier open and its write went");
+    call(&f.core, &surface_params(&other.open_id, &other.content_hash, "search_people", json!({}), None)).unwrap();
+    assert_eq!(count(&f, "SELECT count(*) FROM personal_app_page_opens"), 2);
+    assert!(close_surface(&f.core.db.lock().unwrap(), &again.open_id).unwrap());
+    assert_eq!(count(&f, "SELECT count(*) FROM personal_app_page_opens"), 1);
+    remove_surfaces(&f.core.db.lock().unwrap(), None).unwrap();
+    assert_eq!(count(&f, "SELECT count(*) FROM personal_app_page_opens"), 0, "a restart clears page blocks too");
+    assert!(open_page_block(&f.core, &OpenPageAppBlockParams { page_id: "../x".into(), block_id: "board".into(), app_id: f.app_id.clone(), snapshot: false }).is_err());
+}
+
+#[test]
+fn only_reads_of_a_block_whose_author_chose_a_snapshot_are_kept() {
+    let (f, _warm) = surface_fixture();
+    let plain = page_block(&f, "plain", false);
+    call(&f.core, &surface_params(&plain.open_id, &plain.content_hash, "search_people", json!({"query": "Ada"}), None)).unwrap();
+    assert!(kept_calls(&f, "plain").is_empty(), "no snapshot without the author's choice");
+
+    let chosen = page_block(&f, "board", true);
+    let read = |query: &str| call(&f.core, &surface_params(&chosen.open_id, &chosen.content_hash, "search_people", json!({"query": query}), None)).unwrap();
+    read("Ada");
+    read("Ada");
+    read("Grace");
+    let calls = kept_calls(&f, "board");
+    assert_eq!(calls.len(), 2, "the same call keeps only its newest result");
+    assert_eq!(calls[1].arguments, json!({"query": "Grace"}));
+    assert_eq!(calls[0].result, json!({"content":[{"type":"text","text":"Ada"}]}));
+    // A write never lands in the snapshot, approved or not.
+    let token = approval(call(&f.core, &surface_params(&chosen.open_id, &chosen.content_hash, "send_note", json!({"text": "hi"}), None)).unwrap());
+    call(&f.core, &surface_params(&chosen.open_id, &chosen.content_hash, "send_note", json!({}), Some(&token))).unwrap();
+    assert!(kept_calls(&f, "board").iter().all(|call| call.tool == "search_people"));
+    // The Store's surface keeps nothing.
+    let surface = open_surface(&f.core, &f.app_id).unwrap();
+    call(&f.core, &surface_params(&surface.open_id, &surface.content_hash, "search_people", json!({"query": "Store"}), None)).unwrap();
+    assert_eq!(kept_calls(&f, "board").len(), 2);
+    // Turning the choice off deletes what was kept.
+    page_block(&f, "board", false);
+    assert!(kept_calls(&f, "board").is_empty());
+}
+
+#[test]
+fn a_snapshot_keeps_at_most_its_cap_oldest_first() {
+    let (f, _warm) = surface_fixture();
+    let chosen = page_block(&f, "board", true);
+    for index in 0..(super::super::published::MAX_SNAPSHOT_CALLS + 5) {
+        call(&f.core, &surface_params(&chosen.open_id, &chosen.content_hash, "search_people", json!({"query": index}), None)).unwrap();
+    }
+    let calls = kept_calls(&f, "board");
+    assert_eq!(calls.len(), super::super::published::MAX_SNAPSHOT_CALLS);
+    assert_eq!(calls[0].arguments, json!({"query": 5}), "the oldest went first");
+}

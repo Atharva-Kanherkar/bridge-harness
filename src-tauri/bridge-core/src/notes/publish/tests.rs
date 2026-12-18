@@ -180,7 +180,39 @@ fn html_block_ids_match_the_shared_vectors() {
     for case in cases {
         let expected: Vec<String> = serde_json::from_value(case["ids"].clone()).unwrap();
         assert_eq!(html_block_ids(case["markdown"].as_str().unwrap()), expected, "{}", case["name"]);
+        if let Some(apps) = case.get("apps") {
+            let expected: Vec<String> = serde_json::from_value(apps.clone()).unwrap();
+            let found: Vec<String> = page_blocks(case["markdown"].as_str().unwrap()).into_iter().filter(|block| block.kind == BlockKind::App).map(|block| block.id).collect();
+            assert_eq!(found, expected, "{}", case["name"]);
+        }
     }
+}
+
+#[test]
+fn an_app_fence_reads_only_an_exact_body() {
+    let md = "```app id=board\n{\"app\":\"triage\",\"snapshot\":true}\n```\n\n```app\n{\"app\":\"triage\"}\n```\n\n```app\n{\"app\":\"triage\",\"cwd\":\"/x\"}\n```\n\n```app\nnot json\n```\n\n```app\n{\"app\":\"Not Kebab\"}\n```\n";
+    let fences = app_fences(md);
+    assert_eq!(
+        fences,
+        vec![
+            AppFence { block_id: "board".into(), app_id: "triage".into(), snapshot: true },
+            AppFence { block_id: "app-2".into(), app_id: "triage".into(), snapshot: false },
+        ]
+    );
+}
+
+#[test]
+fn app_blocks_publish_through_the_given_projection_in_page_order() {
+    let (_dir, notes) = service();
+    let body = "Board\n\n```app id=board\n{\"app\":\"triage\"}\n```\n\n```app\n{\"app\":\"gone\"}\n```\n";
+    let page = notes.create(CreatePage { title: Some("Apps".into()), content: Some(body.into()), ..Default::default() }, PERSON).unwrap().id;
+    assert_eq!(bundle_json(&build(&notes, &page, &none).unwrap())["apps"], json!([]), "without a projection no app is published");
+    let publish = |fence: &AppFence| (fence.app_id == "triage").then(|| json!({"blockId": fence.block_id, "appId": fence.app_id}));
+    let bundle = bundle_json(&build_with_shared(&notes, &page, &none, None, Some(&publish)).unwrap());
+    assert_eq!(bundle["apps"], json!([{"blockId": "board", "appId": "triage"}]), "an app the author no longer has is left out");
+    assert!(bundle["features"].as_array().unwrap().contains(&json!("app")));
+    let again = build_with_shared(&notes, &page, &none, None, Some(&publish)).unwrap();
+    assert_eq!(again.sha256, build_with_shared(&notes, &page, &none, None, Some(&publish)).unwrap().sha256);
 }
 
 fn state(blocks: &[(&str, &[(&str, &str)])]) -> SharedState {
@@ -194,16 +226,16 @@ fn the_shared_snapshot_keeps_the_page_blocks_only_and_is_left_out_when_empty() {
     let page = notes.create(CreatePage { title: Some("Tools".into()), content: Some(body.into()), ..Default::default() }, PERSON).unwrap().id;
     let plain = build(&notes, &page, &none).unwrap();
     assert!(bundle_json(&plain).get("sharedSnapshot").is_none());
-    let empty = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[]), ("gone", &[("k", "v")])]))).unwrap();
+    let empty = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[]), ("gone", &[("k", "v")])])), None).unwrap();
     assert_eq!(empty.sha256, plain.sha256, "no shared state for the page's blocks leaves the bundle as it was");
     let shared = state(&[("html-2", &[("b", "2"), ("a", "1")]), ("calc", &[("count", "3")]), ("removed", &[("k", "v")])]);
-    let first = build_with_shared(&notes, &page, &none, Some(&shared)).unwrap();
+    let first = build_with_shared(&notes, &page, &none, Some(&shared), None).unwrap();
     let value = bundle_json(&first);
     assert_eq!(value["sharedSnapshot"], json!({"calc": {"count": "3"}, "html-2": {"a": "1", "b": "2"}}));
     assert!(String::from_utf8(first.bytes.clone()).unwrap().contains(r#""sharedSnapshot":{"calc":{"count":"3"},"html-2":{"a":"1","b":"2"}}"#), "sorted");
-    let again = build_with_shared(&notes, &page, &none, Some(&shared)).unwrap();
+    let again = build_with_shared(&notes, &page, &none, Some(&shared), None).unwrap();
     assert_eq!(again.sha256, first.sha256, "the same state hashes the same");
-    let changed = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[("count", "4")])]))).unwrap();
+    let changed = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[("count", "4")])])), None).unwrap();
     assert_ne!(changed.sha256, first.sha256, "a new value is a new version");
 }
 
@@ -214,8 +246,8 @@ fn a_shared_snapshot_over_two_mib_is_left_out() {
     let chunk = "x".repeat(256 * 1024);
     let rows: Vec<(String, String)> = (0..9).map(|index| (format!("k{index}"), chunk.clone())).collect();
     let big: SharedState = [("log".to_owned(), rows.into_iter().collect())].into_iter().collect();
-    let bundle = build_with_shared(&notes, &page, &none, Some(&big)).unwrap();
+    let bundle = build_with_shared(&notes, &page, &none, Some(&big), None).unwrap();
     assert!(bundle_json(&bundle).get("sharedSnapshot").is_none());
     let fits: SharedState = [("log".to_owned(), [("k".to_owned(), chunk)].into_iter().collect())].into_iter().collect();
-    assert!(bundle_json(&build_with_shared(&notes, &page, &none, Some(&fits)).unwrap()).get("sharedSnapshot").is_some());
+    assert!(bundle_json(&build_with_shared(&notes, &page, &none, Some(&fits), None).unwrap()).get("sharedSnapshot").is_some());
 }

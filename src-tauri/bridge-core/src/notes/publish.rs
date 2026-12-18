@@ -67,16 +67,22 @@ pub struct Bundle {
 /// Build the bundle for `page_id`. `published_link` answers the artifact id
 /// of another page when a link to it may stay a link.
 pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<Bundle, BridgeError> {
-    build_with_shared(notes, page_id, published_link, None)
+    build_with_shared(notes, page_id, published_link, None, None)
 }
 
+/// What a page's app block publishes as: its `PublishedAppBlock` JSON, or
+/// `None` to leave it out (the author no longer has the app).
+pub type PublishApp<'a> = &'a dyn Fn(&AppFence) -> Option<Value>;
+
 /// [`build`] with the page's blocks' `shared` state from its room, kept
-/// only for blocks the page still has.
+/// only for blocks the page still has, and its app blocks as `apps` names
+/// them.
 pub fn build_with_shared(
     notes: &NotesService,
     page_id: &str,
     published_link: &dyn Fn(&str) -> Option<String>,
     shared: Option<&SharedState>,
+    apps: Option<PublishApp<'_>>,
 ) -> Result<Bundle, BridgeError> {
     let page = notes.read(page_id)?;
     let title = plain_title(page.note.title.as_deref().unwrap_or_default());
@@ -111,7 +117,7 @@ pub fn build_with_shared(
         "markdown": markdown,
         "features": features(&markdown, !databases.is_empty()),
         "databases": databases,
-        "apps": [],
+        "apps": apps.map_or_else(Vec::new, |publish| app_fences(&markdown).iter().filter_map(publish).collect::<Vec<_>>()),
         "images": image_values,
     });
     if let Some(snapshot) = shared.and_then(|state| shared_snapshot(&markdown, state)) {
@@ -146,17 +152,43 @@ fn valid_block_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// The page's HTML blocks' ids in page order, by the rule `src/artifactBundle.ts`
-/// uses (`htmlBlockId`): a fence whose info string's first word is `html` is
-/// a block; its id is its `id=<id>` word when that is a valid id, does not
-/// start with `html-` and no earlier block took it, and otherwise `html-<n>`,
-/// its 1-based position among the page's HTML fences. Fenced code is never
-/// looked inside. `testing/fixtures/html-block-ids.json` pins both.
-pub fn html_block_ids(markdown: &str) -> Vec<String> {
+/// What kind of interactive block a fence is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    Html,
+    App,
+}
+
+impl BlockKind {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Html => "html-",
+            Self::App => "app-",
+        }
+    }
+}
+
+/// One interactive block of a page: its kind, id and fenced body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageBlock {
+    pub kind: BlockKind,
+    pub id: String,
+    pub body: String,
+}
+
+/// The page's interactive blocks in page order, by the rule
+/// `src/artifactBundle.ts` uses (`blockIdFor`): a fence whose info string's
+/// first word is `html` or `app` is a block; its id is its `id=<id>` word when
+/// that is a valid id, starts with neither `html-` nor `app-` and no earlier
+/// block of either kind took it, and otherwise `html-<n>` or `app-<n>`, its
+/// 1-based position among the page's fences of that kind. Fenced code is
+/// never looked inside. `testing/fixtures/html-block-ids.json` pins both.
+pub fn page_blocks(markdown: &str) -> Vec<PageBlock> {
     let normalized = markdown.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
-    let mut ids = Vec::new();
+    let mut blocks = Vec::new();
     let mut used = BTreeSet::new();
+    let (mut html, mut app) = (0usize, 0usize);
     let mut index = 0;
     while index < lines.len() {
         let Some(open) = fence_open().captures(lines[index]) else {
@@ -177,19 +209,70 @@ pub fn html_block_ids(markdown: &str) -> Vec<String> {
             end += 1;
         }
         let first_word = info.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-        if lang == "html" && first_word == "html" {
-            let position = ids.len() + 1;
+        let kind = match (lang.as_str(), first_word.as_str()) {
+            ("html", "html") => Some(BlockKind::Html),
+            ("app", "app") => Some(BlockKind::App),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let position = match kind {
+                BlockKind::Html => {
+                    html += 1;
+                    html
+                }
+                BlockKind::App => {
+                    app += 1;
+                    app
+                }
+            };
             let explicit = info.split_whitespace().skip(1).find_map(|word| word.strip_prefix("id="));
             let id = match explicit {
-                Some(id) if valid_block_id(id) && !id.starts_with("html-") && !used.contains(id) => id.to_owned(),
-                _ => format!("html-{position}"),
+                Some(id) if valid_block_id(id) && !id.starts_with("html-") && !id.starts_with("app-") && !used.contains(id) => id.to_owned(),
+                _ => format!("{}{position}", kind.prefix()),
             };
             used.insert(id.clone());
-            ids.push(id);
+            let body = lines[index + 1..end.min(lines.len())].join("\n");
+            blocks.push(PageBlock { kind, id, body });
         }
         index = end + 1;
     }
-    ids
+    blocks
+}
+
+/// The page's HTML blocks' ids in page order (see [`page_blocks`]).
+pub fn html_block_ids(markdown: &str) -> Vec<String> {
+    page_blocks(markdown).into_iter().filter(|block| block.kind == BlockKind::Html).map(|block| block.id).collect()
+}
+
+/// A personal-app block: which app, and whether the author chose to publish
+/// the reads it showed. The fence body is exactly `{"app": "<id>"}` or
+/// `{"app": "<id>", "snapshot": true|false}`; anything else is plain code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppFence {
+    pub block_id: String,
+    pub app_id: String,
+    pub snapshot: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppFenceBody {
+    app: String,
+    #[serde(default)]
+    snapshot: bool,
+}
+
+/// The page's app blocks in page order, each with a readable body.
+pub fn app_fences(markdown: &str) -> Vec<AppFence> {
+    page_blocks(markdown)
+        .into_iter()
+        .filter(|block| block.kind == BlockKind::App)
+        .filter_map(|block| {
+            let body: AppFenceBody = serde_json::from_str(block.body.trim()).ok()?;
+            crate::apps::personal::validate_id(&body.app).ok()?;
+            Some(AppFence { block_id: block.id, app_id: body.app, snapshot: body.snapshot })
+        })
+        .collect()
 }
 
 /// The `shared` state of the blocks `markdown` still has, sorted, without

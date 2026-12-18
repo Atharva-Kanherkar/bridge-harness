@@ -169,6 +169,10 @@ pub fn dispatch(
             let p: wire::OpenPersonalAppSurfaceParams = decode(method, params)?;
             reply(api::open_personal_app_surface(core, &p))
         }
+        MethodName::OpenPageAppBlock => {
+            let p: wire::OpenPageAppBlockParams = decode(method, params)?;
+            reply(api::open_page_app_block(core, &p))
+        }
         MethodName::ClosePersonalAppSurface => {
             let p: wire::ClosePersonalAppSurfaceParams = decode(method, params)?;
             reply(api::close_personal_app_surface(core, &p))
@@ -1165,6 +1169,18 @@ pub fn dispatch(
         MethodName::ListArtifactStorage => {
             let p: wire::ListArtifactStorageParams = decode(method, params)?;
             reply_artifact(api::list_artifact_storage(core, &p))
+        }
+        MethodName::GetArtifactAppConnection => {
+            let p: wire::GetArtifactAppConnectionParams = decode(method, params)?;
+            reply(api::get_artifact_app_connection(core, &p))
+        }
+        MethodName::ApproveArtifactAppConnection => {
+            let p: wire::ApproveArtifactAppConnectionParams = decode(method, params)?;
+            reply(api::approve_artifact_app_connection(core, &p))
+        }
+        MethodName::CallArtifactAppTool => {
+            let p: wire::CallArtifactAppToolParams = decode(method, params)?;
+            reply(api::call_artifact_app_tool(core, &p))
         }
         MethodName::RemoveSharedPage => {
             let p: wire::RemoveSharedPageParams = decode(method, params)?;

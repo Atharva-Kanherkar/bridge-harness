@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 142;
+const LATEST_SCHEMA_VERSION: i64 = 143;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1080,6 +1080,12 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // Playbook proposals a chat drafted, kept here until the person
             // sends or discards them (#1440). See `playbooks`.
             142 => crate::playbooks::install_store(&transaction)?,
+            // Personal apps in pages (A9): page-block opens, kept reads, and
+            // readers' approvals of other people's app blocks.
+            143 => {
+                crate::apps::published::install_store(&transaction)?;
+                crate::apps::artifact_open::install_store(&transaction)?;
+            }
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
