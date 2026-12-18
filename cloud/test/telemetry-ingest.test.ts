@@ -172,7 +172,7 @@ describe("an event", () => {
       [{ ...base, pr: { findings: 10_001 } }, "e.pr.findings: a whole number from 0 to 10000"],
       [{ ...base, pr: { findings: -1 } }, "e.pr.findings: a whole number from 0 to 10000"],
       [{ ...base, pr: { findings: 1.5 } }, "e.pr.findings: a whole number from 0 to 10000"],
-      [{ ...base, pr: { findings: "2" } }, "e.pr.findings: a whole number from 0 to 10000"],
+      [{ ...base, pr: { findings: "3" } }, "e.pr.findings: a whole number from 0 to 10000"],
     ];
     for (const [event, detail] of cases) expect(one(event), JSON.stringify(event.at ?? detail)).toContain(`400 ${detail}`);
   });
@@ -188,6 +188,8 @@ describe("an event", () => {
       { ...base, repo: "acme/.github", session_id: "claude:session:42", turn_id: "a.b" },
       { ...base, tokens: { output: 1_000_000_000_000 }, cost: { estimated_microusd: 1_000_000_000_000 } },
       { ...base, model: "claude opus é", text: "" },
+      { ...base, pr: { repo: "acme/api", number: 7, findings: 0 } },
+      { ...base, pr: { repo: "acme/api", number: 7, findings: 10_000 } },
     ];
     for (const event of edges) expect(one(event), JSON.stringify(event)).toBe("accepted");
   });
