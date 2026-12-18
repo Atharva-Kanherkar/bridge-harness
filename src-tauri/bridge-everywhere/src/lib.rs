@@ -1,27 +1,13 @@
-//! Bridge Everywhere's native layer on macOS: the key watcher, ghost text at
-//! the caret, Ask, the edge handle and the practice field, written in Swift
-//! (`swift/`) and linked as a static library.
-//!
-//! The native layer reads and writes other apps' fields; it decides nothing
-//! about models, context or storage. Each thing it needs from Bridge is a
-//! request naming a protocol method (`everywhere/everywhere_complete`, ...)
-//! with that method's params, answered by a [`Backend`]: the desktop shell's
-//! answers through the same backend methods React uses, embedded or daemon.
-
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-/// Answers the native layer's requests.
 pub trait Backend: Send + Sync + 'static {
-    /// One protocol method and its params; the method's result as JSON.
     fn call(&self, method: &str, params: Value) -> Result<Value, String>;
 }
 
-/// The protocol methods the native layer may ask for. Anything else is
-/// refused here, so the native layer can never reach the rest of Bridge.
 pub const METHODS: &[&str] = &[
     COMPLETE,
     "everywhere/everywhere_ask",
@@ -29,14 +15,10 @@ pub const METHODS: &[&str] = &[
     "everywhere/record_everywhere_assist",
 ];
 
-/// Suggestions and Tab twice: one model turn each.
 pub const COMPLETE: &str = "everywhere/everywhere_complete";
 
-/// The edge handle's pause and resume. Not a protocol method: it reads the
-/// settings, changes the pause and saves them, and replies with the snapshot.
 pub const PAUSE: &str = "everywhere/pause";
 
-/// How long the edge handle pauses for.
 pub const PAUSE_MINUTES: i64 = 60;
 
 #[derive(Debug, Deserialize)]
@@ -47,7 +29,6 @@ struct Request {
     params: Value,
 }
 
-/// A reply as the native layer reads it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Reply {
     pub id: u64,
@@ -58,15 +39,12 @@ pub struct Reply {
     pub error: Option<String>,
 }
 
-/// What answering one request produced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answered {
     pub reply: Reply,
-    /// The request saved settings (the edge handle): the rest of Bridge should reread them.
     pub settings_changed: bool,
 }
 
-/// Answers one request. `None` when the bytes are not a request at all.
 pub fn answer(backend: &dyn Backend, raw: &[u8], now: DateTime<Utc>) -> Option<Answered> {
     let request: Request = serde_json::from_slice(raw).ok()?;
     let pausing = request.method == PAUSE;
@@ -85,8 +63,6 @@ pub fn answer(backend: &dyn Backend, raw: &[u8], now: DateTime<Utc>) -> Option<A
     Some(Answered { reply, settings_changed })
 }
 
-/// Pause for [`PAUSE_MINUTES`], or resume: read the settings, change the
-/// pause, save. Replies with the saved snapshot, which the native layer applies.
 fn pause(backend: &dyn Backend, params: &Value, now: DateTime<Utc>) -> Result<Value, String> {
     let paused = params.get("paused").and_then(Value::as_bool).ok_or("A pause says whether to pause.")?;
     let mut snapshot = backend.call("everywhere/get_everywhere_settings", Value::Null)?;
@@ -101,16 +77,8 @@ fn pause(backend: &dyn Backend, params: &Value, now: DateTime<Utc>) -> Result<Va
     backend.call("everywhere/save_everywhere_settings", json!({ "settings": settings }))
 }
 
-/// The refusal a suggestion gets when a newer one overtook it.
 pub const SUPERSEDED: &str = "A newer suggestion was asked for.";
 
-/// Only the newest suggestion is worth a model turn. Around a backend, this
-/// runs one [`COMPLETE`] at a time, and a request that a newer one overtook
-/// while it waited is refused rather than run: the native layer has already
-/// dropped it. Ask and the records pass straight through.
-///
-/// Behind the daemon every call holds one of a few connections for its whole
-/// turn, so without this a burst of pauses could hold all of them.
 pub struct Newest<B> {
     inner: B,
     newest: AtomicU64,
@@ -137,19 +105,14 @@ impl<B: Backend> Backend for Newest<B> {
     }
 }
 
-/// Requests answered at once. One more is refused with [`BUSY`] rather than
-/// queued, so a stuck host cannot pile up threads.
 pub const MAX_IN_FLIGHT: usize = 8;
 
-/// The refusal a request gets when every slot is taken.
 pub const BUSY: &str = "Bridge is busy; try again.";
 
-/// Counts the requests being answered.
 #[derive(Debug, Default)]
 pub struct Slots(AtomicUsize);
 
 impl Slots {
-    /// Takes a slot, or returns `false` when all [`MAX_IN_FLIGHT`] are taken.
     pub fn take(&self) -> bool {
         if self.0.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
             self.0.fetch_sub(1, Ordering::AcqRel);
@@ -158,51 +121,37 @@ impl Slots {
         true
     }
 
-    /// Gives back a slot [`Slots::take`] handed out.
     pub fn give(&self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-/// The [`BUSY`] reply for a request that got no slot; `None` without an id.
 pub fn busy_reply(raw: &[u8]) -> Option<Reply> {
     let id = serde_json::from_slice::<Value>(raw).ok()?.get("id")?.as_u64()?;
     Some(Reply { id, ok: false, result: None, error: Some(BUSY.into()) })
 }
 
-/// What Settings → Everywhere shows about the native layer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeStatus {
-    /// This build has a native layer (macOS).
     pub supported: bool,
-    /// Accessibility is granted to Bridge.
     pub accessibility: bool,
-    /// The key watcher is running in other apps.
     pub running: bool,
-    /// The native layer's last try to help, since Bridge started.
     pub last_try: Option<LastTry>,
 }
 
-/// The native layer's last try to help in another app (or the practice
-/// field): why nothing appeared. The app's name and what happened; never any
-/// draft text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastTry {
     pub app: String,
-    /// `suggested`, `nothing_to_suggest`, `no_field`, `no_caret`, `not_read` or `error`.
     pub outcome: String,
-    /// An error's message.
     #[serde(default)]
     pub detail: Option<String>,
-    /// Milliseconds since 1970.
     pub at_ms: i64,
 }
 
 pub const UNSUPPORTED: NativeStatus = NativeStatus { supported: false, accessibility: false, running: false, last_try: None };
 
-/// The native layer writes its last try as JSON; anything else reads as none.
 pub fn parse_last_try(bytes: &[u8]) -> Option<LastTry> {
     serde_json::from_slice(bytes).ok()
 }
@@ -235,12 +184,9 @@ mod native {
     static HOST: OnceLock<Host> = OnceLock::new();
 
     fn deliver(bytes: &[u8]) {
-        // Swift copies the bytes before returning.
         unsafe { bridge_everywhere_deliver(bytes.as_ptr(), bytes.len()) }
     }
 
-    /// Called by Swift on the main thread. Never blocks it: each request is
-    /// answered on its own thread, and the reply hops back to the main thread.
     extern "C" fn on_request(json: *const c_char) {
         let Some(host) = HOST.get() else { return };
         if json.is_null() {
@@ -269,8 +215,6 @@ mod native {
         }
     }
 
-    /// # Safety
-    /// Must run on the AppKit main thread after NSApplication exists. Only the first call installs.
     pub unsafe fn install(backend: Arc<dyn Backend>, settings_changed: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
         HOST.set(Host { backend, settings_changed, slots: Slots::default() })
             .map_err(|_| "Bridge Everywhere is already installed".to_owned())?;
@@ -281,8 +225,6 @@ mod native {
         }
     }
 
-    /// # Safety
-    /// Must run on the AppKit main thread after install.
     pub unsafe fn configure(snapshot: &[u8]) -> bool {
         unsafe { bridge_everywhere_configure(snapshot.as_ptr(), snapshot.len()) }
     }
@@ -297,7 +239,6 @@ mod native {
     }
 
     fn last_try() -> Option<LastTry> {
-        // An app name and an error cut to 300 characters fit with room to spare.
         let mut buffer = vec![0u8; 4096];
         let written = unsafe { bridge_everywhere_last_try(buffer.as_mut_ptr(), buffer.len()) };
         buffer.get(..written).filter(|bytes| !bytes.is_empty()).and_then(parse_last_try)
@@ -308,24 +249,18 @@ mod native {
         NativeStatus { accessibility, ..status() }
     }
 
-    /// # Safety
-    /// Must run on the AppKit main thread after install.
     pub unsafe fn open_practice() -> bool {
         unsafe { bridge_everywhere_open_practice() }
     }
 
-    /// # Safety
-    /// Must run on the AppKit main thread.
     pub unsafe fn stop() {
         unsafe { bridge_everywhere_stop() }
     }
 
-    /// Runs an operation on the main thread, from any thread.
     pub fn run_on_main_thread(operation: impl FnOnce() + Send + 'static) {
         type Operation = Box<dyn FnOnce() + Send>;
         extern "C" fn run(context: *mut c_void) {
             let operation = unsafe { Box::from_raw(context.cast::<Operation>()) };
-            // Never unwind a Rust panic through Swift.
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation)).is_err() {
                 eprintln!("bridge: a Bridge Everywhere task on the main thread panicked");
             }
@@ -338,7 +273,6 @@ mod native {
 #[cfg(target_os = "macos")]
 pub use native::{configure, install, open_practice, request_access, run_on_main_thread, status, stop};
 
-/// No native layer off macOS: Settings shows Everywhere as managed only.
 #[cfg(not(target_os = "macos"))]
 pub fn status() -> NativeStatus {
     UNSUPPORTED
@@ -403,7 +337,6 @@ mod tests {
         assert_eq!(serde_json::to_value(&failed.reply).unwrap(), json!({ "id": 3, "ok": false, "error": "refused by the backend" }));
     }
 
-    /// Blocks the suggestion numbered 1 until released; answers the rest at once.
     struct Gate {
         seen: Mutex<Vec<String>>,
         started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -423,7 +356,6 @@ mod tests {
         }
     }
 
-    /// Long enough for any machine; a broken gate hangs instead of finishing.
     const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     #[test]
@@ -441,8 +373,6 @@ mod tests {
         };
         let first = call(1);
         wait_started.recv_timeout(LIMIT).expect("the first suggestion reached the backend");
-        // Each waiter is let in only after the one before it has arrived, so
-        // arrival order is the numbering.
         let arrived = |count: u64| {
             let deadline = std::time::Instant::now() + LIMIT;
             while backend.newest.load(Ordering::Acquire) < count {
@@ -454,7 +384,6 @@ mod tests {
         arrived(2);
         let third = call(3);
         arrived(3);
-        // Ask never waits behind a suggestion.
         let ask = {
             let backend = backend.clone();
             std::thread::spawn(move || backend.call("everywhere/everywhere_ask", json!({ "n": "ask" })))
@@ -525,9 +454,6 @@ mod tests {
         assert!(!bad.reply.ok && !bad.settings_changed, "a pause without a direction changes nothing");
     }
 
-    /// The native layer's requests, as its Swift encoder writes them
-    /// (scripts/test-everywhere-native.sh checks the same fixture), must
-    /// parse as the protocol's params, which reject unknown fields.
     #[test]
     fn native_requests_parse_as_protocol_params() {
         use bridge_protocol::messages::{

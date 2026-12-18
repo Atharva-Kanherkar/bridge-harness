@@ -1,11 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Adapted from CodexBar at 928166f: provider descriptors and the track/fill
-// drawing in UsageProgressBar. Copyright (c) 2026 Peter Steinberger. See
-// docs/third-party/CodexBar-LICENSE.txt.
 enum ProviderStyle {
-    /// Codex has no colour of its own, so its bars are drawn in ink.
     static func accent(_ provider: String) -> Color {
         switch provider {
         case "claude": return Color(red: 217 / 255, green: 119 / 255, blue: 87 / 255)
@@ -16,15 +12,12 @@ enum ProviderStyle {
         }
     }
 
-    /// A mark keeps ink unless the colour is part of the mark.
     static func mark(_ provider: String) -> Color {
         provider == "claude" ? accent(provider) : Color(nsColor: .labelColor)
     }
 }
 
 struct ProviderProgressBar: View {
-    // Nil means unavailable, never an observed zero. Bridge supplies the
-    // used/remaining direction and retains its fractional percentage labels.
     let fill: Double?
     let provider: String
 

@@ -51,7 +51,7 @@ describe("scheduleSuggestion", () => {
     const cancel = scheduleSuggestion({ text: "hel", enabled: true, request, onResult: () => {}, generation });
 
     vi.advanceTimersByTime(200);
-    cancel(); // the cleanup a keystroke's re-run of the effect would call
+    cancel();
 
     vi.advanceTimersByTime(400);
     expect(request).not.toHaveBeenCalled();
@@ -60,14 +60,12 @@ describe("scheduleSuggestion", () => {
   it("drops a response for a superseded draft instead of racing it onto the screen", async () => {
     const onResult = vi.fn();
     const generation = { current: 0 };
-    // The stale request: never resolves until after the newer one already has.
     let resolveStale: (value: SuggestCompletionResult) => void = () => {};
     const staleRequest = vi.fn(() => new Promise<SuggestCompletionResult>(resolve => { resolveStale = resolve; }));
     scheduleSuggestion({ text: "hel", enabled: true, request: staleRequest, onResult, generation });
     vi.advanceTimersByTime(400);
     expect(staleRequest).toHaveBeenCalledTimes(1);
 
-    // A newer keystroke bumps the generation before the stale request answers.
     const freshRequest = vi.fn().mockResolvedValue(result(" lo, world"));
     scheduleSuggestion({ text: "hello", enabled: true, request: freshRequest, onResult, generation });
     vi.advanceTimersByTime(400);
@@ -90,8 +88,6 @@ describe("scheduleSuggestion", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Called once eagerly (clearing any prior ghost text) and once more with
-    // the empty result normalised to `undefined` — never with an empty string.
     expect(onResult).toHaveBeenCalledWith(undefined);
     expect(onResult).not.toHaveBeenCalledWith(result(""));
   });

@@ -3,7 +3,6 @@ import { StyleSheet, View } from 'react-native'
 import { radius, space, useTheme } from '../theme'
 import { AppText } from './AppText'
 
-/** A titled card of rows with hairlines between them, like a Settings section. */
 export function Group(props: { title?: string; footer?: string; children: ReactNode }) {
   const { colors } = useTheme()
   const rows = Children.toArray(props.children).filter(Boolean)

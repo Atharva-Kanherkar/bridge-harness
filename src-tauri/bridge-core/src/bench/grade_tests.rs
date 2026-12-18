@@ -13,8 +13,6 @@ fn tier(tier: BenchTier, status: BenchTierStatus) -> BenchTierResult {
     BenchTierResult { tier, status, summary: String::new() }
 }
 
-/// Every combination of three tiers, each absent, passed, failed or
-/// unavailable, against the rule written a second way.
 #[test]
 fn a_verdict_follows_its_tiers_in_every_combination() {
     use BenchTierStatus::{Failed, Passed, Unavailable};
@@ -53,8 +51,6 @@ proptest! {
         prop_assert_eq!(after == BenchVerdict::Resolved, tiers.iter().all(|tier| tier.status != BenchTierStatus::Failed) && tiers.iter().any(|tier| tier.status == BenchTierStatus::Passed));
     }
 
-    /// No reply, however odd, is an accept without reasons or with something
-    /// missing.
     #[test]
     fn a_judges_accept_always_has_reasons(reply in ".{0,200}", reasons in prop::collection::vec("[ a-z]{0,6}", 0..3), missing in prop::collection::vec("[ a-z]{0,6}", 0..3)) {
         read_judge(&reply);
@@ -80,14 +76,11 @@ fn commands_count_only_when_they_can_tell_right_from_wrong() {
         (vec![good(Ran::NamesMissing)], Unavailable),
         (vec![good(Ran::Passed), good(Ran::NamesMissing)], Unavailable),
         (vec![good(Ran::Passed), good(Ran::Blocked)], Unavailable),
-        // It fails on the accepted change too.
         (vec![measured(Ran::Failed, None, Some(Ran::Failed))], Unavailable),
         (vec![measured(Ran::Blocked, None, None)], Unavailable),
         (vec![measured(Ran::Failed, None, None), good(Ran::Passed)], Passed),
-        // It passes with no change at all.
         (vec![measured(Ran::Passed, Some(Ran::Passed), Some(Ran::Passed))], Unavailable),
         (vec![measured(Ran::Passed, Some(Ran::Passed), None), good(Ran::Failed)], Failed),
-        // Checks have no run without the change.
         (vec![measured(Ran::Passed, None, Some(Ran::Passed))], Passed),
     ] {
         assert_eq!(weigh(BenchTier::HiddenTests, &commands).status, expected, "{commands:?}");
@@ -197,10 +190,6 @@ fn a_judge_reads_code_not_lockfiles_or_secrets() {
     assert_eq!(readable_patch("x".repeat(JUDGE_PATCH_CHARS + 1).as_bytes()), None);
 }
 
-// A real repository, real commands.
-
-/// Grade a replay that writes `files` into the repository whose `double` is
-/// wrong.
 fn graded(files: &[(&str, &str)], tiers: &[BenchTier], advise: impl Fn(&str, usize, &str) -> String + Send + Sync + 'static) -> Grade {
     let (repo, start, fix) = broken_double();
     graded_in(&task_in(&repo, &start, &fix, &["double(3) should be 6"]), files, tiers, advise)
@@ -244,8 +233,6 @@ fn a_right_replay_passes_every_tier() {
     assert!(grade.evidence.iter().all(|evidence| evidence.passed == Some(true)));
 }
 
-/// The repository's own checks pass on the wrong fix. The accepted test is
-/// what catches it, and no judge can talk it away.
 #[test]
 fn a_wrong_replay_fails_on_the_accepted_test_and_no_judge_is_paid() {
     if !can_isolate() {
@@ -256,8 +243,6 @@ fn a_wrong_replay_fails_on_the_accepted_test_and_no_judge_is_paid() {
     assert_eq!(statuses(&grade), [(BenchTier::Checks, BenchTierStatus::Passed), (BenchTier::HiddenTests, BenchTierStatus::Failed)]);
 }
 
-/// A replay that edits the accepted test to agree with itself still meets the
-/// accepted one.
 #[test]
 fn a_replay_cannot_bring_its_own_verdict() {
     if !can_isolate() {
@@ -304,14 +289,10 @@ fn a_replay_that_changed_nothing_is_unresolved() {
     assert_eq!((grade.verdict, grade.tier, grade.tiers.len()), (Some(BenchVerdict::Unresolved), None, 0));
 }
 
-// Known answers: replays planted right or wrong, with what a real model said
-// about the ones the tests could not settle.
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct KnownAnswers {
     grader_version: u32,
-    /// The model that gave the recorded reviews.
     judge: Option<String>,
     repositories: BTreeMap<String, KnownRepository>,
     cases: Vec<KnownCase>,
@@ -332,7 +313,6 @@ struct KnownCase {
     repository: String,
     expected: BenchVerdict,
     files: BTreeMap<String, String>,
-    /// Absent when no review is needed to settle the case.
     judge: Option<String>,
 }
 
@@ -340,8 +320,6 @@ fn known_answers_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/bench/gradings.json")
 }
 
-/// Grade every case, asking `judge` with the case, the instructions and the
-/// prompt. Returns the verdicts in order.
 fn grade_known(known: &KnownAnswers, judge: impl Fn(usize, &str, &str) -> String + Clone + Send + Sync + 'static) -> Vec<Grade> {
     let repositories: BTreeMap<&str, (Repo, Task)> = known
         .repositories
@@ -402,9 +380,6 @@ fn the_known_answers_come_out_right() {
     assert!(wrong.len() * 20 <= known.cases.len(), "{wrong:#?}");
 }
 
-/// Ask a real model for the reviews again, after the grader or its
-/// instructions changed: `BENCH_JUDGE=<claude model> cargo test -p bridge-core
-/// --lib record_the_known_answers -- --ignored`.
 #[test]
 #[ignore = "asks a real model"]
 fn record_the_known_answers() {

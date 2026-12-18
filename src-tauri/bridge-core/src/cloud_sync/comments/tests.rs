@@ -1,6 +1,3 @@
-//! Comments and agent requests against a room in memory that answers the
-//! routes as `cloud/src/page-comments.ts` does.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
@@ -38,9 +35,7 @@ struct RoomState {
     dispatches: Vec<Dispatch>,
     calls: Vec<(String, String, Option<Value>)>,
     next: usize,
-    /// Store the next agent reply, then lose the answer on the way back.
     drop_reply_answer: bool,
-    /// Refuse a request for the agent as over the cap.
     rate_limited: bool,
 }
 
@@ -60,7 +55,6 @@ impl Room {
         self.state().calls.iter().filter(|call| call.0 == method && call.1.ends_with(suffix)).count()
     }
 
-    /// A thread with one comment, as someone wrote it on the web.
     fn thread(&self, author: &str, body: &str, anchor: Option<Value>) -> (String, String) {
         let mut state = self.state();
         state.next += 1;
@@ -220,7 +214,6 @@ impl CommentCloud for FakeCloud {
 }
 
 impl FakeCloud {
-    /// `:claim`, `:heartbeat` and `:finish` on one request.
     fn dispatch_action(state: &mut RoomState, action: &str, body: &Value) -> (u16, Value) {
         let (id, verb) = action.split_once(':').unwrap();
         let index = state.dispatches.iter().position(|dispatch| dispatch.id == id).unwrap();
@@ -258,7 +251,6 @@ impl FakeCloud {
     }
 }
 
-/// A turn that answers what it was given, slowly enough to overlap.
 struct Scripted {
     answer: String,
     delay: Duration,
@@ -298,8 +290,6 @@ fn anchor(exact: &str, prefix: &str, suffix: &str, start: u32) -> CloudAnchor {
     CloudAnchor { exact: exact.into(), prefix: prefix.into(), suffix: suffix.into(), start_utf16: start, end_utf16: start + exact.encode_utf16().count() as u32, ..Default::default() }
 }
 
-// ---------------------------------------------------------------- placing
-
 #[test]
 fn a_quote_lands_nearest_where_it_was_with_its_context_and_alone_only_when_unique() {
     let body = "one two one two one";
@@ -309,7 +299,6 @@ fn a_quote_lands_nearest_where_it_was_with_its_context_and_alone_only_when_uniqu
     assert_eq!(find_quote(body, &anchor("two one", "zz", "", 4)), None, "context gone and the quote is not unique");
     assert_eq!(find_quote(body, &anchor("one two one two", "zz", "", 0)), Some((0, 15)), "context gone, quote unique");
     assert_eq!(find_quote(body, &anchor("three", "", "", 0)), None);
-    // Offsets are UTF-16 units, as the editor and the web count them.
     let emoji = "😀 hello 😀 hello";
     assert_eq!(find_quote(emoji, &anchor("hello", "😀 ", "", 12)), Some((12, 17)));
     assert_eq!(find_quote(emoji, &anchor("hello", "😀 ", "", 3)), Some((3, 8)));
@@ -317,7 +306,6 @@ fn a_quote_lands_nearest_where_it_was_with_its_context_and_alone_only_when_uniqu
 
 #[test]
 fn a_quote_taken_from_rendered_text_finds_its_markdown() {
-    // The web quotes what it shows: no marks, link targets or list markers.
     let body = "# Plan\n\nWe ship **on Friday** after [the docs](https://x.test/a_b) land.\n\n- check it\n- test `it`\n";
     let found = |exact: &str, prefix: &str, suffix: &str| find_quote(body, &anchor(exact, prefix, suffix, 0)).map(|(start, end)| &body[start as usize..end as usize]);
     assert_eq!(found("ship on Friday", "We ", " after"), Some("ship **on Friday"));
@@ -344,12 +332,10 @@ fn a_sticky_pair_follows_its_passage_and_a_deleted_passage_detaches() {
     let (doc, text) = load(&notes, &page).unwrap();
     assert_eq!(place(doc.as_ref(), &text, Some(&quote), sticky), Place::At { start: 12, end: 16, by_quote: false });
 
-    // The pair wins over a nearer copy of the quote.
     set_text(&notes, &page, "beta intro alpha beta gamma");
     let (doc, text) = load(&notes, &page).unwrap();
     assert_eq!(place(doc.as_ref(), &text, Some(&quote), sticky), Place::At { start: 17, end: 21, by_quote: false });
 
-    // Edited in place: the pair keeps it.
     set_text(&notes, &page, "beta intro alpha betas gamma");
     let (doc, text) = load(&notes, &page).unwrap();
     assert_eq!(place(doc.as_ref(), &text, Some(&quote), sticky), Place::At { start: 17, end: 22, by_quote: false });
@@ -375,7 +361,6 @@ fn an_editor_gives_a_web_thread_its_sticky_pair_and_a_commenter_does_not() {
     let listed = list_with(&mut room.as_person(AGENT, "owner"), &notes, &page).unwrap();
     assert_eq!(listed.threads[0].start_utf16, Some(8));
     assert_eq!(room.calls("PATCH", "/anchor"), 1);
-    // The pair it sent places the passage, and keeps it after text lands before it.
     set_text(&notes, &page, "Note: Ship 😀 the beta on Friday.");
     let listed = list_with(&mut room.as_person(AGENT, "owner"), &notes, &page).unwrap();
     assert_eq!((listed.threads[0].start_utf16, listed.threads[0].end_utf16), (Some(14), Some(22)));
@@ -415,7 +400,6 @@ fn a_new_thread_carries_its_pair_and_a_capped_request_keeps_the_comment() {
 fn a_thread_saved_after_text_landed_above_it_pins_its_quote_not_its_old_offsets() {
     let (_dir, notes) = service();
     let page = page_with(&notes, "alpha beta gamma, beta two");
-    // Someone types above the selection between selecting and saving.
     set_text(&notes, &page, "Note: alpha beta gamma, beta two");
     let room = Room::default();
     let params = wire::AddPageCommentParams {
@@ -427,14 +411,10 @@ fn a_thread_saved_after_text_landed_above_it_pins_its_quote_not_its_old_offsets(
     add_with(&mut room.as_person(TEAMMATE, "editor"), &notes, &params).unwrap();
     let posted = room.state().calls.iter().find(|call| call.0 == "POST").and_then(|call| call.2.clone()).unwrap();
     assert_eq!((posted["anchor"]["start_utf16"].as_u64(), posted["anchor"]["end_utf16"].as_u64()), (Some(12), Some(16)), "{posted}");
-    // Its context goes and "beta" is twice on the page: only the pair knows.
     set_text(&notes, &page, "Note: alpha beta, gamma, beta two");
     let listed = list_with(&mut room.as_person(TEAMMATE, "editor"), &notes, &page).unwrap();
-    // On the first "beta"; the comma typed at its end joins the passage.
     assert_eq!((listed.threads[0].placement, listed.threads[0].start_utf16, listed.threads[0].end_utf16), (wire::CommentPlacement::Anchored, Some(12), Some(17)));
 }
-
-// ---------------------------------------------------------------- the turn
 
 fn claimed_for(thread: &wire::CommentThread) -> Claimed {
     Claimed {
@@ -487,8 +467,6 @@ fn an_answer_is_a_reply_and_edits_to_this_page_and_nothing_else() {
     assert_eq!(parse_answer(r#"{"reply": "  "}"#).unwrap_err(), "answer_reply_invalid");
     assert_eq!(parse_answer(r#"{"reply": "x", "edits": [{"oldStr": "", "newStr": "b"}]}"#).unwrap_err(), "answer_edits_invalid");
 }
-
-// ---------------------------------------------------------------- requests
 
 #[test]
 fn owner_approve_waits_for_its_person_then_runs_page_only_and_edits_this_page() {
@@ -650,8 +628,6 @@ fn someone_elses_agent_is_not_asked_again() {
     runs.note_pending([page.clone()]);
     assert_eq!(runs.take_pending(), None, "a page for someone else's agent is not queued again");
 }
-
-// ---------------------------------------------------------------- the page's chat and the tools
 
 fn chats(rows: &[(&str, &str, Option<&str>)]) -> rusqlite::Connection {
     let db = rusqlite::Connection::open_in_memory().unwrap();

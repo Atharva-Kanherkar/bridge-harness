@@ -1,8 +1,3 @@
-// Settings > iPhone > Control from your iPhone: let Bridge for iPhone reach
-// this Mac directly on the local network, end-to-end encrypted, pair it from
-// a QR code, and rename or remove the phones that paired. Off until the
-// person turns it on. The pairing link is a password for ten minutes, so it
-// is shown as a QR code and never stored.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Smartphone } from "lucide-react";
 import { bridgeApi } from "../../api";
@@ -18,21 +13,12 @@ import { countdown, QrCode } from "./pairingCode";
 
 export type PhoneLinkApi = Pick<typeof bridgeApi, "phoneLinkStatus" | "savePhoneLinkSettings" | "createPhoneOffer" | "cancelPhoneOffer" | "renamePhoneDevice" | "revokePhoneDevice" | "resetPhoneLink">;
 
-/** How often the status is read again while a pairing code is on screen. */
 export const PHONE_PAIRING_POLL_MS = 3_000;
-/** How often the status is read while the link is on, so "connected" stays true. */
 export const PHONE_STATUS_POLL_MS = 15_000;
-/**
- * Right after the switch turns on, the listener binds a moment after the save
- * answers. Read this often, for at most `PHONE_BIND_WAIT_MS`, until it is
- * listening or says why not, so Pair shows up without the 15 s wait.
- */
 export const PHONE_BIND_POLL_MS = 250;
 export const PHONE_BIND_WAIT_MS = 5_000;
 
-/** The pill says "Connected"; the line says when it was last seen otherwise. */
 function describe(device: PhoneDevice, now: number): string {
-  // `now` can predate a phone that just paired; never show its time as future.
   const at = (time: string) => (now - Date.parse(time) < 60_000 ? "just now" : relativeTime(time, now) ?? "recently");
   const seen = !device.connected && device.lastSeenAt ? `Last seen ${at(device.lastSeenAt)}` : undefined;
   return [seen, `Paired ${at(device.pairedAt)}`].filter(Boolean).join(" · ");
@@ -60,11 +46,9 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
   const [binding, setBinding] = useState(false);
   const alive = useRef(true);
   const ticket = useRef(0);
-  // The code on screen, for withdrawing it when the page goes away.
   const shown = useRef<string>(undefined);
   useEffect(() => { shown.current = offer?.deviceId; }, [offer]);
   useEffect(() => () => {
-    // Leaving the page takes the code with it: a photo of it must not pair later.
     if (shown.current) api.cancelPhoneOffer(shown.current).catch(() => {});
   }, [api]);
 
@@ -88,7 +72,6 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     return () => { alive.current = false; };
   }, [read]);
 
-  // While on: keep "connected" and the listener's state fresh.
   const enabled = status?.settings.enabled ?? false;
   useEffect(() => {
     if (!enabled || offer) return;
@@ -96,7 +79,6 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     return () => clearInterval(poll);
   }, [enabled, offer, read]);
 
-  // Just turned on: read quickly until the listener has bound or failed.
   useEffect(() => {
     if (!binding) return;
     const started = Date.now();
@@ -113,8 +95,6 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     return () => clearInterval(poll);
   }, [binding, read]);
 
-  // While a code is on screen: tick the countdown, and read until the phone
-  // the code was made for shows up.
   useEffect(() => {
     if (!offer) return;
     const tick = setInterval(() => setNow(Date.now()), 1_000);
@@ -188,7 +168,6 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     }
   }
 
-  /** Hidden is not enough: until the Mac drops it, a photo of the code still pairs. */
   async function cancelOffer() {
     if (!offer) return;
     const withdrawn = offer.deviceId;

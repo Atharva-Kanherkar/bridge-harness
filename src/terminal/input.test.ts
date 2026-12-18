@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { TerminalInput } from "./input";
 
-// Contract: testing/fix-terminal-sweep.md §3.
 function deferred() {
   let resolve!: () => void, reject!: (error: unknown) => void;
   const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });

@@ -2,8 +2,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { terminalTheme } from "./theme";
 
-// Contract: testing/fix-terminal-sweep.md §5, with the light and dark tokens
-// src/index.css defines.
 const LIGHT = { "--code": "#f3f3f1", "--background": "#fbfbfa", "--foreground": "#18181a", "--muted": "#f1f1ef", "--muted-foreground": "#66666b", "--warning": "#6f6862", "--syn-number": "#a15c05", "--syn-param": "#7a5320", "--syn-comment": "#6b6b60" };
 const DARK = { "--code": "#0f0f11", "--background": "#0c0c0d", "--foreground": "#ededef", "--muted": "#1c1c1f", "--muted-foreground": "#8e8e94", "--warning": "#a8a29b", "--syn-number": "#f0bd7a", "--syn-param": "#e3c49c", "--syn-comment": "#7c7c72" };
 

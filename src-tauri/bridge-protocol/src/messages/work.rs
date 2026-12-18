@@ -1,77 +1,33 @@
-//! The work domain: the ranked board of what needs doing.
-//!
-//! Two layers, kept visibly apart because they are trusted differently.
-//!
-//! * **Facts** ([`WorkFact`]) are deterministic projections of Bridge's own
-//!   SQLite. No model authors them, no model reorders them, and they render
-//!   with no network. Every one carries a [`WorkFactAction`] that is legal for
-//!   the state it was projected from — there is deliberately no generic
-//!   "clear", because a failed check does not become passing by being
-//!   dismissed.
-//! * **Suggested work** ([`WorkTask`]) comes from a briefing model reading
-//!   connected tools. Its types are contracted here so storage and the board
-//!   have a stable shape, but nothing in this slice populates them:
-//!   [`WorkBoard::tasks`] is empty and [`WorkBoard::latest_run`] is `None`
-//!   until the briefing runner lands. [`WorkSuggestions`] says which it is.
-//!
-//! Freshness is explicit. A fact whose underlying observation needs the
-//! filesystem cannot be measured on the read path, so it is served from a
-//! timestamped cache and reports [`WorkFactFreshness`]. A stale or failed
-//! observation is never rendered as current.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::common::{Effort, HarnessId, JsSafeU64};
 
-// ---------------------------------------------------------------------------
-// Facts
-// ---------------------------------------------------------------------------
-
-/// Which deterministic condition a fact describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkFactKind {
-    /// A required or optional completion check reported `failed` on an attempt
-    /// that has not been verified, waived, or superseded.
     FailedCompletionCheck,
-    /// A queued worker is parked because an ancestor session is waiting on a
-    /// human.
     BlockedWorkerQueueItem,
-    /// An approval request nobody has answered. Past the approval deadline it
-    /// is expired; before it, it is merely waiting.
     ActionableApproval,
-    /// A workspace has drifted far enough behind its base branch to matter.
     WorkspaceBehindBase,
 }
 
-/// How loudly a fact asks for attention — the board's primary sort key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkFactSeverity {
-    /// Work is stopped until a human acts.
     Blocking,
-    /// Work continues, but something is wrong.
     Attention,
-    /// Worth knowing, not worth interrupting for.
     Info,
 }
 
-/// How current the observation behind a fact is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkFactFreshness {
-    /// Projected from live SQLite state, or from an observation inside the
-    /// staleness window.
     Live,
-    /// The observation is real but old. Its numbers describe the past.
     Stale,
-    /// The last attempt to observe this failed. Nothing is known.
     Unknown,
 }
 
-/// What a fact is about, as an identity inside Bridge. Facts never carry an
-/// external link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum WorkFactTarget {
@@ -94,40 +50,25 @@ pub enum WorkFactTarget {
     },
 }
 
-/// The one thing a human can do about a fact, derived from the state the fact
-/// was projected from.
-///
-/// There is no `clear` variant on purpose. A fact stops existing when the state
-/// under it changes; offering to dismiss one would let the board disagree with
-/// the database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum WorkFactAction {
-    /// Open the failed check on its attempt. Only a new run or an explicit
-    /// waiver changes a verdict, so this reviews — it does not resolve.
     #[serde(rename_all = "camelCase")]
     ReviewCompletionCheck {
         session_id: String,
         attempt_id: String,
         check_id: String,
     },
-    /// Answer the approval holding this work. `approval_sequence` is the
-    /// `session_entries` sequence of the request when the fact is the approval
-    /// itself, and `None` when the fact is downstream of one.
     #[serde(rename_all = "camelCase")]
     AnswerApproval {
         session_id: String,
         approval_sequence: Option<i64>,
     },
-    /// Fast-forward the workspace onto its base ref — `worktrees/refresh_workspace_base`.
-    /// Offered only for a live observation.
     #[serde(rename_all = "camelCase")]
     RefreshWorkspaceBase {
         session_id: String,
         workspace_id: String,
     },
-    /// Measure the workspace against its base again. A stale or failed
-    /// observation is not something to act on; it is something to re-observe.
     #[serde(rename_all = "camelCase")]
     RefreshBaseObservation {
         session_id: String,
@@ -135,33 +76,21 @@ pub enum WorkFactAction {
     },
 }
 
-/// One deterministic thing that needs doing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkFact {
     pub kind: WorkFactKind,
-    /// Stable across reads for the same underlying condition, and the board's
-    /// final tie-break so ordering never depends on SQLite row order.
     pub dedupe_key: String,
     pub severity: WorkFactSeverity,
     pub title: String,
     pub detail: Option<String>,
     pub target: WorkFactTarget,
-    /// When this became actionable — the board's secondary sort key, oldest
-    /// first.
     pub actionable_at: String,
-    /// When Bridge last saw the state behind it.
     pub observed_at: String,
     pub freshness: WorkFactFreshness,
     pub action: WorkFactAction,
 }
 
-// ---------------------------------------------------------------------------
-// Suggested work — contracted here, populated by a later slice
-// ---------------------------------------------------------------------------
-
-/// Where a suggested task stands locally. `pinned` is orthogonal and lives on
-/// [`WorkTask`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkTaskState {
@@ -172,32 +101,23 @@ pub enum WorkTaskState {
     Stale,
 }
 
-/// A Bridge-derived place a task's evidence can be opened. Never a
-/// model-authored URL: an external link exists here only after Bridge resolved
-/// it and matched it against its connector's host allowlist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum WorkEvidenceTarget {
-    /// A validated HTTPS permalink, with the host Bridge matched it against.
     #[serde(rename_all = "camelCase")]
     ExternalLink { url: String, host: String },
-    /// A local Bridge session.
     #[serde(rename_all = "camelCase")]
     Session { session_id: String },
 }
 
-/// One model-suggested task, after Bridge validated its identity and evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkTask {
-    /// Durable row id. Ephemeral tasks have no fingerprint, so actions use this id.
     pub id: String,
-    /// A versioned SHA-256 over length-prefixed connector and resource identities.
     pub fingerprint: Option<String>,
     pub connector_instance_id: String,
     pub canonical_resource_id: Option<String>,
     pub source_kind: String,
-    /// Untrusted external text. Bounded, and never an instruction.
     pub title: String,
     pub why: String,
     pub rank: i64,
@@ -208,18 +128,14 @@ pub struct WorkTask {
     pub evidence_digest: Option<String>,
     pub evidence_target: Option<WorkEvidenceTarget>,
     pub evidence_observed_at: Option<String>,
-    /// Activity time reported by the source item, never the cache observation time.
     #[serde(default)]
     pub source_activity_at: Option<String>,
-    /// Consecutive successful source-scoped misses. Two makes a task stale; a
-    /// connector failure never increments it.
     pub miss_count: i64,
     pub workspace_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
 
-/// What started a briefing run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkBriefTrigger {
@@ -228,7 +144,6 @@ pub enum WorkBriefTrigger {
     Schedule,
 }
 
-/// How a briefing run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkBriefRunStatus {
@@ -236,36 +151,28 @@ pub enum WorkBriefRunStatus {
     Succeeded,
     Failed,
     Cancelled,
-    /// Refused before starting — over budget, no eligible provider, cooldown.
     Skipped,
 }
 
-/// What a briefing run cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkRunUsage {
     pub input_tokens: JsSafeU64,
     pub output_tokens: JsSafeU64,
     pub cached_input_tokens: JsSafeU64,
-    /// Only when the provider exposes usage Bridge can trust.
     pub cost_microusd: Option<i64>,
     pub tool_calls: i64,
     pub turns: i64,
 }
 
-/// One briefing run's outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBriefRun {
     pub id: String,
     pub trigger: WorkBriefTrigger,
     pub status: WorkBriefRunStatus,
-    /// The briefing configuration this run used, for provenance.
     pub profile_reference: Option<String>,
-    /// The hidden briefing session, for **Inspect run**.
     pub session_id: Option<String>,
-    /// A stable code, not a message: `schema_invalid`, `budget_exceeded`,
-    /// `provider_unsupported`, …
     pub failure_code: Option<String>,
     pub failure_detail: Option<String>,
     pub output_digest: Option<String>,
@@ -274,24 +181,17 @@ pub struct WorkBriefRun {
     pub completed_at: Option<String>,
 }
 
-/// How far a connector instance got in a briefing run. These are distinct
-/// states on purpose: "available" is not "was read".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkSourceStatus {
-    /// Installed, but no reviewed evidence resolver — never offered to a model.
     Ineligible,
-    /// Reviewed and offered to the model.
     Eligible,
-    /// The model called it.
     Consulted,
-    /// The call returned successfully and can back evidence.
     Succeeded,
     Failed,
     AuthRequired,
 }
 
-/// One connector instance's coverage in a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkSourceCoverage {
@@ -302,12 +202,6 @@ pub struct WorkSourceCoverage {
     pub observed_at: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
-/// Hard bounds on a briefing run. Reaching one terminates the run; a preflight
-/// estimate over one refuses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkBriefLimits {
@@ -318,9 +212,6 @@ pub struct WorkBriefLimits {
     pub cost_ceiling_microusd: Option<i64>,
 }
 
-/// The briefing model, pinned explicitly. Not a `ProfilePurpose`: profile
-/// validation wants exactly one profile per purpose, and briefing permits no
-/// fallback at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkBriefingProfile {
@@ -329,14 +220,6 @@ pub struct WorkBriefingProfile {
     pub effort: Option<Effort>,
 }
 
-// ---------------------------------------------------------------------------
-// Local actions on a suggested task
-// ---------------------------------------------------------------------------
-
-/// What a human asked of a task.
-///
-/// Deliberately no `pin` variant: pinning is orthogonal to these five, so folding it in
-/// would let a caller send `pin` where a state change is expected and get one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkTaskActionKind {
@@ -351,7 +234,6 @@ pub enum WorkTaskActionKind {
 pub struct TaskActionParams {
     pub task_id: String,
     pub action: WorkTaskActionKind,
-    /// The future deadline for a snooze. Ignored by every other action.
     pub snoozed_until: Option<String>,
 }
 
@@ -366,11 +248,6 @@ pub struct TaskPinParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskPrepareSessionParams {
     pub task_id: String,
-    /// Which harness the prepared session will use when the user eventually sends.
-    ///
-    /// Chosen by the caller, the same way a new chat's harness is: availability is a
-    /// frontend concern, and inventing a different default here would give a task-started
-    /// session a provider the user never picks anywhere else.
     pub harness: HarnessId,
     pub model: Option<String>,
 }
@@ -381,51 +258,35 @@ pub struct TaskOpenEvidenceParams {
     pub task_id: String,
 }
 
-/// A session prepared from a task, with nothing sent.
-///
-/// There is no turn id here, and that absence is the contract: preparing creates a draft
-/// the user edits and sends. A field naming a dispatched turn would mean this call had
-/// already spoken to a model on their behalf.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkTaskDraft {
     pub session_id: String,
     pub title: String,
-    /// The composer's starting contents, carrying untrusted task text as text.
     pub draft: String,
 }
 
-/// Work's configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkSettings {
-    /// `None` means Work is facts-only. There is no implicit model.
     pub briefing: Option<WorkBriefingProfile>,
     pub enabled_connector_instances: Vec<String>,
     pub refresh_on_focus: bool,
-    /// `None` disables cadence refresh; manual still works.
     pub refresh_interval_minutes: Option<i64>,
     pub cooldown_minutes: i64,
     pub limits: WorkBriefLimits,
 }
 
-/// Why suggested work looks the way it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkSuggestionsState {
-    /// No briefing profile. Facts are the whole board, which is a normal way to
-    /// run Work — not an error.
     NotConfigured,
-    /// A profile exists, but its provider has not passed the briefing policy
-    /// conformance suite. Judgments stay off for it; nothing falls back.
     ProviderUnsupported,
     Running,
-    /// The last run failed or was refused; the previous board is preserved.
     Degraded,
     Ready,
 }
 
-/// The state of the suggested-work half, and a non-sensitive explanation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkSuggestions {
@@ -433,7 +294,6 @@ pub struct WorkSuggestions {
     pub detail: Option<String>,
 }
 
-/// `work/get_work_board`'s result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBoard {
@@ -447,16 +307,6 @@ pub struct WorkBoard {
     pub suggestions: WorkSuggestions,
 }
 
-// ---------------------------------------------------------------------------
-// Settings round-trip and the briefing surface
-// ---------------------------------------------------------------------------
-
-/// `work/read_settings` and `work/write_settings` result.
-///
-/// `configured` is the row's existence, not its contents: a fresh install reads
-/// defaults with `configured: false`, while a user who wrote settings with no
-/// briefing profile reads `configured: true` — briefing explicitly off, which is
-/// a different stored state from never having set it up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkSettingsSnapshot {
@@ -470,57 +320,36 @@ pub struct WriteSettingsParams {
     pub settings: WorkSettings,
 }
 
-/// One model a briefing could run on, as Settings offers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBriefingModel {
     pub id: String,
     pub label: String,
-    /// The capability tier, `fast` being the cheapest capable one.
     pub tier: String,
-    /// Whether this is the model a briefing defaults to on this harness.
     pub default_for_briefing: bool,
 }
 
-/// One harness as the briefing Settings surface sees it: certified or refused,
-/// with the refusal reason stated rather than the harness hidden.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBriefingHarness {
     pub id: String,
     pub label: String,
     pub available: bool,
-    /// Whether the adapter passed the briefing conformance gate.
     pub supported: bool,
-    /// The gate's own reason when it refused. Never a substitute suggestion.
     pub reason: Option<String>,
-    /// The cheapest capable model — the Fast-tier default — chosen here because
-    /// the resolver deliberately refuses to invent a model at run time.
     pub default_model: Option<String>,
     pub models: Vec<WorkBriefingModel>,
-    /// The connector instances this harness's own configuration holds, so
-    /// Settings can offer narrowing to what actually exists. Discovery, not
-    /// authority: the run's scope is still computed at claim time from the
-    /// harness's live configuration and the stored narrowing.
     pub connectors: Vec<WorkBriefingConnector>,
 }
 
-/// One connector instance as the harness reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBriefingConnector {
-    /// The instance id in the harness's configuration — the same id
-    /// `WorkSettings.enabled_connector_instances` narrows by.
     pub id: String,
-    /// The resolved family (`slack`, `gmail`, …) or `unknown`. Marks and
-    /// evidence anchoring only, never scope authority.
     pub family: String,
-    /// The harness's own health verdict: connected, needing sign-in, or
-    /// unreported. Advisory — each run records the truth per source.
     pub connected: Option<bool>,
 }
 
-/// `work/briefing_options`'s result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBriefingOptions {
@@ -533,25 +362,19 @@ pub struct RunBriefingParams {
     pub trigger: WorkBriefTrigger,
 }
 
-/// What a trigger got: a run it started, a run somebody else already holds, or
-/// a refusal with a stable code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkBriefReceiptOutcome {
     Started,
-    /// Another trigger's run is active; this one observes it rather than racing.
     Observed,
     Refused,
 }
 
-/// `work/run_briefing` and `work/cancel_briefing` result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkBriefReceipt {
     pub outcome: WorkBriefReceiptOutcome,
     pub run_id: Option<String>,
-    /// A stable code for a refusal — `not_configured`, `cooldown`,
-    /// `provider_unsupported` — never payload or provider text.
     pub code: Option<String>,
     pub detail: Option<String>,
 }
@@ -785,8 +608,6 @@ mod tests {
 
     #[test]
     fn a_settings_snapshot_separates_configured_from_its_contents() {
-        // The two states the write path must keep apart: defaults nobody wrote,
-        // and briefing explicitly off.
         let fresh = WorkSettingsSnapshot { configured: false, settings: settings() };
         let switched_off = WorkSettingsSnapshot { configured: true, settings: settings() };
         assert_ne!(fresh, switched_off);

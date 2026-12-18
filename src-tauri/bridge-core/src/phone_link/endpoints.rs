@@ -1,14 +1,7 @@
-//! Where a phone on the same network can reach this Mac: its private IPv4
-//! addresses, its Tailscale address, and its Bonjour name. Never a public
-//! address: the listener is for the local network, and the relay is how a
-//! phone reaches the Mac from anywhere else.
-
 use std::net::Ipv4Addr;
 
-/// At most this many go in a pairing offer (the phone tries them in order).
 pub(crate) const MAX_ENDPOINTS: usize = 8;
 
-/// `ws://` addresses for `port`, the likeliest to answer first.
 pub(crate) fn endpoints(port: u16) -> Vec<String> {
     let mut endpoints: Vec<String> =
         listen_addresses().into_iter().map(|address| format!("ws://{address}:{port}")).collect();
@@ -19,9 +12,6 @@ pub(crate) fn endpoints(port: u16) -> Vec<String> {
     endpoints
 }
 
-/// This Mac's private and Tailscale addresses, the likeliest to answer
-/// first: what an offer names, and so all the listener binds. The `.local`
-/// name resolves to one of them.
 pub(crate) fn listen_addresses() -> Vec<Ipv4Addr> {
     let mut addresses: Vec<Ipv4Addr> = interface_addresses().into_iter().filter(|address| rank(*address) < 3).collect();
     addresses.sort_by_key(|address| (rank(*address), *address));
@@ -29,8 +19,6 @@ pub(crate) fn listen_addresses() -> Vec<Ipv4Addr> {
     addresses
 }
 
-/// 0 home and office ranges, 1 the 172.16/12 range Docker also uses, 2
-/// Tailscale (`100.64.0.0/10`), 3 anything a phone should not be sent to.
 pub(crate) fn rank(address: Ipv4Addr) -> u8 {
     let [a, b, ..] = address.octets();
     match (a, b) {
@@ -44,8 +32,6 @@ pub(crate) fn rank(address: Ipv4Addr) -> u8 {
 fn interface_addresses() -> Vec<Ipv4Addr> {
     let mut found = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs fills `head` with a list it allocated, which is read
-    // only while walking it and then released by the matching freeifaddrs.
     unsafe {
         if libc::getifaddrs(&mut head) != 0 {
             return found;
@@ -66,11 +52,8 @@ fn interface_addresses() -> Vec<Ipv4Addr> {
     found
 }
 
-/// `name.local` when the host name is a Bonjour name made of letters,
-/// digits and hyphens.
 fn bonjour_name() -> Option<String> {
     let mut buffer = [0u8; 256];
-    // SAFETY: the buffer is valid for its length and read up to the first NUL.
     if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
         return None;
     }

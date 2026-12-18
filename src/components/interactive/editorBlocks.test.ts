@@ -5,7 +5,6 @@ import vectors from "../../../testing/fixtures/html-block-ids.json";
 import { noteExtensions } from "../notes/editor/extensions";
 import { editorBlockId, editorHtmlBlockId } from "./editorBlocks";
 
-/** Each HTML code block's id, as the notes editor names it, in page order. */
 function editorIds(markdown: string): string[] {
   const editor = new Editor({ extensions: noteExtensions(), content: markdown, contentType: "markdown" });
   const ids: string[] = [];
@@ -19,7 +18,6 @@ function editorIds(markdown: string): string[] {
   return ids;
 }
 
-/** Each app code block's id, in page order. */
 function editorAppIds(markdown: string): string[] {
   const editor = new Editor({ extensions: noteExtensions(), content: markdown, contentType: "markdown" });
   const ids: string[] = [];

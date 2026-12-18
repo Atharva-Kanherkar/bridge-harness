@@ -20,7 +20,6 @@
   },
   "properties": {
     "bytesFreed": {
-      "description": "The last measured size of what was removed; zero when never measured.",
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"
@@ -38,7 +37,6 @@
       "type": "array"
     },
     "trashed": {
-      "description": "Moved to the Trash rather than deleted outright.",
       "type": "boolean"
     }
   },

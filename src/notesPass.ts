@@ -1,20 +1,12 @@
-// Reading a Structure or Turn into tasks reply while it streams: the model
-// writes one JSON object, and the page shows each field as soon as it can be
-// read, before the object is complete.
-
 import type { StructuredItem } from "./types";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-/** The value a cut-off JSON text holds so far: every complete value, and the
- *  string being written, closed where it stops. Null when nothing is
- *  readable yet. */
 export function partialJson(text: string): Json {
   const start = text.indexOf("{");
   if (start < 0) return null;
   const source = text.slice(start);
   const stack: string[] = [];
-  /** Places the text can be cut and closed, with the containers open there. */
   const safe: { at: number; stack: string[] }[] = [];
   let inString = false;
   let stringIsValue = false;
@@ -54,7 +46,7 @@ export function partialJson(text: string): Json {
   if (inString && stringIsValue) candidates.push(`${source.replace(/\\u[0-9a-fA-F]{0,3}$|\\$/, "")}"${close(stack)}`);
   for (let index = safe.length - 1; index >= 0 && candidates.length < 6; index -= 1) candidates.push(source.slice(0, safe[index].at) + close(safe[index].stack));
   for (const candidate of candidates) {
-    try { return JSON.parse(candidate) as Json; } catch { /* try an earlier cut */ }
+    try { return JSON.parse(candidate) as Json; } catch { }
   }
   return null;
 }
@@ -71,7 +63,6 @@ export interface StreamingStructure {
   items: StructuredItem[];
 }
 
-/** What a Structure reply says so far. */
 export function streamingStructure(reply: string): StreamingStructure | null {
   const value = record(partialJson(reply));
   if (!value) return null;
@@ -87,8 +78,6 @@ export function streamingStructure(reply: string): StreamingStructure | null {
   };
 }
 
-/** The new task titles a Turn into tasks reply has so far. An entry naming an
- * existing task is a restatement the backend skips, so it is never a draft. */
 export function streamingTasks(reply: string): { title: string; excerpt: string }[] {
   return list(record(partialJson(reply))?.tasks).map(record).flatMap(task => {
     const title = text(task?.title);

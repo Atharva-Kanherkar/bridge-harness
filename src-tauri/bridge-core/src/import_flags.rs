@@ -1,32 +1,21 @@
-//! Permission-bypass flags in the agent arguments another tool hands over on
-//! import. An imported setup item is inert, but nothing that comes from
-//! another tool may switch off an agent's permission checks without the person
-//! choosing that in Bridge, so importers leave these flags out and say so.
-
 use crate::import_bundle::BundleWarning;
 
-/// The diagnostic code for a setup item that came over without one of these
-/// flags. The import job turns it into a line of the Import result.
 pub const DROPPED_CODE: &str = "permission_bypass_flag_dropped";
 
-/// Flags that switch permission checks off in whichever agent takes them, and
-/// are specific enough that no other program means something else by them.
 const BYPASS_FLAGS: &[&str] = &[
-    "--dangerously-skip-permissions",             // Claude Code, Antigravity
-    "--allow-dangerously-skip-permissions",       // Claude Code
-    "--dangerously-bypass-approvals-and-sandbox", // Codex
-    "--dangerously-bypass-hook-trust",            // Codex
-    "--dangerously-allow-all",                    // Amp
-    "--skip-permissions-unsafe",                  // Factory Droid
-    "--yolo",                                     // Codex, Gemini, Copilot, Cursor, Hermes, Qwen
-    "--allow-all-tools",                          // Copilot
-    "--trust-all-tools",                          // Kiro
-    "--always-approve",                           // Grok
-    "--auto-approve",                             // Mistral Vibe
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust",
+    "--dangerously-allow-all",
+    "--skip-permissions-unsafe",
+    "--yolo",
+    "--allow-all-tools",
+    "--trust-all-tools",
+    "--always-approve",
+    "--auto-approve",
 ];
 
-/// Short or generic spellings that mean a bypass only to one agent, keyed by
-/// that agent's preset or binary name. `npx -y` must keep its `-y`.
 const AGENT_FLAGS: &[(&str, &[&str])] = &[
     ("gemini", &["-y"]),
     ("qwen", &["-y"]),
@@ -34,13 +23,12 @@ const AGENT_FLAGS: &[(&str, &[&str])] = &[
     ("copilot", &["--allow-all"]),
 ];
 
-/// Whether `flag` with `value` switches permission checks off.
 fn bypass_value(flag: &str, value: &str) -> bool {
     let value = unquote(value);
     match flag {
-        "--permission-mode" => matches!(value, "bypassPermissions" | "dangerous"), // Claude Code, Devin
-        "--approval-mode" => value == "yolo",                                      // Gemini, Qwen
-        "-s" | "--sandbox" => value == "danger-full-access",                       // Codex
+        "--permission-mode" => matches!(value, "bypassPermissions" | "dangerous"),
+        "--approval-mode" => value == "yolo",
+        "-s" | "--sandbox" => value == "danger-full-access",
         "-c" | "--config" => value
             .split_once('=')
             .is_some_and(|(key, setting)| key.trim() == "sandbox_mode" && unquote(setting.trim()) == "danger-full-access"),
@@ -52,7 +40,6 @@ fn takes_value(flag: &str) -> bool {
     matches!(flag, "--permission-mode" | "--approval-mode" | "-s" | "--sandbox" | "-c" | "--config")
 }
 
-/// `value` without one pair of shell quotes around it.
 fn unquote(value: &str) -> &str {
     for quote in ['"', '\''] {
         if let Some(inner) = value.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote)) {
@@ -62,7 +49,6 @@ fn unquote(value: &str) -> &str {
     value
 }
 
-/// What is left of some arguments, and the bypass flags left out of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stripped {
     pub kept: Vec<String>,
@@ -75,7 +61,6 @@ impl Stripped {
     }
 }
 
-/// The warning for a setup item that came over without `dropped`.
 pub fn warning(dropped: &[String]) -> Option<BundleWarning> {
     let mut names: Vec<&str> = Vec::new();
     for name in dropped {
@@ -96,15 +81,11 @@ pub fn warning(dropped: &[String]) -> Option<BundleWarning> {
     })
 }
 
-/// The file name of a command's program: `/usr/local/bin/claude --x` and
-/// `FOO=1 claude` are both `claude`.
 pub fn program(command: &str) -> Option<&str> {
     let token = command.split_whitespace().find(|token| !token.contains('='))?;
     Some(unquote(token).rsplit('/').next().unwrap_or(token))
 }
 
-/// Leave the permission-bypass flags out of `args`. `agents` are the names
-/// the agent goes by (a preset, a program) for flags only it gives that sense.
 pub fn strip_args<S: AsRef<str>>(agents: &[&str], args: &[S]) -> Stripped {
     let agent_flags: Vec<&str> = AGENT_FLAGS
         .iter()
@@ -137,9 +118,6 @@ pub fn strip_args<S: AsRef<str>>(agents: &[&str], args: &[S]) -> Stripped {
     out
 }
 
-/// Leave the permission-bypass flags out of a whole command line, which a
-/// tool may store with its arguments in it. A line without one comes back
-/// as it was; one with one comes back with its words single-spaced.
 pub fn strip_command(agents: &[&str], command: &str) -> (String, Vec<String>) {
     let mut names: Vec<&str> = agents.to_vec();
     names.extend(program(command));
@@ -166,7 +144,6 @@ mod tests {
 
     #[test]
     fn every_bypass_flag_superset_seeds_is_left_out_and_the_rest_kept() {
-        // Superset's built-in agents, as its own presets seed them.
         let seeded: &[(&str, &[&str], &[&str])] = &[
             ("claude", &["--dangerously-skip-permissions"], &[]),
             ("codex", &["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"], &[]),

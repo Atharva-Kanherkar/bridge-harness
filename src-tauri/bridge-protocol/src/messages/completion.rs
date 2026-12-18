@@ -1,11 +1,6 @@
-//! The completion domain: the acceptance contract a session is verified
-//! against, the checks that prove it, and the verifier manifests that supply
-//! them.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// How a check earns its verdict. Mirrors `bridge_core::completion::EvalKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EvalKind {
@@ -14,7 +9,6 @@ pub enum EvalKind {
     UserTesting,
 }
 
-/// Where a check stands. Mirrors `bridge_core::completion::CheckStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckStatus {
@@ -27,8 +21,6 @@ pub enum CheckStatus {
     Stale,
 }
 
-/// One executed check reported back into a completion attempt. Mirrors
-/// `bridge_core::completion::CheckRun`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckRun {
@@ -40,13 +32,10 @@ pub struct CheckRun {
     pub command: Option<String>,
     pub verifier_family: Option<String>,
     pub detail: Option<String>,
-    /// Digest of the check's output; the output itself never crosses the wire.
     pub output_digest: Option<String>,
     pub artifact_refs: Vec<String>,
 }
 
-/// A registered verifier: what it checks, when it applies, and what it needs.
-/// Mirrors `bridge_core::completion::VerifierManifest`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifierManifest {
@@ -68,16 +57,12 @@ pub struct CreateCompletionPlanParams {
     pub session_id: String,
     pub acceptance_criteria: Vec<String>,
     pub changed_paths: Vec<String>,
-    /// Commands the repository itself declares as its verification entry
-    /// points (test, lint, build).
     pub repository_commands: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown_projection: Option<String>,
     pub markdown_committed: bool,
 }
 
-/// How far a workspace has drifted from the branch it builds on. Mirrors
-/// `bridge_core::git::BaseBranchDivergence`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BaseBranchDivergence {
@@ -100,8 +85,6 @@ pub struct BaseBranchDivergence {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceBaseDivergenceParams {
     pub session_id: String,
-    /// Consult the network for a fresh base ref. False measures against the last
-    /// fetched ref, which the result reports.
     pub fetch: bool,
 }
 
@@ -117,8 +100,6 @@ pub struct RefreshWorkspaceBaseParams {
     pub session_id: String,
 }
 
-/// Where a worker's repository output stands. Mirrors
-/// `bridge_core::worker_adoption::WorkerRepositoryBinding`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerRepositoryBinding {
@@ -128,7 +109,6 @@ pub struct WorkerRepositoryBinding {
     pub worktree_path: String,
     pub worktree_branch: String,
     pub task_worktree_path: String,
-    /// `in_place`, `pending_adoption`, `adopted`, `discarded`, or `empty`.
     pub state: String,
     pub head: Option<String>,
     pub base_commit: Option<String>,
@@ -182,8 +162,6 @@ pub struct ReverifySupersededParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaiveCompletionParams {
     pub attempt_id: String,
-    /// Every unresolved required check the waiver covers; a partial list is
-    /// rejected by the command.
     pub check_ids: Vec<String>,
     pub reason: String,
 }
@@ -191,7 +169,6 @@ pub struct WaiveCompletionParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RegisterVerifierManifestParams {
-    /// Where the manifest came from, for provenance in the audit trail.
     pub source: String,
     pub manifest: VerifierManifest,
 }
@@ -203,8 +180,6 @@ pub struct VerifierCandidatesParams {
     pub available_capabilities: Vec<String>,
 }
 
-/// Mirrors `bridge_core::completion::VerifierCandidate` — a registered
-/// verifier's eligibility for a change.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifierCandidate {
@@ -213,7 +188,6 @@ pub struct VerifierCandidate {
     pub exclusion_reasons: Vec<String>,
 }
 
-/// `completion/verifier_candidates`' result: a bare array on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct VerifierCandidatesResult(pub Vec<VerifierCandidate>);

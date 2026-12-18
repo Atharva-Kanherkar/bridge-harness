@@ -1,17 +1,3 @@
-//! Review jobs, their passes and their findings in SQLite.
-//!
-//! Three guarantees live here rather than in the runner, so they hold however
-//! many runners share the database:
-//!
-//! * **Idempotent start.** A partial unique index allows one non-terminal job
-//!   per `(workspace, PR, head SHA, harness set)`; starting the same review
-//!   again returns that job.
-//! * **One claim.** A claim is one compare-and-swap on `lease_owner IS NULL`,
-//!   so two runners racing for a job produce one winner.
-//! * **Leases outlive a crash.** A claimed job holds a lease its runner renews.
-//!   An expired lease puts the job back where another runner can claim it,
-//!   and a job that keeps losing its runner fails instead of looping.
-
 use bridge_protocol::messages::{
     self as wire, ReviewFindingDecision, ReviewJobStatus as Status, ReviewPassStatus, ReviewPostMode, ReviewSeverity,
     ReviewSide, ReviewTrigger,
@@ -24,21 +10,15 @@ use super::state;
 use super::steps::{DraftFinding, PassOutcome, PassUsage, PostedReview};
 use crate::BridgeError;
 
-/// Statuses a job can still leave. One non-terminal job per dedupe key.
 pub const ACTIVE_SQL: &str = "('queued','preparing','reviewing','drafted','posting')";
-/// Claims before a job that keeps losing its runner fails.
 pub const MAX_ATTEMPTS: u32 = 3;
-/// `reviews/list_reviews` returns at most this many jobs.
 pub const LIST_LIMIT: i64 = 50;
-/// How long a claim holds without a renewal.
 pub const LEASE_SECONDS: i64 = 45;
 
 pub const RESTARTED: &str = "Bridge restarted during the review";
 pub const ABANDONED: &str = "Abandoned when the review was reclaimed";
 pub const STOPPED_RESPONDING: &str = "The review stopped responding three times";
 pub const RESTARTED_POSTING: &str = "Bridge restarted while posting; post again";
-/// The longest body a person may write for a finding. GitHub takes 65,536
-/// characters per comment; the label, title and footer need the rest.
 pub const MAX_EDITED_BODY_CHARS: usize = 60_000;
 
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -124,8 +104,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Every timestamp this module writes. One format, so string order is time
-/// order within these columns.
 pub fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -134,7 +112,6 @@ fn lease_until(now: DateTime<Utc>) -> String {
     stamp(now + Duration::seconds(LEASE_SECONDS))
 }
 
-/// The identity idempotent start compares: harness order does not matter.
 pub fn dedupe_key(workspace_id: &str, number: u64, head_sha: &str, harnesses: &[String]) -> String {
     let mut set: Vec<&str> = harnesses.iter().map(String::as_str).collect();
     set.sort_unstable();
@@ -142,7 +119,6 @@ pub fn dedupe_key(workspace_id: &str, number: u64, head_sha: &str, harnesses: &[
     format!("{workspace_id}|{number}|{head_sha}|{}", set.join(","))
 }
 
-/// A stored job, as the runner and the API read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRow {
     pub id: String,
@@ -155,10 +131,7 @@ pub struct JobRow {
     pub incremental_from_sha: Option<String>,
     pub trigger: ReviewTrigger,
     pub post_mode: ReviewPostMode,
-    /// The harnesses asked for, in order: one per pass slot.
     pub harnesses: Vec<String>,
-    /// What the posted review's marker names: this job's id, or the key of
-    /// the job it retried, so a retry finds a review its original posted.
     pub publication_key: String,
     pub status: Status,
     pub error: Option<String>,
@@ -172,17 +145,11 @@ pub struct JobRow {
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
-    /// The checkout the current attempt reads, once prepared.
     pub worktree_path: Option<String>,
-    /// The GitHub host. Absent on a job from before hosts were recorded.
     pub repo_host: Option<String>,
-    /// The summary with reviewers named (a second opinion's labels and why a
-    /// reviewer failed). Posted only while attribution is shown; `summary`
-    /// names no reviewer. Absent when the two would be the same.
     pub named_summary: Option<String>,
     pub pr_title: Option<String>,
     pub pr_author: Option<String>,
-    /// The PR's head branch, once prepared.
     pub pr_branch: Option<String>,
     pub handoff_session_id: Option<String>,
     pub handoff_chat: Option<String>,
@@ -262,12 +229,9 @@ fn active_by_key(db: &Connection, key: &str) -> Result<Option<JobRow>, BridgeErr
         .optional()?)
 }
 
-/// What a new job is made of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewJob {
     pub workspace_id: String,
-    /// The GitHub host; `None` only when retrying a job from before hosts
-    /// were recorded.
     pub repo_host: Option<String>,
     pub repo_owner: String,
     pub repo_name: String,
@@ -279,13 +243,9 @@ pub struct NewJob {
     pub post_mode: ReviewPostMode,
     pub harnesses: Vec<String>,
     pub retry_of: Option<String>,
-    /// The publication key to carry; `None` makes the new job's id its key.
     pub publication_key: Option<String>,
 }
 
-/// Insert a queued job, or return the non-terminal job that already reviews
-/// the same PR head with the same harnesses. The flag is true when a job was
-/// created.
 pub fn insert(db: &Connection, job: &NewJob, now: DateTime<Utc>) -> Result<(JobRow, bool), BridgeError> {
     if job.harnesses.is_empty() {
         return Err(BridgeError::Invalid("A review needs at least one harness".into()));
@@ -327,7 +287,6 @@ pub fn insert(db: &Connection, job: &NewJob, now: DateTime<Utc>) -> Result<(JobR
     Ok((created, true))
 }
 
-/// Newest first, at most [`LIST_LIMIT`].
 pub fn list(db: &Connection, workspace_id: &str, number: Option<u64>) -> Result<Vec<JobRow>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "{SELECT_JOB} WHERE workspace_id=?1 AND (?2 IS NULL OR pr_number=?2)
@@ -339,24 +298,10 @@ pub fn list(db: &Connection, workspace_id: &str, number: Option<u64>) -> Result<
     Ok(rows)
 }
 
-/// Claim the oldest claimable job for `runner`: a queued job (it moves to
-/// `preparing`) or a posting job nobody holds (it stays `posting`). One
-/// compare-and-swap per candidate, so a racing runner that wins first is
-/// simply skipped.
-///
-/// Every claim gets its own lease token, `<runner>/<uuid>`, returned as the
-/// job's `lease_owner`. Every later write must present that token, so a
-/// driver whose job was reclaimed, even by its own runner, writes nothing.
-///
-/// Claiming a queued job also settles what an abandoned attempt left behind:
-/// passes still `running` are cancelled, and that attempt's findings and
-/// summary are dropped, so the new attempt starts clean.
 pub fn claim_next(db: &Connection, runner: &str, now: DateTime<Utc>) -> Result<Option<JobRow>, BridgeError> {
     claim(db, runner, now, true)
 }
 
-/// [`claim_next`], but only a posting job when `take_queued` is false: the
-/// review checkout budget is full, and posting needs no checkout.
 pub fn claim(db: &Connection, runner: &str, now: DateTime<Utc>, take_queued: bool) -> Result<Option<JobRow>, BridgeError> {
     let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let candidates: Vec<(String, String)> = transaction
@@ -385,8 +330,6 @@ pub fn claim(db: &Connection, runner: &str, now: DateTime<Utc>, take_queued: boo
                 params![id, ABANDONED, stamp(now)],
             )?;
             transaction.execute("DELETE FROM review_findings WHERE job_id=?1", params![id])?;
-            // The old attempt's checkout is not this attempt's: until this one
-            // records its own, it counts as pending against the budget.
             transaction.execute("UPDATE review_jobs SET summary=NULL, worktree_path=NULL WHERE id=?1", params![id])?;
         }
         let job = get_job(&transaction, &id)?;
@@ -397,7 +340,6 @@ pub fn claim(db: &Connection, runner: &str, now: DateTime<Utc>, take_queued: boo
     Ok(None)
 }
 
-/// Whether `claim` still holds the job in `status`.
 fn holds(db: &Connection, id: &str, claim: &str, status: Status) -> Result<bool, BridgeError> {
     let held: i64 = db.query_row(
         "SELECT COUNT(*) FROM review_jobs WHERE id=?1 AND lease_owner=?2 AND status=?3",
@@ -407,8 +349,6 @@ fn holds(db: &Connection, id: &str, claim: &str, status: Status) -> Result<bool,
     Ok(held == 1)
 }
 
-/// Extend the lease. False means the job was cancelled, finished or
-/// reclaimed: the holder must stop and write nothing.
 pub fn renew(db: &Connection, id: &str, owner: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let changed = db.execute(
         &format!(
@@ -420,9 +360,6 @@ pub fn renew(db: &Connection, id: &str, owner: &str, now: DateTime<Utc>) -> Resu
     Ok(changed == 1)
 }
 
-/// Move a held job between non-terminal statuses. `release` gives the lease
-/// up (a draft waiting for a person holds none). False means the holder lost
-/// the job.
 pub fn advance(
     db: &Connection,
     id: &str,
@@ -445,9 +382,6 @@ pub fn advance(
     Ok(changed == 1)
 }
 
-/// Write a terminal status. With an owner, only that lease holder may; with
-/// none (a person cancelling, startup recovery), any non-terminal job may.
-/// False means the job had already moved on.
 pub fn finish(
     db: &Connection,
     id: &str,
@@ -472,7 +406,6 @@ pub fn finish(
         params![id, job.status.as_str(), owner, to.as_str(), error, stamp(now)],
     )?;
     if changed == 1 {
-        // Nothing runs for a finished job: a pass still running ends with it.
         transaction.execute(
             "UPDATE review_passes SET status='cancelled', error=COALESCE(?2, error), finished_at=?3
              WHERE job_id=?1 AND status='running'",
@@ -483,9 +416,6 @@ pub fn finish(
     Ok(changed == 1)
 }
 
-/// `posting -> posted`, with the review GitHub holds, and each finding it
-/// holds marked posted (with its comment id when it is inline), in one
-/// transaction under `owner`.
 pub fn mark_posted(db: &Connection, id: &str, owner: &str, posted: &PostedReview, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     state::check(Status::Posting, Status::Posted)?;
     let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
@@ -508,8 +438,6 @@ pub fn mark_posted(db: &Connection, id: &str, owner: &str, posted: &PostedReview
     Ok(changed == 1)
 }
 
-/// `posting -> drafted`: a post a person asked for failed, so the draft is
-/// theirs again, with the reason, and they can post once more.
 pub fn return_to_draft(db: &Connection, id: &str, owner: &str, error: &str) -> Result<bool, BridgeError> {
     state::check(Status::Posting, Status::Drafted)?;
     let changed = db.execute(
@@ -520,21 +448,13 @@ pub fn return_to_draft(db: &Connection, id: &str, owner: &str, error: &str) -> R
     Ok(changed == 1)
 }
 
-/// What [`set_head`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadUpdate {
-    /// The job now reviews the new head, under the new dedupe key.
     Moved,
-    /// Another live job already reviews the new head with the same harnesses.
     Superseded { by: String },
-    /// The claim no longer holds the job.
     Lost,
 }
 
-/// The PR moved while the job waited: review what is there now. The head and
-/// the dedupe key change together, so starting the same review of the new
-/// head finds this job. When another live job already covers the new head,
-/// nothing changes and the caller retires this one.
 pub fn set_head(db: &Connection, id: &str, claim: &str, head_sha: &str) -> Result<HeadUpdate, BridgeError> {
     let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let Some(job) = get_job(&transaction, id)? else {
@@ -555,8 +475,6 @@ pub fn set_head(db: &Connection, id: &str, claim: &str, head_sha: &str) -> Resul
     Ok(HeadUpdate::Moved)
 }
 
-/// Record the checkout the current attempt prepared, under `claim`. False
-/// means the claim no longer holds the job.
 pub fn set_worktree(db: &Connection, id: &str, claim: &str, path: &str) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE review_jobs SET worktree_path=?3 WHERE id=?1 AND lease_owner=?2 AND status='preparing'",
@@ -565,15 +483,11 @@ pub fn set_worktree(db: &Connection, id: &str, claim: &str, path: &str) -> Resul
     Ok(changed == 1)
 }
 
-/// Give up a reservation `set_worktree` made, when cutting the checkout
-/// failed.
 pub fn clear_worktree(db: &Connection, id: &str, claim: &str) -> Result<(), BridgeError> {
     db.execute("UPDATE review_jobs SET worktree_path=NULL WHERE id=?1 AND lease_owner=?2", params![id, claim])?;
     Ok(())
 }
 
-/// Checkouts reserved or in use by jobs preparing or reviewing now. A
-/// reservation counts against the budget before its directory exists.
 pub fn reserved_worktrees(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT worktree_path FROM review_jobs WHERE status IN ('preparing','reviewing') AND worktree_path IS NOT NULL",
@@ -582,8 +496,6 @@ pub fn reserved_worktrees(db: &Connection) -> Result<Vec<String>, BridgeError> {
     Ok(paths)
 }
 
-/// The current attempt of every live job, for sweeping what earlier attempts
-/// left.
 pub fn live_attempts(db: &Connection) -> Result<Vec<(String, u32)>, BridgeError> {
     let mut statement = db.prepare(&format!("SELECT id, attempts FROM review_jobs WHERE status IN {ACTIVE_SQL}"))?;
     let rows = statement
@@ -592,7 +504,6 @@ pub fn live_attempts(db: &Connection) -> Result<Vec<(String, u32)>, BridgeError>
     Ok(rows)
 }
 
-/// The checkout of every job that is still live: what the reaper must keep.
 pub fn live_worktrees(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT worktree_path FROM review_jobs WHERE status IN {ACTIVE_SQL} AND worktree_path IS NOT NULL"
@@ -601,14 +512,12 @@ pub fn live_worktrees(db: &Connection) -> Result<Vec<String>, BridgeError> {
     Ok(paths)
 }
 
-/// Ids of jobs that are still live.
 pub fn live_job_ids(db: &Connection) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(&format!("SELECT id FROM review_jobs WHERE status IN {ACTIVE_SQL}"))?;
     let ids = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(ids)
 }
 
-/// Claimed jobs that will need a checkout and have none recorded yet.
 pub fn claimed_without_worktree(db: &Connection) -> Result<usize, BridgeError> {
     let count: i64 = db.query_row(
         "SELECT COUNT(*) FROM review_jobs WHERE status='preparing' AND worktree_path IS NULL",
@@ -618,7 +527,6 @@ pub fn claimed_without_worktree(db: &Connection) -> Result<usize, BridgeError> {
     Ok(count.max(0) as usize)
 }
 
-/// Which live job, if any, reads the checkout at `path`.
 pub fn live_job_for_worktree(db: &Connection, path: &str) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
@@ -634,8 +542,6 @@ fn set_summary(db: &Connection, id: &str, summary: &str, named_summary: Option<&
     Ok(())
 }
 
-/// Cancel a non-terminal job. Its runner, if any, learns through its cancel
-/// token and its next renewal.
 pub fn cancel(db: &Connection, id: &str, now: DateTime<Utc>) -> Result<JobRow, BridgeError> {
     let job = require_job(db, id)?;
     if job.status.is_terminal() {
@@ -648,11 +554,6 @@ pub fn cancel(db: &Connection, id: &str, now: DateTime<Utc>) -> Result<JobRow, B
     require_job(db, id)
 }
 
-/// Settle every in-flight job whose lease expired. Preparing and reviewing
-/// go back to the queue; a posting job keeps its status and loses its lease
-/// (posting is idempotent by marker); a held auto-mode draft moves on to
-/// posting. A job that already used [`MAX_ATTEMPTS`] claims fails. One
-/// compare-and-swap per row: a holder that renewed first is left alone.
 pub fn reclaim_expired(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let expired: Vec<(String, String, u32, String, String)> = db
         .prepare(
@@ -699,11 +600,6 @@ pub fn reclaim_expired(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String
     Ok(changed)
 }
 
-/// At boot: nothing in flight survived the restart. Every job a runner held,
-/// and every post waiting for one, becomes `interrupted`, except a post a
-/// person asked for: that goes back to their draft, triage intact, to post
-/// again (the marker check keeps the next post from doubling one that got
-/// through).
 pub fn interrupt_in_flight(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let ids: Vec<(String, String, String)> = db
         .prepare(
@@ -731,9 +627,6 @@ pub fn interrupt_in_flight(db: &Connection, now: DateTime<Utc>) -> Result<Vec<St
     Ok(changed)
 }
 
-// --- triage -------------------------------------------------------------------
-
-/// A drafted job waiting for a person: no runner holds it.
 fn waiting_draft(db: &Connection, job_id: &str, action: &str) -> Result<JobRow, BridgeError> {
     let job = require_job(db, job_id)?;
     if job.status != Status::Drafted || job.lease_owner.is_some() {
@@ -745,7 +638,6 @@ fn waiting_draft(db: &Connection, job_id: &str, action: &str) -> Result<JobRow, 
     Ok(job)
 }
 
-/// Store a person's decisions on a drafted job, all or none.
 pub fn decide(
     db: &Connection,
     job_id: &str,
@@ -798,9 +690,6 @@ pub fn decide(
     Ok(())
 }
 
-/// `drafted -> posting` for a person's post: allowed when at least one
-/// finding is kept or edited, or the job has none (a summary-only review).
-/// The runner claims it from there.
 pub fn request_post(db: &Connection, job_id: &str) -> Result<JobRow, BridgeError> {
     state::check(Status::Drafted, Status::Posting)?;
     let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
@@ -822,8 +711,6 @@ pub fn request_post(db: &Connection, job_id: &str) -> Result<JobRow, BridgeError
     Ok(job)
 }
 
-/// A new job with the same inputs, linked to the one it retries. Idempotent
-/// like start.
 pub fn retry(db: &Connection, id: &str, now: DateTime<Utc>) -> Result<(JobRow, bool), BridgeError> {
     let job = require_job(db, id)?;
     if !matches!(job.status, Status::Failed | Status::Interrupted | Status::Cancelled) {
@@ -852,14 +739,6 @@ pub fn retry(db: &Connection, id: &str, now: DateTime<Utc>) -> Result<(JobRow, b
     )
 }
 
-// --- passes -------------------------------------------------------------------
-//
-// The runner only uses the claim-checked writes (`begin_pass`, `complete_pass`,
-// `end_pass`, `finish_review`): each runs in one transaction that first checks
-// the claim still holds the job. The unchecked primitives below them seed
-// fixtures.
-
-/// Start a pass under `claim`. `None` means the claim no longer holds the job.
 pub fn begin_pass(
     db: &Connection,
     job_id: &str,
@@ -878,8 +757,6 @@ pub fn begin_pass(
     Ok(Some(id))
 }
 
-/// Store a finished pass and its findings, together, under `claim`. False
-/// means the claim no longer holds the job and nothing was written.
 pub fn complete_pass(
     db: &Connection,
     job_id: &str,
@@ -894,7 +771,6 @@ pub fn complete_pass(
     }
     finish_pass(&transaction, pass_id, ReviewPassStatus::Done, None, Some(outcome), now)?;
     insert_findings(&transaction, job_id, pass_id, &outcome.findings, now)?;
-    // Best effort: a review never fails because its taste could not be read.
     if let Err(error) = crate::taste::suppress::apply(&transaction, job_id) {
         eprintln!("[reviews] could not apply taste to job {job_id}: {error}");
     }
@@ -903,7 +779,6 @@ pub fn complete_pass(
     Ok(true)
 }
 
-/// Settle a pass that did not finish (failed or cancelled) under `claim`.
 pub fn end_pass(
     db: &Connection,
     job_id: &str,
@@ -930,9 +805,6 @@ pub fn end_pass(
     Ok(true)
 }
 
-/// `reviewing -> drafted` with the summary (and its named form, see
-/// [`JobRow::named_summary`]), in one transaction under `claim`. `release`
-/// gives the lease up (a draft waiting for a person holds none).
 pub fn finish_review(
     db: &Connection,
     job_id: &str,
@@ -951,7 +823,6 @@ pub fn finish_review(
     Ok(moved)
 }
 
-/// Unchecked: fixtures only. The runner uses [`begin_pass`].
 pub fn insert_pass(
     db: &Connection,
     job_id: &str,
@@ -969,7 +840,6 @@ pub fn insert_pass(
     Ok(id)
 }
 
-/// Unchecked: fixtures only. The runner uses [`complete_pass`] or [`end_pass`].
 pub fn finish_pass(
     db: &Connection,
     pass_id: &str,
@@ -1040,9 +910,6 @@ pub fn passes(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewPass>, Br
     Ok(rows)
 }
 
-// --- findings -----------------------------------------------------------------
-
-/// Unchecked: fixtures only. The runner uses [`complete_pass`].
 pub fn insert_findings(
     db: &Connection,
     job_id: &str,
@@ -1131,8 +998,6 @@ pub fn findings(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewFinding
     Ok(rows)
 }
 
-/// The harnesses whose passes found each finding of a job: one, or two for a
-/// finding both reviewers flagged, the kept finding's first.
 pub fn finding_harnesses(db: &Connection, job_id: &str) -> Result<std::collections::HashMap<String, Vec<String>>, BridgeError> {
     let harness_of: std::collections::HashMap<String, String> = {
         let mut statement = db.prepare("SELECT id, harness FROM review_passes WHERE job_id=?1")?;
@@ -1152,7 +1017,6 @@ pub fn finding_harnesses(db: &Connection, job_id: &str) -> Result<std::collectio
         .collect())
 }
 
-/// The findings of a job's finished passes, for the merge.
 pub fn merge_entries(db: &Connection, job_id: &str) -> Result<Vec<super::merge::Entry>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT f.id, f.pass_id, f.path, f.line, f.start_line, f.side, f.severity, f.title, f.body, f.confidence,
@@ -1188,10 +1052,6 @@ pub fn merge_entries(db: &Connection, job_id: &str) -> Result<Vec<super::merge::
     Ok(rows)
 }
 
-/// Write a second opinion's merges in one transaction under `claim`: each kept
-/// finding takes the merged severity and confidence, `agreed_by = 2` and both
-/// pass ids; the other is deleted. False (nothing written) when the claim no
-/// longer holds the job in `reviewing`.
 pub fn merge_findings(db: &Connection, job_id: &str, claim: &str, merges: &[super::merge::Merge]) -> Result<bool, BridgeError> {
     let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     if !holds(&transaction, job_id, claim, Status::Reviewing)? {
@@ -1199,9 +1059,6 @@ pub fn merge_findings(db: &Connection, job_id: &str, claim: &str, merges: &[supe
     }
     for merge in merges {
         let pass_ids = serde_json::to_string(&merge.pass_ids).map_err(|error| BridgeError::Invalid(error.to_string()))?;
-        // The absorbed finding's title and fingerprint stay on the survivor, so
-        // a re-review still knows that wording as settled once it is posted
-        // or dropped.
         let absorbed: Option<(String, String)> = transaction
             .query_row(
                 "SELECT title, fingerprint FROM review_findings WHERE id=?1 AND job_id=?2",
@@ -1223,7 +1080,6 @@ pub fn merge_findings(db: &Connection, job_id: &str, claim: &str, merges: &[supe
     Ok(true)
 }
 
-/// The harnesses whose passes finished, in slot order, each once.
 pub fn finished_harnesses(db: &Connection, job_id: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement =
         db.prepare("SELECT harness FROM review_passes WHERE job_id=?1 AND status='done' ORDER BY slot, created_at, rowid")?;
@@ -1251,8 +1107,6 @@ fn finding_counts(db: &Connection, job_id: &str) -> Result<wire::ReviewFindingCo
     Ok(counts)
 }
 
-/// The harness each slot actually ran on: its latest pass, else the one
-/// asked for.
 fn slot_harnesses(db: &Connection, job: &JobRow) -> Result<Vec<String>, BridgeError> {
     let mut harnesses = job.harnesses.clone();
     for (slot, harness) in harnesses.iter_mut().enumerate() {
@@ -1270,13 +1124,8 @@ fn slot_harnesses(db: &Connection, job: &JobRow) -> Result<Vec<String>, BridgeEr
     Ok(harnesses)
 }
 
-/// A pull request by what it is on GitHub, not by which workspace looked at
-/// it: two workspaces of one repository share its history, and a workspace
-/// pointed at another repository shares none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrKey<'a> {
-    /// The GitHub host: an enterprise repository never shares a
-    /// github.com one's history, whatever its owner and name.
     pub host: &'a str,
     pub owner: &'a str,
     pub name: &'a str,
@@ -1284,14 +1133,11 @@ pub struct PrKey<'a> {
 }
 
 impl<'a> PrKey<'a> {
-    /// A job from before hosts were recorded matches no history.
     pub fn of(job: &'a JobRow) -> Self {
         Self { host: job.repo_host.as_deref().unwrap_or(""), owner: &job.repo_owner, name: &job.repo_name, number: job.number }
     }
 }
 
-/// The SQL that matches a [`PrKey`] at `?1..?4`, on `review_jobs` as `table`.
-/// A row with no host matches nothing.
 fn same_pr(table: &str) -> String {
     format!(
         "{table}.repo_host=?1 COLLATE NOCASE AND {table}.repo_owner=?2 COLLATE NOCASE
@@ -1299,11 +1145,6 @@ fn same_pr(table: &str) -> String {
     )
 }
 
-/// The commit the PR's latest posted review is on: where a re-review starts.
-/// That is the commit GitHub holds the review on, which a reconciled retry
-/// can leave older than the job's own head. When the latest posted review's
-/// commit is unknown (a retry posted before it was recorded), there is no
-/// safe start and the review is a full one.
 pub fn latest_posted_head(db: &Connection, pr: PrKey<'_>) -> Result<Option<String>, BridgeError> {
     let latest: Option<Option<String>> = db
         .query_row(
@@ -1319,7 +1160,6 @@ pub fn latest_posted_head(db: &Connection, pr: PrKey<'_>) -> Result<Option<Strin
     Ok(latest.flatten())
 }
 
-/// Workspaces that have review jobs: auto-review may watch them.
 pub fn reviewed_workspaces(db: &Connection) -> Result<Vec<String>, BridgeError> {
     Ok(db
         .prepare("SELECT DISTINCT workspace_id FROM review_jobs ORDER BY workspace_id")?
@@ -1327,8 +1167,6 @@ pub fn reviewed_workspaces(db: &Connection) -> Result<Vec<String>, BridgeError> 
         .collect::<Result<_, _>>()?)
 }
 
-/// Each PR's latest review in a repository, from any workspace: what
-/// started it and the head it covered.
 pub fn latest_jobs(db: &Connection, host: &str, owner: &str, name: &str) -> Result<std::collections::HashMap<u64, (ReviewTrigger, String)>, BridgeError> {
     let mut latest = std::collections::HashMap::new();
     let mut statement = db.prepare(
@@ -1348,9 +1186,6 @@ pub fn latest_jobs(db: &Connection, host: &str, owner: &str, name: &str) -> Resu
     Ok(latest)
 }
 
-/// Whether the PR already has a review of `head_sha`, from any workspace,
-/// that did not fail or get cancelled: a push review of it would say the
-/// same again.
 pub fn has_review_of_head(db: &Connection, pr: PrKey<'_>, head_sha: &str) -> Result<bool, BridgeError> {
     Ok(db
         .query_row(
@@ -1366,12 +1201,8 @@ pub fn has_review_of_head(db: &Connection, pr: PrKey<'_>, head_sha: &str) -> Res
         .is_some())
 }
 
-/// Why a queued push review was cancelled.
 pub const SUPERSEDED_BY_PUSH: &str = "Superseded by a newer push";
 
-/// Cancel the PR's queued push reviews of other heads: a newer push replaced
-/// them. A person's own reviews are theirs and stay. Returns the ids
-/// cancelled.
 pub fn supersede_queued_pushes(db: &Connection, pr: PrKey<'_>, head_sha: &str, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let queued: Vec<String> = db
         .prepare(&format!(
@@ -1382,8 +1213,6 @@ pub fn supersede_queued_pushes(db: &Connection, pr: PrKey<'_>, head_sha: &str, n
         .collect::<Result<_, _>>()?;
     let mut cancelled = Vec::new();
     for id in queued {
-        // A runner may claim it meanwhile; then it is no longer queued and
-        // runs to its end like any other review.
         if finish(db, &id, None, Status::Cancelled, Some(SUPERSEDED_BY_PUSH), now)? {
             cancelled.push(id);
         }
@@ -1391,15 +1220,11 @@ pub fn supersede_queued_pushes(db: &Connection, pr: PrKey<'_>, head_sha: &str, n
     Ok(cancelled)
 }
 
-/// A finding of an earlier review of the same PR, with what became of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PriorFinding {
     pub id: String,
-    /// Other findings merged into this one (a second opinion), by the title
-    /// and fingerprint they had. Same path as this one.
     pub also_known_as: Vec<FindingIdentity>,
     pub job_id: String,
-    /// The head that review looked at.
     pub head_sha: String,
     pub path: String,
     pub line: u32,
@@ -1407,7 +1232,6 @@ pub struct PriorFinding {
     pub side: ReviewSide,
     pub severity: ReviewSeverity,
     pub title: String,
-    /// What was said: the person's edit when they edited it.
     pub body: String,
     pub fingerprint: String,
     pub decision: ReviewFindingDecision,
@@ -1416,19 +1240,14 @@ pub struct PriorFinding {
     pub fixed_in_sha: Option<String>,
 }
 
-/// What a finding is recognised by when a re-review checks for repeats.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FindingIdentity {
     pub title: String,
     pub fingerprint: String,
 }
 
-/// Most earlier findings a re-review is shown, the newest kept.
 pub const MAX_PRIOR_FINDINGS: usize = 300;
 
-/// Every finding of the PR's earlier reviews that reached a draft, oldest
-/// first, leaving out `job_id` itself. Which of them came before the head
-/// under review is git's to say: see `prepare`.
 pub fn prior_findings(db: &Connection, pr: PrKey<'_>, job_id: &str) -> Result<Vec<PriorFinding>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT * FROM (
@@ -1472,12 +1291,6 @@ pub fn prior_findings(db: &Connection, pr: PrKey<'_>, job_id: &str) -> Result<Ve
     Ok(rows)
 }
 
-/// Mark earlier findings of the same PR fixed at `job_id`'s head. Only one
-/// that was kept, edited or posted, and not already marked, is marked: a
-/// dropped finding was never a problem to fix. One found at this very head
-/// cannot have been fixed by it. Order is git's: the runner passes only
-/// findings `prepare` placed at an ancestor of this head
-/// (`Prepared::fixable`), whatever order the reviews were queued in.
 fn mark_fixed(db: &Connection, job_id: &str, finding_ids: &[String], now: DateTime<Utc>) -> Result<usize, BridgeError> {
     let mut marked = 0;
     let at = stamp(now);
@@ -1531,8 +1344,6 @@ pub fn to_wire(db: &Connection, job: &JobRow) -> Result<wire::ReviewJob, BridgeE
     })
 }
 
-/// The model and effort a pass runs with, known when its session starts, so a
-/// running or failed pass says what it ran on.
 pub fn set_pass_model(db: &Connection, pass_id: &str, model: Option<&str>, effort: Option<&str>) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE review_passes SET model=COALESCE(?2, model), effort=COALESCE(?3, effort) WHERE id=?1",
@@ -1541,7 +1352,6 @@ pub fn set_pass_model(db: &Connection, pass_id: &str, model: Option<&str>, effor
     Ok(())
 }
 
-/// The PR's title, author and head branch, as `prepare` read them.
 pub fn set_pr_meta(db: &Connection, job_id: &str, title: &str, author: Option<&str>, branch: Option<&str>) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE review_jobs SET pr_title=?2, pr_author=?3, pr_branch=COALESCE(?4, pr_branch) WHERE id=?1",
@@ -1550,8 +1360,6 @@ pub fn set_pr_meta(db: &Connection, job_id: &str, title: &str, author: Option<&s
     Ok(())
 }
 
-/// Record where a review was sent. False when it was already sent: a job
-/// hands off once.
 pub fn record_handoff(db: &Connection, job_id: &str, session_id: &str, chat: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let changed = db.execute(
         "UPDATE review_jobs SET handoff_session_id=?2, handoff_chat=?3, handoff_at=?4, handoff_note=NULL
@@ -1561,13 +1369,11 @@ pub fn record_handoff(db: &Connection, job_id: &str, session_id: &str, chat: &st
     Ok(changed == 1)
 }
 
-/// Record why a review was not sent.
 pub fn note_handoff(db: &Connection, job_id: &str, note: &str) -> Result<(), BridgeError> {
     db.execute("UPDATE review_jobs SET handoff_note=?2 WHERE id=?1 AND handoff_at IS NULL", params![job_id, note])?;
     Ok(())
 }
 
-/// Reviews of the job's PR handed off at or after `since`.
 pub fn handoffs_since(db: &Connection, job: &JobRow, since: DateTime<Utc>) -> Result<u32, BridgeError> {
     let pr = PrKey::of(job);
     Ok(db.query_row(
@@ -1581,11 +1387,7 @@ pub fn handoffs_since(db: &Connection, job: &JobRow, since: DateTime<Utc>) -> Re
 #[path = "store_tests.rs"]
 mod tests;
 
-// --- reviewer activity ------------------------------------------------------
-
-/// Most entries one pass keeps; the last says the log was cut.
 pub const MAX_ACTIVITY_PER_PASS: u32 = 500;
-/// Longest text an entry keeps, in characters.
 pub const MAX_ACTIVITY_TEXT: usize = 4_000;
 
 pub fn install_activity(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -1602,8 +1404,6 @@ pub fn install_activity(transaction: &Transaction<'_>) -> Result<(), BridgeError
         );
         CREATE INDEX IF NOT EXISTS idx_review_activity_job ON review_activity(job_id);",
     )?;
-    // Handing a review to the chat that wrote the PR: its branch, and where
-    // the review went or why it did not.
     for column in ["pr_branch", "handoff_session_id", "handoff_chat", "handoff_at", "handoff_note"] {
         crate::store::add_column_if_missing(transaction, "review_jobs", column, "TEXT")?;
     }
@@ -1617,8 +1417,6 @@ fn cut_text(text: Option<&str>) -> Option<String> {
     })
 }
 
-/// Store one thing a pass did. `None` once the pass's log is full: the entry
-/// that filled it says it was cut, and later ones are dropped.
 pub fn record_activity(
     db: &Connection,
     job_id: &str,
@@ -1650,7 +1448,6 @@ pub fn record_activity(
     Ok(Some(wire::ReviewActivityEntry { job_id: job_id.to_owned(), pass_id: pass_id.to_owned(), seq, kind, title, text, at }))
 }
 
-/// Every entry of a job: pass by pass (slot, then attempt), each in order.
 pub fn activity(db: &Connection, job_id: &str) -> Result<Vec<wire::ReviewActivityEntry>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT a.job_id, a.pass_id, a.seq, a.kind, a.title, a.text, a.at

@@ -51,13 +51,10 @@ describe("AutomationsPanel", () => {
     expect(html).toContain("Summarize overnight CI failures");
     expect(html).toContain("Nightly dependency audit");
     expect(html).toContain("Cursor has no native automations feature");
-    // Bridge ships four harnesses; every one is named, including the two with
-    // no automations store of their own.
     expect(html).toContain("OpenCode has no native automations feature");
     expect(html).toContain("No native automation controls");
     expect(html).toContain("New Claude automation");
     expect(html).not.toContain("Run now");
-    // Human phrasing and status still carry the row.
     expect(html).toContain("Weekdays at 09:07");
     expect(html).toContain("Daily at 03:15");
     expect(html).toContain("paused");

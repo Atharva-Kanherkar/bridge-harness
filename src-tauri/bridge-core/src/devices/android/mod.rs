@@ -1,5 +1,3 @@
-//! The Android backend over `adb` and the SDK `emulator`.
-
 pub mod adb;
 pub mod apps;
 pub mod boot;
@@ -10,8 +8,6 @@ pub mod runner;
 pub mod sdk;
 pub mod ui_tree;
 
-/// Quote one argument for the device's shell: `adb shell` re-parses its
-/// arguments there, so `$`, spaces and `;` would otherwise take effect.
 pub fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
@@ -25,7 +21,6 @@ pub(crate) mod fake {
 
     type Answer = Box<dyn Fn(&[String]) -> CommandOutput + Send + Sync>;
 
-    /// Answers each command from a closure and records what was run.
     pub struct FakeRunner {
         answer: Answer,
         pub calls: Mutex<Vec<Vec<String>>>,

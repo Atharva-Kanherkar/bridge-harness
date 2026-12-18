@@ -1,8 +1,5 @@
 import type { OmarchySiteTheme } from "../../content/omarchyThemes";
 
-/* A theme's ground with its accent set in it, the way Omarchy's theme picker
- * previews one. The colours are data from the theme files, so they ride a
- * custom property rather than a utility. */
 export default function Swatch({ theme, size = "sm" }: { theme: OmarchySiteTheme; size?: "sm" | "md" }) {
   return (
     <span

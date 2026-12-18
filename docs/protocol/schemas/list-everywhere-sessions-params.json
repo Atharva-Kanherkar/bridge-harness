@@ -14,7 +14,6 @@
     },
     "query": {
       "default": null,
-      "description": "Matches name, summary, window titles and remembered text.",
       "type": [
         "string",
         "null"

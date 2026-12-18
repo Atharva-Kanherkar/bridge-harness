@@ -1,7 +1,3 @@
-// Theme preference: the app follows macOS appearance unless the user pins a
-// mode. Both modes are first-class renderings of the same token names, so the
-// only thing that changes at runtime is the `dark` class on <html>.
-
 import { useCallback, useEffect, useState } from "react";
 import { omarchyTokens } from "./lib/omarchyTheme";
 import { clearOmarchyTheme, currentOmarchyTheme, onOmarchyTheme, paintOmarchyTheme, type OmarchyThemePayload } from "./omarchy";
@@ -10,36 +6,19 @@ import type { ThemePreference, ThemeSkin } from "./protocol/generated/protocol";
 export type { ThemePreference } from "./protocol/generated/protocol";
 export type ResolvedTheme = "light" | "dark";
 
-/**
- * The skin is orthogonal to the light/dark mode: it chooses the *character* of
- * the chrome, not its brightness. `graphite` uses an opaque black shell;
- * `vibrancy` lets AppKit tint the sidebar and dark canvas with the desktop
- * wallpaper. `omarchy` takes the palette, mode and font from the active
- * Omarchy theme (Linux, reported by the shell; see `omarchy.ts`) and renders
- * as Graphite until a payload arrives. Every skin renders every token — only
- * the `data-skin` attribute on <html> changes at runtime, plus, for `omarchy`,
- * the custom properties the payload maps to.
- */
 export type { ThemeSkin } from "./protocol/generated/protocol";
 
 export const THEME_STORAGE_KEY = "bridge.theme";
 export const SKIN_STORAGE_KEY = "bridge.skin";
 
-/** The shell stays exactly as it ships until the user opts into another skin,
- *  except on Omarchy, where following the system theme is the default. */
 export const DEFAULT_SKIN: ThemeSkin = "graphite";
 
-/** The Omarchy payload the document should wear, if the skin is showing it. */
 function activeOmarchy(skin: ThemeSkin): OmarchyThemePayload | null {
   if (skin !== "omarchy") return null;
   const payload = currentOmarchyTheme();
   return payload && Object.keys(omarchyTokens(payload)).length ? payload : null;
 }
 
-/**
- * Window background for the `theme-color` meta, kept in sync with `--background`
- * in index.css. Dark vibrancy uses the original near-black material ground.
- */
 function themeColorFor(resolved: ResolvedTheme, skin: ThemeSkin): string {
   const omarchy = activeOmarchy(skin);
   if (omarchy) return omarchy.colors.background;
@@ -47,7 +26,6 @@ function themeColorFor(resolved: ResolvedTheme, skin: ThemeSkin): string {
   return skin === "vibrancy" ? "#111111" : "#0b0b0c";
 }
 
-/** Reads the skin already stamped on the document, defaulting when absent. */
 function currentSkin(): ThemeSkin {
   if (typeof document === "undefined") return DEFAULT_SKIN;
   const raw = document.documentElement.dataset.skin;
@@ -81,7 +59,6 @@ export function writeThemePreference(
   try {
     storage.setItem(THEME_STORAGE_KEY, preference);
   } catch {
-    // A read-only storage should never stop the theme from applying.
   }
 }
 
@@ -107,19 +84,15 @@ export function writeThemeSkin(
   try {
     storage.setItem(SKIN_STORAGE_KEY, skin);
   } catch {
-    // A read-only storage should never stop the skin from applying.
   }
 }
 
-/** Stamps the chosen skin on the document so CSS can key off `data-skin`. */
 export function applySkin(skin: ThemeSkin): ThemeSkin {
   if (typeof document === "undefined") return skin;
   document.documentElement.dataset.skin = skin;
   const omarchy = activeOmarchy(skin);
   if (omarchy) paintOmarchyTheme(omarchy);
   else clearOmarchyTheme();
-  // Omarchy decides light or dark itself; otherwise the meta colour still
-  // follows the skin, since the dark ground differs by skin.
   if (omarchy) applyTheme(readThemePreference());
   else syncThemeColor(document.documentElement.dataset.theme === "dark" ? "dark" : "light", skin);
   return skin;
@@ -136,9 +109,7 @@ export function resolveTheme(preference: ThemePreference, prefersDark = systemPr
   return preference;
 }
 
-/** Applies the resolved theme to the document and returns what it resolved to. */
 export function applyTheme(preference: ThemePreference, prefersDark = systemPrefersDark()): ResolvedTheme {
-  // Under the Omarchy skin the theme's own mode wins over the OS preference.
   const resolved = activeOmarchy(currentSkin())?.mode ?? resolveTheme(preference, prefersDark);
   if (typeof document === "undefined") return resolved;
 
@@ -153,11 +124,6 @@ export function applyTheme(preference: ThemePreference, prefersDark = systemPref
   return resolved;
 }
 
-/**
- * Re-applies the theme whenever macOS appearance changes. The listener stays
- * attached for every preference so pinning light and then returning to system
- * picks up the current appearance without a reload.
- */
 export function watchSystemTheme(onChange: (prefersDark: boolean) => void): () => void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
   const query = window.matchMedia("(prefers-color-scheme: dark)");
@@ -166,18 +132,10 @@ export function watchSystemTheme(onChange: (prefersDark: boolean) => void): () =
   return () => query.removeEventListener("change", handler);
 }
 
-/** Broadcast so every mounted consumer stays in sync with a single source. */
 export const THEME_EVENT = "bridge:theme";
 
-/** Appearance keys, so a second webview can tell a theme write from any other
- *  `storage` event. localStorage changes broadcast to every other same-origin
- *  document, which is the only channel the meter panel and the main window
- *  share — `THEME_EVENT` is dispatched on `window` and never leaves its own. */
 export const THEME_STORAGE_KEYS = [THEME_STORAGE_KEY, SKIN_STORAGE_KEY];
 
-/** Re-apply appearance in this document when another one changes it. Returns
- *  an unsubscribe. The main window does not need this — it owns the writes and
- *  hears them through `THEME_EVENT` — but any other webview does. */
 export function followThemeAcrossWindows(): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key != null && !THEME_STORAGE_KEYS.includes(event.key)) return;
@@ -189,10 +147,6 @@ export function followThemeAcrossWindows(): () => void {
   return () => window.removeEventListener("storage", onStorage);
 }
 
-/**
- * Reads the stored preference, keeps the document in sync with it, and follows
- * macOS appearance while the preference is "system".
- */
 export function useThemePreference(): {
   preference: ThemePreference;
   resolved: ResolvedTheme;
@@ -204,8 +158,6 @@ export function useThemePreference(): {
   const [resolved, setResolved] = useState<ResolvedTheme>(() => resolveTheme(preference));
   const [skin, setSkinState] = useState<ThemeSkin>(() => readThemeSkin());
 
-  // Applying the theme to the document is the effect; what it resolved to
-  // (the OS mode, or an Omarchy skin's) comes back from that application.
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- the resolved theme is read back from applying it to the document
     setResolved(applyTheme(preference));
@@ -225,10 +177,6 @@ export function useThemePreference(): {
     return () => window.removeEventListener(THEME_EVENT, onExternalChange);
   }, []);
 
-  // An Omarchy payload can make `omarchy` the default skin, and every theme
-  // switch repaints it, so re-read and re-apply whenever one arrives. The
-  // first payload can land between render and this effect, with nobody
-  // listening, so sync once on subscribe too.
   useEffect(() => {
     const sync = () => {
       const next = readThemeSkin();

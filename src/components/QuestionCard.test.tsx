@@ -48,7 +48,6 @@ describe("QuestionCard", () => {
 
     act(() => byRole("radio", "SQLite").click());
     expect(byRole("radio", "SQLite").getAttribute("aria-checked")).toBe("true");
-    // The chosen option's preview is shown.
     expect(host.querySelector("pre")?.textContent).toContain("app.db");
     expect(send.disabled).toBe(true);
 

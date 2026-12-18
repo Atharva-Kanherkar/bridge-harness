@@ -11,20 +11,11 @@ import { harnessLabel, SEVERITY_TEXT } from "./reviewLabels";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { useResetOnChange } from "../../useResetOnChange";
 
-// A drafted review, for a person to triage: keep, drop or edit each finding,
-// then post the kept ones as one comment review. Nothing reaches GitHub until
-// Post. Keyboard: arrows move between findings, K keeps, D drops, E edits.
-// Findings like ones the person keeps dropping arrive hidden by their taste:
-// listed apart with the reason, one click from coming back, never posted
-// without a decision.
-
 const SEVERITY_RANK: Record<ReviewSeverity, number> = { critical: 0, major: 1, minor: 2, nit: 3 };
 const OUTSIDE = "Outside the diff";
 
 type Group = { key: string; label: string; findings: ReviewFinding[] };
 
-/** Inline findings by file (path order), then the ones outside the diff;
- *  in each group by severity, then confidence. */
 export function groupFindings(findings: ReviewFinding[]): Group[] {
   const order = (a: ReviewFinding, b: ReviewFinding) =>
     SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || b.confidence - a.confidence;
@@ -48,21 +39,16 @@ const where = (finding: ReviewFinding) => {
 
 const chosen = (finding: ReviewFinding) => finding.decision === "kept" || finding.decision === "edited";
 
-/** Hidden by the person's taste and not yet brought back or decided. */
 const tucked = (finding: ReviewFinding, shown: ReadonlySet<string>) =>
   Boolean(finding.hiddenReason) && finding.decision === "pending" && !shown.has(finding.id);
 
-/** What a finding says now: the person's saved edit, else the reviewer's body. */
 const savedBody = (finding: ReviewFinding) => finding.editedBody ?? finding.body;
 
 function FindingItem({ finding, harnesses, rules, repositoryUrl, draft, busy, onDraft, onFocusMove, onDecide, onEdit, onCancelEdit, register }: {
   finding: ReviewFinding;
-  /** The person's taste rules by id, to name the ones that shaped it. */
   rules: ReadonlyMap<string, string>;
-  /** The reviewers that flagged it: one, or both for a merged second opinion. */
   harnesses: string[];
   repositoryUrl?: string;
-  /** The open editor's text; absent when the finding is not being edited. */
   draft?: string;
   busy: boolean;
   onDraft: (text: string) => void;
@@ -79,7 +65,6 @@ function FindingItem({ finding, harnesses, rules, repositoryUrl, draft, busy, on
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
     const key = event.key.toLowerCase();
     if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); onFocusMove(event.key === "ArrowDown" ? 1 : -1); }
-    // Mid-edit, a decision would close the editor and lose the text.
     else if (key === "k" && !busy && !editing) { event.preventDefault(); onDecide("kept"); }
     else if (key === "d" && !busy && !editing) { event.preventDefault(); onDecide("dropped"); }
     else if (key === "e") { event.preventDefault(); onEdit(); }
@@ -142,16 +127,12 @@ function FindingItem({ finding, harnesses, rules, repositoryUrl, draft, busy, on
 export function ReviewDraft({ job, repositoryUrl, onPosting }: {
   job: ReviewJob;
   repositoryUrl?: string;
-  /** The job as `reviews/post_review` returned it (now `posting`). */
   onPosting: (job: ReviewJob) => void;
 }) {
   const [findings, setFindings] = useState<ReviewFinding[]>();
   const [passes, setPasses] = useState<ReviewPass[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  // Open editors by finding id. The text lives here, not in the item, so
-  // Post can see an edit that is not saved yet, and deciding another
-  // finding leaves it alone.
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const setDraft = (id: string, text: string | undefined) => setDrafts(current => {
     const next = new Map(current);
@@ -159,9 +140,7 @@ export function ReviewDraft({ job, repositoryUrl, onPosting }: {
     return next;
   });
   const items = useRef(new Map<string, HTMLElement>());
-  // Hidden findings the person brought back, by id.
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
-  // The person's active taste rules, to name the ones that shaped a finding.
   const [rules, setRules] = useState<ReadonlyMap<string, string>>(new Map());
   useEffect(() => {
     let active = true;
@@ -191,7 +170,6 @@ export function ReviewDraft({ job, repositoryUrl, onPosting }: {
     try {
       const result = await bridgeApi.decideReview(job.id, decisions);
       setFindings(result.findings);
-      // A decided finding's editor closes; any other stays open.
       setDrafts(current => {
         const next = new Map(current);
         for (const decision of decisions) next.delete(decision.findingId);
@@ -215,8 +193,6 @@ export function ReviewDraft({ job, repositoryUrl, onPosting }: {
   if (!findings) return <div className="border-t border-border/70 px-3 py-2">
     {error ? <p role="alert" className="text-meta text-destructive">{error}</p> : <SkeletonRows label="Loading the draft" rows={2} framed={false} density="menu" />}
   </div>;
-  // Keep all and Drop all pass over a finding being edited, and over what
-  // the person's taste hid: deciding those takes bringing them back first.
   const settled = findings.filter(finding => !drafts.has(finding.id) && !tucked(finding, shown));
   const count = findings.filter(chosen).length;
   const undecided = findings.filter(finding => finding.decision === "pending" && !tucked(finding, shown)).length;

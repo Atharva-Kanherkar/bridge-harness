@@ -8,7 +8,6 @@ const version = (seq: number, actor: string, minutes: number, over: Partial<Note
 
 describe("historyEntries", () => {
   it("folds a run by one author within ten minutes into its newest version", () => {
-    // Newest first, as the core sends it.
     const versions = [
       version(7, "person", 40, { added: 2 }),
       version(6, "agent:claude:s1", 31, { added: 120 }),
@@ -46,8 +45,6 @@ describe("versionLabel", () => {
     const chats = () => undefined;
     expect(versionLabel("agent:claude", chats, "p_me", "p_me")).toBe("Claude via you");
     expect(versionLabel("agent:codex", chats, "p_ana", "p_me")).toBe("Codex via a teammate");
-    // A local change with no account was made here; when a synced account id is
-    // present but the signed-in user is unknown, never misattribute it to "you".
     expect(versionLabel("agent:claude", chats, null, "p_me")).toBe("Claude via you");
     expect(versionLabel("agent:claude", chats, "p_ana", null)).toBe("Claude");
     expect(versionLabel("person", chats, "p_ana", null)).toBe("A collaborator");

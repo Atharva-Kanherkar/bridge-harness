@@ -111,7 +111,6 @@ fn migration_creates_every_table_with_owner_columns() {
     for column in ["actor_id", "event_kind", "payload_json", "prev_hash", "event_hash", "seq"] {
         assert!(audit.contains(&column.to_owned()), "factory_audit_events.{column}");
     }
-    // Enum columns refuse values the machine does not know.
     let initiative = create_initiative(&db, &solo(), &person(), "T", "G", None, t0()).unwrap();
     let refused = db.execute("UPDATE factory_initiatives SET status = 'deleted' WHERE id = ?1", params![initiative.id]);
     assert!(refused.is_err());
@@ -149,7 +148,6 @@ fn solo_run_binds_the_personal_owner_with_null_org() {
     let org = OwnerScope::new("owner-team", Some("org-1".into()));
     let team_run = started(&db, &org, AutonomyTier::L2);
     assert_eq!((team_run.owner_id.as_str(), team_run.org_id.as_deref()), ("owner-team", Some("org-1")));
-    // The run starts with one audited event and one queued notification.
     assert_eq!(kinds(&db, &solo(), &run.id), vec!["run_started"]);
     let outbox = list_outbox(&db, &run.id).unwrap();
     assert_eq!(outbox.len(), 1);
@@ -267,7 +265,6 @@ fn start_run_refuses_a_tier_or_budget_above_policy_and_audits_it() {
         .map(|event| serde_json::from_str::<Value>(&event.payload_json).unwrap()["code"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(rejected, vec!["tier_above_policy", "budget_above_policy", "invalid", "loosening"]);
-    // Within policy: the budget defaults to the policy's cap.
     let run = start_run(&db, &solo(), &person(), &request(AutonomyTier::L2, None), &layers, at(4)).unwrap();
     assert_eq!(run.budget_usd_cents, Some(1000));
     assert_eq!(run.budget_tokens, None);
@@ -291,12 +288,9 @@ fn multiple_prototype_takes_are_stored() {
     assert!(revisions.iter().all(|revision| revision.approved_at.is_none()));
     assert!(first.markdown.starts_with("# Prototype take: Wizard"));
     assert_eq!(first.sha256, sha256_hex(first.structured_json.as_bytes()));
-    // One note to write per take, and every take is announced, not only the
-    // first one that moved the stage.
     let outbox = list_outbox(&db, &run.id).unwrap();
     assert_eq!(outbox.iter().filter(|item| item.kind == OUTBOX_MATERIALIZE_NOTE).count(), 3);
     assert_eq!(outbox.iter().filter(|item| item.kind == OUTBOX_NOTIFY_RUN_CHANGED).count(), 4, "start and three takes");
-    // A Blueprint ends prototyping; takes are refused after it.
     record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(4)).unwrap();
     let error = record_prototype_take(&db, &solo(), &run.id, &agent(), &prototype_reply("Late"), at(5)).unwrap_err();
     assert_eq!(error.code(), "wrong_stage");
@@ -317,7 +311,6 @@ fn a_bad_reply_is_refused_audited_and_changes_nothing() {
     assert!(list_revisions(&db, &solo(), &run.id).unwrap().is_empty());
     assert_eq!(get_run(&db, &solo(), &run.id).unwrap().unwrap().stage, RunStage::Shaping);
     assert_eq!(kinds(&db, &solo(), &run.id), vec!["run_started", "transition_rejected", "transition_rejected", "transition_rejected"]);
-    // A paused run takes no revisions.
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(4)).unwrap();
     let paused = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(5)).unwrap_err();
     assert_eq!(paused.code(), "run_not_running");
@@ -356,7 +349,6 @@ fn approving_pins_the_sha_and_expands_tasks() {
     assert!(tasks.iter().all(|task| task.attempt == 0 && task.max_attempts == DEFAULT_TASK_MAX_ATTEMPTS));
     assert!(tasks.iter().all(|task| task.risk_class == machine::RiskClass::Medium && task.run_id == run.id));
     assert_eq!(tasks[0].title, "Do db");
-    // Now build is allowed, and a second approval is refused.
     let built = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, at(4)).unwrap();
     assert_eq!(built.stage, RunStage::Build);
     let again = approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(5)).unwrap_err();
@@ -386,18 +378,15 @@ fn approval_with_a_wrong_or_tampered_sha_writes_nothing() {
     let revision = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[]), ("b", &["a"])]), at(1)).unwrap();
     let wrong = approve_blueprint(&db, &solo(), &run.id, &revision.id, &"0".repeat(64), &person(), at(2)).unwrap_err();
     assert_eq!(wrong.code(), "sha_mismatch");
-    // Someone edits the stored document behind Bridge's back.
     let tampered = revision.structured_json.replace("\"medium\"", "\"low\"");
     assert_ne!(tampered, revision.structured_json);
     db.execute("UPDATE factory_revisions SET structured_json = ?2 WHERE id = ?1", params![revision.id, tampered]).unwrap();
     let error = approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(3)).unwrap_err();
     assert_eq!(error.code(), "sha_mismatch");
-    // Re-hashing the tampered body does not help: the person reviewed the old hash.
     let rehashed = sha256_hex(tampered.as_bytes());
     db.execute("UPDATE factory_revisions SET sha256 = ?2 WHERE id = ?1", params![revision.id, rehashed]).unwrap();
     let error = approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(4)).unwrap_err();
     assert_eq!(error.code(), "sha_mismatch");
-    // A stored document that no longer validates is refused even when hashes agree.
     let invalid = r#"{"goal":"G","summary":"S","tasks":[],"title":"T","version":1}"#;
     db.execute("UPDATE factory_revisions SET structured_json = ?2, sha256 = ?3 WHERE id = ?1", params![revision.id, invalid, sha256_hex(invalid.as_bytes())]).unwrap();
     let error = approve_blueprint(&db, &solo(), &run.id, &revision.id, &sha256_hex(invalid.as_bytes()), &person(), at(5)).unwrap_err();
@@ -421,7 +410,6 @@ fn approving_a_prototype_take_is_rejected() {
     record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(2)).unwrap();
     let error = approve_blueprint(&db, &solo(), &run.id, &take.id, &take.sha256, &person(), at(3)).unwrap_err();
     assert_eq!(error.code(), "not_a_blueprint");
-    // A revision of another run is not found from this one.
     let other = started(&db, &solo(), AutonomyTier::L2);
     let elsewhere = record_blueprint(&db, &solo(), &other.id, &agent(), &blueprint_reply(&[("a", &[])]), at(4)).unwrap();
     let error = approve_blueprint(&db, &solo(), &run.id, &elsewhere.id, &elsewhere.sha256, &person(), at(5)).unwrap_err();
@@ -450,17 +438,14 @@ fn rejected_transition_is_audited_and_leaves_the_run_unchanged() {
     let db = memory_db();
     let run = started(&db, &solo(), AutonomyTier::L1);
     let before = get_run(&db, &solo(), &run.id).unwrap().unwrap();
-    // Straight to build, no Blueprint.
     let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, at(1)).unwrap_err();
     assert_eq!(error.code(), "invalid_stage_transition");
     record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(2)).unwrap();
     let error = apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::Advance { to: RunStage::Build }, at(3)).unwrap_err();
     assert_eq!(error.code(), "blueprint_not_approved");
-    // The agent tries to promote itself.
     let error =
         apply_command(&db, &solo(), &run.id, &agent(), &RunCommand::SetAutonomyTier { tier: AutonomyTier::L3 }, at(4)).unwrap_err();
     assert_eq!(error.code(), "self_promotion");
-    // Approval only goes through approve_blueprint.
     let error = apply_command(&db, &solo(), &run.id, &person(), &RunCommand::ApproveBlueprint, at(5)).unwrap_err();
     assert_eq!(error.code(), "invalid");
     let after = get_run(&db, &solo(), &run.id).unwrap().unwrap();
@@ -485,7 +470,6 @@ fn rejected_transition_is_audited_and_leaves_the_run_unchanged() {
             ("person:p1".to_owned(), "invalid".to_owned()),
         ]
     );
-    // Refusals queue nothing: one note and two run notifications so far.
     assert_eq!(list_outbox(&db, &run.id).unwrap().len(), 3);
 }
 
@@ -525,7 +509,6 @@ fn audit_chain_verifies_and_detects_edits_deletes_and_reorders() {
     for (seconds, command) in [(1, RunCommand::Pause), (2, RunCommand::Resume), (3, RunCommand::Pause)] {
         apply_command(&db, &solo(), &run.id, &person(), &command, at(seconds)).unwrap();
     }
-    // Another owner's chain is separate and starts at the genesis hash.
     started(&db, &OwnerScope::new("owner-b", None), AutonomyTier::L0);
     let events = list_audit_events(&db, &solo(), None).unwrap();
     assert_eq!(events.iter().map(|event| event.seq).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
@@ -567,13 +550,11 @@ fn audit_chain_verifies_and_detects_edits_deletes_and_reorders() {
     db.execute("DELETE FROM factory_audit_events WHERE owner_id = 'owner-solo' AND seq = 2", []).unwrap();
     assert_eq!(broken(&db), (2, "an event is missing"));
     restore(&db);
-    // Swap two events' places: both the order and the hashes give it away.
     db.execute("UPDATE factory_audit_events SET seq = 100 WHERE owner_id = 'owner-solo' AND seq = 3", []).unwrap();
     db.execute("UPDATE factory_audit_events SET seq = 3 WHERE owner_id = 'owner-solo' AND seq = 4", []).unwrap();
     db.execute("UPDATE factory_audit_events SET seq = 4 WHERE owner_id = 'owner-solo' AND seq = 100", []).unwrap();
     assert_eq!(broken(&db).0, 3);
     restore(&db);
-    // Recomputing one event's hash after an edit still breaks the next link.
     let mut edited = snapshot[1].clone();
     edited.payload_json = "{\"command\":\"stop\"}".into();
     edited.event_hash = audit_event_hash(&edited);
@@ -584,7 +565,6 @@ fn audit_chain_verifies_and_detects_edits_deletes_and_reorders() {
     .unwrap();
     assert_eq!(broken(&db), (3, "it does not follow the previous event"));
     restore(&db);
-    // The chain cannot be forked: a duplicate sequence number is refused.
     let duplicate = db.execute(
         "INSERT INTO factory_audit_events(id, owner_id, seq, actor_id, event_kind, payload_json, prev_hash, event_hash, created_at)
          VALUES('dup', 'owner-solo', 2, 'x', 'x', '{}', 'x', 'x', 'x')",
@@ -687,7 +667,6 @@ fn claims_take_due_rows_with_a_lease_and_ack_finishes_them() {
     assert_eq!(ack(&db, &first, "w1", 1, at(4)).unwrap_err().code(), "lease_lost", "done rows cannot be acked twice");
     assert_eq!(ack(&db, &second, "w1", 1, at(4)).unwrap_err().code(), "lease_lost", "only the holder acks");
     assert_eq!(ack(&db, &second, "w2", 2, at(4)).unwrap_err().code(), "lease_lost", "only at its attempt");
-    // A holder whose lease lapsed but was not taken over may still finish.
     ack(&db, &second, "w2", 1, at(500)).unwrap();
     assert!(claim_due(&db, "w3", at(1000), Duration::seconds(30), 10).unwrap().is_empty());
 }
@@ -698,7 +677,6 @@ fn stale_holder_cannot_ack_after_takeover() {
     let id = queue(&db, "k", 5, t0());
     let first = claim_due(&db, "old-daemon", t0(), Duration::seconds(30), 10).unwrap();
     assert_eq!(first[0].attempts, 1);
-    // Exactly at expiry the lease is over.
     let taken = claim_due(&db, "new-daemon", at(30), Duration::seconds(30), 10).unwrap();
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].attempts, 2);
@@ -736,8 +714,6 @@ fn retry_backs_off_then_parks_dead() {
     assert!(claim_due(&db, "w", now + Duration::days(1), Duration::seconds(30), 10).unwrap().is_empty());
     assert_eq!(outbox_item(&db, &id).unwrap().unwrap().status, OutboxStatus::Dead);
 
-    // A holder that dies on its last attempt leaves a row that goes dead on
-    // the next claim instead of running a fourth time.
     let last = queue(&db, "last", 1, t0());
     claim_due(&db, "w", t0(), Duration::seconds(10), 10).unwrap();
     assert!(claim_due(&db, "w2", at(10), Duration::seconds(10), 10).unwrap().iter().all(|item| item.id != last));
@@ -760,18 +736,15 @@ fn run_lease_refuses_a_live_holder_and_takes_over_an_expired_one() {
         FactoryError::LeaseHeld { holder, expires_at } => assert_eq!((holder.as_str(), expires_at), ("daemon-a", stamp(at(60)))),
         other => panic!("{other:?}"),
     }
-    // The holder renews and keeps its epoch.
     let (renewed, lease_a) = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", at(30), ttl).unwrap();
     assert_eq!(renewed.lease_expires_at, Some(stamp(at(90))));
     assert_eq!(lease_a.epoch, 1);
     assert!(!kinds(&db, &solo(), &run.id).contains(&"lease_takeover".to_owned()));
-    // A transition driven under the lease needs the live lease at its epoch.
     let a = agent();
     apply_command(&db, &solo(), &run.id, (&a, &lease_a), &RunCommand::Advance { to: RunStage::Blueprint }, at(40)).unwrap();
     let forged = RunLease { holder: "daemon-b".into(), epoch: 1, expires_at: stamp(at(90)) };
     let error = apply_command(&db, &solo(), &run.id, (&a, &forged), &RunCommand::Stop, at(41)).unwrap_err();
     assert_eq!(error.code(), "lease_lost");
-    // An agent naming no lease cannot act around a live one; a person can.
     let error = apply_command(&db, &solo(), &run.id, &a, &RunCommand::Stop, at(42)).unwrap_err();
     assert_eq!(error.code(), "lease_held");
     let error = record_blueprint(&db, &solo(), &run.id, &a, &blueprint_reply(&[("x", &[])]), at(42)).unwrap_err();
@@ -780,7 +753,6 @@ fn run_lease_refuses_a_live_holder_and_takes_over_an_expired_one() {
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(44)).unwrap();
     let error = apply_command(&db, &solo(), &run.id, (&a, &lease_a), &RunCommand::Stop, at(90)).unwrap_err();
     assert_eq!(error.code(), "lease_lost", "an expired lease drives nothing");
-    // After expiry another daemon takes over with a new epoch, audited.
     let (taken, lease_b) = acquire_run_lease(&db, &solo(), &run.id, "daemon-b", at(90), ttl).unwrap();
     assert_eq!(taken.lease_holder.as_deref(), Some("daemon-b"));
     assert_eq!(lease_b.epoch, 2);
@@ -804,12 +776,10 @@ fn a_lease_is_fenced_by_epoch_and_never_taken_on_a_finished_run() {
     let a = agent();
     let (_, first) = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", t0(), ttl).unwrap();
     release_run_lease(&db, &solo(), &run.id, &first).unwrap();
-    // The same name taking the lease again is a new holder: the old claim is fenced off.
     let (_, again) = acquire_run_lease(&db, &solo(), &run.id, "daemon-a", at(1), ttl).unwrap();
     assert_eq!((first.epoch, again.epoch), (1, 2));
     assert_eq!(apply_command(&db, &solo(), &run.id, (&a, &first), &RunCommand::Stop, at(2)).unwrap_err().code(), "lease_lost");
     assert_eq!(release_run_lease(&db, &solo(), &run.id, &first).unwrap_err().code(), "lease_lost");
-    // Bad requests, and finished runs, take no lease.
     assert_eq!(acquire_run_lease(&db, &solo(), &run.id, " ", at(3), ttl).unwrap_err().code(), "invalid");
     assert_eq!(acquire_run_lease(&db, &solo(), &run.id, "daemon-a", at(3), Duration::zero()).unwrap_err().code(), "invalid");
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(4)).unwrap();
@@ -868,7 +838,6 @@ fn role_gated_decisions_need_the_role_and_finished_runs_take_none() {
     assert_eq!(resolve_decision(&db, &solo(), &gated.id, "yes", &person(), at(3)).unwrap_err().code(), "not_an_approver");
     db.execute("UPDATE sync_owners SET role = 'maintainer' WHERE person_id = 'p1'", []).unwrap();
     assert_eq!(resolve_decision(&db, &solo(), &gated.id, " yes ", &person(), at(4)).unwrap().answer.as_deref(), Some("yes"));
-    // A person holds every role on their own personal owner.
     let personal = OwnerScope::new("owner-me", None);
     let mine = started(&db, &personal, AutonomyTier::L2);
     db.execute(
@@ -883,12 +852,10 @@ fn role_gated_decisions_need_the_role_and_finished_runs_take_none() {
     let local_gated = create_decision(&db, &local, &signed_out.id, &agent(), &ask(Some("anything")), at(7)).unwrap();
     let local_person = Actor::Person(crate::factory::LOCAL_PERSON.into());
     assert!(resolve_decision(&db, &local, &local_gated.id, "yes", &local_person, at(8)).is_ok());
-    // Approver lists are bounded and well formed.
     let bad = NewDecision { required_approvers: vec!["lead".into()], ..ask(None) };
     assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &bad, at(9)).unwrap_err().code(), "invalid");
     let many = NewDecision { required_approvers: (0..21).map(|index| format!("person:{index}")).collect(), ..ask(None) };
     assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &many, at(9)).unwrap_err().code(), "invalid");
-    // A finished run takes no new decisions and no answers.
     let open = create_decision(&db, &solo(), &run.id, &agent(), &ask(None), at(10)).unwrap();
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(11)).unwrap();
     assert_eq!(create_decision(&db, &solo(), &run.id, &agent(), &ask(None), at(12)).unwrap_err().code(), "run_terminal");
@@ -903,10 +870,8 @@ fn tasks_respect_the_run_their_dependencies_and_the_rework_budget() {
     let revision = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[]), ("b", &["a"])]), at(1)).unwrap();
     let (_, tasks) = approve_blueprint(&db, &solo(), &run.id, &revision.id, &revision.sha256, &person(), at(2)).unwrap();
     let (a, b) = (&tasks[0].id, &tasks[1].id);
-    // b waits for a to merge.
     let error = transition_task(&db, &solo(), b, TaskState::Ready, &agent(), at(3)).unwrap_err();
     assert!(matches!(&error, FactoryError::DependenciesOpen { keys } if keys == &vec!["a".to_owned()]), "{error:?}");
-    // Rework spends attempts: running, verifying, running again...
     let step = |id: &str, to: TaskState, second: i64| transition_task(&db, &solo(), id, to, &agent(), at(second));
     assert_eq!(step(a, TaskState::Running, 4).unwrap().attempt, 1);
     step(a, TaskState::Verifying, 5).unwrap();
@@ -915,14 +880,12 @@ fn tasks_respect_the_run_their_dependencies_and_the_rework_budget() {
     assert_eq!(step(a, TaskState::Running, 8).unwrap().attempt, 3);
     step(a, TaskState::Verifying, 9).unwrap();
     assert_eq!(step(a, TaskState::Running, 10).unwrap_err().code(), "attempts_exhausted", "no endless rework");
-    // A paused run moves no task forward, but a person can still cancel.
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(11)).unwrap();
     assert_eq!(step(a, TaskState::PrOpen, 12).unwrap_err().code(), "run_not_running");
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Resume, at(13)).unwrap();
     step(a, TaskState::PrOpen, 14).unwrap();
     step(a, TaskState::Merged, 15).unwrap();
     assert_eq!(step(b, TaskState::Ready, 16).unwrap().state, TaskState::Ready);
-    // Once the run stops, only cancelling remains, even from verifying.
     step(b, TaskState::Running, 17).unwrap();
     step(b, TaskState::Verifying, 18).unwrap();
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(19)).unwrap();
@@ -937,7 +900,6 @@ fn a_reply_to_a_finished_run_is_refused_for_the_run_not_the_reply() {
     let first = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[])]), at(1)).unwrap();
     let second = record_blueprint(&db, &solo(), &run.id, &agent(), &blueprint_reply(&[("a", &[]), ("b", &[])]), at(2)).unwrap();
     assert_ne!(first.sha256, second.sha256);
-    // The second draft did not move the stage, but it is still announced.
     let notified = list_outbox(&db, &run.id).unwrap().into_iter().filter(|item| item.kind == OUTBOX_NOTIFY_RUN_CHANGED).count();
     assert_eq!(notified, 3, "start and both drafts");
     apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Stop, at(3)).unwrap();
@@ -969,7 +931,6 @@ fn a_run_is_capped_by_its_initiative_and_writes_one_org_everywhere() {
     }
     let trimmed = start(StartRun { project_id: Some("  proj-1 ".into()), ..base.clone() }).unwrap();
     assert_eq!(trimmed.project_id.as_deref(), Some("proj-1"));
-    // A caller whose scope names another org still writes the run's org.
     let stale = OwnerScope::new("owner-team", Some("org-stale".into()));
     apply_command(&db, &stale, &inherited.id, &person(), &RunCommand::Pause, at(2)).unwrap();
     let orgs: Vec<Option<String>> = db
@@ -1025,7 +986,6 @@ fn decision_answer_must_be_an_option_and_only_once() {
     assert_eq!(decision.options, vec!["merge", "hold"]);
     assert_eq!(decision.recommended.as_deref(), Some("merge"));
     assert_eq!(decision.required_role, None);
-    // With no approvers named, any person may answer, but no agent.
     assert_eq!(resolve_decision(&db, &solo(), &decision.id, "hold", &agent(), at(2)).unwrap_err().code(), "not_an_approver");
     let queued = outbox_by_key(&db, &solo(), &format!("decision:{}:{OUTBOX_NOTIFY_DECISION_CREATED}", decision.id)).unwrap().unwrap();
     assert_eq!(queued.payload, json!({"decisionId": decision.id, "runId": run.id}));

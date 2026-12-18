@@ -1,13 +1,3 @@
-//! `notes.db`: the notes store, its schema, and its one-row-per-device facts.
-//!
-//! A separate SQLite file with its own connection and schema version, not a
-//! migration of `bridge.db`. Notes traffic never waits on the core database
-//! lock, the folder exports cleanly, and a later cloud split moves one file.
-//!
-//! The tables are an index and an append-only log. `page_updates` is the
-//! truth: replaying it reproduces every page. `pages` is rebuilt from it (see
-//! `service::rebuild_index`), so a damaged index costs a replay, not data.
-
 use std::path::Path;
 
 use chrono::Utc;
@@ -102,7 +92,6 @@ CREATE TABLE notes_settings(
 );
 ";
 
-/// v2: page assets (images), stored once per space by content hash.
 const SCHEMA_V2: &str = "
 CREATE TABLE assets(
     space_id TEXT NOT NULL REFERENCES spaces(id),
@@ -116,7 +105,6 @@ CREATE TABLE assets(
 );
 ";
 
-/// v3: rebuildable full-text search and the page link graph.
 const SCHEMA_V3: &str = "
 CREATE VIRTUAL TABLE pages_fts USING fts5(
     page_id UNINDEXED, space_id UNINDEXED, title, body, tags,
@@ -142,9 +130,6 @@ CREATE INDEX idx_page_links_to ON page_links(space_id, to_page_id);
 CREATE INDEX idx_page_links_key ON page_links(space_id, target_key);
 ";
 
-/// v4: database pages, their properties, the values index and the system
-/// database. `pages` is rebuilt because SQLite cannot change a `CHECK` in
-/// place and the new kind has to be accepted.
 const SCHEMA_V4: &str = "
 CREATE TABLE pages_v4(
     id TEXT PRIMARY KEY,
@@ -205,7 +190,6 @@ CREATE INDEX idx_page_values_text ON page_values(space_id, database_id, prop_id,
 CREATE INDEX idx_page_values_date ON page_values(space_id, database_id, prop_id, date_v);
 ";
 
-/// Open (or create) `notes.db` at `path` and bring it to [`SCHEMA_VERSION`].
 pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -226,10 +210,6 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     Ok(connection)
 }
 
-/// v5: notices about a row's file the importer could not read (a value that
-/// does not parse for its property), shown on the row page. Not part of the
-/// change log: `rebuild_index` clears them and the next import records them
-/// again.
 const SCHEMA_V5: &str = "
 CREATE TABLE page_notices(
     space_id TEXT NOT NULL REFERENCES spaces(id),
@@ -244,12 +224,6 @@ CREATE TABLE page_notices(
 );
 ";
 
-/// v6: what a second install needs from the log. `page_updates` is rebuilt
-/// with `n` (this device's order across pages, the export cursor), `scope`
-/// (`local` rows never leave the device), `space_id`, `update_id` (the
-/// change's identity on every install) and `person_id` (the Bridge account
-/// that made it). A space can name its cloud owner, and keeps a cursor per
-/// peer.
 const SCHEMA_V6: &str = "
 CREATE TABLE page_updates_v6(
     n INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -285,8 +259,6 @@ CREATE INDEX idx_page_updates_export ON page_updates(space_id, scope, n);
 CREATE INDEX idx_page_updates_id ON page_updates(page_id, update_id);
 ";
 
-/// Copy the log into its v6 shape in the order it was written, then move
-/// every page's project and chat links out of the shared document.
 fn migrate_v6(transaction: &Connection) -> Result<(), BridgeError> {
     transaction.execute_batch(SCHEMA_V6)?;
     ensure_personal_space(transaction)?;
@@ -304,7 +276,6 @@ fn migrate_v6(transaction: &Connection) -> Result<(), BridgeError> {
         let mut rows = read.query([])?;
         while let Some(row) = rows.next()? {
             let bytes: Vec<u8> = row.get(5)?;
-            // A page the index lost is one of this install's own.
             let space: String = row.get::<_, Option<String>>(6)?.unwrap_or_else(|| personal.clone());
             write.execute(params![
                 row.get::<_, String>(0)?,
@@ -322,15 +293,8 @@ fn migrate_v6(transaction: &Connection) -> Result<(), BridgeError> {
     move_local_links(transaction)
 }
 
-/// The actor of Bridge's own bookkeeping rows. The same string as
-/// `service::SYSTEM`.
 const SYSTEM: &str = "system";
 
-/// Pages written by an older build keep their project and chat links in the
-/// shared document. Log each page's links as a local change and take them out
-/// of the shared one. Nothing a person sees changes: the index row keeps its
-/// project, links, `updated_at` and `last_actor`, and a file that was up to
-/// date stays up to date.
 fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
     use super::doc::{self, NewUpdate, Scope};
 
@@ -362,9 +326,6 @@ fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
         if seq == indexed_seq {
             continue;
         }
-        // A file written from the page as it stood is still current: the
-        // project it names did not change. A file that was already behind
-        // stays behind, so the changes it lacks are still written.
         transaction.execute(
             "UPDATE pages SET seq=?2, projected_seq=CASE WHEN projected_seq=?3 THEN ?2 ELSE projected_seq END WHERE id=?1",
             params![page_id, seq, indexed_seq],
@@ -373,8 +334,6 @@ fn move_local_links(transaction: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// v7: shared pages over Bridge Cloud (`docs/notes-storage.md`, schema v7).
-/// Additive except `spaces`, rebuilt so its `kind` accepts `org` and `shared`.
 const SCHEMA_V7: &str = "
 CREATE TABLE page_sync(
     page_id TEXT PRIMARY KEY,
@@ -404,12 +363,6 @@ CREATE TABLE owner_asset_uploads(
 );
 ";
 
-/// Widen `spaces.kind`, fill `assets.sha256` from the stored bytes, and make
-/// the v7 tables. SQLite cannot change a `CHECK` in place, so `spaces` is
-/// copied under its own definition with the wider check, following SQLite's
-/// procedure for changing a table: the caller turns foreign keys off around
-/// this transaction, and `foreign_key_check` must come back empty before it
-/// commits.
 fn migrate_v7(transaction: &Connection) -> Result<(), BridgeError> {
     use sha2::{Digest, Sha256};
 
@@ -446,10 +399,6 @@ fn migrate_v7(transaction: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// v8: editable mirrors of shared pages (artifacts A5b). A mirror records
-/// the organization that governs its artifact, so a later `404` still knows
-/// whether access ending wipes the copy (an organization's page) or locks it
-/// (a person's page).
 const SCHEMA_V8: &str = "
 ALTER TABLE page_sync ADD COLUMN org_id TEXT;
 ";
@@ -470,8 +419,6 @@ fn migrate_to(connection: &mut Connection, target: i64) -> Result<(), BridgeErro
         )));
     }
     for version in (current + 1)..=target {
-        // Rebuilding `spaces` (v7) needs foreign keys off; it cannot be
-        // changed inside a transaction, so it is set around this one.
         let rebuilds_spaces = version == 7;
         if rebuilds_spaces {
             connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
@@ -529,17 +476,14 @@ fn ensure_device_id(connection: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The one personal space every local page belongs to.
 pub fn personal_space(connection: &Connection) -> Result<String, BridgeError> {
     Ok(connection.query_row("SELECT id FROM spaces WHERE kind='personal' ORDER BY created_at LIMIT 1", [], |row| row.get(0))?)
 }
 
-/// This install's device id, used in clock stamps and change rows.
 pub fn device_id(connection: &Connection) -> Result<String, BridgeError> {
     Ok(get_setting(connection, "device_id")?.unwrap_or_else(|| "local".into()))
 }
 
-/// The newest clock stamp this device wrote, to resume the clock after a restart.
 pub fn newest_stamp(connection: &Connection, device: &str) -> Result<Option<String>, BridgeError> {
     Ok(connection
         .query_row("SELECT MAX(hlc) FROM page_updates WHERE device_id=?1", params![device], |row| row.get(0))
@@ -601,8 +545,6 @@ mod tests {
         }
     }
 
-    /// A v3 file with every kind of row, so the `pages` rebuild has something
-    /// to lose.
     fn v3_fixture(path: &Path) -> Connection {
         let db = Connection::open(path).unwrap();
         db.execute_batch(SCHEMA_V1).unwrap();
@@ -652,7 +594,6 @@ mod tests {
             let found: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?1", [index], |r| r.get(0)).unwrap();
             assert_eq!(found, 1, "missing index {index}");
         }
-        // The rebuilt table accepts the new kind and still refuses the others.
         db.execute("INSERT INTO pages(id,space_id,kind,state,body_hash,created_by,last_actor,created_at,updated_at) VALUES('db','space','database','open','h','person','person','then','then')", []).unwrap();
         assert!(db.execute("INSERT INTO pages(id,space_id,kind,state,body_hash,created_by,last_actor,created_at,updated_at) VALUES('bad','space','essay','open','h','person','person','then','then')", []).is_err());
         assert_eq!(db.query_row("SELECT count(*) FROM spaces WHERE system_database_id IS NULL", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
@@ -668,12 +609,9 @@ mod tests {
         assert!(tables(&db).contains(&"page_notices".to_string()));
         assert_eq!(db.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 3, "every page kept");
         db.execute("INSERT INTO page_notices(space_id, page_id, kind, property, raw, expected, seq, created_at) VALUES('space','plan','unreadableValue','p','three','number',1,'now')", []).unwrap();
-        // One notice per page, kind and property.
         assert!(db.execute("INSERT INTO page_notices(space_id, page_id, kind, property, raw, expected, seq, created_at) VALUES('space','plan','unreadableValue','p','four','number',2,'now')", []).is_err());
     }
 
-    /// A store as the last build before v6 left it: one page with a project,
-    /// two chat links and a mirrored file, all in the shared document.
     fn v5_fixture(path: &Path) -> (String, String) {
         use yrs::{Map, Text, Transact};
         let mut db = Connection::open(path).unwrap();
@@ -710,8 +648,6 @@ mod tests {
             params![space],
         )
         .unwrap();
-        // The same page again, with a file two changes behind: something
-        // failed before Bridge could write it.
         for (index, bytes) in updates.iter().enumerate() {
             db.execute(
                 "INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES('lagging', ?1, ?2, 'person', 'olddev', ?3)",
@@ -725,7 +661,6 @@ mod tests {
             params![space],
         )
         .unwrap();
-        // A page with neither link is left exactly as it was.
         db.execute("INSERT INTO page_updates(page_id, seq, hlc, actor, device_id, update_bytes) VALUES('plain', 1, '0000000003000-000000-olddev', 'person', 'olddev', x'0000')", []).unwrap();
         db.execute(
             "INSERT INTO pages(id, space_id, kind, state, body_hash, seq, created_by, last_actor, created_at, updated_at) VALUES('plain', ?1, 'note', 'open', 'h', 1, 'person', 'person', 'then', 'then')",
@@ -743,7 +678,6 @@ mod tests {
         let (space, device) = v5_fixture(&path);
         let db = open(&path).unwrap();
         assert_eq!(db.query_row("SELECT max(version) FROM notes_schema_version", [], |r| r.get::<_, i64>(0)).unwrap(), SCHEMA_VERSION);
-        // The page reads the same project and chats, now from its local rows.
         let (page, seq) = doc::load_page(&db, "launch", None).unwrap();
         let props = page.props();
         assert_eq!((props.workspace_id.as_deref(), props.session_ids.as_slice(), page.body().as_str()), (Some("ws-1"), ["chat-1".to_owned(), "chat-2".to_owned()].as_slice(), "ship it"));
@@ -762,8 +696,6 @@ mod tests {
             (4, "shared", "system", device.as_str()),
         ]);
         assert_eq!(seq, 4);
-        // Every row has its space, an id that is the hash of its bytes, and a
-        // place in this device's order that follows the order it was written.
         let all: Vec<(i64, String, String, Vec<u8>)> = db
             .prepare("SELECT n, space_id, update_id, update_bytes FROM page_updates ORDER BY n")
             .unwrap()
@@ -773,8 +705,6 @@ mod tests {
             .collect();
         assert_eq!(all.iter().map(|row| row.0).collect::<Vec<_>>(), (1..=9).collect::<Vec<i64>>());
         assert!(all.iter().all(|row| row.1 == space && row.2 == doc::update_id(&row.3)));
-        // Nothing a person sees moved: same project, links, author and time,
-        // and the file is still current.
         let index: (i64, Option<i64>, String, String, String, String, String) = db
             .query_row("SELECT seq, projected_seq, workspace_id, session_ids, last_actor, updated_at, content_hash FROM pages WHERE id='launch'", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
@@ -782,13 +712,9 @@ mod tests {
             .unwrap();
         assert_eq!(index, (4, Some(4), "ws-1".into(), r#"["chat-1","chat-2"]"#.into(), "person".into(), "2026-10-02T09:00:00.000Z".into(), "filehash".into()));
         assert_eq!(db.query_row("SELECT seq FROM pages WHERE id='plain'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
-        // A file that was behind is still behind, by the same changes: the
-        // next start writes them instead of taking the file for current.
         let lagging: (i64, Option<i64>) = db.query_row("SELECT seq, projected_seq FROM pages WHERE id='lagging'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(lagging, (4, Some(1)));
-        // A version from before the move reads as an older build left it.
         assert_eq!(doc::load_page(&db, "launch", Some(2)).unwrap().0.legacy_local().len(), 2);
-        // The new columns and tables are there, and a second open is a no-op.
         let columns = |table: &str| -> Vec<String> {
             db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')")).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
         };
@@ -799,10 +725,6 @@ mod tests {
         assert_eq!(again.query_row("SELECT count(*) FROM page_updates", [], |r| r.get::<_, i64>(0)).unwrap(), 9);
     }
 
-    /// Run by hand on a copy of a real store (never the live file):
-    /// `sqlite3 notes.db ".backup /tmp/copy/notes.db"`, then
-    /// `BRIDGE_NOTES_DB_COPY=/tmp/copy/notes.db cargo test ... -- --ignored --nocapture`.
-    /// Opens the database only, so no Markdown file is read or written.
     #[test]
     #[ignore = "needs BRIDGE_NOTES_DB_COPY, a copy of a real notes.db from before schema 6"]
     fn a_copy_of_a_real_store_migrates_without_changing_what_it_shows() {
@@ -889,7 +811,6 @@ mod tests {
         db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('org1', 'Acme', 'org', 't')", []).unwrap();
         db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('sh1', 'Shared', 'shared', 't')", []).unwrap();
         assert!(db.execute("INSERT INTO spaces(id, name, kind, created_at) VALUES('x', 'X', 'bogus', 't')", []).is_err());
-        // The owner index survived the rebuild.
         assert!(db.execute("INSERT INTO spaces(id, name, kind, created_at, owner_id) VALUES('dup', 'D', 'team', 't', 'own_x')", []).is_err());
         for table in ["page_sync", "owner_sync", "owner_asset_uploads"] {
             assert!(tables(&db).contains(&table.to_owned()), "{table}");

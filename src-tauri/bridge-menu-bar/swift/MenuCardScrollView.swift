@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-// Adapted from CodexBar's CostHistoryMenuScrollView at 928166f.
-// Copyright (c) 2026 Peter Steinberger. See docs/third-party/CodexBar-LICENSE.txt.
 final class MenuCardScrollView: NSScrollView {
     private let cardWidth: CGFloat
     private var viewportSize = NSSize.zero
@@ -27,7 +25,6 @@ final class MenuCardScrollView: NSScrollView {
 
     required init?(coder: NSCoder) { nil }
 
-    // NSMenu uses intrinsic size when it lays out custom rows during tracking.
     override var intrinsicContentSize: NSSize { viewportSize }
     override var fittingSize: NSSize { viewportSize }
 
@@ -38,7 +35,6 @@ final class MenuCardScrollView: NSScrollView {
     }
 
     static func maximumHeight(on screen: NSScreen?) -> CGFloat {
-        // Leave room for native action rows and the menu's own screen margins.
         max(1, (screen?.visibleFrame.height ?? 800) - 210)
     }
 
@@ -55,7 +51,6 @@ final class MenuCardScrollView: NSScrollView {
 
         document.setFrameSize(NSSize(width: cardWidth, height: document.frame.height))
         document.layoutSubtreeIfNeeded()
-        // Re-measure every snapshot: content can grow without a width change.
         documentHeight = max(1, ceil(document.fittingSize.height))
         document.setFrameSize(NSSize(width: cardWidth, height: documentHeight))
         let size = NSSize(width: cardWidth, height: min(documentHeight, max(1, maximumHeight)))
@@ -88,9 +83,6 @@ final class MenuCardScrollView: NSScrollView {
             self.scheduledMaximumHeight = nil
             self.scheduledResetScroll = false
             self.scheduledTransition = false
-            // SwiftUI can leave most of an observed card unpainted while NSMenu
-            // owns the event-tracking loop. Rebind its root before measuring so
-            // the retained provider data is drawn with the new snapshot.
             if let hosting = self.documentView as? NSHostingView<MenuCard> {
                 hosting.rootView = MenuCard(state: hosting.rootView.state)
             }
@@ -106,9 +98,6 @@ final class MenuCardScrollView: NSScrollView {
         let key = "providerTransition"
         layer.removeAnimation(forKey: key)
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        // CodexBar uses layer opacity for layout-neutral menu fades. Keep the
-        // model layer fully visible and never animate NSMenu geometry or retain
-        // outgoing SwiftUI cards during fitting-size measurement.
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0.5
         fade.toValue = 1.0
@@ -118,8 +107,6 @@ final class MenuCardScrollView: NSScrollView {
     }
 }
 
-// Preserve the full appearance object, including accessibility attributes.
-// CodexBar uses the same pinning in StatusItemController+MenuAppearance.swift.
 enum MenuAppearance {
     static func pin(_ menu: NSMenu, to appearance: NSAppearance = NSApplication.shared.effectiveAppearance) {
         menu.appearance = appearance
@@ -129,7 +116,6 @@ enum MenuAppearance {
     }
 }
 
-// The hosted card draws its own controls; suppress AppKit's parallel highlight.
 final class MenuCardItem: NSMenuItem {
     override var isHighlighted: Bool { false }
 }

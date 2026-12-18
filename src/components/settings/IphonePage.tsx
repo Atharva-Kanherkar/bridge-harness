@@ -1,7 +1,3 @@
-// Settings > iPhone: pair the person's iPhone through Bridge Cloud, and choose
-// what this Mac sends it: notifications, and the menu bar's agent limits as a
-// Live Activity on the Dynamic Island. The pairing link is a password for ten
-// minutes, so it is shown as a QR code and never stored.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Smartphone } from "lucide-react";
 import { bridgeApi } from "../../api";
@@ -17,7 +13,6 @@ import { PhoneLinkGroup, type PhoneLinkApi } from "./PhoneLinkGroup";
 
 export type IphoneApi = Pick<typeof bridgeApi, "listCompanions" | "beginCompanionPairing" | "removeCompanion" | "saveCompanionSettings" | "sendCompanionTest" | "onAccountChanged">;
 
-/** How often the list is read again while a pairing code is on screen. */
 export const PAIRING_POLL_MS = 3_000;
 
 const KIND_COPY: Record<CompanionNotifyKind, { label: string; description: string }> = {
@@ -29,7 +24,6 @@ const KIND_COPY: Record<CompanionNotifyKind, { label: string; description: strin
 };
 const KINDS: CompanionNotifyKind[] = ["needs_you", "posted", "failed", "finished", "escalation"];
 
-/** `iPhone17,1` is what the phone reports; people know it by its name. */
 function modelName(model: string | null | undefined): string | undefined {
   if (!model) return undefined;
   return model.startsWith("iPhone") ? "iPhone" : model;
@@ -58,7 +52,6 @@ export function IphonePage({ api = bridgeApi, phoneApi = bridgeApi, onOpenAccoun
   const [testBusy, setTestBusy] = useState(false);
   const alive = useRef(true);
   const ticket = useRef(0);
-  /** Phones already paired when the code was shown: a new id is the one that just paired. */
   const pairedBefore = useRef<Set<string>>(new Set());
 
   const read = useCallback(() => {
@@ -90,8 +83,6 @@ export function IphonePage({ api = bridgeApi, phoneApi = bridgeApi, onOpenAccoun
     };
   }, [api, read]);
 
-  // While a code is on screen: tick the countdown, and read the list until
-  // a new phone shows up or the code runs out.
   useEffect(() => {
     if (!pairing) return;
     const tick = setInterval(() => setNow(Date.now()), 1_000);

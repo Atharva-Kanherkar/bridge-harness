@@ -1,4 +1,3 @@
-//! Small, bounded native diagnostics that survive Finder launches (no terminal).
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -7,9 +6,6 @@ static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
-/// Contain both unwind types before returning to a non-unwinding native
-/// callback. The Objective-C handler must be inside the Rust panic handler.
-/// A fatal runtime abort (such as objc_initWeak) cannot be caught here.
 pub fn native_boundary<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(target_os = "macos")]
@@ -57,7 +53,6 @@ pub fn install(directory: Option<PathBuf>) {
     ));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Capture before unwinding reaches a Cocoa callback, where Rust aborts.
         record(&format!(
             "{info}\n{}",
             std::backtrace::Backtrace::force_capture()
@@ -112,8 +107,6 @@ mod tests {
     fn native_boundary_catches_objective_c_before_rust_unwinding() {
         use objc2_foundation::{NSException, NSString};
         let result = super::native_boundary(|| {
-            // NSException is an Objective-C exception object; no userInfo is
-            // passed, so there are no dictionary generic requirements.
             let exception = unsafe {
                 NSException::exceptionWithName_reason_userInfo(
                     &NSString::from_str("BridgeFixtureException"),

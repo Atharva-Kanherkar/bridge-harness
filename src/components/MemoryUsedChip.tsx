@@ -1,13 +1,6 @@
 import type { MemoryPacketAudit } from "../types";
 import { Button } from "@/components/ui/button";
 
-/**
- * "Recalled N memories" at the head of the transcript — audit-backed, never
- * inferred from events, and absent at zero. Memory is injected once, when the
- * session starts, so the note sits where that happened and scrolls away with
- * it rather than floating over the composer for the life of the chat. It opens
- * Bridge's Memory screen.
- */
 export function MemoryUsedChip({
   audit,
   onOpenMemory,

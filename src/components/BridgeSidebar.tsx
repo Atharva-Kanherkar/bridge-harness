@@ -79,33 +79,19 @@ function toggleKey(keys: Set<string>, key: string): Set<string> {
   return next;
 }
 
-// Working, waiting, and failure states pair a status dot with readable text.
-// An unread request anywhere in the chat's tree reads as waiting too: workers
-// never get a row, so their approvals surface on the chat that started them.
-// A chat Bridge closed mid-turn reads as cut off until its next turn starts,
-// with the same warning dot: it is waiting on a person to look at it.
-// Background tasks come last: the agent is idle and can be talked to, but a
-// test run or watcher it left behind is still going.
 export function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind, interrupted = false, backgroundTasks = 0): { label: string; dot: string } | null {
   const bucket = statusBucket(status);
   if (bucket === "waiting" || unread === "needsYou") return { label: "needs you", dot: "bg-warning" };
   if (bucket === "active") return { label: "working", dot: "bg-success" };
   if (bucket === "failed") return { label: "failed", dot: "bg-destructive" };
   if (interrupted) return { label: "cut off", dot: "bg-warning" };
-  // The orchestrator's turn is over but the agents it started are not. A
-  // different dot, because the chat is busy without being the one working.
   if (liveAgents > 0) return { label: `${liveAgents} ${liveAgents === 1 ? "agent" : "agents"} working`, dot: "bg-info" };
   if (backgroundTasks > 0) return { label: backgroundLabel(backgroundTasks), dot: "bg-info" };
   return null;
 }
 
-/** How long the pointer rests on a row before its history is read. Long
- * enough that sweeping across the list reads nothing, short enough to finish
- * before the click. */
 export const PREFETCH_INTENT_MS = 90;
 
-/** Hover intent for one row: a resting pointer or keyboard focus triggers the
- * callback once; a pointer that moves on before the delay does not. */
 function usePrefetchIntent(onPrefetch?: () => void) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const latest = useLatest(onPrefetch);
@@ -120,14 +106,8 @@ function usePrefetchIntent(onPrefetch?: () => void) {
   }), [latest]);
 }
 
-/**
- * What a chat row can do, the same object for every row. Each action calls
- * the sidebar's newest handler, so the object never changes while the set of
- * actions on offer stays the same.
- */
 type ChatRowActions = {
   open: (chatId: string) => void;
-  /** Warm a chat's history before the click lands. */
   prefetch?: (chatId: string) => void;
   archive?: (chat: Session) => void;
   markRead?: (chatId: string) => void;
@@ -136,24 +116,16 @@ type ChatRowActions = {
   fork?: (chat: Session) => void;
   saveAsWorkflow?: (chat: Session) => void;
   openTrail?: (trailId: string) => void;
-  /** Pin the chat, or unpin it. */
   togglePin?: (chatId: string) => void;
-  /** Put the chat first in its section. */
   moveToTop?: (chatId: string) => void;
-  /** Option+Up or Option+Down: one place up or down in its section. */
   moveBy?: (chatId: string, delta: -1 | 1) => void;
-  /** The row started being dragged, or the drag ended. */
   dragStart?: (chatId: string) => void;
   dragEnd?: () => void;
 };
 
-/** What the row's accessible description says about dragging it. */
 const DRAG_TO_MISSION_CONTROL = "Drag into Mission Control to keep this chat in the grid";
 const DRAG_TO_ARRANGE = "Drag to reorder or pin, or into Mission Control to keep this chat in the grid. Option+Up and Option+Down move it";
 
-// Memoized: the sidebar re-renders for every live frame of every running
-// chat, and a list of a hundred rows redrawn each time kept the main thread
-// busy while someone typed. A row redraws when its own chat moves.
 const ChatRow = memo(function ChatRow({
   chat,
   active,
@@ -177,29 +149,18 @@ const ChatRow = memo(function ChatRow({
   indented: boolean;
   time: string | null;
   actions: ChatRowActions;
-  /** The chat this one was forked from: the menu offers a jump back to it. */
   forkedFrom?: string;
   forkLabel?: string;
-  /** Live agents under this chat, counted by the host from every session. */
   liveAgents?: number;
-  /** The strongest unread kind in this chat's tree, from the attention ledger. */
   unread?: AttentionKind;
-  /** PRs linked to this chat; the row shows the most urgent one. */
   pullRequests?: SessionPullRequest[];
-  /** The trail this chat sits on: hovering the row shows its button, hovering that shows the trail. */
   trail?: TrailSummary;
-  /** The chat is pinned: its menu offers Unpin. */
   pinned?: boolean;
-  /** The list can be rearranged right now (no search or filter is on). */
   movable?: boolean;
-  /** First in its section, so Move to top has nowhere to go. */
   first?: boolean;
-  /** Its `aria-level` in the project tree; absent outside it. */
   treeLevel?: number;
-  /** The tree row it sits under, for Left to go back to. */
   treeParent?: string;
 }) {
-  // An incognito chat's conversation never reaches another chat.
   const forkable = chat.kind !== "worker" && !chat.incognito;
   const onClick = () => actions.open(chat.id);
   const onPrefetch = actions.prefetch && (() => actions.prefetch?.(chat.id));
@@ -214,10 +175,8 @@ const ChatRow = memo(function ChatRow({
   const onTogglePin = actions.togglePin && (() => actions.togglePin?.(chat.id));
   const onMoveToTop = actions.moveToTop && movable && !first ? () => actions.moveToTop?.(chat.id) : undefined;
   const name = chatName(chat);
-  // The hover names the chat in full: the ladder's longest rung, whatever width shows.
   const full = chat.titleLadder?.at(-1) ?? name;
   const interrupted = isInterrupted(chat);
-  // The row only has room for "cut off"; the hover carries the whole account.
   const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
   const status = rowStatus(chat.status, liveAgents, unread, interrupted, chat.backgroundTasks ?? 0);
   const pr = sidebarPrChip(pullRequests);
@@ -237,7 +196,6 @@ const ChatRow = memo(function ChatRow({
       draggable
       onDragStart={event => {
         event.dataTransfer.setData(SIDEBAR_CHAT_DRAG, chat.id);
-        // Copy into Mission Control's grid; move within this list, when it can be arranged.
         event.dataTransfer.effectAllowed = actions.dragStart ? "copyMove" : "copy";
         actions.dragStart?.(chat.id);
       }}
@@ -267,14 +225,8 @@ const ChatRow = memo(function ChatRow({
             className={cn("min-w-0 flex-1 truncate text-ui leading-4 text-foreground", (active || unread) && "font-medium")}
           />
         </span>
-        {/* The fork origin is extra context, not a replacement for the status
-            line: a fork still has to show whether it is working and when it
-            last moved, like any other chat. */}
         <span className="flex min-w-0 items-center gap-1.5 truncate text-caption leading-3.5 text-muted-foreground">
           {status && <><span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" /><span>{status.label}</span></>}
-          {/* The PR comes before the time: on a narrow rail the time is what
-              truncates, never the word saying whether the PR landed. The
-              number lives in the hover and the screen-reader text. */}
           {pr && <>
             {status && <span aria-hidden="true">·</span>}
             <Tip label={pr.title}><span data-sidebar-pr={pr.pr.number} className="flex shrink-0 items-center gap-1">
@@ -284,8 +236,6 @@ const ChatRow = memo(function ChatRow({
               {pr.more > 0 && <span className="text-faint" aria-label={`and ${pr.more} more`}>+{pr.more}</span>}
             </span></Tip>
           </>}
-          {/* Working plus a PR already fills the line, and a working chat is
-              current anyway, so the time steps aside rather than clip. */}
           {time && !(status && pr) && <>
             {(status || pr) && <span aria-hidden="true">·</span>}
             <span className="shrink-0 tabular-nums text-faint">{time}</span>
@@ -298,12 +248,6 @@ const ChatRow = memo(function ChatRow({
         </span>
       </span>
     </RowButton></Tip>
-    {/* Revealed on hover or keyboard focus: one three-dot menu holding every
-        row action, so the row itself stays a single click target. The copy
-        action puts the public `brio_…` alias on the clipboard — the token the
-        composer recognizes — and the mention action drops the same alias
-        straight into the open chat's draft. Sibling of the row button, never
-        a descendant of it: a <button> inside a <button> is invalid HTML. */}
     {trail && onOpenTrail && <SidebarTrailButton trail={trail} onOpenTrail={onOpenTrail} />}
     <ChatRowMenu
       chat={chat}
@@ -325,10 +269,6 @@ const ChatRow = memo(function ChatRow({
   );
 });
 
-/**
- * A chat's imported subagents, under its row: how many, and when unfolded,
- * one row each, nested by depth. They open like any imported chat.
- */
 function SubagentList({ chatName: parentName, rows, open, indented, activeSessionId, now, onToggle, onOpenSession }: {
   chatName: string;
   rows: readonly ImportedSubagent[];
@@ -399,7 +339,6 @@ function ChatRowMenu({
   chat: Session;
   name: string;
   pinned?: boolean;
-  /** Pin the chat, or unpin it when `pinned`. */
   onTogglePin?: () => void;
   onMoveToTop?: () => void;
   onMention?: () => void;
@@ -408,9 +347,7 @@ function ChatRowMenu({
   onArchive?: () => void;
   forkLabel?: string;
   onJumpToParent?: () => void;
-  /** Offered while the chat is unread; clears its dot. */
   onMarkRead?: () => void;
-  /** Offered while it is not; brings the dot back until you open it. */
   onMarkUnread?: () => void;
 }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: ROW_MENU_HEIGHT_ESTIMATE });
@@ -487,10 +424,6 @@ function ChatRowMenu({
   );
 }
 
-/**
- * The opt-out of one chat. It shows only while the global switch is on, because a chat cannot turn the feature on.
- * The host decides which chat the feature covers, so the row tests no harness.
- */
 function ChatEarlyCompaction({ chatId }: { chatId: string }) {
   const { view, error, busy, set } = useEarlyCompaction(chatId);
   if (!view?.globalEnabled || !view.sessionEligible) return null;
@@ -516,7 +449,6 @@ function ChatEarlyCompaction({ chatId }: { chatId: string }) {
   );
 }
 
-/** Per-orchestrator override of which worker notices cost it a model turn. */
 function ChatNoticeLevel({ chatId }: { chatId: string }) {
   const { view, set } = useDelegationNotify(chatId);
   return (
@@ -554,8 +486,6 @@ function SectionLabel({ children, action, icon: Icon = Folder }: { children: Rea
   );
 }
 
-/** A date, agent or status group's header. The Project grouping draws a
- *  tree instead (`SidebarProjectTree`). */
 function GroupLabel({
   label,
   count,
@@ -617,22 +547,14 @@ function ActionRow({
   unpinnable = false,
   look = "chat",
 }: {
-  /** `app`: the 4px rows an app screen's sidebar wears. A chat keeps its
-   *  rounder rows. The marks are the same beside both. */
   look?: "chat" | "app";
   icon: LucideIcon;
   label: string;
   onClick: () => void;
   active?: boolean;
   disabled?: boolean;
-  /** A count of things waiting on the person, read after the label. */
   badge?: { count: string; label: string };
-  /** Advertise the row's binding in its tooltip, read from the keymap so the
-   *  two cannot disagree. The accessible name stays the plain label. */
   chord?: CommandId;
-  /** A pinned app with an Unpin button beside it (a `group/pin` sibling):
-   *  the row keeps its hover look while the pointer is on that button, and
-   *  the badge steps aside for it. */
   unpinnable?: boolean;
 }) {
   return (
@@ -654,142 +576,71 @@ function ActionRow({
   );
 }
 
-
 const NO_IDS: readonly string[] = [];
 const NO_PROJECTS: readonly Project[] = [];
 const NO_REVIEWS: readonly ReviewJob[] = [];
-/** The section key of the Pinned list; group keys are never this. */
 const PINNED_SECTION = "__pinned__";
 
-/** Where a dragged row would land: before the row at `slot` in `section`,
- *  or after the last row when `slot` is the section's length. */
 type DropAt = { section: string; slot: number };
 
 export type BridgeSidebarProps = {
-  /** Every top-level session. The rail derives both the project tree and the
-   * history from this one list, so a chat cannot be visible in one and missing
-   * from the other. */
   chats: Session[];
-  /** Each chat's live descendant agents. Workers never reach `chats`, so the
-   * host counts them from every session and hands the answer in. */
   liveAgents?: LiveAgents;
-  /** Every session, workers included: the Running group reads their states.
-   * Without it a live worker counts as working. */
   sessions?: readonly Session[];
-  /** The live event buffer: when a turn started and the step it is on. */
   liveEvents?: readonly AgentEvent[];
-  /** Chats with a send still on its way, which the transcript already counts
-   * as a turn in flight. */
   sendingChatIds?: ReadonlySet<string>;
-  /** Imported subagent chats, keyed by the top-level chat they belong to
-   * (`importedSubagents`). Like workers they never reach `chats`; unlike
-   * workers they are history, listed under their chat's row to open. */
   subagents?: ReadonlyMap<string, readonly ImportedSubagent[]>;
-  /** Top-level chat id to the strongest unread kind in its tree
-   * (`attention/unread_summary`'s `byChat`). */
   unread?: Readonly<Record<string, AttentionKind>>;
-  /** Session id to the pull requests linked to that chat. */
   pullRequests?: SidebarPullRequests;
-  /** Trails, for the trail button and card on a chat's row. */
   trails?: readonly TrailSummary[];
   onOpenTrail?: (trailId: string) => void;
-  /** PR reviews at work (`useActiveReviews`): the Active group lists them
-   * beside the running chats, since a review has no chat of its own. */
   activeReviews?: readonly ReviewJob[];
   onOpenReview?: (job: ReviewJob) => void;
-  /** Every workspace, chats or not: the Project grouping lists each one. */
   workspaces: Workspace[];
-  /** The repositories the workspaces belong to; a project row wears its name. */
   projects?: readonly Project[];
-  /** Groups and places as core keeps them (`workspaces/get_project_layout`).
-   *  Absent: every project and folder sits at the top level. */
   projectLayout?: ProjectLayout;
-  /** Move groups, projects, folders or checkouts. Absent: nothing can be
-   *  dragged or moved in the tree. */
   onArrangeProjects?: (params: ArrangeProjectsParams) => void;
-  /** Keep a fold. Absent: folds are the rail's own. */
   onSetProjectCollapsed?: (item: ProjectItem, collapsed: boolean) => void;
-  /** Make a group; resolves to its id, or null when core refused. */
   onCreateProjectGroup?: (params: CreateProjectGroupParams) => Promise<string | null>;
   onRenameProjectGroup?: (id: string, name: string) => void;
-  /** Delete a group; what was in it takes its place. */
   onDeleteProjectGroup?: (id: string) => void;
   activeSessionId?: string;
   settingsActive: boolean;
   accountName: string;
   newChatBusy?: boolean;
-  /** Drawer state below the sm breakpoint, where the rail is off-canvas. */
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
   onOpenNewChat: () => void;
-  /** Opens a new incognito chat draft (erased when the chat ends), or leaves
-   *  the one already open. */
   onOpenIncognitoChat?: () => void;
-  /** The open draft is incognito, so its button shows pressed. */
   incognitoDraftOpen?: boolean;
-  /** The "+" on a project, folder or checkout row, grouped-by-project only —
-   * skips the picker step since the row already names the workspace (a
-   * project's: its main checkout). */
   onNewChatInProject?: (workspaceId: string) => void;
-  /** "Archive project" on a folder's menu, "Archive workspace" on a
-   * checkout's, grouped-by-project only. */
   onArchiveProject?: (workspaceId: string) => void;
-  /** "Archive project" on a repository's menu: all of its checkouts. */
   onArchiveRepository?: (projectId: string) => void;
-  /** The Projects header's "New folder" action. */
   onOpenProjects: () => void;
-  /** The Apps row opens the launcher, where every app lives. */
   onOpenApps: () => void;
-  /** Everything every app is waiting on, summed. Hidden when absent. */
   appsBadge?: BadgeText;
-  /** Apps the person pinned, in pin order, drawn as rows under Apps. */
   pinnedApps?: readonly { app: Pick<LaunchEntry, "key" | "name" | "icon">; badge?: BadgeText }[];
-  /** An app screen, not a chat, is beside the sidebar: the Apps row and the
-   *  pins wear the app glyphs and 4px rows. In a chat they keep their icons. */
   appChrome?: boolean;
-  /** The app on screen, so its pin reads as current. */
   activeApp?: AppKey | null;
   onOpenApp: (key: AppKey) => void;
-  /** Absent when the host cannot unpin: the pinned rows then show no Unpin. */
   onUnpinApp?: (key: AppKey) => void;
-  /** Drawn at the end of the bottom rail, after Settings: the usage dot. */
   railTrailing?: React.ReactNode;
   onOpenSettings: () => void;
   onOpenSession: (id: string) => void;
-  /** The pointer is resting on (or focus reached) a chat: warm its history. */
   onPrefetchSession?: (id: string) => void;
-  /** Open the search field on `query` and search deeper, as `/find` does,
-   * or put an earlier search back as it was. A new `nonce` repeats the
-   * request for the same query. */
   searchRequest?: ChatSearchRequest;
-  /** Open a chosen search hit, archived ones included. Without it a hit opens
-   * through `onOpenSession`. */
   onOpenSearchHit?: OpenSearchHit;
-  /** Absent when the host cannot archive — the row then shows no action. */
   onArchiveChat?: (chat: Session) => void;
-  /** Clear a chat's unread dot by hand, workers' rows included. */
   onMarkChatRead?: (chatId: string) => void;
-  /** Bring a chat's unread dot back by hand. */
   onMarkChatUnread?: (chatId: string) => void;
-  /** Drop `@session:<alias>` for this chat into the open chat's draft. */
   onMentionChat?: (chat: Session) => void;
-  /** Open the fork dialog at this chat's head. */
   onForkChat?: (chat: Session) => void;
-  /** Draft a workflow from this chat and open it in the Workflows page. */
   onSaveChatAsWorkflow?: (chat: Session) => void;
-  /** Chats the person pinned, in pin order (`sessions/get_chat_layout`). */
   pinnedChatIds?: readonly string[];
-  /** The order the person arranged chats in, first to last. */
   chatOrder?: readonly string[];
-  /** Pin, unpin or move chats. Absent when the host cannot: rows then offer
-   *  no pin and cannot be dragged into place. */
   onArrangeChats?: (params: ArrangeChatsParams) => void;
-  /** Hidden, not shrunk: from `sm` up a collapsed rail gives back every pixel
-   * and leaves nothing on screen. When set, the rail uses this state instead of
-   * its own. */
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
-  /** Panel + history chevrons. Hidden when those controls live on the title bar. */
   showWindowNav?: boolean;
   canBack?: boolean;
   canForward?: boolean;
@@ -871,13 +722,10 @@ export function BridgeSidebar({
   }, [collapsed, onCollapsedChange]);
   const [resizing, setResizing] = useState(false);
   const [view, setView] = useState<ChatView>(readChatView);
-  // A `/find` that is already waiting opens the field from the first frame.
   const [searchOpen, setSearchOpen] = useState(!!searchRequest);
   const [query, setQuery] = useState(searchRequest?.query ?? "");
   const [shownInFull, setShownInFull] = useState<Set<string>>(new Set());
   const [foldedGroups, setFoldedGroups] = useState<Set<string>>(new Set());
-  // Chats whose imported subagents are unfolded. The chat holding the open
-  // subagent unfolds by itself, so the open row is always on screen.
   const activeSubagentOf = useMemo(() => {
     if (!activeSessionId || !subagents) return undefined;
     for (const [chatId, rows] of subagents) if (rows.some(row => row.chat.id === activeSessionId)) return chatId;
@@ -888,20 +736,14 @@ export function BridgeSidebar({
     if (activeSubagentOf) setOpenSubagents(current => current.has(activeSubagentOf) ? current : new Set(current).add(activeSubagentOf));
   });
   const toggleSubagents = useCallback((chatId: string) => setOpenSubagents(current => toggleKey(current, chatId)), []);
-  // Day headers are relative, so a rail left open past midnight would keep
-  // calling yesterday's chats "Today" until the list next changed.
   const now = useNow(60_000);
   const resizeHandleRef = useRef<HTMLDivElement>(null);
   const widthRef = useLatest(width);
 
-  // A hidden rail keeps the width it was last dragged to, so reopening lands
-  // where the user left it rather than back at the default.
   useEffect(() => {
     if (!collapsed) localStorage.setItem(WIDTH_KEY, String(width));
   }, [width, collapsed]);
 
-  // A host that passes `collapsed` owns that state and what is saved of it:
-  // Mission Control's sidebar is not the chat sidebar's preference.
   const ownsCollapsed = collapsedProp === undefined;
   useEffect(() => {
     if (ownsCollapsed) localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
@@ -910,16 +752,12 @@ export function BridgeSidebar({
   const changeView = useCallback((next: ChatView) => {
     setView(next);
     writeChatView(next);
-    // A cap and a fold both belong to a group key, and the keys change meaning
-    // with the grouping.
     setShownInFull(new Set());
     setFoldedGroups(new Set());
   }, []);
 
   const toggleCollapsed = useCallback(() => setCollapsed(value => !value), [setCollapsed]);
 
-  // The drawer only exists below sm. A window widened past it would otherwise
-  // keep the drawer's state alive with nothing on screen to show for it.
   useEffect(() => {
     if (!mobileOpen || !onCloseMobile || typeof window.matchMedia !== "function") return;
     const wide = window.matchMedia("(width >= 40rem)");
@@ -929,15 +767,10 @@ export function BridgeSidebar({
     return () => wide.removeEventListener("change", closeWhenWide);
   }, [mobileOpen, onCloseMobile]);
 
-  // An answer already in hand for the restored query, and a hit that turned
-  // out to be gone. Both belong to the words on screen and leave with them.
   const [seed, setSeed] = useState<SearchChatsResult | undefined>(searchRequest?.restore?.result);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const searchFieldRef = useRef<HTMLInputElement>(null);
-  // The card the field's arrows chose, held against the answer it belongs
-  // to: a fresh answer starts on its first card, and a restored one on the
-  // card that was chosen before.
   const [picked, setPicked] = useState<{ of?: SearchChatsResult; id: string } | undefined>(
     searchRequest?.restore ? { of: searchRequest.restore.result, id: searchRequest.restore.selectedId } : undefined,
   );
@@ -954,12 +787,8 @@ export function BridgeSidebar({
     setUnavailable(null);
   }, []);
 
-  // While filtering, the field takes the wide slot and New Chat stays
-  // available beside it. Escape or an empty blur restores the main action.
   const openSearch = useCallback(() => setSearchOpen(true), []);
 
-  // Content search across every chat, beside the title filter. Only while
-  // the field is open: a closed field must not keep a deep search alive.
   const chatSearch = useChatSearch(searchOpen ? query : "", seed);
   const { runDeep } = chatSearch;
   const [pendingDeep, setPendingDeep] = useState<string | null>(searchRequest?.deep && !searchRequest.restore ? searchRequest.query.trim() : null);
@@ -968,19 +797,14 @@ export function BridgeSidebar({
     setSearchOpen(true);
     setQuery(searchRequest.query);
     setUnavailable(null);
-    // A restore shows the answer it carries and never asks again. Only
-    // `/find` asks for the deep stage; the launcher starts with the index.
     setSeed(searchRequest.restore?.result);
     setPicked(searchRequest.restore ? { of: searchRequest.restore.result, id: searchRequest.restore.selectedId } : undefined);
     setPendingDeep(searchRequest.deep && !searchRequest.restore ? searchRequest.query.trim() : null);
   });
-  // Back lands where the list was scrolled when the hit was chosen.
   useLayoutEffect(() => {
     if (searchRequest?.restore && listRef.current) listRef.current.scrollTop = searchRequest.restore.scrollTop;
   }, [searchRequest]);
 
-  // Every way of choosing a hit comes through here, so a click and Enter
-  // route an archived chat the same way.
   const openHit = useCallback((hit: ChatSearchHit) => {
     const result = chatSearch.result;
     if (onOpenSearchHit && result) {
@@ -994,7 +818,6 @@ export function BridgeSidebar({
     }
     closeSearch();
   }, [chatSearch.result, onOpenSearchHit, onOpenSession, query, closeSearch]);
-  // `/find` asks for the deep stage once the open field holds its query.
   useEffect(() => {
     if (pendingDeep === null || !searchOpen || pendingDeep !== query.trim()) return;
     // oxlint-disable-next-line react/set-state-in-effect -- consumes the one-shot request in the pass that starts the deep search
@@ -1002,9 +825,6 @@ export function BridgeSidebar({
     runDeep();
   }, [pendingDeep, searchOpen, query, runDeep]);
 
-  // The selection only ever points into the answer on screen. A new answer
-  // (a new query, or the deep stage replacing the index) starts on its first
-  // card; with no cards there is nothing for Enter to open.
   const searchHits = chatSearch.result?.hits ?? [];
   const pickedIndex = picked && picked.of === chatSearch.result ? searchHits.findIndex(hit => hit.sessionId === picked.id) : -1;
   const selectedIndex = pickedIndex >= 0 ? pickedIndex : searchHits.length ? 0 : -1;
@@ -1022,8 +842,6 @@ export function BridgeSidebar({
     const hit = chatSearch.result?.hits[selectedIndex];
     if (hit) openHit(hit);
   }, [chatSearch.result, selectedIndex, openHit]);
-  // Search deeper may run a model, so it is never Enter: it is its own
-  // button. Focus goes back to the field, where Enter opens the selection.
   const searchDeeper = useCallback(() => {
     if (chatSearch.deepRunning) return;
     runDeep();
@@ -1086,13 +904,10 @@ export function BridgeSidebar({
   const agents = useMemo(() => agentOptions(chats), [chats]);
   const chatsById = useMemo(() => new Map(chats.map(chat => [chat.id, chat])), [chats]);
   const trailBySession = useMemo(() => trailsBySession(trails ?? []), [trails]);
-  // One actions object for every chat row; see `ChatRowActions`.
   const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onOpenTrail });
   const canArrange = !!onArrangeChats;
   const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
   const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canOpenTrail = !!onOpenTrail;
-  // The project tree, built from every chat so a filter never reorders it:
-  // what was never arranged sits by its newest chat.
   const projectTree = useMemo(() => {
     const newest = new Map<string, number>();
     for (const chat of chats) {
@@ -1102,8 +917,6 @@ export function BridgeSidebar({
     }
     return buildProjectTree({ layout: projectLayout, projects, workspaces, activity: id => newest.get(id) ?? Number.NEGATIVE_INFINITY });
   }, [chats, projectLayout, projects, workspaces]);
-  // A search finds a chat by its workspace's title, its project's name and
-  // every group above it.
   const workspaceTitle = useMemo(() => {
     const names = placeNames(projectTree);
     return (id: string | null | undefined) => (id ? names.get(id) : undefined);
@@ -1112,8 +925,6 @@ export function BridgeSidebar({
     () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
     [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
   );
-  // Pinned chats leave their group for the Pinned section; filters apply to
-  // both, so a search still finds a pinned chat.
   const split = useMemo(() => splitPinned(visible, pinnedChatIds), [visible, pinnedChatIds]);
   const ranks = useMemo(() => chatRanks(chatOrder), [chatOrder]);
   const groups = useMemo(
@@ -1121,12 +932,9 @@ export function BridgeSidebar({
     [split.rest, view.groupBy, view.sortBy, workspaces, now, liveAgents, ranks],
   );
   const pinnedRows = split.pinned;
-  // A filtered list cannot say where the chats it hides should go, so the
-  // order only moves while everything is listed. Pinning still works.
   const filtering = searching || view.status !== "all" || view.agent !== "all";
   const movable = canArrange && !filtering;
   const byProject = view.groupBy === "project";
-  // The tree's chats per workspace, and the chats no known workspace holds.
   const treeChats = useMemo(() => {
     const known = new Set(workspaces.map(workspace => workspace.id));
     const byWorkspace = new Map<string, Session[]>();
@@ -1162,23 +970,16 @@ export function BridgeSidebar({
     setDropAt(null);
   }, []);
 
-  /** The ids a section lists, in order. */
   const sectionIds = (section: string): string[] =>
     section === PINNED_SECTION
       ? pinnedRows.map(chat => chat.id)
       : groups.find(group => group.key === section)?.chats.map(chat => chat.id) ?? [];
-  /** The group a chat belongs to when it is not pinned. */
   const homeOf = (chatId: string): string | undefined => {
     const chat = chatsById.get(chatId);
     return chat ? chatGroupKey(chat, view.groupBy, liveAgents) : undefined;
   };
   const sectionOf = (chatId: string): string | undefined => pinnedChatIds.includes(chatId) ? PINNED_SECTION : homeOf(chatId);
 
-  /** Put `chatId` at `to` in `section`: its final place when it is already
-   *  there, else the place it is inserted at. Sends nothing when it is
-   *  already there. Moving within a group turns the Manual sort on, starting
-   *  from the order on screen; a pinned chat placed in its group is unpinned
-   *  there in the same call. */
   const place = (chatId: string, section: string, to: number) => {
     if (!onArrangeChats) return;
     const ids = sectionIds(section);
@@ -1186,13 +987,11 @@ export function BridgeSidebar({
     if (from === to) return;
     const next = from >= 0 ? moveWithin(ids, chatId, to) : [...ids.slice(0, to), chatId, ...ids.slice(to)];
     if (section === PINNED_SECTION) {
-      // Pins of chats this list cannot show (archived ones) keep their pin, after.
       const shown = new Set(next);
       onArrangeChats({ pinned: [...next, ...pinnedChatIds.filter(id => !shown.has(id))] });
       return;
     }
     if (view.sortBy !== "manual") {
-      // Not `changeView`: the grouping is the same, so folds and caps stay.
       const manual: ChatView = { ...view, sortBy: "manual" };
       setView(manual);
       writeChatView(manual);
@@ -1202,14 +1001,11 @@ export function BridgeSidebar({
       : { order: next });
   };
 
-  /** Where a drag over row `index` of `section` would land, or null when the
-   *  chat cannot go there. A chat moves within its own group, or into Pinned. */
   const dropSlot = (section: string, index: number, after: boolean): DropAt | null | undefined => {
     if (!dragging) return undefined;
     if (section !== PINNED_SECTION && homeOf(dragging) !== section) return undefined;
     const slot = index + (after ? 1 : 0);
     const from = sectionIds(section).indexOf(dragging);
-    // Either side of the row itself leaves it where it is.
     return from >= 0 && (slot === from || slot === from + 1) ? null : { section, slot };
   };
   const overRow = (section: string, index: number) => (event: React.DragEvent<HTMLElement>) => {
@@ -1252,8 +1048,6 @@ export function BridgeSidebar({
     },
     dragStart: (chatId: string) => {
       if (!movable) return;
-      // After the browser has its drag image: changing the list inside
-      // dragstart can cancel the drag before it begins.
       clearTimeout(dragTimer.current);
       dragTimer.current = setTimeout(() => setDragging(chatId), 0);
     },
@@ -1275,12 +1069,6 @@ export function BridgeSidebar({
     dragStart: canArrange ? id => arrangement.current.dragStart(id) : undefined,
     dragEnd: canArrange ? () => arrangement.current.dragEnd() : undefined,
   }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canOpenTrail, canArrange]);
-  // Every chat with a turn or a worker in flight, whatever the filters say.
-  // The clocks carry from pass to pass, so a run whose start the live buffer
-  // has since dropped keeps the time it had rather than starting over.
-  // `seen` is a cache of the moment this view first saw each run, so it has to
-  // be read and written where the rows are built, against the clock right then.
-  // A render React discards only records a start time that is kept anyway.
   const runningSeen = useRef<ReadonlyMap<string, number>>(new Map());
   /* oxlint-disable react/refs, react/purity -- first-seen start times, a cache that never decides what renders */
   const running = useMemo(() => {
@@ -1291,11 +1079,7 @@ export function BridgeSidebar({
   /* oxlint-enable react/refs, react/purity */
   const showRunning = (running.length > 0 || activeReviews.length > 0) && !searching;
 
-  /** One chat in a section: its row, its imported subagents, and the drop
-   *  line a drag over it would land on. */
   const renderChat = (chat: Session, section: string, index: number, count: number, indented: boolean, tree?: { level: number; parent: string }) => {
-    // `forkParentSessionId`, not `parentSessionId`: the latter
-    // names a delegated worker, and workers never reach this list.
     const forkedFrom = chat.forkParentSessionId;
     const source = forkedFrom ? chatsById.get(forkedFrom) : undefined;
     const kids = subagents?.get(chat.id);
@@ -1343,7 +1127,6 @@ export function BridgeSidebar({
       </div>
     );
   };
-  /** A workspace's chats in the project tree, capped like any group. */
   const renderTreeChats = (section: string, sectionChats: readonly Session[], level: number, parent: string) => {
     const overCap = sectionChats.length > GROUP_ROW_CAP;
     const capped = overCap && !shownInFull.has(section);
@@ -1359,26 +1142,14 @@ export function BridgeSidebar({
       </>
     );
   };
-  // While a chat is dragged and nothing is pinned, Pinned shows as a place
-  // to drop it.
   const showPinZone = !!dragging && pinnedRows.length === 0;
 
-  // Collapsing takes the rail off the screen entirely; the panel controls move
-  // to the canvas' chrome row, which is the only way back in besides ⌘B. The
-  // drawer below `sm` is a second, independent axis, so an open drawer still
-  // shows the whole rail even while the desktop side is put away.
   const hidden = collapsed && !mobileOpen;
   const animateWidth = !resizing;
   const scrimTransition = useMotionTransition(MOTION_DURATION.overlay);
 
   return (
     <>
-      {/* Below sm the rail is an off-canvas drawer, so narrow windows keep
-          their navigation instead of losing it entirely. */}
-      {/* The drawer itself keeps its Tailwind `transition-transform` slide — it
-          stays mounted, so CSS can carry it both ways. The scrim is the half
-          that unmounts, which is why it needs AnimatePresence to fade out at
-          all instead of blinking away. */}
       <AnimatePresence>
         {mobileOpen && (
           <motion.button
@@ -1394,10 +1165,6 @@ export function BridgeSidebar({
         )}
       </AnimatePresence>
       <aside
-        // `inert` is what makes "hidden" true rather than merely invisible:
-        // nothing inside can be clicked, focused, or read out while the rail is
-        // mid-wipe or fully away. React 18 has no typing for it, so it is
-        // spread in as the plain attribute it is.
         {...(hidden ? { inert: "" } : {})}
         aria-hidden={hidden || undefined}
         className={cn(
@@ -1406,7 +1173,6 @@ export function BridgeSidebar({
           mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full",
           "sm:visible sm:relative sm:z-20 sm:w-(--sidebar-w) sm:translate-x-0",
           "u-vibrancy-sidebar bg-sidebar",
-          // Hidden means hidden: no rail, no icons, not even the seam.
           hidden ? "overflow-hidden" : "border-r border-sidebar-border",
           animateWidth ? "sm:transition-[width] sm:duration-300 sm:ease-out-bridge" : "sm:transition-none",
         )}
@@ -1415,10 +1181,6 @@ export function BridgeSidebar({
           "--sidebar-panel-w": `${width}px`,
         } as React.CSSProperties}
       >
-      {/* The panel keeps its open width while the aside animates to zero, so the
-          rail wipes off the edge instead of reflowing every row on the way out. */}
-      {/* The contents fade as the width goes, so the outgoing header does not
-          sit beside the chrome row's incoming panel button for the whole wipe. */}
       <div className={cn(
         "flex w-full min-h-0 flex-1 flex-col sm:w-(--sidebar-panel-w) sm:transition-opacity sm:duration-200",
         hidden && "sm:opacity-0",
@@ -1427,9 +1189,6 @@ export function BridgeSidebar({
         <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-24 pr-1.5" data-tauri-drag-region="deep">
           <WindowNavButtons
             spread
-            // In the drawer this is the one visible way to put the rail
-            // away, so it closes the drawer rather than flipping the desktop
-            // collapse, which shows nothing below sm.
             collapsed={hidden}
             onToggleCollapsed={mobileOpen && onCloseMobile ? onCloseMobile : toggleCollapsed}
             canBack={canBack}
@@ -1440,13 +1199,9 @@ export function BridgeSidebar({
         </div>
       )}
       <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3", showWindowNav ? "pt-1" : "pt-3")}>
-        {/* New Chat leads the row; Search expands into the wide slot only
-            while filtering, with a compact compose button beside the field. */}
         <div
           className="mb-3 flex shrink-0 items-center gap-1.5"
           onBlur={event => {
-            // Focusing compose is part of its click. Keep it in place until
-            // the click completes; only dismiss on focus leaving the row.
             if (!query.trim() && !event.currentTarget.contains(event.relatedTarget)) closeSearch();
           }}
         >
@@ -1517,18 +1272,12 @@ export function BridgeSidebar({
           )}
         </div>
 
-        {/* One row for every app, then the few the person pinned. Everything
-            else lives in the launcher, so a new app costs the sidebar nothing. */}
         <nav aria-label="Main navigation" className="mb-4 shrink-0 space-y-0.5">
           <ActionRow icon={APPS_GLYPH} look={appChrome ? "app" : "chat"} label="Apps" chord="open-launcher" onClick={onOpenApps} badge={appsBadge} />
-          {/* While something runs, the Active group below carries the way into
-              Mission Control, so its pin would only repeat it. */}
           {pinnedApps.filter(pin => !(pin.app.key === "mission-control" && showRunning)).map(pin => {
             const { app } = pin;
             const row = <ActionRow icon={app.icon} look={appChrome ? "app" : "chat"} label={app.name} onClick={() => onOpenApp(app.key)} active={activeApp === app.key} badge={pin.badge} unpinnable={Boolean(onUnpinApp)} />;
             if (!onUnpinApp) return <div key={app.key}>{row}</div>;
-            // Unpin sits beside the row, never inside it: a <button> inside a
-            // <button> is invalid HTML. It shows on hover and keyboard focus.
             return (
               <div key={app.key} className={cn("group/pin relative transition-colors hover:bg-accent", appChrome ? "rounded-app" : "rounded-lg")}>
                 {row}
@@ -1548,8 +1297,6 @@ export function BridgeSidebar({
           })}
         </nav>
 
-        {/* Above Projects and out of their scroll, so what is running stays in
-            view. A search has the rail to itself. */}
         {showRunning && (
           <SidebarRunning
             rows={running}
@@ -1568,7 +1315,6 @@ export function BridgeSidebar({
           ref={listRef}
           className="-mr-2 min-h-0 flex-1 overflow-y-auto pr-2"
           onDragLeave={dragging ? event => {
-            // Off the list entirely (into Mission Control, say): no line.
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropAt(null);
           } : undefined}
         >
@@ -1589,9 +1335,6 @@ export function BridgeSidebar({
               onRetry={chatSearch.retry}
             />
           )}
-          {/* Nothing pinned yet: while a chat is dragged, a place to pin it
-              floats over the top of the list. It takes no room, so the rows
-              under the pointer never jump when the drag starts. */}
           {showPinZone && (
             <div
               data-pin-zone=""
@@ -1643,11 +1386,8 @@ export function BridgeSidebar({
               renderChats={renderTreeChats}
             />
           ) : groups.map(group => {
-            // Capped while searching too: a one-letter query matches nearly
-            // every chat, and mounting all of them froze the field.
             const overCap = group.chats.length > GROUP_ROW_CAP;
             const capped = overCap && !shownInFull.has(group.key);
-            // Folding needs a header to unfold from.
             const folded = !!group.label && foldedGroups.has(group.key);
             const rows = folded ? [] : capped ? group.chats.slice(0, GROUP_ROW_CAP) : group.chats;
             return (
@@ -1672,8 +1412,6 @@ export function BridgeSidebar({
               </div>
             );
           })}
-          {/* From two characters the content search runs too, and its
-              section owns the one empty state for both. */}
           {!visible.length && !(searchOpen && needle.length >= CHAT_SEARCH_MIN_CHARS) && (
             <p className="px-2 py-1 text-caption leading-relaxed text-muted-foreground/70">
               {chats.length ? "No chat matches this filter." : "No chats yet. New Chat opens in the repo you were last in."}
@@ -1681,15 +1419,11 @@ export function BridgeSidebar({
           )}
         </div>
 
-        {/* A rail pinned to the bottom: the account's settings entry and the
-            usage dot. */}
         <div className="mt-1 flex shrink-0 items-center gap-0.5 border-t border-sidebar-border pt-1.5">
           <RowButton tone="selection" shape="card" active={settingsActive} onClick={onOpenSettings} aria-label={`Open settings for ${accountName}`} aria-current={settingsActive ? "page" : undefined} className="flex-1">
             <Settings2 size={16} strokeWidth={1.6} className={cn(!settingsActive && "text-muted-foreground")} aria-hidden="true" />
             <span className={cn("truncate text-meta", !settingsActive && "text-muted-foreground")}>Settings</span>
           </RowButton>
-          {/* The usage dot: a quick look at account quota, with the Usage app
-              for the full screen. */}
           {railTrailing}
         </div>
       </div>

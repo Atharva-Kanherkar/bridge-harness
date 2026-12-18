@@ -1,5 +1,3 @@
-// Shared fixture: one database for the whole fuzz run, reset per input, so
-// throughput is spent on the gate rather than on migrations.
 use std::sync::{Mutex, OnceLock};
 
 use bridge_core::{memory_consolidation, memory_extraction};

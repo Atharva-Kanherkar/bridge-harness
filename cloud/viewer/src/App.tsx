@@ -1,5 +1,3 @@
-// The viewer: one shared page, or the reason it does not open.
-
 import { useEffect, useMemo, useRef, useState } from "react";
 import { LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -29,13 +27,6 @@ function Notice({ title, detail, children }: { title: string; detail: string; ch
   );
 }
 
-/**
- * The page's shape while its bundle is on the way: the title the page already
- * knows, then prose bars and a block, in the article's own spacing so nothing
- * jumps when the page lands. It takes over from the same shape in
- * `index.html`, which shows before this script runs, so it appears at once
- * rather than fading in a second time.
- */
 function PageSkeleton({ title }: { title: string }) {
   return (
     <article role="status" aria-busy="true" aria-label="Opening the page" className="flex flex-col gap-4 text-message">
@@ -102,8 +93,6 @@ function Reader({ boot: opened }: { boot: Reading }) {
       current = false;
     };
   }, [routes.bundle]);
-  // A cached page can outlive a republish: the first image that fails to load
-  // asks a fresh pointer, once, and a newer version takes over.
   useEffect(() => {
     const node = content.current;
     if (!node) return;
@@ -116,7 +105,6 @@ function Reader({ boot: opened }: { boot: Reading }) {
           const next = movedTo(boot, response.ok ? await response.json() : null);
           if (next) setBoot(next);
         } catch {
-          // Nothing newer to find; the image stays missing.
         }
       };
       void check();
@@ -147,7 +135,6 @@ function Reader({ boot: opened }: { boot: Reading }) {
       {bundle === null ? (
         <PageSkeleton title={boot.title} />
       ) : boot.mode === "private" && followsLatest(boot) ? (
-        // Comments are on the latest version only: an older one's text may not have the quotes.
         <PageComments artifactId={boot.artifactId} version={boot.version}>
           <Page bundle={bundle} asset={routes.asset} blocks={blocks} />
         </PageComments>
@@ -172,7 +159,6 @@ export function App({ boot }: { boot: Boot | null }) {
     );
   }
   if (boot.mode === "invite") {
-    // Accepting is a POST from this page, so a link preview that only opens the link uses nothing up.
     return (
       <Notice title="You're invited to a Bridge page" detail="Open it to accept the invitation with the account you signed in with.">
         <form method="post" action={window.location.pathname}>

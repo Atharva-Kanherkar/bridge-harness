@@ -1,6 +1,3 @@
-// Published pages outside the desktop app (the dev server, component tests):
-// one artifact per page, versions that hash their words, and a link that
-// moves the way Bridge Cloud moves it. Nothing leaves the browser.
 import type { AgentArtifactChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
 import { mockCreatePage, mockDeleteNote, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
 import { parseArtifactLink } from "./artifactLinks";
@@ -35,7 +32,6 @@ function find(artifactId: string): Stored {
 
 const marked = (stored: Stored) => stored.versions.map(version => ({ ...version, isCurrent: version.hash === stored.artifact.currentVersion, isPinned: version.hash === stored.artifact.pinnedVersion }));
 
-/** `words` stands in for the page as the desktop app would read it. */
 export function mockPublishArtifact(params: PublishArtifactParams, words: string, title: string): PublishArtifactResult {
   const stored: Stored = byPage.get(params.pageId) ?? { artifact: fresh(params.pageId), versions: [], words: new Map<string, string>() };
   byPage.set(params.pageId, stored);
@@ -77,7 +73,6 @@ export function mockDeleteArtifactVersion(artifactId: string, hash: string): nul
   return null;
 }
 
-/** Answers the restored words too, for the mock notes store to take. */
 export function mockRestoreArtifactVersion(artifactId: string, hash: string): { artifact: Artifact; words: string } {
   const stored = find(artifactId);
   const version = stored.versions.find(candidate => candidate.hash === hash);
@@ -95,7 +90,6 @@ export function mockUnpublishArtifact(artifactId: string): Artifact {
 const RANK = { viewer: 1, commenter: 2, editor: 3 } as const;
 const token = () => Math.random().toString(36).slice(2).padEnd(12, "0");
 
-/** The visibility Bridge Cloud computes from what an artifact is shared with. */
 function visibilityOf(artifact: Artifact): Artifact["visibility"] {
   if (artifact.publicLinkRole) return "public";
   if (artifact.grants.some(grant => grant.principalKind === "organization")) return "organization";
@@ -108,7 +102,6 @@ function settle(stored: Stored, change: Partial<Artifact>): Artifact {
   return stored.artifact;
 }
 
-/** Names the mock directory knows; anyone else keeps their id. */
 const MOCK_NAMES: Record<string, string> = { org_acme: "Acme", own_team_eng: "Engineering", own_team_platform: "Platform" };
 
 export function mockShareArtifact(params: ShareArtifactParams): Artifact {
@@ -122,8 +115,6 @@ export function mockShareArtifact(params: ShareArtifactParams): Artifact {
     const next: ArtifactGrant = { principalKind: change.principalKind, principalId: change.principalId, role: change.role, displayName: MOCK_NAMES[change.principalId] ?? change.principalId, grantedAt: now() };
     grants = existing ? grants.map(grant => (grant === existing ? next : grant)) : [...grants, next];
   }
-  // Bridge Cloud keeps invite tokens hashed: a link exists only in the answer
-  // of the share that made it, and inviting an address again replaces it.
   let invites = a.pendingInvites.filter(open => !(params.revokeInvites ?? []).includes(open.id));
   const freshLinks = new Map<string, string>();
   for (const invite of params.invites ?? []) {
@@ -170,13 +161,11 @@ export function mockDecideArtifactAccessRequest(params: DecideArtifactAccessRequ
   return settle(stored, { accessRequests, grants: [...stored.artifact.grants.filter(g => !(g.principalKind === "person" && g.principalId === request.personId)), grant] });
 }
 
-/** For tests and the dev server: someone asks the owner for access. */
 export function mockAskForAccess(artifactId: string, request: { id: string; personId: string; displayName: string; role: "viewer" | "commenter" | "editor"; note: string }) {
   const stored = find(artifactId);
   settle(stored, { accessRequests: [...(stored.artifact.accessRequests ?? []), { ...request, createdAt: now() }] });
 }
 
-/** For tests and the dev server: shape the stored artifact directly. */
 export function mockPatchArtifact(artifactId: string, change: Partial<Artifact>) {
   settle(find(artifactId), change);
 }
@@ -188,8 +177,6 @@ export function resetArtifactsMock() {
   sharedOffline = false;
   counter = 0;
 }
-
-// ---- Shared with me (A5): two pages someone else shared, readable here.
 
 interface SharedFixture { artifact: Artifact; markdown: string; images: { sha256: string; shortHash: string; mime: string; data: string }[] }
 
@@ -230,7 +217,6 @@ function sharedFixture(artifactId: string): SharedFixture {
 }
 
 export function mockListArtifacts(filter: "mine" | "shared_with_me"): ArtifactList {
-  // Real Cloud `mine` returns live artifacts published or not; callers filter.
   if (filter === "mine") return { artifacts: [...byPage.values()].map(stored => stored.artifact), nextCursor: null };
   return { artifacts: SHARED.filter(item => !revokedShared.has(item.artifact.id)).map(item => item.artifact), nextCursor: null };
 }
@@ -260,13 +246,10 @@ export function mockReadArtifactImage(artifactId: string, sha256: string): Artif
   return { sha256, mime: image.mime, data: image.data };
 }
 
-/** For tests and the dev server: the owner stops sharing a page with me. */
 export function mockRevokeShared(artifactId: string) {
   revokedShared.add(artifactId);
 }
 
-// ---- Editing pages shared with me (A5b): a copy per page, in the mock's
-// shared space.
 const mirrors = new Map<string, SharedPage>();
 let sharedOffline = false;
 const WIPED = "Your access to this page ended, so its copy on this Mac was removed.";
@@ -276,7 +259,6 @@ const PIN_LIMIT = "You can keep up to 25 shared pages offline. Unpin one first."
 const NOT_A_COPY = "This page is not a shared page's copy on this Mac.";
 export const MOCK_MAX_PINNED = 25;
 
-/** For tests and the dev server: Bridge Cloud stops answering, or answers again. */
 export function mockSharedOffline(offline: boolean) {
   sharedOffline = offline;
 }
@@ -312,7 +294,6 @@ export function mockSyncSharedPage(artifactId: string): SharedPage {
   }
   const page = mockCreatePage({ title: fixture.artifact.title, content: fixture.markdown });
   mockMarkShared(page.id);
-  // The pull brings the page's images down with it.
   for (const image of fixture.images) {
     const path = new RegExp(`assets/${image.shortHash}\\.[a-z]+`).exec(fixture.markdown)?.[0];
     if (path) mockStoreAsset(path, image.mime, image.data);
@@ -331,7 +312,6 @@ export function mockPinSharedPage(pageId: string, pinned: boolean): SharedPage {
   return { ...next };
 }
 
-/** For tests: pretend this many other copies are already pinned. */
 export function mockPinOthers(count: number) {
   for (let index = 0; index < count; index += 1) {
     const artifactId = `art_mockpinned${String(index).padStart(14, "0")}`;
@@ -355,8 +335,6 @@ export function mockCopySharedPage(pageId: string): CopySharedPageResult {
   return { pageId: mockCreatePage({ title: title || null, content }).id };
 }
 
-// Agents' sharing changes waiting for the person (A6). The dev server shows
-// one card per well-formed id, as if an agent had just asked.
 const agentChanges = new Map<string, AgentArtifactChange>();
 
 export function mockGetAgentArtifactChange(id: string): AgentArtifactChange {

@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "DiskEntry": {
-      "description": "One child of a listed folder.",
       "properties": {
         "itemCount": {
           "format": "uint64",
@@ -14,11 +13,9 @@
           ]
         },
         "kind": {
-          "description": "`directory`, `package` (an `.app` or similar bundle), `file`, or `symlink`. A symlink is never followed and costs only itself.",
           "type": "string"
         },
         "measuring": {
-          "description": "A measurement is queued or running for this entry.",
           "type": "boolean"
         },
         "modifiedAt": {
@@ -31,21 +28,18 @@
           "type": "string"
         },
         "partial": {
-          "description": "Some descendants could not be read, so the size is a floor.",
           "type": "boolean"
         },
         "path": {
           "type": "string"
         },
         "protectedReason": {
-          "description": "Why Bridge will not delete this, in words meant for a person.",
           "type": [
             "string",
             "null"
           ]
         },
         "sizeBytes": {
-          "description": "Allocated bytes. `null` until the first measurement lands.",
           "format": "uint64",
           "minimum": 0.0,
           "type": [
@@ -64,7 +58,6 @@
       "type": "object"
     }
   },
-  "description": "A folder's children, largest first.",
   "properties": {
     "entries": {
       "items": {
@@ -73,7 +66,6 @@
       "type": "array"
     },
     "measuring": {
-      "description": "Any child is still being measured.",
       "type": "boolean"
     },
     "omittedBytes": {
@@ -82,7 +74,6 @@
       "type": "integer"
     },
     "omittedCount": {
-      "description": "Children left out of a very large folder: the smallest ones.",
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"
@@ -97,13 +88,11 @@
       "type": "string"
     },
     "sizeBytes": {
-      "description": "The sum of the children measured so far.",
       "format": "uint64",
       "minimum": 0.0,
       "type": "integer"
     },
     "unreadable": {
-      "description": "The folder itself could not be listed (often macOS privacy protection).",
       "type": [
         "string",
         "null"

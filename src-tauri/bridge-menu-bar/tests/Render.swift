@@ -30,9 +30,6 @@ private func firstInkRow(_ bitmap: NSBitmapImageRep) -> Int {
     return bitmap.pixelsHigh
 }
 
-// Optional synthetic card renders, never screenshots of the user's desktop.
-// Adapted from CodexBar MenuLayoutScreenshotRenderTests.pngDataWithWindow at
-// 928166f. Copyright (c) 2026 Peter Steinberger; see the bundled MIT notice.
 func renderMenuCardFixtures(_ fixture: Presentation) throws {
     guard let destination = ProcessInfo.processInfo.environment["BRIDGE_MENU_BAR_RENDER_DIR"] else { return }
     let output = URL(fileURLWithPath: destination, isDirectory: true)
@@ -69,7 +66,6 @@ func renderMenuCardFixtures(_ fixture: Presentation) throws {
         QuotaWindow(id: "weekly", label: "Weekly", usedPercent: Metric(value: 62, source: "reported", status: "current"), resetsAt: now + 172_800, windowMinutes: 10080))
     snapshot.usage!.providers[claude].windows.append(
         QuotaWindow(id: "claude-weekly-scoped-claude-fable", label: "Weekly · Fable only", usedPercent: Metric(value: 37.5, source: "reported", status: "current"), resetsAt: now + 172_800, windowMinutes: 10080))
-    // Shaped like `agy usage --json`: two groups, each a weekly and a 5-hour limit.
     var antigravity = snapshot.usage!.providers.first { $0.provider == "opencode" }!
     antigravity.provider = "antigravity"
     antigravity.account = nil
@@ -255,8 +251,6 @@ func renderMenuCardFixtures(_ fixture: Presentation) throws {
     print("Synthetic menu card renders written to \(output.path)")
 }
 
-// The status icon with and without the unread dot, tinted the way the menu bar
-// draws a template image, on light and dark strips. Synthetic; no menu bar.
 func renderStatusIconFixtures() throws {
     guard let destination = ProcessInfo.processInfo.environment["BRIDGE_MENU_BAR_RENDER_DIR"] else { return }
     let output = URL(fileURLWithPath: destination, isDirectory: true)

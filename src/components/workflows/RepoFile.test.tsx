@@ -123,7 +123,6 @@ describe("WorkflowsScreen repo file error notice", () => {
     await settle();
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("Repo file export failed: project folder is unavailable");
-    // It counts as needing the person: the Needs you filter keeps it.
     expect(needsYou(summary)).toBe(true);
   });
 });

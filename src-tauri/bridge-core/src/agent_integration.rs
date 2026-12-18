@@ -1,25 +1,3 @@
-//! The boundary a supported agent implements, and the driver primitives that
-//! carry its transport.
-//!
-//! **Two halves, deliberately separated.** A [`BackendDriver`] owns transport,
-//! framing, and bounded failure reporting for one *shape* of backend — an SDK
-//! sidecar, a structured server, an ACP server, a bounded structured CLI. An
-//! [`AgentIntegration`] owns what one *agent* means: its descriptor, its model
-//! mapping, how its frames normalize, its permission model, its resume
-//! semantics. Neither knows the other's job, which is what makes a second agent
-//! on an existing shape a new integration rather than a new driver.
-//!
-//! **Capabilities are evidence, not authority.** A runtime advertises what it
-//! can do at handshake. That advertisement is checked *against* the verified
-//! profile and never widens it: claiming more than the profile lists is refused
-//! as drift, claiming less degrades. The check is a free function rather than a
-//! trait method precisely because an integration that could implement it could
-//! weaken it.
-//!
-//! **Nothing here decides a permission.** An integration reports a request; the
-//! caller answers it. There is no method on this boundary that returns a
-//! decision, and a test enumerates the trait to keep it that way.
-
 use crate::{
     adapters::ShutdownReason,
     agent::NormalizedEvent,
@@ -32,35 +10,19 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// Why an integration could not do what was asked. One code per condition, so
-/// a caller can act on them differently without matching on prose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntegrationError {
-    /// The transport failed. Carries a bounded reason, never a transcript.
     Transport { reason: String },
-    /// This backend shape cannot abandon a turn in flight. Reported rather
-    /// than swallowed: a caller that asked for an interrupt is entitled to
-    /// know it did not happen.
     InterruptUnsupported { backend: String },
-    /// This backend has no native resume, so Bridge must not ask it to.
     ResumeUnsupported { backend: String },
-    /// The runtime advertised a capability its verified profile does not list.
     CapabilityDrift {
         agent: String,
         undeclared: Vec<String>,
     },
-    /// A vendor-specific method nothing has a typed handler for. Reported,
-    /// never dispatched, and never silently dropped.
     UnknownExtensionMethod { backend: String, method: String },
-    /// The driver's shape is not the one the verified entry names.
     BackendShapeMismatch { expected: String, found: String },
-    /// The runtime process ended. Carries the bounded failure context.
     RuntimeDied { reason: String },
-    /// The catalog names a backend this build has no integration for. Not a
-    /// broken catalog — an older Bridge reading a newer snapshot.
     NoIntegration { agent: String, backend: String },
-    /// Two integrations claim one backend. A build mistake, refused at
-    /// registration rather than resolved by whichever registered first.
     DuplicateIntegration { backend: String },
 }
 
@@ -120,64 +82,37 @@ impl std::fmt::Display for IntegrationError {
 
 impl std::error::Error for IntegrationError {}
 
-/// Whether this backend shape can abandon a turn in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterruptSupport {
-    /// The transport has a way to say "stop".
     Native,
-    /// It does not. Killing the process is the only stop, and that is the
-    /// caller's decision to make, not one to make quietly on its behalf.
     Unsupported,
 }
 
-/// Whether a provider can pick a prior session back up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumeSupport {
-    /// The provider replays its own session from its own id.
     Native,
-    /// It cannot. Bridge must never ask, exactly as `AdapterRegistry` already
-    /// refuses for the built-ins that do not resume.
     None,
 }
 
-/// How a runtime handles work that needs a user's say-so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionModel {
-    /// The runtime asks before acting, and Bridge asks the user.
     RequestsApproval,
-    /// The runtime never asks; the sandbox it was launched in is the only
-    /// control. Declared so a caller knows no request is coming, rather than
-    /// waiting for one that never arrives.
     SandboxOnly,
 }
 
-/// What a runtime says about itself at handshake. Evidence, checked against the
-/// verified profile — never a way to widen it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Advertisement {
     pub capabilities: Vec<String>,
-    /// The vendor-specific methods it says it speaks. Still gated by the
-    /// catalog's own list before anything is dispatched.
     pub extension_methods: Vec<String>,
-    /// The provider's own session id, when it mints one at handshake.
     pub provider_session_id: Option<String>,
 }
 
-/// The result of checking an advertisement against a verified profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CapabilityReport {
-    /// Present in both. The only capabilities anything may rely on.
     pub agreed: Vec<String>,
-    /// In the profile, absent from the runtime. Degraded, not blocked: an
-    /// older build that does less is still a usable build.
     pub degraded: Vec<String>,
 }
 
-/// Check a runtime's advertisement against the profile Bridge verified.
-///
-/// A free function on purpose. Making this a trait method would hand each
-/// integration the ability to decide how strictly its own runtime is checked,
-/// which is the one decision an integration must not have.
 pub fn check_capabilities(
     entry: &VerifiedEntry,
     advertised: &Advertisement,
@@ -202,7 +137,6 @@ pub fn check_capabilities(
     Ok(CapabilityReport { agreed, degraded })
 }
 
-/// Who an integration is and what it reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntegrationDescriptor {
     pub agent: AgentId,
@@ -211,8 +145,6 @@ pub struct IntegrationDescriptor {
     pub label: String,
 }
 
-/// What a caller asks for when starting a turn-serving runtime. Data only —
-/// the driver turns it into frames, and nothing here is a command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
     pub cwd: String,
@@ -220,117 +152,55 @@ pub struct LaunchRequest {
     pub instructions: Option<String>,
 }
 
-/// The boundary one supported agent implements.
-///
-/// Everything on it is either a description of the agent or a pure translation
-/// of its frames. Nothing on it decides a permission, launches a process, or
-/// reports a capability the profile did not already carry.
 pub trait AgentIntegration: Send + Sync {
     fn descriptor(&self) -> IntegrationDescriptor;
 
-    /// Which concrete model a requested tier becomes, when the agent has one.
     fn model_for(&self, tier: CapabilityTier) -> Option<String>;
 
-    /// The frames this agent needs at startup, in order. Data the driver
-    /// sends; never something it executes.
     fn startup_frames(&self, request: &LaunchRequest) -> Vec<Value>;
 
-    /// One provider frame into normalized events.
-    ///
-    /// May return nothing for a frame it does not recognize — the session
-    /// turns that into an explicit `unknown` event rather than a silence, so
-    /// totality is the framework's guarantee and not each integration's
-    /// promise.
     fn normalize(&self, frame: &Value) -> Vec<NormalizedEvent>;
 
     fn permissions(&self) -> PermissionModel;
 
-    /// Whether this agent's runtime can pick a prior session back up.
-    ///
-    /// Defaults to whatever the backend shape allows, and exists so an
-    /// integration can say *no* on a shape that otherwise could — an ACP server
-    /// that never implemented `session/load`, say. `AdapterRegistry`'s
-    /// `supports_native_resume` already draws this line per adapter rather than
-    /// per transport, and the same runtime can be reached over a shape that
-    /// resumes without itself being able to.
     fn resume(&self) -> ResumeSupport {
         ResumeSupport::Native
     }
 
-    /// A typed handler for one vendor-specific official method.
-    ///
-    /// Only ever reached for a method the catalog permits *and* this
-    /// integration named. Returning `None` means "named it, cannot handle this
-    /// one", which is reported like any other unknown method.
     fn handle_extension(&self, _method: &str, _params: &Value) -> Option<Vec<NormalizedEvent>> {
         None
     }
 }
 
-/// The bytes a driver moves, without saying how they got there.
-///
-/// A real implementation owns a child process; the tests own a script. Both
-/// face the same session, which is what makes "one control plane" a fact about
-/// the code rather than a claim about it.
 pub trait Transport: Send {
-    /// What the runtime says about itself. Read exactly once, at launch.
     fn handshake(&mut self) -> Result<Advertisement, IntegrationError>;
     fn send(&mut self, frame: Value) -> Result<(), IntegrationError>;
-    /// The next frame, or `None` when the stream has ended.
     fn next_frame(&mut self) -> Option<Result<Value, IntegrationError>>;
-    /// Ask the runtime to abandon the turn in flight. Only called when the
-    /// driver declares [`InterruptSupport::Native`].
     fn interrupt(&mut self) -> Result<(), IntegrationError>;
-    /// Why the runtime died, once it has: bounded, never a full transcript.
-    /// Mirrors the `failure_context` contract the built-in adapters meet.
     fn failure_context(&mut self) -> Option<String>;
     fn shutdown(&mut self, reason: ShutdownReason);
 }
 
-/// One shape of backend: how a turn becomes a frame, and what the transport
-/// can be asked to do.
-///
-/// A driver owns framing and policy. It never owns agent-specific behaviour —
-/// if a driver ever needs to know which agent it is carrying, the split
-/// between these two traits has failed.
 pub trait BackendDriver: Send + Sync {
     fn kind(&self) -> BackendKind;
     fn interrupt_support(&self) -> InterruptSupport;
     fn resume_support(&self) -> ResumeSupport;
-    /// A user turn, framed for this shape.
     fn turn_frame(&self, text: &str) -> Value;
-    /// The answer to a permission request. The decision is the caller's; this
-    /// only says how to spell it on the wire.
-    ///
-    /// What `decision` *means* belongs to the shape, not to this trait. Most
-    /// shapes take an allow/deny word; an ACP server takes one of the option
-    /// ids it offered, and refuses anything else.
     fn decision_frame(&self, request_id: &Value, decision: &str) -> Value;
-    /// The frame that picks a prior provider session back up. Never called for
-    /// a driver declaring [`ResumeSupport::None`].
     fn resume_frame(&self, provider_session_id: &str) -> Value;
 }
 
-/// A long-lived official SDK, driven through a Bridge sidecar.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SdkSidecarDriver;
 
-/// An official structured application server: JSON-RPC over stdio, or an
-/// authenticated loopback server.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StructuredServerDriver;
 
-/// The one decision an ACP permission answer accepts that is not an option id.
-///
-/// Every other value is echoed back as the selected `optionId`, because the
-/// only ids an agent honours are the ones it offered.
 pub const ACP_CANCELLED_DECISION: &str = "cancelled";
 
-/// An official Agent Client Protocol server.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AcpDriver;
 
-/// An official headless CLI with structured output, invoked per turn.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StructuredCliDriver;
 
@@ -397,18 +267,6 @@ impl BackendDriver for AcpDriver {
             "params": {"prompt": [{"type": "text", "text": text}]}
         })
     }
-    /// A permission answer is an outcome object, not a decision word.
-    ///
-    /// ACP offers the client a list of options and expects one of their ids
-    /// back, or an explicit cancellation; there is no approved and no denied on
-    /// this wire. So `decision` here is an option id, and the reserved
-    /// spellings are [`ACP_CANCELLED_DECISION`] and Bridge's own approval
-    /// vocabulary's "cancel" — an agent that ends a turn while a permission is
-    /// outstanding gets the cancellation the protocol requires rather than a
-    /// selection Bridge invented. The caller that resolves a Bridge approval
-    /// still has to translate "accept"/"decline" into one of the agent's
-    /// offered ids before this frame is built; an untranslated word here would
-    /// select an option the agent never offered.
     fn decision_frame(&self, request_id: &Value, decision: &str) -> Value {
         let outcome = if decision == ACP_CANCELLED_DECISION || decision == "cancel" {
             json!({"outcome": "cancelled"})
@@ -430,13 +288,9 @@ impl BackendDriver for StructuredCliDriver {
     fn kind(&self) -> BackendKind {
         BackendKind::StructuredCli
     }
-    /// A CLI invocation has no channel to say "stop" on. Killing it is a
-    /// decision the caller makes with the failure in hand, not one this driver
-    /// makes quietly by pretending the interrupt landed.
     fn interrupt_support(&self) -> InterruptSupport {
         InterruptSupport::Unsupported
     }
-    /// And no session semantics of its own to resume into.
     fn resume_support(&self) -> ResumeSupport {
         ResumeSupport::None
     }
@@ -447,34 +301,21 @@ impl BackendDriver for StructuredCliDriver {
         json!({"requestId": request_id, "decision": decision})
     }
     fn resume_frame(&self, _provider_session_id: &str) -> Value {
-        // Unreachable through the session, which refuses first. Framed anyway
-        // rather than panicking, because a driver is data about a shape.
         json!({})
     }
 }
 
-/// A running integration: one agent, on one backend shape, over one transport.
-///
-/// Every backend shape reaches the caller through this one type. There is no
-/// per-shape branch above it, which is the whole claim of the framework —
-/// `three_backend_shapes_run_through_one_control_plane` is the proof.
 pub struct IntegrationSession {
     integration: Arc<dyn AgentIntegration>,
     driver: Box<dyn BackendDriver>,
     transport: Box<dyn Transport>,
     descriptor: IntegrationDescriptor,
     capabilities: CapabilityReport,
-    /// The extension methods the *catalog* permits. Bridge-owned configuration
-    /// a runtime cannot add to by advertising more.
     permitted_extensions: Vec<String>,
     config: IntegrationConfig,
     provider_session_id: Option<String>,
 }
 
-/// Hand-written because the integration, driver, and transport are trait
-/// objects. Reports what a caller can act on — who is running, on what shape,
-/// and what the capability check concluded — and never the transport's
-/// contents.
 impl std::fmt::Debug for IntegrationSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -489,11 +330,6 @@ impl std::fmt::Debug for IntegrationSession {
 }
 
 impl IntegrationSession {
-    /// Handshake, check the advertisement against the profile, and send the
-    /// integration's startup frames.
-    ///
-    /// The capability check happens before any startup frame is sent: a
-    /// runtime that has already drifted should not be asked to do anything.
     pub fn launch(
         integration: Arc<dyn AgentIntegration>,
         driver: Box<dyn BackendDriver>,
@@ -529,17 +365,10 @@ impl IntegrationSession {
         &self.descriptor
     }
 
-    /// What this runtime and its profile agree on, and what it cannot do.
     pub fn capabilities(&self) -> &CapabilityReport {
         &self.capabilities
     }
 
-    /// The Bridge-owned configuration for this integration.
-    ///
-    /// `handshake_timeout_ms` is applied by the process transport that owns a
-    /// child; the fake transports these tests use answer immediately and have
-    /// nothing to time out. Exposed rather than hidden so the one place that
-    /// consumes it can read it from here instead of re-deriving it.
     pub fn config(&self) -> &IntegrationConfig {
         &self.config
     }
@@ -553,19 +382,11 @@ impl IntegrationSession {
         self.transport.send(frame)
     }
 
-    /// Answer a permission request with a decision the *caller* made.
-    ///
-    /// The session has no opinion about the decision and no path that produces
-    /// one. It only knows how this backend shape spells an answer.
     pub fn respond(&mut self, request_id: &Value, decision: &str) -> Result<(), IntegrationError> {
         let frame = self.driver.decision_frame(request_id, decision);
         self.transport.send(frame)
     }
 
-    /// Abandon the turn in flight, or say that this shape cannot.
-    ///
-    /// The one thing this must never do is return `Ok` without the interrupt
-    /// having been delivered.
     pub fn interrupt(&mut self) -> Result<(), IntegrationError> {
         match self.driver.interrupt_support() {
             InterruptSupport::Native => self.transport.interrupt(),
@@ -575,8 +396,6 @@ impl IntegrationSession {
         }
     }
 
-    /// Pick a prior provider session back up, or refuse because nothing here
-    /// can — the same refusal `AdapterRegistry` already makes.
     pub fn resume(&mut self, provider_session_id: &str) -> Result<(), IntegrationError> {
         match self.resume_support() {
             ResumeSupport::Native => {
@@ -589,12 +408,6 @@ impl IntegrationSession {
         }
     }
 
-    /// The narrower of what the shape allows and what the agent declares.
-    ///
-    /// Both get a veto and neither gets to grant: a transport with no resume
-    /// cannot be talked into one by an integration, and an integration whose
-    /// runtime cannot resume is not made able to by running on a shape that
-    /// could.
     pub fn resume_support(&self) -> ResumeSupport {
         match (self.driver.resume_support(), self.integration.resume()) {
             (ResumeSupport::Native, ResumeSupport::Native) => ResumeSupport::Native,
@@ -606,21 +419,10 @@ impl IntegrationSession {
         self.integration.permissions()
     }
 
-    /// Which concrete model a requested tier becomes for this agent.
-    ///
-    /// Routed through the session rather than read off the integration so the
-    /// caller needs one handle, not two — the same reason every other question
-    /// about a running agent is answered here.
     pub fn model_for(&self, tier: CapabilityTier) -> Option<String> {
         self.integration.model_for(tier)
     }
 
-    /// Every frame currently available, normalized.
-    ///
-    /// Total by construction: a frame the integration does not recognize
-    /// becomes an `unknown` event carrying the frame, and a transport error
-    /// becomes a `runtime.failed` event. Nothing is dropped, because a dropped
-    /// frame is indistinguishable from a frame that never arrived.
     pub fn drain(&mut self) -> Vec<NormalizedEvent> {
         let mut events = Vec::new();
         while let Some(frame) = self.transport.next_frame() {
@@ -639,12 +441,6 @@ impl IntegrationSession {
         events
     }
 
-    /// Dispatch a vendor-specific official method.
-    ///
-    /// Gated twice, and the gate runs *before* the handler: the catalog must
-    /// permit the method, and the integration must have a typed handler for
-    /// it. Anything else is reported with its own code — never dispatched, and
-    /// never silently dropped.
     pub fn dispatch_extension(
         &self,
         method: &str,
@@ -662,8 +458,6 @@ impl IntegrationSession {
             .ok_or_else(unknown)
     }
 
-    /// Why the runtime died, once it has. Bounded, and the same shape the
-    /// built-in adapters already report.
     pub fn failure_context(&mut self) -> Option<String> {
         self.transport.failure_context()
     }
@@ -673,10 +467,6 @@ impl IntegrationSession {
     }
 }
 
-/// The driver for one backend shape.
-///
-/// Total over [`BackendKind`], so a new shape must come past this match and be
-/// given a driver rather than silently having none.
 pub fn driver_for(kind: BackendKind) -> Box<dyn BackendDriver> {
     match kind {
         BackendKind::SdkSidecar => Box::new(SdkSidecarDriver),
@@ -686,12 +476,6 @@ pub fn driver_for(kind: BackendKind) -> Box<dyn BackendDriver> {
     }
 }
 
-/// Every integration compiled into this build, keyed by the backend it serves.
-///
-/// The other half of the "adding an agent is a profile plus an integration"
-/// claim: a catalog entry says *what* to run and this says *how*, and neither
-/// the orchestrator, the router, the session store, nor the delegation pipeline
-/// has to learn a name for it.
 #[derive(Default)]
 pub struct IntegrationRegistry {
     integrations: BTreeMap<BackendId, Arc<dyn AgentIntegration>>,
@@ -713,24 +497,17 @@ impl std::fmt::Debug for IntegrationRegistry {
     }
 }
 
-/// What a catalog contributed to a resolver, and what it could not.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogRegistration {
     pub registered: Vec<AgentId>,
-    /// Entries this build cannot serve. Reported rather than dropped so a UI
-    /// can say "needs a newer Bridge" instead of showing nothing and leaving
-    /// the user to guess.
     pub skipped: Vec<SkippedEntry>,
 }
 
-/// One catalog entry this build did not register, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkippedEntry {
     pub agent: AgentId,
-    /// A stable code: `no_integration`, `unsupported_platform`, or
-    /// `backend_conflict`.
     pub reason: &'static str,
 }
 
@@ -739,9 +516,6 @@ impl IntegrationRegistry {
         Self::default()
     }
 
-    /// Add one integration. A second claiming the same backend is refused:
-    /// two things serving one backend is a build mistake, and picking one
-    /// quietly would make which one wins depend on registration order.
     pub fn register(
         &mut self,
         integration: Arc<dyn AgentIntegration>,
@@ -760,14 +534,10 @@ impl IntegrationRegistry {
         self.integrations.get(backend)
     }
 
-    /// Whether this build can run this entry here: it has an integration for
-    /// the backend, and the entry supports this platform.
     pub fn can_serve(&self, entry: &VerifiedEntry) -> bool {
         self.integrations.contains_key(&entry.backend) && entry.installable_here()
     }
 
-    /// Launch a verified entry: the integration by backend, the driver by
-    /// shape, and the session over both.
     pub fn launch(
         &self,
         entry: &VerifiedEntry,
@@ -790,22 +560,6 @@ impl IntegrationRegistry {
         )
     }
 
-    /// Offer every entry this build can serve to #163's resolver.
-    ///
-    /// An entry with no compiled-in integration is *skipped*, not refused. A
-    /// snapshot naming an agent that a newer Bridge supports is an ordinary
-    /// thing for an older build to receive, and rejecting the catalog over it
-    /// would make every future agent a breaking change for every build that
-    /// predates it. This is also why "the build can reach this backend" is a
-    /// question asked here rather than during snapshot validation: the same
-    /// document is valid on the build that ships the integration and on the one
-    /// that does not.
-    ///
-    /// Infallible on purpose. A snapshot arrives from the network, and every
-    /// failure mode here — an unknown backend, a wrong platform, a name that
-    /// collides with a built-in — is a reason to skip one entry, never a reason
-    /// to fail the call that boots the app. A remote document must not be able
-    /// to leave Bridge unable to resolve the agents it already had.
     pub fn offer_catalog(
         &self,
         catalog: &Catalog,
@@ -827,10 +581,6 @@ impl IntegrationRegistry {
                         &entry.agent,
                         BackendCandidate {
                             backend: entry.backend.clone(),
-                            // For a catalog agent the executor is this registry,
-                            // which is keyed by backend — so the backend id *is*
-                            // the executor key, rather than a second name to
-                            // keep in step with it.
                             adapter_id: entry.backend.as_str().to_owned(),
                             kind: BackendKind::from(entry.backend_kind),
                         },
@@ -849,7 +599,6 @@ impl IntegrationRegistry {
     }
 }
 
-/// A frame nothing recognized, reported rather than dropped.
 fn unknown_event(frame: &Value) -> NormalizedEvent {
     let mut event = NormalizedEvent::new("provider.unknown");
     event.data = json!({"frame": frame});
@@ -873,7 +622,6 @@ mod tests {
     use bridge_protocol::messages::BackendVersion;
     use std::{collections::BTreeSet, sync::Mutex};
 
-    /// A verified entry for a fake agent on one backend shape.
     fn verified_entry(
         agent: &str,
         kind: CatalogBackendKind,
@@ -893,8 +641,6 @@ mod tests {
                 archive: crate::verified_catalog::ArchiveKind::TarGz,
                 entrypoint: "bin/fake".into(),
             },
-            // Overwritten below for the tests that need this entry to be
-            // installable on the machine running them.
             backend: BackendId::parse(&format!("{agent}.backend")).unwrap(),
             backend_kind: kind,
             integration: IntegrationConfig {
@@ -918,9 +664,6 @@ mod tests {
         }
     }
 
-    /// A transport driven by a script rather than a process. Records what was
-    /// sent, so a test can assert that nothing was sent — which is how
-    /// "reports rather than decides" is checked.
     #[derive(Default)]
     struct ScriptedTransport {
         advertisement: Advertisement,
@@ -963,9 +706,6 @@ mod tests {
         }
     }
 
-    /// One fake agent. The same integration behind every backend shape, so a
-    /// test that runs three shapes through the control plane is testing the
-    /// control plane rather than three different agents.
     struct FakeIntegration {
         agent: String,
         kind: BackendKind,
@@ -1029,8 +769,6 @@ mod tests {
         })
     }
 
-    /// The same fake, on a shape that resumes, declaring that its own runtime
-    /// cannot.
     fn integration_without_resume(agent: &str, kind: BackendKind) -> Arc<FakeIntegration> {
         Arc::new(FakeIntegration {
             agent: agent.into(),
@@ -1069,9 +807,6 @@ mod tests {
 
     #[test]
     fn three_backend_shapes_run_through_one_control_plane() {
-        // SDK sidecar, structured server, and ACP. The loop body is the
-        // assertion: there is no per-shape branch in it, because the caller
-        // never needs one.
         for kind in [
             BackendKind::SdkSidecar,
             BackendKind::StructuredServer,
@@ -1120,8 +855,6 @@ mod tests {
             session.resume("provider-1").unwrap();
             session.shutdown(ShutdownReason::Completed);
 
-            // The startup frame, the turn, and the resume — three sends, in
-            // this shape's own framing.
             assert_eq!(sent.lock().unwrap().len(), 3, "{kind:?}");
             assert_eq!(
                 shutdowns.lock().unwrap().as_slice(),
@@ -1155,17 +888,12 @@ mod tests {
 
         let events = session.drain();
         assert_eq!(events[0].kind, "permission.requested");
-        // Draining a permission request sends nothing. The only frame on the
-        // wire is the startup one: no self-approval happened on the way past.
         assert_eq!(
             sent.lock().unwrap().len(),
             1,
             "surfacing a permission request must not answer it"
         );
 
-        // The caller decides, and only then does an answer go out. On this
-        // shape the decision is one of the option ids the agent offered, and it
-        // is spelled as a selection outcome rather than a bare word.
         session.respond(&json!(7), "allow-once").unwrap();
         let frames = sent.lock().unwrap();
         assert_eq!(
@@ -1207,7 +935,6 @@ mod tests {
 
     #[test]
     fn an_interrupt_is_delivered_or_reported_as_unsupported() {
-        // A shape that can interrupt does.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages"]);
         let interrupts = Arc::new(Mutex::new(0));
         let mut session = IntegrationSession::launch(
@@ -1228,8 +955,6 @@ mod tests {
         session.interrupt().unwrap();
         assert_eq!(*interrupts.lock().unwrap(), 1);
 
-        // A CLI cannot, and says so rather than returning Ok over a turn that
-        // is still running.
         let entry = verified_entry("cli", CatalogBackendKind::StructuredCli, &["messages"]);
         let mut session = IntegrationSession::launch(
             integration("cli", BackendKind::StructuredCli),
@@ -1248,8 +973,6 @@ mod tests {
         let error = session.interrupt().unwrap_err();
         assert_eq!(error.code(), "interrupt_unsupported");
 
-        // And a transport that fails to deliver one reports the failure rather
-        // than reporting success.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages"]);
         let mut session = IntegrationSession::launch(
             integration("fake", BackendKind::Acp),
@@ -1295,14 +1018,8 @@ mod tests {
         assert_eq!(session.resume_support(), ResumeSupport::None);
         let error = session.resume("provider-1").unwrap_err();
         assert_eq!(error.code(), "resume_unsupported");
-        // Declared and honoured: refusing means nothing went to the runtime,
-        // so it was never asked to do something it cannot do.
         assert_eq!(sent.lock().unwrap().len(), 1, "only the startup frame");
 
-        // The other direction: a shape that resumes, carrying an agent whose
-        // own runtime does not. Both get a veto, so this refuses too — the
-        // distinction AdapterRegistry already draws per adapter rather than
-        // per transport.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages"]);
         let sent = Arc::new(Mutex::new(Vec::new()));
         let mut session = IntegrationSession::launch(
@@ -1339,13 +1056,6 @@ mod tests {
 
     #[test]
     fn a_fake_integrations_events_are_shaped_like_a_built_in_adapters() {
-        // The whole point of normalizing: a marketplace agent's events must be
-        // indistinguishable in shape from the three Bridge already ships, so
-        // nothing downstream needs to know which kind of agent produced them.
-        //
-        // The vocabulary is read out of `agent.rs` rather than restated here —
-        // a hand-copied list would drift from the normalizers the moment one
-        // gains a kind, and drift is exactly what this is checking for.
         let normalizers = include_str!("agent.rs");
         let built_in_kinds: BTreeSet<&str> = normalizers
             .match_indices("with_data(\"")
@@ -1397,9 +1107,6 @@ mod tests {
                 event.kind
             );
         }
-        // Including the one for a frame nothing recognized: the built-ins
-        // already report provider.unknown, so an integration's unknown frame
-        // arrives looking like theirs rather than like a new kind of problem.
         assert_eq!(events[2].kind, "provider.unknown");
     }
 
@@ -1425,14 +1132,11 @@ mod tests {
         )
         .unwrap();
 
-        // The death arrives as an event rather than as a silence.
         let events = session.drain();
         assert_eq!(events[0].kind, "runtime.failed");
         assert_eq!(events[0].data["code"], "runtime_died");
         assert!(events[0].text.as_ref().unwrap().contains("exit status 1"));
 
-        // And the bounded context is available to the supervisor, matching
-        // what the built-in adapters already report.
         assert!(session
             .failure_context()
             .unwrap()
@@ -1441,10 +1145,6 @@ mod tests {
 
     #[test]
     fn normalization_is_total_over_a_fixture_stream() {
-        // Every frame in the stream produces an event. The two the integration
-        // knows normalize; the two it does not are reported as unknown rather
-        // than dropped, because a dropped frame and a frame that never arrived
-        // look identical downstream.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages"]);
         let stream = [
             json!({"type": "text", "text": "one"}),
@@ -1482,9 +1182,6 @@ mod tests {
 
     #[test]
     fn advertised_capabilities_beyond_the_profile_are_refused_as_drift() {
-        // A runtime claiming something its verified profile does not list.
-        // Refusing is the point: a capability is evidence to check, never
-        // authority to unlock.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages"]);
         let error = IntegrationSession::launch(
             integration("fake", BackendKind::Acp),
@@ -1503,8 +1200,6 @@ mod tests {
         assert_eq!(error.code(), "capability_drift");
         assert!(error.to_string().contains("runCommands"), "{error}");
 
-        // Claiming fewer degrades instead: an older build that does less is
-        // still a usable build.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages", "streaming"]);
         let session = IntegrationSession::launch(
             integration("fake", BackendKind::Acp),
@@ -1526,8 +1221,6 @@ mod tests {
 
     #[test]
     fn a_drifting_runtime_is_refused_before_it_is_asked_to_do_anything() {
-        // The ordering claim behind the drift check: a runtime that has
-        // already drifted never sees a startup frame.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages"]);
         let sent = Arc::new(Mutex::new(Vec::new()));
         let error = IntegrationSession::launch(
@@ -1569,15 +1262,11 @@ mod tests {
         )
         .unwrap();
 
-        // The method the catalog permits and the integration handles.
         let handled = session
             .dispatch_extension("fake/officialThing", &json!({}))
             .unwrap();
         assert_eq!(handled[0].kind, "extension.handled");
 
-        // One the catalog does not permit. Reported — and the handler was
-        // never reached, which is the difference between "reported" and
-        // "dispatched and then rejected".
         let error = session
             .dispatch_extension("fake/somethingElse", &json!({}))
             .unwrap_err();
@@ -1592,8 +1281,6 @@ mod tests {
 
     #[test]
     fn a_driver_whose_shape_is_not_the_entrys_is_refused() {
-        // The catalog says ACP; the driver is a CLI. Launching anyway would
-        // mean the verified profile described something other than what ran.
         let entry = verified_entry("fake", CatalogBackendKind::Acp, &["messages"]);
         let error = IntegrationSession::launch(
             integration("fake", BackendKind::StructuredCli),
@@ -1648,8 +1335,6 @@ mod tests {
         );
     }
 
-    /// The same entry, supporting the platform the test is running on, so
-    /// `installable_here` is true and the seam can be exercised end to end.
     fn local_entry(agent: &str, kind: CatalogBackendKind) -> VerifiedEntry {
         let mut entry = verified_entry(agent, kind, &["messages"]);
         entry.platforms = vec![crate::acp_registry::PlatformTarget::current()
@@ -1657,9 +1342,6 @@ mod tests {
         entry
     }
 
-    /// A signed catalog carrying these entries, installed the way a real one
-    /// is. Hand-building a `Catalog` would prove less: the seam this test is
-    /// about starts at a document that verified.
     fn catalog_of(entries: Vec<VerifiedEntry>) -> Catalog {
         use ed25519_dalek::{Signer, SigningKey};
         let key = SigningKey::from_bytes(&[9u8; 32]);
@@ -1693,9 +1375,6 @@ mod tests {
 
     #[test]
     fn adding_an_agent_touches_only_a_profile_and_an_integration() {
-        // A profile and an integration, and nothing else. No orchestrator
-        // change, no router change, no session store change, no delegation
-        // change — the functional half first, the structural half below.
         let entry = local_entry("newcomer", CatalogBackendKind::Acp);
         let catalog = catalog_of(vec![entry.clone()]);
 
@@ -1704,13 +1383,11 @@ mod tests {
             .register(integration("newcomer", BackendKind::Acp))
             .unwrap();
 
-        // It reaches #163's resolver as an ordinary candidate.
         let mut resolver = BackendResolver::empty();
         let registration = registry.offer_catalog(&catalog, &mut resolver);
         assert_eq!(registration.registered, std::slice::from_ref(&entry.agent));
         assert!(registration.skipped.is_empty());
 
-        // And resolves, binds, and resumes through that binding.
         let binding = resolver
             .resolve(&entry.agent, &Default::default())
             .expect("a catalog agent resolves like any other");
@@ -1746,8 +1423,6 @@ mod tests {
             "provider-9"
         );
 
-        // The structural half. These four modules are the ones #166 promises
-        // not to touch, and the promise is worth only as much as this check.
         for module in [
             "orchestrator.rs",
             "routing_policy.rs",
@@ -1774,9 +1449,6 @@ mod tests {
 
     #[test]
     fn an_entry_this_build_cannot_serve_is_skipped_rather_than_refused() {
-        // An older Bridge reading a newer snapshot. Rejecting the catalog over
-        // an agent it does not carry would make every future agent a breaking
-        // change for every build that predates it.
         let known = local_entry("known", CatalogBackendKind::Acp);
         let future = local_entry("future", CatalogBackendKind::SdkSidecar);
         let catalog = catalog_of(vec![known.clone(), future.clone()]);
@@ -1800,15 +1472,11 @@ mod tests {
         assert!(registry.can_serve(&known));
         assert!(!registry.can_serve(&future));
 
-        // Launching it directly is refused for the same reason, with its own
-        // code rather than a transport failure further down.
         let error = registry
             .launch(&future, Box::new(ScriptedTransport::default()), &request())
             .unwrap_err();
         assert_eq!(error.code(), "no_integration");
 
-        // A platform this entry does not support is skipped for its own
-        // reason, so a UI can say which of the two happened.
         let mut elsewhere = local_entry("elsewhere", CatalogBackendKind::Acp);
         elsewhere.platforms = vec![
             match crate::acp_registry::PlatformTarget::current().unwrap() {
@@ -1832,10 +1500,6 @@ mod tests {
 
     #[test]
     fn a_catalog_cannot_break_resolution_of_the_agents_bridge_already_had() {
-        // A snapshot arrives from the network. An entry colliding with a
-        // backend already registered is skipped — because the alternative is a
-        // remote document that can leave Bridge unable to resolve its
-        // built-ins, which is a much worse failure than one missing agent.
         let entry = local_entry("known", CatalogBackendKind::Acp);
         let catalog = catalog_of(vec![entry.clone()]);
         let mut registry = IntegrationRegistry::empty();
@@ -1888,9 +1552,6 @@ mod tests {
 
     #[test]
     fn no_integration_method_can_decide_a_permission() {
-        // Structural, over the trait's own definition: an integration
-        // describes and translates. If a method ever returns a decision, an
-        // approval, or a grant, this stops being true.
         let source = include_str!("agent_integration.rs")
             .split("#[cfg(test)]")
             .next()
@@ -1909,17 +1570,12 @@ mod tests {
                  permission requests; the caller decides"
             );
         }
-        // The one thing it does have is a way to report the model it maps to
-        // and the frames it produces — descriptions, not decisions.
         assert!(trait_body.contains("fn normalize"));
         assert!(trait_body.contains("fn permissions"));
     }
 
     #[test]
     fn a_driver_never_learns_which_agent_it_carries() {
-        // The split that makes a second agent on an existing shape a new
-        // integration rather than a new driver. A driver signature that
-        // mentioned an agent would quietly undo it.
         let source = include_str!("agent_integration.rs")
             .split("#[cfg(test)]")
             .next()

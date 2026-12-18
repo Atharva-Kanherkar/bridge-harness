@@ -1,9 +1,3 @@
-//! The `BridgeCore` runtime: the application state re-homed out of the Tauri
-//! shell. It owns both databases, the PTY session runtimes, harness adapters,
-//! delegation bookkeeping, worktrees, credentials, and browser supervision.
-//! Nothing in this module (or its API) may reference `tauri::` types — host
-//! integration happens in the shell crate that embeds [`BridgeCore`].
-
 use crate::events::{CoreEvent, EventBus};
 use crate::{
     adapters, agent_config, agent_integration, backend_binding, binary, browser_bridge,
@@ -23,56 +17,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The Bridge version the catalog is read against. The workspace pins one
-/// version for every crate precisely so this cannot drift from the application
-/// version a snapshot names.
 const BRIDGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Take a workspace serialization guard, ignoring poison.
-///
-/// These locks guard `()`. They order operations on one workspace and protect
-/// no data, so a panic under one leaves nothing inconsistent behind. Poisoning
-/// them, though, makes every later caller panic for the life of the process: a
-/// single stray panic inside the lock would otherwise brick session starts,
-/// chat sends, refreshes, and terminal creation for that workspace until the
-/// app is restarted.
 pub(crate) fn lock_operation(operation: &Mutex<()>) -> MutexGuard<'_, ()> {
     operation.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct RuntimeSession {
-    /// Bytes for the PTY, written in order by a thread that owns the writer.
-    /// A program that stops reading its input blocks only that thread, never
-    /// a caller holding the `runtimes` map (see
-    /// [`crate::terminal_workspace::spawn_pty_writer`]).
     pub input: std::sync::mpsc::Sender<Vec<u8>>,
     pub master: Box<dyn MasterPty + Send>,
     pub child: Box<dyn Child + Send + Sync>,
-    /// Which spawn this entry belongs to. A reader thread draining a dead
-    /// shell may outlive a close-and-reopen of the same key; the epoch lets
-    /// its cleanup recognise that the entry under the key is no longer its
-    /// own and leave the newer shell alone.
     pub epoch: u64,
 }
 
-/// Any single database lock hold at or above this duration is logged to stderr.
 const DB_LOCK_SLOW_HOLD: Duration = Duration::from_millis(50);
-/// Cadence for flushing one `latency.db_lock` summary row to the event ledger.
 const DB_LOCK_WINDOW: Duration = Duration::from_secs(60);
-/// Maximum number of call sites kept in one `latency.db_lock` window row.
 const DB_LOCK_TOP_SITES: usize = 15;
-/// Bound per-site reservoir size so p99 memory stays flat under bursty loops.
 const DB_LOCK_MAX_SAMPLES_PER_SITE: usize = 4096;
 
 thread_local! {
-    /// How many `DbGuard`s this thread currently holds. Checked before spawning
-    /// child processes (`git`, `gh`, adapters) in debug/test builds so a lock
-    /// holder cannot block the send path on subprocess I/O.
     static DB_LOCK_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Panic in debug/test builds if the calling thread spawns a child process
-/// while holding [`BridgeCore::db`]. Release builds are a no-op.
 #[inline]
 pub(crate) fn assert_not_holding_db_for_process(operation: &str) {
     #[cfg(any(debug_assertions, test))]
@@ -127,7 +93,6 @@ impl SiteStats {
         if self.samples_us.len() < DB_LOCK_MAX_SAMPLES_PER_SITE {
             self.samples_us.push(hold_us);
         } else {
-            // Deterministic xorshift64* reservoir sampling past the cap.
             let mut x = self.rng ^ self.calls.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             if x == 0 {
                 x = 0x2545_f491_4f6c_dd1d;
@@ -260,13 +225,6 @@ impl Drop for SlowHoldReporter {
     }
 }
 
-/// Instrumented mutex around Bridge's main SQLite connection.
-///
-/// Records hold durations per call-site label (`#[track_caller]`), logs holds
-/// over 50 ms to stderr, writes one `latency.db_lock` summary row per minute
-/// with top call sites by total hold, counts, and p99, and tracks thread-local
-/// hold depth so debug/test builds panic if a child process is spawned under
-/// the lock.
 pub struct DbLock {
     inner: Mutex<rusqlite::Connection>,
     window: Mutex<LockWindow>,
@@ -326,8 +284,6 @@ impl DbLock {
         self.inner.is_poisoned()
     }
 
-    /// Every call site in the current window: its label, calls and longest
-    /// hold, sorted by label.
     #[cfg(test)]
     pub(crate) fn site_holds(&self) -> Vec<(String, u64, Duration)> {
         let window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
@@ -340,7 +296,6 @@ impl DbLock {
         sites
     }
 
-    /// [`Self::site_holds`], then start the window's sites afresh.
     #[cfg(test)]
     pub(crate) fn take_site_holds(&self) -> Vec<(String, u64, Duration)> {
         let sites = self.site_holds();
@@ -381,10 +336,7 @@ impl DbLock {
     }
 }
 
-/// Active guard returned by [`DbLock::lock`] or [`DbLock::try_lock`].
 pub struct DbGuard<'a> {
-    // Field drop order matters: `guard` releases the SQLite mutex first, then
-    // `_depth` decrements `DB_LOCK_DEPTH`, then `slow_report` writes stderr.
     guard: MutexGuard<'a, rusqlite::Connection>,
     _depth: DepthGuard,
     slow_report: SlowHoldReporter,
@@ -439,46 +391,22 @@ impl Drop for DbGuard<'_> {
 
 pub struct BridgeCore {
     pub db: DbLock,
-    /// Read-only connections for reads that must not queue behind the writer.
-    /// See [`crate::read_pool`] and [`BridgeCore::with_read`].
     pub reads: crate::read_pool::ReadPool,
-    /// App badge counts worth keeping between reads of the app list.
     pub(crate) app_badges: crate::apps::badges::BadgeCache,
     pub telemetry_db: Mutex<rusqlite::Connection>,
     pub runtimes: Mutex<HashMap<String, RuntimeSession>>,
     pub(crate) terminal_state: Mutex<Option<crate::terminal_workspace::StateSidecar>>,
     pub(crate) terminal_captures: Mutex<HashMap<String, crate::terminal_workspace::CommandCapture>>,
     pub adapters: Mutex<HashMap<String, Box<dyn adapters::AdapterRuntime>>>,
-    /// Live composer-dictation leases; transient by design.
     pub voice: crate::voice::VoiceService,
-    /// Input delivery holds a shared lease; idle reclamation takes an exclusive
-    /// lease so it cannot retire a runtime between lookup and submission.
     pub input_activity: std::sync::RwLock<()>,
     pub reader_launches: Mutex<HashMap<String, Arc<Mutex<bool>>>>,
-    /// A model switch's outgoing runtimes, detached and summarising in the
-    /// background after the switch committed. Keyed by the shared session id;
-    /// distinguished from the incoming model's live runtime by process id.
     pub detached_summaries: Mutex<HashMap<String, crate::switch_summary::DetachedSummary>>,
     pub adapter_registry: Arc<adapters::AdapterRegistry>,
-    /// Which backend serves each agent. The registry executes; this decides
-    /// what may execute, and what a session recorded last time.
     pub backend_resolver: Arc<backend_binding::BackendResolver>,
-    /// The Bridge Verified catalog in force. Loaded once, at boot: it is
-    /// authenticated by a signature over exact bytes, and re-verifying that on
-    /// every question would be work with no answer to show for it.
     pub catalog: Arc<verified_catalog::Catalog>,
-    /// What the catalog contributed to the resolver, and what it could not.
-    /// Carried so a skipped entry reaches a caller rather than being a thing
-    /// that quietly did not happen at boot.
     pub catalog_registration: agent_integration::CatalogRegistration,
-    /// Why a cached snapshot lost to the bundled bootstrap, when one did.
     pub catalog_cache_rejected: Option<String>,
-    /// Every integration compiled into this build.
-    ///
-    /// Empty today, and that is the point of #171: this epic ships the
-    /// framework, not an agent. An empty registry means every catalog entry is
-    /// skipped for `no_integration`, which is the correct behaviour for a build
-    /// that carries no marketplace agent yet.
     pub integrations: Arc<agent_integration::IntegrationRegistry>,
     pub delegations: Mutex<DelegationState>,
     pub worktrees: PathBuf,
@@ -487,168 +415,62 @@ pub struct BridgeCore {
     pub snapshot_dir: PathBuf,
     pub skill_store: PathBuf,
     pub skill_consents: Arc<Mutex<HashMap<String, skill_marketplace::SkillConsent>>>,
-    /// Prepared GitHub writes awaiting `github/github_act`; see `github_policy`.
     pub github_approvals: Arc<crate::github_policy::GithubApprovals>,
-    /// Prepared pushes awaiting `workspaces/push_session_branch`; see `approvals`.
     pub push_approvals: Arc<crate::approvals::ApprovalStore<crate::git::PushTarget>>,
-    /// Prepared pull requests awaiting `github/github_open_pull_request`; see `approvals`.
     pub pull_request_approvals: Arc<crate::approvals::ApprovalStore<crate::github_policy::OpenPullRequestTarget>>,
-    /// Held from the open-pull-request lookup through the link, so two acts
-    /// for one branch cannot both find nothing and both create.
     pub pull_request_opening: Arc<Mutex<()>>,
     pub credential_broker: Arc<credential_broker::CredentialBroker>,
-    /// Which sessions are owed the session-context frame — the capability
-    /// contract and the memory packet — and which provider thread already
-    /// holds it. In memory on purpose: its lifetime is this process, which is
-    /// exactly the lifetime of the proxy token inside the frame, so a new
-    /// process cannot inherit a claim that a dead token was delivered.
-    /// See `session_context`.
     pub session_context: Mutex<crate::session_context::SessionContextLedger>,
-    /// Each chat's running `!` command and the finished runs its agent has
-    /// not been handed yet. In memory, like the frame above. See
-    /// `shell_command`.
     pub shell_runs: crate::shell_command::ShellRuns,
     pub browser_bridge: Arc<browser_bridge::BrowserBridgeSupervisor>,
-    /// Throwaway browser processes on RAM disks. Separate from the bridge above,
-    /// which attaches to the user's own browser; boot sweeps any clone a
-    /// previous core left running before this one serves.
     #[cfg(target_os = "macos")]
     pub browser_clones: Arc<crate::browser_clone::CloneSupervisor>,
-    /// Ties the clone process, guard, sign-in, and agent tool into the actual
-    /// flow. Its capability is injected into an agent turn whose session holds a
-    /// clone (see `live_turn`).
     #[cfg(target_os = "macos")]
     pub browser_clone_orchestrator: Arc<crate::clone_orchestrator::CloneOrchestrator>,
-    /// Read-only `gh` CLI surface. It owns no credentials and is deliberately
-    /// separate from model adapters and their sidecars.
     pub github_surface: crate::github_surface::GithubSurface,
     pub github_poller: crate::github_poll::GithubPoller,
     pub connector_poller: crate::connector_runs_live::ConnectorPoller,
-    /// Short presence leases that name the one client posting OS banners.
     pub attention_presence: crate::attention_presence::PresenceRegistry,
-    /// The Bridge account's in-memory half: a sign-in under way and the
-    /// access token. See `bridge_account`.
     pub account: crate::bridge_account::AccountRuntime,
-    /// Bridge Cloud sync's worker: registered collections, its wake signal
-    /// and the last pass. See `cloud_sync`.
     pub sync: crate::cloud_sync::SyncRuntime,
-    /// The team telemetry collector's wake signal. See `team_telemetry`.
     pub team_telemetry: crate::team_telemetry::TeamTelemetryRuntime,
-    /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
-    /// The Bridge phone app on the local network: the listener's report,
-    /// signed-in phones and the sign-in throttle. See `phone_link`.
     pub phone_link: Arc<crate::phone_link::PhoneLinkRuntime>,
-    /// Last time each session produced adapter output, used by the worker
-    /// stall watchdog to detect a live-but-silent worker. Monotonic, in-memory
-    /// only — process death is already handled by the reader-thread EOF path.
     pub worker_activity: Mutex<HashMap<String, std::time::Instant>>,
-    /// Last progress frame per chat (depth-0) session, read by the chat-turn
-    /// stall watchdog. Separate from `worker_activity` so the per-second worker
-    /// watchdog never scans chats and never probes `worker_runtime` for them.
-    /// An entry exists only while a reader serves an active turn; it is
-    /// removed on every terminal boundary (`turn.completed`, approval wait,
-    /// reader teardown).
     pub chat_activity: Mutex<HashMap<String, std::time::Instant>>,
-    /// Sessions where the user clicked Stop and an interrupt is in flight.
-    /// The provider's reaction to that interrupt (an aborted-turn error,
-    /// a broken pipe, a non-zero exit) races the teardown in `stop_session`,
-    /// so the reader thread consults this set to tell "the user asked for
-    /// this" apart from a genuine crash before it renders an error to them.
     pub user_stop_requested: Mutex<std::collections::HashSet<String>>,
-    /// `(runtime session, item id)` of every background task the person asked
-    /// to stop and the provider accepted. Its exit is recorded as `stopped`.
     pub background_stops: Mutex<std::collections::HashSet<(String, String)>>,
-    /// Chats whose turn was interrupted to deliver a steer. The error frames
-    /// that interrupt provokes are dropped while the turn's end is kept, since
-    /// that end is the boundary that delivers the steer.
     pub steer_requested: Mutex<std::collections::HashSet<String>>,
-    /// Last heartbeat copied into `worker_runtime.updated_at` for live UI
-    /// visibility. Kept separate so frequent streaming frames only write to
-    /// SQLite at a bounded cadence.
     pub worker_activity_persisted: Mutex<HashMap<String, std::time::Instant>>,
-    /// The notify-only live event channel; durable history stays in SQLite.
-    /// See `events.rs` for the publish-after-commit rules.
     pub events: EventBus,
-    /// Bridge Notes: its own `notes.db`, one write path for people and agents.
     pub notes: Arc<crate::notes::service::NotesService>,
-    /// Live sockets to the page rooms of open pages (A7).
     pub realtime: Arc<crate::notes::realtime::Realtime>,
-    /// Requests for the agent on synced pages (A8), between notes passes.
     pub comment_runs: Arc<crate::cloud_sync::comments::CommentRuns>,
-    /// Trail GitHub reads that failed, and when each is due again.
     pub trail_reads: crate::trails::issues::ReadBackoff,
-    /// Wakes the Factory outbox worker when a change queues a side effect.
     pub factory_outbox: crate::factory::OutboxSignal,
-    /// The Factory's sandbox machinery, started on first use.
     pub factory_sandboxes: std::sync::OnceLock<Arc<crate::factory::sandbox_service::SandboxService>>,
-    /// Active Auto sandbox run locks and cancellation callbacks.
     pub auto_runs: Arc<crate::auto::runner::AutoRunRegistry>,
-    /// Idle/AC-system sleep assertion held while local Auto runs are active.
     pub sleep_guard: Arc<crate::sleep_guard::SleepGuard>,
-    /// Sessions with an exclusive lifecycle operation in flight (adapter
-    /// start, model switch), mapped to the operation name for error messages.
-    /// Lifecycle flows span host-run blocking steps, so this claim — not the
-    /// runtimes map — is what keeps a concurrent start from racing a
-    /// teardown/commit window and orphaning a live adapter.
     pub lifecycle_claims: Mutex<HashMap<String, &'static str>>,
-    /// The tool choice that each warm chat launched with. `start_chat`
-    /// writes an entry after a launch succeeds. A send relaunches a chat
-    /// whose stored revision differs.
     pub applied_tools: Mutex<HashMap<String, crate::tool_selection::AppliedTools>>,
-    /// Serializes filesystem-changing operations with session startup per
-    /// workspace. A branch switch must not race an adapter launch or editor
-    /// write against the same checkout.
     workspace_operations: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// Discoveries this daemon has actually walked, keyed by `discovery_id`.
-    /// `imports/preview_external_import` and `imports/commit_external_import`
-    /// look approved roots and artifacts up here instead of trusting a
-    /// client-supplied `DiscoveryResult` — a caller cannot forge an
-    /// approved-root list or an artifact's source path that this process
-    /// never discovered on disk.
     pub external_import_discoveries:
         Mutex<HashMap<String, crate::external_import::DiscoveryResult>>,
-    /// A background import is running in this process. One at a time.
     pub import_job_running: std::sync::atomic::AtomicBool,
-    /// The last few app state revisions clients may read a change against.
     pub app_state_revisions: crate::app_state_delta::AppStateRevisions,
-    /// This core gave up its data directory (its host shut down). Background
-    /// loops that act on durable rows stop at their next pass, so a stopped
-    /// core that outlives its host in one process (a test, a host restart)
-    /// cannot race the directory's next owner over the same rows.
     pub retired: std::sync::atomic::AtomicBool,
-    /// Wake signal for the limit-recovery maintenance loop so immediate
-    /// failovers and backup switches act without waiting for the 20 s tick.
     pub limit_recovery_wake: (Mutex<u64>, std::sync::Condvar),
-    /// The artifacts the last preview of each discovery read. Commit re-derives
-    /// exactly these, so a copy the person did not select cannot merge in and
-    /// change the candidates they approved.
     pub external_import_previews: Mutex<HashMap<String, Vec<String>>>,
-    /// The composer typeahead's warm hidden session and fallback cooldowns.
-    /// See `suggestion_engine` for why this lives on `BridgeCore` rather than
-    /// being started fresh per request: process-start latency on every
-    /// keystroke pause would make the feature unusable.
     pub suggestion_engine: SuggestionEngine,
-    /// Bridge Everywhere's warm sessions: typeahead, writer and naming.
-    /// Started on first use; stopped when Everywhere is turned off.
     pub everywhere: crate::everywhere::Engines,
     pub usage_overview: crate::usage_overview::UsageOverviewService,
-    /// The early compaction switch in memory and the marks of the trigger.
-    /// Only `early_compaction_settings` sets the switch, after a write.
     pub early_compaction: crate::early_compaction::Tracker,
-    /// The review runner's live state in this process: the steps it runs,
-    /// the cancel token of each job it is driving, and its wake signal.
     pub reviews: crate::reviews::ReviewRuntime,
-    /// Bridge Bench: the run in flight and what Git said about old chats.
     pub bench: crate::bench::BenchRuntime,
-    /// Android devices open in this process, for panes and chats alike.
     pub devices: Arc<crate::devices::service::Devices>,
-    /// The prewarm of a new Claude chat: its reservations and its one warm
-    /// process. See [`crate::chat_prewarm`].
     pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
 }
 
-/// An exclusive per-session lifecycle claim; released on drop.
 pub struct SessionLifecycleClaim<'core> {
     core: &'core BridgeCore,
     session_id: String,
@@ -673,90 +495,37 @@ impl Drop for SessionLifecycleClaim<'_> {
     }
 }
 
-/// A worker actively `working` that produces *no* adapter output at all for this
-/// long is treated as hung. The window is deliberately generous: healthy agents
-/// stream reasoning/tool frames far more often, so total silence this long is a
-/// strong stall signal, while a legitimate long build/test is very unlikely to
-/// emit nothing for ten minutes. Death is still caught immediately on EOF; this
-/// only covers the alive-but-silent case.
 pub const WORKER_STALL_TIMEOUT_SECONDS: u64 = 600;
 
-/// A worker parked in `waiting` on a human approval is deliberately idle, so the
-/// stall watchdog skips it. That used to mean it was excluded from *every*
-/// watchdog and could sit unreported forever. This is the separate approval
-/// deadline: past it, the worker is resolved to a terminal typed result that
-/// names the unanswered approval, which unblocks the parent.
 pub const WORKER_APPROVAL_TIMEOUT_SECONDS: i64 = 30 * 60;
 
-/// A verification attempt whose planned checks have not reached a terminal state
-/// within this window is escalated to a terminal failure. Without a deadline an
-/// attempt with an unrunnable check stays `verifying` forever and the parent
-/// never becomes ready.
 pub const COMPLETION_VERIFY_TIMEOUT_SECONDS: i64 = 45 * 60;
 
-/// Bookkeeping for the multi-agent delegation tree.
 #[derive(Default)]
 pub struct DelegationState {
-    /// Tracks the single same-session repair allowed for malformed worker output.
     pub result_repairs: delegation::ResultRepairTracker,
-    /// Last observed provider turn per session, retained until the next turn
-    /// so late usage events keep the originating user-request budget key.
     pub last_turn_by_session: HashMap<String, String>,
-    /// Per-session count of automatic corrective turns sent after a rejected
-    /// `bridge-delegate` request, so a persistently malformed orchestrator turn
-    /// cannot drive an unbounded correction loop.
     pub invalid_request_corrections: HashMap<String, u32>,
-    /// A peek is emitted before the provider's separate turn-completed frame;
-    /// hold it until that boundary so its reply starts a clean turn.
-    ///
-    /// A queue rather than one slot: a turn can carry several assistant
-    /// messages, and a single slot silently dropped every request but the
-    /// last — the model was told nothing, and the user saw nothing.
     pub pending_worker_peeks: HashMap<String, Vec<delegation::PeekRequest>>,
-    /// A steer is held for the same reason a peek is: it arrives on the
-    /// assistant frame, and delivering it before the parent's turn completes
-    /// would race the reply into a turn that is still running.
     pub pending_worker_steers: HashMap<String, Vec<delegation::SteerRequest>>,
-    /// A stop is queued like a steer, but it is a decision rather than
-    /// guidance: it settles the worker whether or not the worker cooperates.
     pub pending_worker_stops: HashMap<String, Vec<delegation::StopRequest>>,
-    /// A `bridge-wait` arms at the turn boundary, after the turn's own
-    /// delegations have launched, so `"all"` covers the workers it just started.
-    /// One per orchestrator: the last block of the turn wins.
     pub pending_worker_waits: HashMap<String, delegation::WaitRequest>,
-    /// Read-only worker session → tracked Git state captured before process start.
     pub read_only_baselines: HashMap<String, worker_guard::ReadOnlyBaseline>,
-    /// OS-level boundary and output directory retained until the worker exits.
     pub read_only_sandboxes: HashMap<String, worker_sandbox::ReadOnlySandbox>,
-    /// Read-only worker session → the artifact paths its delegation declared.
-    /// Retained with the sandbox so the files can be persisted before cleanup.
     pub read_only_output_paths: HashMap<String, Vec<String>>,
 }
 
-/// Host-provided configuration for [`BridgeCore::boot`]. The host resolves
-/// platform paths (data directory, bundled browser extension) and optionally
-/// injects a pre-subscribed event bus; the core owns everything after that.
 pub struct BootConfig {
-    /// Application data directory holding the databases, worktrees, skills,
-    /// and history snapshots.
     pub data_dir: PathBuf,
-    /// Directory containing the browser extension handed to the browser
-    /// bridge supervisor.
     pub browser_extension_path: PathBuf,
-    /// The live event channel the runtime publishes to. Hosts subscribe
-    /// before calling [`BridgeCore::boot`] and inject the bus here so
-    /// boot-time events (adapter discovery completion) cannot be missed;
-    /// `None` creates a fresh bus.
     pub events: Option<EventBus>,
 }
 
 impl BridgeCore {
-    /// Give up the data directory: see [`BridgeCore::retired`].
     pub fn retire(&self) {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake_limit_recovery();
         crate::team_telemetry::wake(self);
-        // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
         self.bench.retire();
         self.devices.close_all();
@@ -766,7 +535,6 @@ impl BridgeCore {
         self.retired.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Wake the limit-recovery maintenance loop immediately.
     pub fn wake_limit_recovery(&self) {
         let (lock, condvar) = &self.limit_recovery_wake;
         let mut generation = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -774,8 +542,6 @@ impl BridgeCore {
         condvar.notify_all();
     }
 
-    /// Wait up to `timeout` for a wake signal or retirement, tracking the last
-    /// observed wake generation so wakes fired during a pass are never lost.
     pub fn wait_limit_recovery_tick(&self, last_seen: &mut u64, timeout: std::time::Duration) {
         let (lock, condvar) = &self.limit_recovery_wake;
         let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -787,9 +553,6 @@ impl BridgeCore {
         *last_seen = *guard;
     }
 
-    /// The database, or an error instead of a panic when an earlier panic
-    /// poisoned its lock. Callers that answer a person report it; nothing
-    /// half-written is read back.
     #[track_caller]
     pub(crate) fn try_db(&self) -> Result<DbGuard<'_>, BridgeError> {
         self.db
@@ -797,28 +560,19 @@ impl BridgeCore {
             .map_err(|_| BridgeError::Invalid("Bridge hit an internal error and needs a restart to read its data.".into()))
     }
 
-    /// Run a read that does not depend on uncommitted writes. It sees every
-    /// committed transaction without waiting on the primary lock; an
-    /// in-memory store falls back to that lock. Never write through it: the
-    /// pooled connections are read-only.
     #[track_caller]
     pub fn with_read<T>(&self, read: impl FnOnce(&rusqlite::Connection) -> T) -> T {
         self.reads.with(&self.db, read)
     }
 
-    /// The aggregate application snapshot the frontend renders.
-    /// The app's state, without Bridge's background runs. See [`store::state`].
     pub fn state_snapshot(&self) -> Result<crate::model::BridgeState, BridgeError> {
         self.with_read(store::state)
     }
 
-    /// Every session, background runs included: `state/get_state`'s document.
     pub fn full_state_snapshot(&self) -> Result<crate::model::BridgeState, BridgeError> {
         self.with_read(store::state_with_background_runs)
     }
 
-    /// Flip the reader-launch gate for `session_id` so its reader thread stops
-    /// processing new lines. Idempotent and safe to call from teardown paths.
     pub fn deactivate_reader_launch(&self, session_id: &str) {
         if let Some(gate) = self
             .reader_launches
@@ -831,11 +585,6 @@ impl BridgeCore {
         }
     }
 
-    /// Claim exclusive lifecycle access to a session for the duration of the
-    /// returned guard. Every flow that starts, replaces, or tears down a
-    /// session's adapter runtime must hold this across its whole
-    /// plan → blocking-step → commit window; a concurrent claim fails fast
-    /// with the name of the operation already in flight.
     pub fn claim_session_lifecycle(
         &self,
         session_id: &str,
@@ -862,16 +611,11 @@ impl BridgeCore {
         )
     }
 
-    /// [`Self::for_tests`] over a store file in `scratch`, so a second
-    /// connection can open it: with `read_pool` the pooled reads are real,
-    /// without it every read takes the primary lock (`BRIDGE_READ_POOL=off`).
     #[cfg(test)]
     pub(crate) fn for_tests_on_disk(scratch: &std::path::Path, read_pool: bool) -> BridgeCore {
         Self::for_tests_over_store(scratch, &scratch.join("bridge.db"), read_pool)
     }
 
-    /// [`Self::for_tests_on_disk`] over the store file at `store_file`, which
-    /// another test core may share.
     #[cfg(test)]
     pub(crate) fn for_tests_over_store(scratch: &std::path::Path, store_file: &std::path::Path, read_pool: bool) -> BridgeCore {
         let mut core = Self::for_tests(scratch);
@@ -882,8 +626,6 @@ impl BridgeCore {
         core
     }
 
-    /// A runtime around in-memory stores with no adapters, no discovery, and
-    /// a dormant browser supervisor — for exercising domain methods in tests.
     #[cfg(test)]
     pub(crate) fn for_tests(scratch: &std::path::Path) -> BridgeCore {
         #[cfg(target_os = "macos")]
@@ -980,75 +722,38 @@ impl BridgeCore {
         }
     }
 
-    /// Open the stores, run recovery, build the adapter registry, and start
-    /// browser supervision — everything the runtime needs before a host can
-    /// serve requests against it.
     pub fn boot(config: BootConfig) -> Result<Self, BridgeError> {
-        // Managed payloads live under the leased data directory, registered here
-        // rather than in each host so a future host cannot forget to do it. Until
-        // this runs, every adapter's managed tier resolves to nothing and the
-        // agents behave exactly as they did before managed payloads existed.
         crate::worker_sandbox::register_data_dir(&config.data_dir);
         crate::managed_runtime::register_managed_root(config.data_dir.join("managed-runtimes"));
         let db_path = config.data_dir.join("bridge.db");
         let telemetry_db_path = config.data_dir.join("bridge-telemetry.db");
         let snapshot_dir = config.data_dir.join("history-snapshots");
-        // A recovery that stopped before it finished left its marker: the
-        // store under `bridge.db` (if any) is not one to open, and opening a
-        // missing one would create an empty store in its place. Report it as
-        // damage so the host offers recovery, which undoes the attempt first.
         crate::database_recovery::refuse_interrupted_recovery(&config.data_dir)?;
-        // A store that is not a database, or is malformed, comes back as
-        // `DatabaseDamaged` so the host can offer recovery; every other
-        // failure is unchanged.
         let connection = store::open(&db_path).map_err(crate::database_recovery::mark_damage)?;
         let telemetry_connection = store::open_telemetry(&telemetry_db_path)?;
         session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&connection)?;
-        // Children beyond the per-session claims — discovery and control
-        // servers above all — are reaped from the durable launch ledger, and
-        // pre-ledger opencode orphans by the one-time sweep. Both fail closed
-        // and neither may abort boot: a stuck foreign process is not this
-        // instance's failure.
         let ledger_root = config.data_dir.join("process-ledger");
         crate::process_ledger::register_ledger_root(&ledger_root);
         crate::claude_adapter::register_node_compile_cache_root(
             config.data_dir.join("node-compile-cache"),
         );
-        // Agents build inside their checkouts, which is what makes a worktree
-        // cost gigabytes rather than megabytes. One cache per repository, kept
-        // outside every checkout.
         crate::build_cache::register_root(config.data_dir.join("build-caches"));
         let _ = crate::process_ledger::recover_in_dir(&connection, &ledger_root);
         let _ = crate::process_ledger::sweep_legacy_opencode_orphans(&connection);
         session_supervisor::SessionSupervisor::recover_orphaned_workers(&connection)?;
-        // Adoption state must survive restart: a pending row whose worktree is
-        // gone would otherwise block its parent forever.
         crate::worker_adoption::recover(&connection)?;
-        // An app pane lives only as long as the window that drew it; none
-        // survives a restart, and nor does a write waiting in one.
         crate::apps::open::remove_surfaces(&connection, None)?;
         crate::apps::artifact_open::remove_opens(&connection)?;
         session_supervisor::SessionSupervisor::reconcile_workspace_statuses(&connection)?;
-        // An Auto run still `running` belonged to a process that is gone. A
-        // fresh boot drives no adapter and no sandbox run yet, so none is live.
-        // Its failure is durable history; nobody is subscribed to publish to.
         if let Err(error) = crate::auto_run::fail_interrupted_runs(&connection, |_| false) {
             eprintln!("[auto] could not settle interrupted runs at boot: {error}");
         }
-        // No history snapshot here on purpose. `VACUUM INTO` plus a full-file
-        // hash grows with total history, and running it before the daemon
-        // bound its socket pushed readiness past the desktop shell's start
-        // deadline on a large history, so the app fell back to the embedded
-        // host. `live_turn::start_history_snapshot_maintenance` takes the
-        // first, staleness-gated export as soon as the host is serving.
         let opencode_config = agent_config::state(&connection)?
             .harnesses
             .into_iter()
             .find(|config| config.id == "opencode");
         let opencode_settings = agent_config::opencode_settings(opencode_config.as_ref())?;
         let events = config.events.unwrap_or_default();
-        // OpenCode discovery finishes after boot returns; publish the refetch
-        // hint so subscribed hosts re-read adapter availability.
         let discovery_events = events.clone();
         let adapter_registry = Arc::new(
             adapters::AdapterRegistry::built_in_with_opencode_notify_and_cache(
@@ -1059,8 +764,6 @@ impl BridgeCore {
                 Some(config.data_dir.join("model-catalogs/opencode.json")),
             )?,
         );
-        // Agents installed from the ACP Registry are harnesses like any other.
-        // Each one proves itself off-thread, so this registers without waiting.
         {
             let events = events.clone();
             crate::acp_agents::register_installed(
@@ -1070,14 +773,8 @@ impl BridgeCore {
             );
         }
         let credential_broker = Arc::new(credential_broker::CredentialBroker::new()?);
-        // Names and sites only; values stay in the Keychain until a call.
         credential_broker.load_saved(&connection)?;
 
-        // The catalog, and what it contributes to resolution. `load` never
-        // fails for a bad cache — a corrupt or withdrawn snapshot loses to the
-        // bundled bootstrap — so the only error here is the compiled-in
-        // bootstrap failing its own validation, which is a build defect rather
-        // than anything a user or a publisher can cause.
         let catalog_store =
             verified_catalog::CatalogStore::new(config.data_dir.join("verified-catalog"));
         let loaded = catalog_store
@@ -1088,10 +785,6 @@ impl BridgeCore {
         let catalog_registration =
             integrations.offer_catalog(&loaded.catalog, &mut backend_resolver);
 
-        // A core that died without shutting down leaves its browser clones
-        // running with their RAM disks mounted. Reap them before serving; a
-        // record that cannot be resolved stays for the next boot and must not
-        // abort this one.
         #[cfg(target_os = "macos")]
         let browser_clones = {
             let clones = crate::browser_clone::CloneSupervisor::guarded(
@@ -1107,17 +800,12 @@ impl BridgeCore {
             &config.data_dir,
             crate::notes::live::project_check(db_path.clone()),
         )?);
-        // Whoever was signed in when Bridge last ran is still the author of
-        // what this install writes.
         notes.set_person(crate::bridge_account::stored_user(&connection).ok().flatten().map(|user| user.id));
         let sync = crate::cloud_sync::SyncRuntime::default();
         let realtime = Arc::new(crate::notes::realtime::Realtime::default());
         {
             let events = events.clone();
-            // A published page that shares its latest version moves its link
-            // once its edits stop (`cloud_sync::share_latest`).
             let share_latest = sync.share_latest().clone();
-            // An open page's socket sends a local write within a tick (A7).
             let realtime = realtime.clone();
             notes.set_listener(Arc::new(move |change: &bridge_protocol::messages::NotePageChanged| {
                 share_latest.touch(&change.page_id);
@@ -1220,23 +908,14 @@ impl BridgeCore {
     }
 }
 
-/// Build the clone orchestrator using the same supervisor as crash recovery,
-/// and the agent tool on a short
-/// socket path. Kept out of the struct literal because the orchestrator needs
-/// its supervisor and tool as values.
 #[cfg(target_os = "macos")]
 fn build_clone_orchestrator(
     supervisor: Arc<crate::browser_clone::CloneSupervisor>,
 ) -> Result<Arc<crate::clone_orchestrator::CloneOrchestrator>, BridgeError> {
-    // A short base dir so the tool's unix socket clears SUN_LEN.
     let tools_dir = std::env::temp_dir().join(format!("bc-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
     let tool = crate::clone_browser_tool::CloneBrowserTool::new(Arc::clone(&supervisor), tools_dir)
         .map_err(|error| BridgeError::Invalid(format!("Could not start browser clone tools: {error}")))?;
     let orchestrator = crate::clone_orchestrator::CloneOrchestrator::new(supervisor, tool);
-    // The lease is enforced here: every few seconds, destroy any clone whose
-    // time is up. The thread holds only a Weak, so it ends with the core.
-    // Tests build thousands of cores; a 15 s sleep kept each one's thread
-    // alive long enough that a full macOS run hit the thread limit.
     const SWEEP_EVERY: std::time::Duration =
         std::time::Duration::from_secs(if cfg!(test) { 1 } else { 15 });
     let weak = Arc::downgrade(&orchestrator);
@@ -1258,9 +937,6 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    /// Point OpenCode at a nonexistent executable so background discovery
-    /// fails immediately instead of spawning a real OpenCode server; the
-    /// completion callback still fires on the failure path.
     fn seed_fast_failing_opencode(db: &rusqlite::Connection, data_dir: &Path) {
         let mut opencode = agent_config::state(db)
             .unwrap()
@@ -1284,10 +960,6 @@ mod tests {
         }
     }
 
-    /// A panic under a workspace serialization lock used to poison it for the
-    /// life of the process, so every later session start, chat send, or
-    /// refresh on that workspace panicked with `PoisonError` instead of doing
-    /// its work. The lock guards `()`, so there is nothing to protect.
     #[test]
     fn a_poisoned_workspace_lock_still_serializes_later_operations() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1312,8 +984,6 @@ mod tests {
     fn reads_that_do_not_need_the_writer_never_wait_on_its_lock() {
         let fixture = tempfile::tempdir().unwrap();
         let mut core = BridgeCore::boot(seeded_config(fixture.path())).unwrap();
-        // The pool is what this test is about, whatever `BRIDGE_READ_POOL`
-        // the test process inherited.
         let reads = crate::read_pool::ReadPool::for_primary_enabled(&core.db.lock().unwrap(), true);
         core.reads = reads;
         let core = Arc::new(core);
@@ -1322,8 +992,6 @@ mod tests {
             .create_chat_id(&crate::model::Harness::Claude, None, Some("pooled read"))
             .unwrap();
 
-        // A writer holding the primary lock for as long as it likes must not
-        // hold up a state read, a forest page or poll, a replay, or usage.
         let writer = core.db.lock().unwrap();
         let reader = Arc::clone(&core);
         let id = chat.clone();
@@ -1373,7 +1041,6 @@ mod tests {
             .unwrap()
             .last_turn_by_session
             .is_empty());
-        // Both stores must be usable connections, not just files on disk.
         let sessions: i64 = core
             .db
             .lock()
@@ -1383,9 +1050,6 @@ mod tests {
         assert_eq!(sessions, 0);
     }
 
-    /// A core that crashed leaves its browser clone running and its RAM disk
-    /// mounted. Boot must reap both before it returns, so nothing serves while
-    /// a stale clone still holds session data.
     #[cfg(target_os = "macos")]
     #[test]
     fn boot_sweeps_orphaned_browser_clones_before_returning() {
@@ -1397,8 +1061,6 @@ mod tests {
         std::fs::create_dir_all(&mount).unwrap();
         std::fs::write(mount.join("session-data"), b"x").unwrap();
 
-        // A stand-in for the orphaned browser: same shape of command line, in
-        // its own process group like a real clone.
         let mut orphan = std::process::Command::new("perl");
         orphan
             .args(["-e", "sleep 300", "--"])
@@ -1431,8 +1093,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let data_dir = fixture.path();
         let _core = BridgeCore::boot(seeded_config(data_dir)).unwrap();
-        // Readiness must never wait on an O(history) `VACUUM INTO`: the first
-        // export belongs to `live_turn::start_history_snapshot_maintenance`.
         assert!(!data_dir.join("history-snapshots").exists());
     }
 
@@ -1454,8 +1114,6 @@ mod tests {
         );
         assert!(catalog.registration.registered.is_empty());
 
-        // And the three agents Bridge already had still resolve. A catalog that
-        // contributes nothing must also take nothing away.
         for agent in ["claude", "codex", "opencode"] {
             let agent = bridge_protocol::messages::AgentId::parse(agent).unwrap();
             assert!(
@@ -1467,10 +1125,6 @@ mod tests {
 
     #[test]
     fn boot_refuses_a_cache_this_build_cannot_authenticate_and_serves_the_bootstrap() {
-        // What a shipped build does today: the trust root is empty, so no
-        // cached snapshot can be authenticated and the bootstrap is what
-        // serves. Fail-closed, exercised through the real boot path rather
-        // than asserted about it.
         let fixture = tempfile::tempdir().unwrap();
         let cache = fixture.path().join("verified-catalog");
         std::fs::create_dir_all(&cache).unwrap();
@@ -1511,14 +1165,9 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// The boot wiring for the launch ledger: a record whose supervisor is
-    /// dead is reaped during `BridgeCore::boot`, exactly as an interrupted
-    /// discovery or SIGKILLed daemon leaves it.
     #[cfg(unix)]
     #[test]
     fn boot_reaps_ledgered_children_of_dead_supervisors() {
-        // Boot re-registers the process-wide managed root; hold the shared
-        // lock so tests that count walks under that root are not perturbed.
         let _managed_root_guard = crate::managed_runtime::MANAGED_ROOT_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -1614,8 +1263,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pid, None, "boot must clear tracked orphan PIDs");
-        // store::open already marks live sessions stopped before recovery runs,
-        // so the orphaned session lands on 'stopped' rather than 'failed'.
         assert_eq!(status, "stopped");
         assert!(db
             .query_row(
@@ -1624,8 +1271,6 @@ mod tests {
                 |row| row.get::<_, bool>(0),
             )
             .unwrap());
-        // Reconciliation runs last: the workspace seeded as 'working' must end
-        // 'ready' because its only session is stopped, not live.
         let workspace: String = db
             .query_row("SELECT status FROM workspaces WHERE id='w'", [], |row| {
                 row.get(0)
@@ -1639,7 +1284,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let data_dir = fixture.path();
         let mut config = seeded_config(data_dir);
-        // Hosts subscribe before boot so the discovery event cannot be missed.
         let bus = crate::events::EventBus::new();
         let mut receiver = bus.subscribe();
         config.events = Some(bus);
@@ -1754,7 +1398,6 @@ mod tests {
             "site-14", "site-15", "site-16",
         ];
 
-        // 100 samples for `hot`: 98 at 1ms, 1 at 40ms, 1 at 80ms -> p99 is 40ms (rank 99 -> idx 98).
         for index in 0..98 {
             let at = start + Duration::from_millis(index);
             assert!(window
@@ -1789,7 +1432,6 @@ mod tests {
             )
             .is_none());
 
-        // Populate more sites than DB_LOCK_TOP_SITES with ascending durations.
         for (index, label) in labels.iter().enumerate() {
             assert!(window
                 .record(
@@ -1803,7 +1445,6 @@ mod tests {
                 .is_none());
         }
 
-        // Cross the 60s boundary to trigger one flush.
         let (elapsed, finished) = window
             .record(
                 LockLabel::Static("heavy"),
@@ -1831,7 +1472,6 @@ mod tests {
         assert_eq!(sites[1]["p99Ms"], 40.0);
         assert_eq!(sites[1]["maxMs"], 80.0);
 
-        // Next acquisition starts a fresh window instead of double-reporting.
         assert!(window
             .record(
                 LockLabel::Static("fresh"),
@@ -1850,8 +1490,6 @@ mod tests {
         let conn = crate::store::open(Path::new(":memory:")).unwrap();
         let db = DbLock::with_thresholds(conn, Duration::ZERO, Duration::from_millis(50));
 
-        // Open a raw transaction and drop the guard without committing: the
-        // guard must not write a `latency.db_lock` row mid-transaction.
         {
             let guard = db.lock().unwrap();
             guard.execute_batch("BEGIN").unwrap();
@@ -1870,7 +1508,6 @@ mod tests {
         };
         assert_eq!(mid_tx_rows, 0);
 
-        // The guard that committed dropped in autocommit mode and flushed one row.
         let (entity_id, body): (String, String) = {
             let guard = db.lock_labeled("readback").unwrap();
             guard
@@ -1947,7 +1584,6 @@ mod tests {
         }));
         assert!(panicked.is_err());
         assert!(core.db.is_poisoned());
-        // Depth must be back to zero after unwinding so later process spawns work.
         let _ = crate::git::git_command(fixture.path());
     }
 }
@@ -1957,8 +1593,6 @@ pub fn start_health_server(
     adapters: Vec<AdapterDescriptor>,
     credential_broker: Arc<credential_broker::CredentialBroker>,
 ) {
-    // Bound before the thread starts, so the broker knows its port before
-    // the first session is told where to call.
     let Some(server) = credential_broker::bind(&credential_broker) else {
         return;
     };

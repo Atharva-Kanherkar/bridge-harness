@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// The Context lens modal: one tab per live window, an honest tab for a window
-// that cannot report, the chat's replaced windows, a detail view with the
-// pressure hero and composition, and polling that gives up quietly.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,8 +7,6 @@ import type { ContextWindowsResult } from "../protocol/generated/protocol";
 import { ContextLensDialog } from "./ContextLensDialog";
 import { LookProvider } from "@/components/ui/look";
 
-// jsdom has no Web Animations API; Base UI's dialog asks for running
-// animations when it closes.
 if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
   Element.prototype.getAnimations = () => [];
 }
@@ -74,7 +69,7 @@ describe("ContextLensDialog", () => {
     vi.spyOn(bridgeApi, "contextWindows").mockResolvedValue(result);
     await mount();
     expect(dialog()).not.toBeNull();
-    expect(container.querySelector('[role="dialog"]')).toBeNull(); // portalled, not inline
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
     const text = dialog()!.textContent!;
     expect(text).toContain("Context lens");
     expect(text).toContain("2 live · 3 windows");
@@ -100,12 +95,12 @@ describe("ContextLensDialog", () => {
     expect(pressure.textContent).toContain("compacts ~186k");
     const bar = pressure.querySelector('[role="img"]')!;
     expect(bar.getAttribute("aria-label")).toBe("82% of the window is occupied");
-    expect(bar.children).toHaveLength(3); // two named segments and the hatch
+    expect(bar.children).toHaveLength(3);
     expect(bar.querySelector(".ctx-hatch-neutral")).not.toBeNull();
     const text = dialog()!.textContent!;
     expect(text).toContain("Messages");
     expect(text).toContain("Not attributed");
-    expect(text).toContain("44k"); // 164k − 70k − 50k
+    expect(text).toContain("44k");
     expect(text).toContain("MCP · railway");
     expect(text).toContain("3 of 47 tools loaded · rest on demand");
     expect(text).toContain("About 3 turns until it compacts");
@@ -153,8 +148,6 @@ describe("ContextLensDialog", () => {
     expect(classes.some(name => name.startsWith("grid-cols-[repeat(auto-fill"))).toBe(true);
     expect(classes).toContain("@3xl/lens:grid-cols-1");
     expect(classes).toContain("@3xl/lens:w-60");
-    // The panel sizes itself to its widest child, so a one-row strip that
-    // scrolls sideways pushes every card past the dialog's edge.
     expect(classes).not.toContain("grid-flow-col");
     expect(classes).not.toContain("overflow-x-auto");
     expect(list.closest('[class~="@container/lens"]')).not.toBeNull();
@@ -191,7 +184,6 @@ describe("ContextLensDialog", () => {
     const button = pressure.querySelector<HTMLButtonElement>('button[aria-label="Compact Chat"]')!;
     expect(button).not.toBeNull();
     expect(button.dataset.slot).toBe("button");
-    // Primary once the window is under pressure, quiet otherwise.
     expect(button.className).toContain("bg-primary");
     await act(async () => tabs()[1].click());
     const calm = dialog()!.querySelector<HTMLButtonElement>('[aria-label="Context pressure"] button[aria-label^="Compact"]')!;

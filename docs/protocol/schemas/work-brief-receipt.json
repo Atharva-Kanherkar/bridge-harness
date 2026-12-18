@@ -3,29 +3,16 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "WorkBriefReceiptOutcome": {
-      "description": "What a trigger got: a run it started, a run somebody else already holds, or a refusal with a stable code.",
-      "oneOf": [
-        {
-          "enum": [
-            "started",
-            "refused"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Another trigger's run is active; this one observes it rather than racing.",
-          "enum": [
-            "observed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "started",
+        "observed",
+        "refused"
+      ],
+      "type": "string"
     }
   },
-  "description": "`work/run_briefing` and `work/cancel_briefing` result.",
   "properties": {
     "code": {
-      "description": "A stable code for a refusal — `not_configured`, `cooldown`, `provider_unsupported` — never payload or provider text.",
       "type": [
         "string",
         "null"

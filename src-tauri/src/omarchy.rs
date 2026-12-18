@@ -1,29 +1,11 @@
-//! Omarchy theme sync: the shell reads the active Omarchy theme and hands it
-//! to the webview, which maps it onto Bridge's tokens.
-//!
-//! Omarchy keeps the active theme at `~/.local/state/omarchy/current/theme/`
-//! and replaces that directory on every switch, so the shell polls a cheap
-//! stamp (the theme name plus `colors.toml`'s size and mtime) rather than
-//! holding an inotify watch on a directory that is about to be swapped out.
-//!
-//! This is shell-to-webview transport, like `agent-event-batch`: desktop-local
-//! state with no daemon involvement, so it is not a protocol method. The
-//! palette is sent raw; `src/lib/omarchyTheme.ts` owns the token table.
-//!
-//! Parsing and detection are platform-neutral so they are tested everywhere.
-//! Only `install` does anything, and only on Linux.
-
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Shell to webview: the current theme, sent on request and on every switch.
 pub const THEME_EVENT: &str = "bridge-omarchy-theme";
-/// Webview to shell: "send me the current theme" (the webview boots after us).
 pub const THEME_REQUEST_EVENT: &str = "bridge-omarchy-theme-request";
-/// Short enough that a switch retints within a second.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,14 +18,10 @@ pub struct ThemePayload {
     pub font: Option<String>,
 }
 
-/// `~/.local/state/omarchy/current`, the parent of the swapped theme dir.
 pub fn current_dir(home: &Path) -> PathBuf {
     home.join(".local/state/omarchy/current")
 }
 
-/// On when the theme state exists, or when `omarchy` is installed and we are
-/// inside Hyprland. The second rule covers a fresh install before its first
-/// theme switch has written any state.
 pub fn detect(home: &Path, path_var: Option<&OsStr>, in_hyprland: bool) -> bool {
     if current_dir(home).join("theme").is_dir() {
         return true;
@@ -59,9 +37,6 @@ fn is_hex_color(value: &str) -> bool {
     matches!(digits.len(), 3 | 6 | 8) && digits.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// The hex colours a `colors.toml` names, and its mode, resolved with the same
-/// precedence as Omarchy's `omarchy-theme-color`: the `mode` key, the legacy
-/// `theme_type` key, a `light.mode` file beside it, background luminance, dark.
 pub fn parse_colors(text: &str, light_marker: bool) -> Option<(&'static str, BTreeMap<String, String>)> {
     let table: toml::Table = toml::from_str(text).ok()?;
     let string = |key: &str| table.get(key).and_then(toml::Value::as_str);
@@ -77,7 +52,6 @@ pub fn parse_colors(text: &str, light_marker: bool) -> Option<(&'static str, BTr
         Some("light") => "light",
         Some(_) => "dark",
         None if light_marker => "light",
-        // Omarchy resolves `bg` and ANSI `color0` to the background too.
         None => match ["background", "bg", "color0"].iter().find_map(|key| colors.get(*key)).map(String::as_str) {
             Some(bg) if bg.len() == 7 => {
                 let channel = |i: usize| u32::from_str_radix(&bg[i..i + 2], 16).unwrap_or(0);
@@ -89,15 +63,11 @@ pub fn parse_colors(text: &str, light_marker: bool) -> Option<(&'static str, BTr
     Some((mode, colors))
 }
 
-/// `fc-match` prints an alias list (`JetBrainsMono Nerd Font,JetBrainsMono NF`);
-/// Omarchy's `omarchy-font-current` takes the first entry, and so do we.
 pub fn first_font_alias(output: &str) -> Option<String> {
     let first = output.lines().next()?.split(',').next()?.trim();
     (!first.is_empty()).then(|| first.to_string())
 }
 
-/// The family Omarchy's `font set` configured. fontconfig is its source of
-/// truth; `shell.toml`'s `[font]` only holds sizes.
 pub fn system_font() -> Option<String> {
     let output = std::process::Command::new("fc-match")
         .args(["monospace", "-f", "%{family}\n"])
@@ -106,8 +76,6 @@ pub fn system_font() -> Option<String> {
     output.status.success().then(|| first_font_alias(&String::from_utf8_lossy(&output.stdout)))?
 }
 
-/// The active theme, or `None` when it is missing or unreadable (the previous
-/// palette stays on screen rather than flashing back to Graphite).
 pub fn read_theme(current: &Path, font: Option<String>) -> Option<ThemePayload> {
     let theme = current.join("theme");
     let text = std::fs::read_to_string(theme.join("colors.toml")).ok()?;
@@ -119,7 +87,6 @@ pub fn read_theme(current: &Path, font: Option<String>) -> Option<ThemePayload> 
     Some(ThemePayload { available: true, theme_name, mode, colors, font })
 }
 
-/// What a switch changes. Equal stamps mean nothing to re-send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stamp {
     name: Option<String>,
@@ -136,8 +103,6 @@ pub fn stamp(current: &Path) -> Option<Stamp> {
     })
 }
 
-/// Answer the webview's request and follow theme switches. A no-op unless
-/// this is Linux and Omarchy is detected.
 pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if !cfg!(target_os = "linux") {
         return;
@@ -149,8 +114,6 @@ pub fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Re-send the current theme now. Omarchy's `theme-set.d` hook calls this
-/// through `bridge-deck --omarchy retint`, as a backstop to the poll.
 pub fn retint<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Emitter;
     if !cfg!(target_os = "linux") {
@@ -162,8 +125,6 @@ pub fn retint<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Compiled on every platform so it type-checks on macOS CI too; only
-/// `install` decides whether it runs.
 fn follow<R: tauri::Runtime>(app: &tauri::AppHandle<R>, current: PathBuf) {
     use tauri::{Emitter, Listener};
 
@@ -175,8 +136,6 @@ fn follow<R: tauri::Runtime>(app: &tauri::AppHandle<R>, current: PathBuf) {
         }
     });
 
-    // Also push once now. Whichever side is up first, the webview gets the
-    // palette: if its request beat this listener, it was already listening.
     if let Some(payload) = read_theme(&current, system_font()) {
         let _ = app.emit(THEME_EVENT, payload);
     }
@@ -317,7 +276,6 @@ mod tests {
         let renamed = stamp(&current).unwrap();
         assert_ne!(renamed, first);
 
-        // Omarchy swaps the whole dir; a different palette changes the size.
         std::fs::remove_dir_all(current.join("theme")).unwrap();
         std::fs::create_dir_all(current.join("theme")).unwrap();
         std::fs::write(current.join("theme/colors.toml"), "background = \"#282828\"\naccent = \"#fabd2f\"\n").unwrap();

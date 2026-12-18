@@ -1,5 +1,3 @@
-//! Compiled only under #[cfg(test)] from post.rs.
-
 use super::*;
 use bridge_protocol::messages::{ReviewJobStatus as Status, ReviewTrigger};
 use serde_json::{json, Value};
@@ -318,26 +316,21 @@ fn rate_limit_responses_wait_and_permission_refusals_fail() {
         other => panic!("expected a rate limit, got {other:?}"),
     };
 
-    // Primary limit: no requests left, wait for the reset.
     let (message, wait) = waits(reply(
         "403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000120",
         r#"{"message":"API rate limit exceeded for user ID 1."}"#,
     ));
     assert_eq!(wait, Duration::from_secs(120));
     assert_eq!(message, "GitHub is rate limiting Bridge. It will try again shortly.", "plain words, not GitHub's");
-    // Secondary limit with Retry-After, as a 403 and as a 429.
     for status in ["403 Forbidden", "429 Too Many Requests"] {
         let (_, wait) = waits(reply(&format!("{status}\r\nRetry-After: 30"), r#"{"message":"You have exceeded a secondary rate limit."}"#));
         assert_eq!(wait, Duration::from_secs(30), "{status}");
     }
-    // Saying so without headers: at least a minute.
     assert_eq!(waits(reply("403 Forbidden", r#"{"message":"You have exceeded a secondary rate limit."}"#)).1, Duration::from_secs(60));
     assert_eq!(waits(reply("429 Too Many Requests", "")).1, Duration::from_secs(60));
-    // The same through gh's own error text.
     let throttled = gh_error(GithubSurfaceError::CommandFailed { operation: "list reviews", stderr: "HTTP 403: API rate limit exceeded".into() });
     assert!(matches!(throttled, StepError::RateLimited(_, wait) if wait == Duration::from_secs(60)), "{throttled:?}");
 
-    // A permission refusal is a 403 too, with requests to spare: it fails.
     let refused = step(reply(
         "403 Forbidden\r\nX-RateLimit-Remaining: 4999\r\nX-RateLimit-Reset: 1800000120",
         r#"{"message":"Resource not accessible by integration"}"#,
@@ -356,7 +349,6 @@ fn returned(id: &str, path: &str, line: u32, body: &str) -> ReturnedComment {
 #[test]
 fn returned_comments_map_back_to_findings() {
     let job = job(ReviewPostMode::Draft);
-    // Two findings on one line: the exact body decides which is which.
     let first = finding("a", ReviewFindingDecision::Kept);
     let mut second = finding("b", ReviewFindingDecision::Kept);
     second.path = first.path.clone();
@@ -376,8 +368,6 @@ fn returned_comments_map_back_to_findings() {
             PostedFinding { finding_id: "o".into(), comment_id: None },
         ]
     );
-    // Comments GitHub did not return still posted: the review was created
-    // with all of them or none.
     let unlisted = posted_now(&plan, &[]);
     assert_eq!(unlisted.len(), 3);
     assert!(unlisted.iter().all(|finding| finding.comment_id.is_none()));
@@ -391,7 +381,6 @@ fn a_found_review_marks_only_what_it_holds() {
     let mut gone = finding("g", ReviewFindingDecision::Kept);
     gone.outside_diff = true;
     let plan = build(&input(&job, vec![finding("a", ReviewFindingDecision::Kept), finding("b", ReviewFindingDecision::Kept), outside.clone(), gone]));
-    // An earlier attempt posted `a` (with another footer) and `o`, not `b` or `g`.
     let found = FoundReview {
         id: "5".into(),
         url: "https://github.com/octo/repo/pull/7#pullrequestreview-5".into(),
@@ -437,8 +426,6 @@ fn gh_errors_map_to_retry_or_fail() {
     ));
 }
 
-// --- posting through `gh`, with the real runner --------------------------------
-
 use crate::reviews::prepare::LiveSteps;
 use crate::reviews::runner::{Runner, RunnerConfig};
 use crate::reviews::steps::{DraftFinding, PassOutcome, PassRequest, Prepared, ReviewSteps};
@@ -447,8 +434,6 @@ use rusqlite::params;
 use std::path::Path;
 use std::time::Duration;
 
-/// A `gh` that keeps the PR's reviews in files: a POST stores the review
-/// it was given (so a later list finds its marker) unless told to refuse.
 const STUB: &str = r#"#!/bin/sh
 # Answers as `gh api --include` does: status line, headers, blank line, body.
 # The review-specific comments endpoint answers in its real shape, without
@@ -486,14 +471,11 @@ case "$endpoint" in
 esac
 "#;
 
-/// The PR's review comments as GitHub lists them: one from an earlier review
-/// on the same line first, then the one review 555 made.
 const PR_COMMENTS: &str = r#"[
     {"id":700,"pull_request_review_id":444,"path":"a.rs","line":2,"original_line":2,"side":"RIGHT","body":"older"},
     {"id":901,"pull_request_review_id":555,"path":"a.rs","line":null,"original_line":2,"side":"RIGHT","body":"as posted"}
 ]"#;
 
-/// Real posting; preparation and the reviewer are scripted.
 struct Offline {
     live: LiveSteps,
     findings: Vec<DraftFinding>,
@@ -742,7 +724,6 @@ fn a_post_that_timed_out_after_github_took_it_is_not_posted_twice() {
     assert_eq!(job.status, Status::Posted, "{:?}", job.error);
     assert_eq!(job.posted_review_id.as_deref(), Some("555"), "the review GitHub already had");
     assert_eq!(fixture.posts(), 1, "one review on GitHub");
-    // The found review says which commit it is on, and that is the posted head.
     let posted_head = store::latest_posted_head(&fixture.core.db.lock().unwrap(), store::PrKey::of(&job)).unwrap();
     assert_eq!(posted_head.as_deref(), Some(job.head_sha.as_str()));
     let recorded: Option<String> = fixture.core.db.lock().unwrap()
@@ -807,9 +788,6 @@ fn gh_text(gh: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
-/// A live core whose `gh` is the real one, and a posting job of the sandbox
-/// PR holding a single-line, a range, a LEFT and an outside-diff finding, all
-/// kept.
 fn live_posting_job(
     gh: &Path,
     (owner, name, number, head): (&str, &str, u64, &str),
@@ -889,13 +867,6 @@ fn live_posting_job(
     (dir, core, job)
 }
 
-/// Posts one `COMMENT` review to a real pull request with a single-line,
-/// a multi-line and a LEFT comment, checks GitHub placed each where it was
-/// sent, and checks a second post finds the marker instead of posting
-/// again. Run only against a sandbox repository:
-/// `BRIDGE_REVIEW_LIVE_REPO=owner/name BRIDGE_REVIEW_LIVE_PR=n cargo test
-/// -p bridge-core --lib live_post_on_a_sandbox_pr -- --ignored --nocapture`.
-/// The PR needs a hunk with two added lines and a hunk with an old line.
 #[test]
 #[ignore = "posts to a real sandbox pull request"]
 fn live_post_on_a_sandbox_pr() {
@@ -932,7 +903,6 @@ fn live_post_on_a_sandbox_pr() {
     .unwrap();
     assert_eq!(review["state"], "COMMENTED", "{review}");
     assert_eq!(review["commit_id"], json!(head));
-    // The PR's comments carry line and side; the review's own list does not.
     let comments: Value = serde_json::from_str(&gh_text(
         &gh,
         &["api", &format!("repos/{repository}/pulls/{number}/comments?per_page=100")],

@@ -1,25 +1,12 @@
-//! Outgoing: messages a chat drafts for a person or a place.
-//!
-//! An agent drafts one through the `outgoing_draft` tool on Bridge's own MCP
-//! server; the person edits, fixes, copies, discards or sends it from a card in the
-//! transcript. Send requires a one-use approval bound to the exact revision,
-//! destination, rendered text and image digests.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// The longest body a draft may carry, in characters.
 pub const MAX_OUTGOING_BODY_CHARS: usize = 8000;
 
-/// The longest body Slack's connector takes in one text element.
 pub const SLACK_MAX_ELEMENT_CHARS: usize = 5000;
-/// Images one draft may carry, and the largest each may be.
 pub const MAX_OUTGOING_ATTACHMENTS: usize = 4;
 pub const MAX_OUTGOING_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 
-/// How a destination takes text. `slackMarkdown` is standard Markdown that
-/// Slack's connector converts itself (tables, headings and fenced code
-/// included); `slack` is mrkdwn, for text pasted into Slack by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum OutgoingFormat {
@@ -29,11 +16,6 @@ pub enum OutgoingFormat {
     Plain,
 }
 
-/// Where a draft is addressed. Names are kept as the agent wrote them
-/// (`#dev`, `@nina`); they are resolved to ids before offering send approval.
-///
-/// `rename_all` renames the variant tags only, so multi-word fields carry an
-/// explicit rename to stay camelCase on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OutgoingDestination {
@@ -50,7 +32,6 @@ pub enum OutgoingDestination {
     Clipboard { format: OutgoingFormat },
 }
 
-/// Where a draft is in its life. `copied` returns to `draft` on an edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum OutgoingState {
@@ -62,33 +43,24 @@ pub enum OutgoingState {
     Failed,
 }
 
-/// One style-rule finding. `fixed` means Bridge already changed the text;
-/// a fixable finding that is not fixed is what the card's Fix button applies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OutgoingLintFinding {
-    /// `no_em_dash`, `no_ai_attribution`, `slack_table`, `slack_heading`, `max_lines`.
     pub rule: String,
     pub message: String,
-    /// 1-based line in the body, when the finding has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
     pub fixable: bool,
     pub fixed: bool,
 }
 
-/// An image a draft carries: a local file, checked to be an image by its
-/// content when attached and again when read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OutgoingAttachment {
     pub path: String,
     pub name: String,
-    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
     pub mime: String,
     pub bytes: u64,
-    /// Hex SHA-256 of the bytes when attached. A read refuses a file whose
-    /// digest moved, so the image cannot change outside the draft's revision.
     #[serde(default)]
     pub sha256: String,
 }
@@ -98,27 +70,18 @@ pub struct OutgoingAttachment {
 pub struct OutgoingMessage {
     pub id: String,
     pub session_id: String,
-    /// The draft this one was copied from when its chat was forked. The
-    /// fork's transcript still names the original id, so a card looks for
-    /// either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
     pub destination: OutgoingDestination,
-    /// The chip text: `Slack · #dev · thread`, `GitHub · owner/repo#123`.
     pub label: String,
     pub format: OutgoingFormat,
-    /// The text as written, in Markdown.
     pub body: String,
-    /// The body as the destination shows it.
     pub rendered: String,
     pub lint: Vec<OutgoingLintFinding>,
-    /// Images to send with the text, in order.
     #[serde(default)]
     pub attachments: Vec<OutgoingAttachment>,
     pub state: OutgoingState,
-    /// Bumped on every text change; edits and copies name the revision they saw.
     pub revision: u32,
-    /// Why the person wants this message, in the agent's words.
     pub reason: String,
     pub created_at: String,
     pub updated_at: String,
@@ -141,7 +104,6 @@ pub struct ListOutgoingParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListOutgoingResult {
-    /// Oldest first, discarded ones included.
     pub items: Vec<OutgoingMessage>,
 }
 
@@ -149,16 +111,11 @@ pub struct ListOutgoingResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateOutgoingParams {
     pub id: String,
-    /// The revision the editor saw. A stale one is refused.
     pub revision: u32,
-    /// The new body; omitted keeps the current one (for a Fix alone).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    /// Apply every fixable style rule to the body.
     #[serde(default)]
     pub apply_fixes: bool,
-    /// Replace the attached images with these local paths (the card sends
-    /// the list minus one to remove an image).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
 }
@@ -179,7 +136,6 @@ pub struct CopyOutgoingParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CopyOutgoingResult {
-    /// The rendered text, for the client to put on the clipboard.
     pub text: String,
     pub item: OutgoingMessage,
 }
@@ -234,8 +190,6 @@ mod tests {
     }
 }
 
-/// Sending is a two-call operation. Only the UI returns the one-use token
-/// after the person approves the exact effect. An agent cannot invoke this.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SendOutgoingParams {

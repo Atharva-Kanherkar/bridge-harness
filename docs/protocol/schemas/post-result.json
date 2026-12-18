@@ -3,28 +3,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "PostReason": {
-      "oneOf": [
-        {
-          "enum": [
-            "shown"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The chat already posted three times in the last five minutes.",
-          "enum": [
-            "rateLimited"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A value added after this client was built.",
-          "enum": [
-            "other"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "shown",
+        "rateLimited",
+        "other"
+      ],
+      "type": "string"
     }
   },
   "properties": {

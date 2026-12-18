@@ -1,27 +1,4 @@
 #!/usr/bin/env node
-// Where a chat's time goes between pressing Send and the first token, measured
-// from what a real Bridge data directory already recorded.
-//
-//   node scripts/latency-report.mjs [--since 2026-10-01] [--data-dir <dir>] [--json]
-//
-// Reads bridge.db and bridge-telemetry.db read-only. The hops it can see:
-//
-//   new chat   chat.created ─▶ harness launched ─▶ user.message persisted
-//   every send user.message ─▶ harness requesting (turn.started) ─▶ first delta
-//
-// `chat.created` is written when the first message is submitted (#350), so it
-// stands in for the Send click on a new chat. Nothing before `user.message` is
-// recorded for a follow-up send, and nothing after the daemon persists a frame
-// is recorded at all. Those hops come from the `latency.*` ledger rows
-// (bridge-core/src/latency.rs), reported under `ledger.*` once a build that
-// writes them has run:
-//
-//   ledger.client.<flow>.<step>    the webview: click to each boundary
-//   ledger.rpc.<method>            the daemon: per send-path request, plus response bytes
-//   ledger.rpc_window.<method>     the daemon: state reads and slow requests, per minute
-//   ledger.launch.<step>           start_chat: resolve, prompt, context, spawn, ...
-//   ledger.submit.<step>           submit_input: gates, resume, route, prepare, deliver
-//   ledger.harness.<mark>          Claude Code, from the message on stdin
 
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync } from "node:fs";
@@ -37,9 +14,6 @@ const dataDir = flag("--data-dir", join(homedir(), "Library/Application Support/
 const since = flag("--since", new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10));
 const asJson = args.includes("--json");
 const USER_KINDS = ["direct", "orchestrator"];
-// A first delta later than this after a send belongs to something else: a
-// queued message, a send into a dead process, a stalled provider. Counted
-// separately so one stuck chat cannot become the p99 of a healthy path.
 const STALE_MS = 10 * 60_000;
 
 const db = new DatabaseSync(join(dataDir, "bridge.db"), { readOnly: true });
@@ -83,8 +57,6 @@ const entriesFor = db.prepare(
     WHERE session_id=? AND kind IN (${ENTRY_KINDS.map(() => "?").join(",")})
     ORDER BY sequence`,
 );
-// The first thing the model produced, of any kind. Text alone undercounts: a
-// turn that opens with a tool call or a thinking block has already answered.
 const OUTPUT_SPANS = [
   "gen_ai.message_delta", "gen_ai.reasoning_delta", "gen_ai.reasoning_started", "gen_ai.message_started",
   "gen_ai.tool_started", "gen_ai.command_started", "gen_ai.file_change_started",
@@ -98,7 +70,6 @@ const textFor = telemetry?.prepare(
   "SELECT started_at FROM telemetry_spans WHERE trace_id=? AND name='gen_ai.message_delta' ORDER BY started_at",
 );
 
-/** First value in a sorted array that is >= `from` and < `to`. */
 function firstIn(sorted, from, to) {
   let lo = 0, hi = sorted.length;
   while (lo < hi) {
@@ -116,8 +87,6 @@ for (const session of sessions) {
   const outputs = outputsFor ? outputsFor.all(session.id, ...OUTPUT_SPANS).map((row) => ms(row.started_at)) : [];
   const texts = textFor ? textFor.all(session.id).map((row) => ms(row.started_at)) : [];
   const sinceMs = ms(since);
-  // Claude Code's own init frame also maps to session.started; Bridge's launch
-  // is the one that is not `init`.
   const isLaunch = (entry) => entry.kind === "session.started" && entry.subtype !== "init";
   let inTurn = false;
   let lastLaunch = NaN;
@@ -129,8 +98,6 @@ for (const session of sessions) {
     if (entry.kind === "turn.started") inTurn = true;
     if (entry.kind === "turn.completed") inTurn = false;
 
-    // Two entries the adapter derives from one Claude status frame: whatever
-    // separates them is Bridge persisting the first one.
     if (entry.kind === "session.status" && entry.status === "requesting") {
       const next = entries[index + 1];
       if (next?.kind === "turn.started" && next.sequence === entry.sequence + 1 && entry.at >= sinceMs) {
@@ -181,7 +148,6 @@ for (const session of sessions) {
   }
 }
 
-// The latency ledger: every hop the forest cannot show.
 const sessionHarness = new Map(db.prepare("SELECT id, harness FROM sessions").all().map((row) => [row.id, row.harness]));
 for (const row of db.prepare("SELECT kind, entity_id, body FROM events WHERE source='latency' AND created_at >= ?").iterate(since)) {
   let body;
@@ -193,11 +159,9 @@ for (const row of db.prepare("SELECT kind, entity_id, body FROM events WHERE sou
   } else if (kind === "rpc_window") {
     add(`ledger.rpc_window.${body.method}.mean`, harness, body.meanMs);
     add(`ledger.rpc_window.${body.method}.max`, harness, body.maxMs);
-    // Calls per minute, shown in the seconds columns: value / 1000 prints calls.
     add(`ledger.rpc_window.${body.method}.calls_per_min`, harness, (body.calls / (body.windowMs / 60_000)) * 1000);
   } else if (kind === "rpc") {
     add(`ledger.rpc.${body.method}`, harness, body.totalMs);
-    // Shown in the seconds columns as KB: value / 1000 prints kilobytes.
     add(`ledger.rpc_response_kb.${body.method}`, harness, (body.bytes / 1024) * 1000);
   } else if (kind === "harness") {
     for (const [name, at] of Object.entries(body.turn ?? {})) if (name.endsWith("Ms")) add(`ledger.harness.${name}`, harness, at);
@@ -207,7 +171,6 @@ for (const row of db.prepare("SELECT kind, entity_id, body FROM events WHERE sou
   }
 }
 
-// Spawn-to-ready, which the adapters print but nothing stores.
 const logPath = join(dataDir, "bridged.log");
 if (existsSync(logPath)) {
   const pattern = /spawn-to-ready harness=(\w+) boundary=(\w+) elapsed_ms=(\d+)/;

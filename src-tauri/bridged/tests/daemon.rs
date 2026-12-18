@@ -1,6 +1,3 @@
-//! Socket-level integration tests: a protocol client driving a real daemon —
-//! ownership, handshake enforcement, typed dispatch, events, and recovery.
-
 use bridged::{Daemon, DaemonConfig, StartupError, TOKEN_FILE_NAME};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -9,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-/// Point OpenCode at a nonexistent executable so background discovery fails
-/// immediately instead of spawning a real OpenCode server.
 fn seed_data_dir(data_dir: &Path) {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
     let mut opencode = bridge_core::agent_config::state(&db)
@@ -38,8 +33,6 @@ impl RunningDaemon {
         let (daemon, listener) = Daemon::start(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             socket_path: None,
-            // No HTTP listener in tests: parallel tests must not fight over
-            // a fixed port. The health surface has its own unit coverage.
             health_addr: None,
             browser_extension_path: data_dir.join("no-extension"),
             handshake_timeout: Duration::from_millis(400),
@@ -90,8 +83,6 @@ impl Client {
         serde_json::from_str(&line).expect("frames are JSON")
     }
 
-    /// Receive frames until the response with `id` arrives, collecting any
-    /// interleaved notifications.
     fn recv_response(&mut self, id: impl Into<Value>) -> (Value, Vec<Value>) {
         let id = id.into();
         let mut notifications = Vec::new();
@@ -160,8 +151,6 @@ fn browser_frame_polling_uses_the_typed_daemon_contract() {
 
 #[test]
 fn the_daemon_serves_the_api_key_proxy_its_sessions_are_told_about() {
-    // The daemon is the default host and owns every session, so it has to
-    // answer on the port the agents' instructions name.
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
     let endpoint = running
@@ -251,9 +240,6 @@ fn a_session_is_created_driven_and_observed_end_to_end_over_the_socket() {
         .as_array()
         .unwrap()
         .contains(&json!("sessions")));
-    // The daemon names its own binary, so a launcher holding a newer build
-    // can tell this daemon is stale. The id is the test binary's here — what
-    // matters on the wire is presence and shape.
     let build_id = handshake["result"]["buildId"]
         .as_str()
         .expect("the daemon reports the build identity of its own executable");
@@ -264,7 +250,6 @@ fn a_session_is_created_driven_and_observed_end_to_end_over_the_socket() {
         "this in-process daemon and this test share an executable"
     );
 
-    // Observe: the daemon read the token from the file it wrote.
     let on_disk =
         std::fs::read_to_string(fixture.path().join(TOKEN_FILE_NAME)).unwrap();
     assert_eq!(on_disk.trim(), running.token);
@@ -272,15 +257,11 @@ fn a_session_is_created_driven_and_observed_end_to_end_over_the_socket() {
     let (health, _) = client.call(1, "health/health", None);
     assert_eq!(health["result"]["ok"], json!(true));
 
-    // Create: a direct shell chat needs no provider binary.
     let (created, _) = client.call(2, "sessions/create_chat", Some(json!({"harness": "shell"})));
     let sessions = created["result"]["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 1);
     let session_id = sessions[0]["id"].as_str().unwrap().to_owned();
 
-    // Observe: events published on the core bus reach this connection as
-    // JSON-RPC notifications, refetch hints and durable agent events alike.
-    // (That mutations publish after commit is bridge-core's own coverage.)
     running.daemon.core.events.publish(bridge_core::events::CoreEvent::StateChanged);
     running
         .daemon
@@ -309,7 +290,6 @@ fn a_session_is_created_driven_and_observed_end_to_end_over_the_socket() {
     assert_eq!(agent["params"]["sessionId"], json!(session_id));
     assert_eq!(agent["params"]["sequence"], json!(1), "durable events carry their cursor");
 
-    // Replay: the durable history for a fresh chat is empty, from cursor 0.
     let (replayed, _) = client.call(
         5,
         "sessions/replay_session_events",
@@ -317,8 +297,6 @@ fn a_session_is_created_driven_and_observed_end_to_end_over_the_socket() {
     );
     assert_eq!(replayed["result"], json!([]));
 
-    // Drive: sending a turn to a chat that has not started fails inside the
-    // runtime — proving dispatch reached the live-turn kernel, not a stub.
     let (turn, _) = client.call(
         6,
         "sessions/send_turn",
@@ -336,12 +314,10 @@ fn the_handshake_gate_rejects_wrong_tokens_versions_and_orderings() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
 
-    // Wrong token → 2001 unauthorized.
     let mut client = Client::connect(&running.socket_path);
     let rejected = client.handshake("not-the-token");
     assert_eq!(rejected["error"]["code"], json!(2001));
 
-    // Missing token → 2001 as well.
     let mut client = Client::connect(&running.socket_path);
     client.send(json!({
         "jsonrpc": "2.0", "id": 0, "method": "protocol/handshake",
@@ -352,7 +328,6 @@ fn the_handshake_gate_rejects_wrong_tokens_versions_and_orderings() {
     }));
     assert_eq!(client.recv()["error"]["code"], json!(2001));
 
-    // Incompatible major → 2000, and the rejection names both versions.
     let mut client = Client::connect(&running.socket_path);
     client.send(json!({
         "jsonrpc": "2.0", "id": 0, "method": "protocol/handshake",
@@ -366,13 +341,11 @@ fn the_handshake_gate_rejects_wrong_tokens_versions_and_orderings() {
     assert_eq!(rejected["error"]["code"], json!(2000));
     assert!(rejected["error"]["data"]["serverProtocolVersion"].is_object());
 
-    // Any other first request → invalid_request; the connection closes.
     let mut client = Client::connect(&running.socket_path);
     client.send(json!({"jsonrpc": "2.0", "id": 9, "method": "health/health"}));
     let rejected = client.recv();
     assert_eq!(rejected["error"]["code"], json!(-32600));
 
-    // A second handshake on an authenticated connection is invalid too.
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
     let again = client.handshake(&running.token);
@@ -388,15 +361,12 @@ fn dispatch_validates_params_against_the_contract() {
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
 
-    // Unknown method.
     let (response, _) = client.call(1, "sessions/no_such_method", None);
     assert_eq!(response["error"]["code"], json!(-32601));
 
-    // Missing required field.
     let (response, _) = client.call(2, "workspaces/create_workspace", Some(json!({})));
     assert_eq!(response["error"]["code"], json!(-32602));
 
-    // snake_case where the wire is camelCase.
     let (response, _) = client.call(
         3,
         "sessions/replay_session_events",
@@ -404,15 +374,9 @@ fn dispatch_validates_params_against_the_contract() {
     );
     assert_eq!(response["error"]["code"], json!(-32602));
 
-    // Malformed harness id. `harness` stopped being a closed enum when the
-    // marketplace opened it, so a *well-formed* id Bridge cannot run — like
-    // `cursor`, a real registry agent — parses here and fails later with an
-    // error naming the harness. Only a malformed one is `invalid_params`.
     let (response, _) = client.call(4, "sessions/create_chat", Some(json!({"harness": "Cursor"})));
     assert_eq!(response["error"]["code"], json!(-32602));
 
-    // Unknown field on an otherwise valid payload — 0.5-era contracts reject
-    // fields they do not name (pre-0.5 schemas stay open for compatibility).
     let (response, _) = client.call(
         5,
         "terminal/open_terminal",
@@ -420,11 +384,9 @@ fn dispatch_validates_params_against_the_contract() {
     );
     assert_eq!(response["error"]["code"], json!(-32602));
 
-    // Params sent to a contracted-parameterless method.
     let (response, _) = client.call(6, "state/get_state", Some(json!({"verbose": true})));
     assert_eq!(response["error"]["code"], json!(-32602));
 
-    // The connection survives every rejection above.
     let (health, _) = client.call(7, "health/health", None);
     assert_eq!(health["result"]["ok"], json!(true));
 
@@ -433,9 +395,6 @@ fn dispatch_validates_params_against_the_contract() {
 
 #[test]
 fn a_harness_unknown_at_compile_time_round_trips_entirely_over_rpc() {
-    // The acceptance criterion for opening `HarnessId`: an id that no build of
-    // Bridge has ever named must survive create -> persist -> replay ->
-    // snapshot, driven over the socket with no desktop app running.
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
     let mut client = Client::connect(&running.socket_path);
@@ -455,7 +414,6 @@ fn a_harness_unknown_at_compile_time_round_trips_entirely_over_rpc() {
         "the id comes back exactly as it was sent — the agent, not how it is run"
     );
 
-    // Persisted, not merely echoed: a fresh read of the snapshot agrees.
     let (state, _) = client.call(2, "state/get_state", None);
     let persisted = state["result"]["sessions"]
         .as_array()
@@ -465,7 +423,6 @@ fn a_harness_unknown_at_compile_time_round_trips_entirely_over_rpc() {
         .expect("the session is in the snapshot");
     assert_eq!(persisted["harness"], json!("gemini"));
 
-    // Replay is reachable for it like any other session.
     let (replayed, _) = client.call(
         3,
         "sessions/replay_session_events",
@@ -473,9 +430,6 @@ fn a_harness_unknown_at_compile_time_round_trips_entirely_over_rpc() {
     );
     assert!(replayed["result"].is_array(), "{replayed}");
 
-    // Starting it fails by naming the harness, not by quietly running another
-    // one. Nothing installs agents yet, so every non-built-in id is
-    // uninstalled here — exactly the uninstalled-agent case.
     let (start, _) = client.call(4, "sessions/start_chat", Some(json!({"sessionId": session_id})));
     let message = start["error"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -483,14 +437,10 @@ fn a_harness_unknown_at_compile_time_round_trips_entirely_over_rpc() {
         "starting an uninstalled harness must name it: {start}"
     );
 
-    // A malformed id is refused; a well-formed one Bridge cannot run is not a
-    // parse error. Naming and availability are different questions.
     let (rejected, _) = client.call(5, "sessions/create_chat", Some(json!({"harness": "Gemini"})));
     assert_eq!(rejected["error"]["code"], json!(-32602));
     assert!(rejected["error"]["message"].as_str().unwrap().contains("Gemini"));
 
-    // A registry agent that shares a built-in's name is that built-in — one
-    // agent, one id, one history, never two competing entries.
     let (builtin, _) = client.call(6, "sessions/create_chat", Some(json!({"harness": "opencode"})));
     let harnesses: Vec<&str> = builtin["result"]["sessions"]
         .as_array()
@@ -534,9 +484,6 @@ fn a_killed_daemons_interrupted_turn_is_surfaced_after_restart() {
     let fixture = tempfile::tempdir().unwrap();
     let data_dir = fixture.path();
 
-    // Simulate the aftermath of kill -9 mid-turn: a session mid-`working`
-    // with a tracked adapter PID and an active turn, exactly what a dead
-    // daemon leaves in SQLite.
     seed_data_dir(data_dir);
     let orphan = {
         let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
@@ -556,8 +503,6 @@ fn a_killed_daemons_interrupted_turn_is_surfaced_after_restart() {
         child
     };
 
-    // The "restarted" daemon boots on the same directory: the lease is free
-    // (the old owner is dead), and boot-time recovery cleans up.
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: data_dir.to_path_buf(),
         socket_path: None,
@@ -585,8 +530,6 @@ fn a_killed_daemons_interrupted_turn_is_surfaced_after_restart() {
         json!("stopped"),
         "the interrupted turn is surfaced as a stopped session, not left 'working'"
     );
-    // Recovery also cleared the dead adapter's tracked PID and reconciled the
-    // workspace off 'working' — the session is restartable, not wedged.
     assert_eq!(state["result"]["workspaces"][0]["status"], json!("ready"));
 
     daemon.state.shutting_down.store(true, Ordering::SeqCst);
@@ -594,7 +537,6 @@ fn a_killed_daemons_interrupted_turn_is_surfaced_after_restart() {
     daemon.shutdown(Duration::from_secs(5));
 }
 
-/// A real, tracked OS process without calling a live model provider.
 struct ShutdownRuntime {
     child: std::process::Child,
     provider_id: String,
@@ -619,7 +561,6 @@ impl bridge_core::adapters::AdapterRuntime for ShutdownRuntime {
 
 impl Drop for ShutdownRuntime {
     fn drop(&mut self) {
-        // Also reap the fixture when an assertion fails before daemon shutdown.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -666,8 +607,6 @@ fn clean_shutdown_retires_provider_claims_without_failing_finished_chats_on_rest
             ).unwrap();
         }
         if id == "reader-exit" {
-            // The reader already removed the runtime, but its durable cleanup
-            // has not run yet when shutdown takes its snapshot.
             runtime.child.kill().unwrap();
             runtime.child.wait().unwrap();
         } else {
@@ -679,8 +618,6 @@ fn clean_shutdown_retires_provider_claims_without_failing_finished_chats_on_rest
     assert_eq!(reasons.lock().unwrap().as_slice(), &[bridge_core::adapters::ShutdownReason::AppShutdown; 5]);
     assert!(core.adapters.lock().unwrap().is_empty());
     {
-        // Check before store::open can repair anything: shutdown itself must
-        // commit the stopped state and remove both durable process claims.
         let db = core.db.lock().unwrap();
         for (id, previous, expected) in cases {
             let saved: (String, Option<String>, Option<i64>, Option<String>, String) = db.query_row(
@@ -771,9 +708,6 @@ fn oversized_frames_are_refused_with_a_bounded_error() {
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
 
-    // A background notification may precede the framing error. Leave one
-    // buffered deliberately so this verifies response matching independently
-    // of discovery/pricing startup timing.
     running.daemon.core.events.publish(bridge_core::events::CoreEvent::AdaptersChanged);
     assert!(!client.reader.fill_buf().expect("a notification arrives").is_empty());
 
@@ -782,7 +716,6 @@ fn oversized_frames_are_refused_with_a_bounded_error() {
         "jsonrpc": "2.0", "id": 1, "method": "sessions/send_turn",
         "params": {"sessionId": "s", "text": huge},
     }));
-    // The oversized body is never parsed, so its request id cannot be echoed.
     let (response, notifications) = client.recv_response(Value::Null);
     assert!(!notifications.is_empty(), "the error follows a valid notification");
     assert_eq!(response["error"]["code"], json!(-32600));
@@ -819,8 +752,6 @@ fn connection_slots_are_released_after_clean_disconnects() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
 
-    // Churn more clean connections than the daemon has slots; each must give
-    // its slot back promptly even though the event bus stays quiet.
     for round in 0..(bridged::MAX_CONNECTIONS + 4) {
         let mut client = Client::connect(&running.socket_path);
         let handshake = client.handshake(&running.token);
@@ -837,7 +768,6 @@ fn connection_slots_are_released_after_clean_disconnects() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    // And the daemon still serves.
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
     let (health, _) = client.call(1, "health/health", None);
@@ -851,8 +781,6 @@ fn a_silent_connection_is_reclaimed_at_the_handshake_deadline() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
 
-    // Connect and say nothing. The daemon (400ms handshake deadline in
-    // tests) must reject and close rather than let the slot be parked on.
     let mut client = Client::connect(&running.socket_path);
     let started = Instant::now();
     let rejection = client.recv();
@@ -878,29 +806,20 @@ fn cancellation_and_envelope_semantics_follow_json_rpc() {
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
 
-    // Request-form $/cancel is a malformed use of a notification: the daemon
-    // must not claim success for a cancellation that cannot happen.
     let (response, _) = client.call(1, "$/cancel", Some(json!({"id": 99})));
     assert_eq!(response["error"]["code"], json!(-32600));
     assert!(response["error"]["message"].as_str().unwrap().contains("interrupt_turn"));
 
-    // Notification-form $/cancel gets no response; the connection moves on.
-    // Background discovery may publish a valid notification between any of
-    // these replies. The response helper must still reject an extra response
-    // (including one with a null id) without mistaking that event for a reply.
     running.daemon.core.events.publish(bridge_core::events::CoreEvent::AdaptersChanged);
     client.send(json!({"jsonrpc": "2.0", "method": "$/cancel", "params": {"id": 99}}));
     let (health, _) = client.call(2, "health/health", None);
     assert_eq!(health["result"]["ok"], json!(true));
 
-    // A structurally invalid request echoes its id with invalid_request —
-    // not a parse error with a null id.
     client.send(json!({"jsonrpc": "2.0", "id": 7, "params": {}}));
     let (response, _) = client.recv_response(7);
     assert_eq!(response["id"], json!(7));
     assert_eq!(response["error"]["code"], json!(-32600));
 
-    // Non-JSON is the parse-error case, with the null id the spec requires.
     client.writer.write_all(b"not json at all\n").unwrap();
     client.writer.flush().unwrap();
     let (response, _) = client.recv_response(Value::Null);
@@ -917,13 +836,9 @@ fn requests_after_shutdown_are_refused_with_their_own_id() {
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
 
-    // Discovery can notify this connection before the shutdown refusal. Queue
-    // that traffic explicitly so it cannot be mistaken for a null-id reply.
     running.daemon.core.events.publish(bridge_core::events::CoreEvent::AdaptersChanged);
     running.daemon.state.shutting_down.store(true, Ordering::SeqCst);
     client.send(json!({"jsonrpc": "2.0", "id": 41, "method": "health/health"}));
-    // The read loop may close the connection on an idle poll before reading
-    // the frame; a refusal, when one arrives, must carry the request's id.
     loop {
         let mut line = String::new();
         match client.reader.read_line(&mut line) {
@@ -949,8 +864,6 @@ fn requests_after_shutdown_are_refused_with_their_own_id() {
     running.stop();
 }
 
-/// An adapter runtime that records approval responses, standing in for a live
-/// provider process.
 struct RecordingRuntime {
     responded: std::sync::Arc<std::sync::Mutex<Vec<(Value, String)>>>,
 }
@@ -985,9 +898,6 @@ fn an_approval_is_resolved_end_to_end_over_the_socket() {
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
 
-    // Create the chat over the socket, then wire a recording adapter and a
-    // pending approval into the runtime — the shape a live provider leaves
-    // when it asks for permission mid-turn.
     let (created, _) = client.call(1, "sessions/create_chat", Some(json!({"harness": "shell"})));
     let session_id = created["result"]["sessions"][0]["id"].as_str().unwrap().to_owned();
     let responded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1015,7 +925,6 @@ fn an_approval_is_resolved_end_to_end_over_the_socket() {
         event.sequence
     };
 
-    // Approve over the socket.
     let (resolved, mut notifications) = client.call(
         2,
         "approvals/resolve_approval",
@@ -1030,11 +939,9 @@ fn an_approval_is_resolved_end_to_end_over_the_socket() {
         "resolve_approval must succeed: {resolved}"
     );
 
-    // The decision reached the adapter…
     let responses = responded.lock().unwrap().clone();
     assert_eq!(responses, vec![(json!("approval-1"), "accept".to_owned())]);
 
-    // …the resolution is durable and replayable from the cursor…
     let (replayed, more) = client.call(
         3,
         "sessions/replay_session_events",
@@ -1048,15 +955,12 @@ fn an_approval_is_resolved_end_to_end_over_the_socket() {
         "replay must include the resolution: {events:?}"
     );
 
-    // …and the durable agent event was pushed to this connection live (it
-    // may already have interleaved with the responses above).
     let resolution_pushed = |frame: &Value| {
         frame["method"] == json!("agent-event")
             && frame["params"]["kind"] == json!("approval.resolved")
             && frame["params"]["sessionId"] == json!(session_id)
     };
     while !notifications.iter().any(resolution_pushed) {
-        // recv() panics via the read timeout if the notification never comes.
         notifications.push(client.recv());
     }
 
@@ -1069,8 +973,6 @@ fn sigkill_of_a_live_daemon_frees_the_directory_and_preserves_state() {
     let data_dir = fixture.path();
     seed_data_dir(data_dir);
 
-    // A real daemon process, killed for real: no in-process shortcuts.
-    // A file captures diagnostics without blocking startup on an unread pipe.
     let stderr_path = data_dir.join("daemon-test.stderr");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bridged"))
         .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
@@ -1099,13 +1001,9 @@ fn sigkill_of_a_live_daemon_frees_the_directory_and_preserves_state() {
     let (created, _) = client.call(1, "sessions/create_chat", Some(json!({"harness": "shell"})));
     let session_id = created["result"]["sessions"][0]["id"].as_str().unwrap().to_owned();
 
-    // SIGKILL: no graceful path runs — no drain, no adapter teardown, no
-    // socket cleanup, no lease release code.
     child.kill().unwrap();
     child.wait().unwrap();
 
-    // The lease died with the process: a successor starts immediately, and
-    // the killed daemon's committed state is intact.
     let running = RunningDaemon::start(data_dir);
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
@@ -1126,8 +1024,6 @@ fn shutdown_drains_open_connections_before_completing() {
     let mut client = Client::connect(&running.socket_path);
     client.handshake(&running.token);
 
-    // An idle-but-open connection: the drain must not need the client's
-    // cooperation — the read loop notices the flag on its next poll.
     let daemon = running.daemon.clone();
     daemon.state.shutting_down.store(true, Ordering::SeqCst);
     let drained_by = Instant::now() + Duration::from_secs(5);
@@ -1218,7 +1114,6 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
         assert_eq!(status["syncing"], json!(false), "{method}");
         let keys: Vec<&str> = status.as_object().unwrap().keys().map(String::as_str).collect();
         assert!(keys.iter().all(|key| ["available", "reason", "syncing", "lastError", "collections"].contains(key)), "{method} answered {keys:?}");
-        // The daemon registers this build's collections, all off.
         let collections: Vec<(&str, bool)> = status["collections"]
             .as_array()
             .unwrap()
@@ -1234,7 +1129,6 @@ fn a_daemon_nobody_signed_in_to_does_not_sync_and_refuses_unknown_sync_parameter
     let (params, _) = client.call(7, "sync/sync_status", Some(json!({"token": "x"})));
     assert_eq!(params["error"]["code"], -32602, "the status takes no parameters");
 
-    // The device and delete methods answer the status's reason and call nothing.
     let (status, _) = client.call(8, "sync/sync_status", None);
     let reason = status["result"]["reason"].as_str().unwrap().to_owned();
     let calls = [
@@ -1288,15 +1182,9 @@ fn app_preferences_merge_announce_and_survive_daemon_restart() {
     let (merged, more) = client.call(3, "config/save_app_preferences", Some(json!({"values": {"showThinking": false}})));
     heard.extend(more);
     assert_eq!(merged["result"]["values"], json!({"theme": "light", "showThinking": false}), "a save merges");
-    // Keep what arrived during this call too: both saves' hints can land
-    // while it waits for its reply, and each hint is sent only once.
     let (bad, more) = client.call(4, "config/save_app_preferences", Some(json!({"values": {"theme": "purple"}})));
     heard.extend(more);
     assert_eq!(bad["error"]["code"], -32602);
-    // The hint is fanned out after the reply; poll reads for it until a
-    // deadline. A fixed count of reads (about a second) raced the fan-out on
-    // a loaded CI runner: the same commit passed in one run and failed here
-    // in another.
     let mut id = 5;
     let deadline = Instant::now() + Duration::from_secs(10);
     while !heard.iter().any(|frame| frame["method"] == json!("config/app_preferences_changed")) {
@@ -1351,8 +1239,6 @@ fn personal_chat_defaults_are_authenticated_revisioned_and_survive_daemon_restar
 #[test]
 fn chat_tools_methods_answer_over_the_socket() {
     let fixture = tempfile::tempdir().unwrap();
-    // A Codex chat that never ran. Its runtime is cold, so no read starts a
-    // process.
     bridge_core::store::open(&fixture.path().join("bridge.db"))
         .unwrap()
         .execute(
@@ -1364,15 +1250,11 @@ fn chat_tools_methods_answer_over_the_socket() {
     let mut client = Client::connect(&running.socket_path);
     assert!(client.handshake(&running.token).get("result").is_some());
 
-    // The create takes the field through the contract. The contract refuses
-    // a key that it does not know, before any work.
     let create = |choice: Value| {
         json!({"overrides": {"target": {"kind": "direct"}, "model": {"harness": "codex"}}, "expectedRevision": {"application": 0, "project": 0}, "toolSelection": choice})
     };
     let (forged, _) = client.call(1, "sessions/create_configured_chat", Some(create(json!({"harness": "codex", "grant": ["*"]}))));
     assert_eq!(forged["error"]["code"], -32602, "{forged}");
-    // A choice for another harness passes the contract. The create fails in
-    // the host (the harness can be unavailable here too), and nothing commits.
     let (refused, _) = client.call(2, "sessions/create_configured_chat", Some(create(json!({"harness": "opencode", "serversOff": ["fake"]}))));
     assert!(refused.get("error").is_some(), "{refused}");
     assert_ne!(refused["error"]["code"], -32602, "{refused}");
@@ -1392,7 +1274,6 @@ fn chat_tools_methods_answer_over_the_socket() {
     let (stale, _) = client.call(6, "sessions/update_chat_tools", Some(json!({"sessionId": "chat", "expectedRevision": 0, "selection": choice})));
     assert!(stale["error"]["message"].as_str().unwrap().contains("changed in another window"), "{stale}");
 
-    // The saved name stays visible while the runtime is cold.
     let (tools, _) = client.call(7, "sessions/get_chat_tools", Some(json!({"sessionId": "chat"})));
     let result = &tools["result"];
     assert_eq!((result["selection"]["revision"].clone(), result["selection"]["applies"].clone()), (json!(1), json!(true)), "{tools}");
@@ -1418,8 +1299,6 @@ fn a_non_reading_authenticated_client_times_out_and_releases_its_slot() {
     assert!(slow.handshake(&running.token).get("result").is_some());
     assert_eq!(running.daemon.state.connections.load(Ordering::SeqCst), 1);
 
-    // Stop reading completely while keeping the socket open, then saturate the
-    // socket send buffer with notifications.
     let chunk = "n".repeat(64 * 1024);
     for index in 0..128 {
         running.daemon.core.events.publish(bridge_core::events::CoreEvent::SessionOutput {
@@ -1438,8 +1317,6 @@ fn a_non_reading_authenticated_client_times_out_and_releases_its_slot() {
         std::thread::sleep(Duration::from_millis(25));
     }
 
-    // A healthy client can still connect and work while the stale socket is
-    // still held open by the non-reading peer.
     let mut healthy = Client::connect(&running.socket_path);
     assert!(healthy.handshake(&running.token).get("result").is_some());
     let (health, _) = healthy.call(1, "health/health", None);
@@ -1483,7 +1360,6 @@ fn a_non_reading_authenticated_client_stalled_on_responses_releases_its_slot() {
         }
     }
 
-    // Pipeline large response-producing requests without reading any reply.
     for id in 2..=10 {
         let mut line = serde_json::to_vec(&json!({
             "jsonrpc": "2.0",
@@ -1516,8 +1392,6 @@ fn a_non_reading_authenticated_client_stalled_on_responses_releases_its_slot() {
 fn daemon_shutdown_unblocks_a_non_reading_client_without_waiting_for_write_timeout() {
     let fixture = tempfile::tempdir().unwrap();
     let running = RunningDaemon::start(fixture.path());
-    // Long write timeout so only shutdown interruption can release the slot
-    // within the test budget.
     running.daemon.state.set_write_timeout(Duration::from_secs(30));
 
     let mut slow = Client::connect(&running.socket_path);
@@ -1568,7 +1442,6 @@ fn test_config(data_dir: &Path) -> DaemonConfig {
     }
 }
 
-/// Bytes that are not a SQLite database at all.
 fn write_damaged_store(data_dir: &Path) -> std::io::Result<Vec<u8>> {
     let bytes: Vec<u8> = (0..32 * 1024_u32)
         .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
@@ -1581,7 +1454,6 @@ fn write_damaged_store(data_dir: &Path) -> std::io::Result<Vec<u8>> {
 fn a_damaged_database_stops_the_daemon_until_a_person_chooses_recovery() {
     let fixture = tempfile::tempdir().unwrap();
     let data_dir = fixture.path();
-    // A seeded store exported as a history snapshot: what a restore puts back.
     let source = tempfile::tempdir().unwrap();
     seed_data_dir(source.path());
     let seeded = bridge_core::store::open(&source.path().join("bridge.db")).unwrap();
@@ -1618,7 +1490,6 @@ fn a_damaged_database_stops_the_daemon_until_a_person_chooses_recovery() {
     let mut client = Client::connect(&running.socket_path);
     let handshake = client.handshake(&running.token);
     assert!(handshake["result"].is_object(), "{handshake}");
-    // The restored store is the one served: the seeded harness setting is back.
     let seeded_path = source.path().join("missing-opencode").to_string_lossy().into_owned();
     let (config, _) = client.call(1, "config/get_config_state", None);
     assert!(config["result"].is_object(), "{config}");
@@ -1671,8 +1542,6 @@ fn artifact_methods_are_live_signed_out_and_refuse_unknown_fields() {
     assert!(client.handshake(&running.token).get("result").is_some());
     let artifact = "art_0123456789abcdefABCDEFgh";
     let hash = "a".repeat(64);
-    // Publishing, versions (A2) and sharing (A3) are live: signed out, they say so in plain
-    // words, never as a missing feature.
     for (offset, (method, params)) in [
         ("artifacts/publish_artifact", json!({"pageId": "01938a3c-0000-7000-8000-000000000001"})),
         ("artifacts/unpublish_artifact", json!({"artifactId": artifact})),
@@ -1682,7 +1551,6 @@ fn artifact_methods_are_live_signed_out_and_refuse_unknown_fields() {
         ("artifacts/name_artifact_version", json!({"artifactId": artifact, "hash": hash, "name": "v1"})),
         ("artifacts/delete_artifact_version", json!({"artifactId": artifact, "hash": hash})),
         ("artifacts/restore_artifact_version", json!({"artifactId": artifact, "hash": hash})),
-        // Sharing (A3).
         (
             "artifacts/share_artifact",
             json!({
@@ -1697,7 +1565,6 @@ fn artifact_methods_are_live_signed_out_and_refuse_unknown_fields() {
             "artifacts/decide_artifact_access_request",
             json!({"artifactId": artifact, "requestId": "areq_0123456789abcdefABCDEFgh", "decision": "approve"}),
         ),
-        // Shared with me, links, reading and copies (A5).
         ("artifacts/list_artifacts", json!({"filter": "shared_with_me", "limit": 20})),
         ("artifacts/open_artifact_link", json!({"url": format!("bridge://a/{artifact}")})),
         ("artifacts/read_artifact", json!({"artifactId": artifact})),
@@ -1711,11 +1578,8 @@ fn artifact_methods_are_live_signed_out_and_refuse_unknown_fields() {
         let message = answer["error"]["message"].as_str().unwrap_or_default();
         assert!(message.contains("Sign in") || message.contains("not set up"), "{method}: {message}");
     }
-    // A page nobody published lists nothing, with no request.
     let (answer, _) = client.call(50, "artifacts/list_artifacts", Some(json!({"filter": "page", "pageId": "01938a3c-0000-7000-8000-000000000001"})));
     assert_eq!(answer["result"], json!({"artifacts": [], "nextCursor": null}), "{answer}");
-    // An image is served only to the person signed in now, so signed out it asks for that
-    // first; a link opens only a shared page.
     let (answer, _) = client.call(60, "artifacts/read_artifact_image", Some(json!({"artifactId": artifact, "sha256": hash})));
     assert_ne!(answer["error"]["code"], 3100, "{answer}");
     let message = answer["error"]["message"].as_str().unwrap_or_default();

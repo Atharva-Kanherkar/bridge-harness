@@ -47,7 +47,6 @@ describe("MoveToBridge", () => {
   const render = async () => {
     await act(async () => { root.render(<MoveToBridge onError={error => { throw new Error(error); }} />); await flush(); });
   };
-  // Counts glide to each new value over 450 ms; wait for them to land.
   const send = async (next: ImportJob) => {
     await act(async () => { emit(next); await flush(); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });

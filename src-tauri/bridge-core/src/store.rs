@@ -34,8 +34,6 @@ pub struct HistorySnapshotManifest {
 
 pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     if path != Path::new(":memory:") && path.try_exists()? {
-        // Even a SELECT on a read-write connection can recover a hot journal.
-        // Inspect existing stores without permission to rewrite them first.
         let preflight =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         supported_schema_version(&preflight)?;
@@ -44,82 +42,43 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         std::fs::create_dir_all(parent)?;
     }
     let mut connection = Connection::open(path)?;
-    // An older build must not run recovery or prune a newer build's rollback
-    // copies. Check before any application writes or maintenance on this store.
     supported_schema_version(&connection)?;
-    // Migrations run with foreign keys disabled so table rebuilds (which drop and
-    // recreate parent tables) don't trip referential checks; re-enabled after.
     connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, None);
     }
-    // Incognito chats a crash or a kill left behind go before a migration
-    // backup can copy them. A store from before incognito chats has none.
     crate::incognito::sweep(&connection, path);
     let migration_backup = run_migrations(&mut connection, path)?;
     if path != Path::new(":memory:") {
         prune_migration_backups_and_report(path, migration_backup.as_deref());
     }
-    // `synchronous=NORMAL` is SQLite's recommended setting under WAL: a commit
-    // no longer waits on fsync, only checkpoints do. Every streamed frame and
-    // session entry commits while holding the one `core.db` mutex, so the
-    // fsync was paid by every other session queued behind it. A crash of the
-    // app still loses nothing; only a power cut can drop the last commits.
     connection.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     )?;
-    // Per-frame lookups ask "does this session have any compaction marker?"
-    // and "which entries of this kind exist?"; without this index each one
-    // walked every entry of the session. Idempotent and cheap to build, so it
-    // lives here rather than behind a schema version (which would also copy
-    // the whole store as a migration backup).
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_session_entries_session_kind ON session_entries(session_id, kind);
          CREATE UNIQUE INDEX IF NOT EXISTS idx_harness_subagent_provider ON sessions(parent_session_id,provider_session_id) WHERE kind='harness_subagent';",
     )?;
-    // The worker maintenance tick asks every second which chats are
-    // checkpointing. Without an index that walked every session row (90k on a
-    // long-lived install, ~150 ms) while holding the core.db mutex, stalling
-    // every live stream once a second. Partial, so it holds only the handful
-    // of rows actually checkpointing.
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_sessions_checkpointing ON sessions(id) WHERE status='checkpointing';",
     )?;
-    // Every open chat polls `session_forest_digest`, which asks for the newest
-    // usage row of the active turn and the newest event of the workspace.
-    // Without these, the first walked every usage row of the workspace and the
-    // second scanned every session row and the event log backwards: up to
-    // 1.7 s a poll on a long-lived install, under the store mutex.
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_usage_ledger_workspace_turn ON usage_ledger(workspace_id, turn_id);
          CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
          CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_id);",
     )?;
-    // The writer's page cache, in KiB. SQLite's 2 MiB default holds a few
-    // hundred pages of a store that grows to gigabytes of history.
     connection.execute_batch("PRAGMA cache_size=-16384;")?;
-    // The audit of early compaction attempts, added the same version-less way.
     crate::early_compaction::install_store(&connection)?;
-    // A chat's speed tier (Claude fast mode, Codex service tier). One nullable
-    // column, added the same version-less way as the indexes above.
     {
         let transaction = connection.transaction()?;
         add_column_if_missing(&transaction, "sessions", "speed", "TEXT")?;
         transaction.commit()?;
     }
-    // Why a chat stopped when nobody stopped it. See `session_interruption`.
     crate::session_interruption::install_store(&mut connection)?;
-    // Auto mode chat flags and plan proposal history. See `auto_run`.
     crate::auto_run::install_store(&mut connection)?;
-    // Incognito chats: the flag, and the search triggers that skip them.
-    // Then erase any a crash left behind. See `incognito`.
     crate::incognito::install(&mut connection)?;
     crate::incognito::sweep(&connection, path);
-    // Chats created before titles existed still read "Orchestrator"; name them
-    // from what they already contain. Local-only, so opening stays cheap.
     let _ = crate::session_titles::backfill_from_messages(&connection);
-    // Then queue whatever still has nothing better than a heading, so the title
-    // job names it: the harness's own title where there is one, else a generated one.
     let _ = crate::title_jobs::enqueue_backfill(&connection, Utc::now());
     crate::harness_subagents::interrupt_orphans(&connection)?;
     let now = Utc::now().to_rfc3339();
@@ -149,14 +108,7 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
          )",
         params![now],
     )?;
-    // A chat still `working` or `waiting` was busy when Bridge last closed.
-    // Each one gets a history entry that says so before it is stopped, so it
-    // never reads like a chat a person stopped.
     crate::session_interruption::mark_interrupted_at_open(&connection, &now)?;
-    // The invariant the composer renders from: a session in a terminal state
-    // has no active turn. Crash recoveries used to stop sessions without
-    // clearing the turn id, and each one left a composer stuck on Stop/Steer
-    // with nothing running — so reconcile rows already damaged that way too.
     connection.execute(
         "UPDATE sessions SET active_turn_id=NULL
          WHERE active_turn_id IS NOT NULL
@@ -243,17 +195,8 @@ pub fn append_telemetry_batch(
     Ok(spans.len())
 }
 
-/// How long telemetry spans are kept. Nothing in Bridge reads them back, and
-/// one is written per persisted frame, so without a horizon the file only
-/// grows (1.9 GB after four months on one install).
 pub const TELEMETRY_RETENTION: chrono::Duration = chrono::Duration::days(14);
 
-/// Delete up to `batch` of the oldest spans that started before `cutoff`.
-///
-/// Spans are appended in time order, so the oldest rowids are the oldest
-/// spans: this reads at most `batch` rows from the front and deletes the run
-/// that is old enough, never scanning the rest of the table. A span written
-/// out of order stays until the run in front of it has aged out.
 pub fn prune_telemetry(db: &Connection, cutoff: &str, batch: usize) -> Result<usize, BridgeError> {
     let last_expired = {
         let mut statement =
@@ -287,20 +230,11 @@ pub fn export_history_snapshot(
     let database_file = format!("bridge-history-{id}.sqlite");
     let database_path = snapshot_dir.join(&database_file);
     let manifest_path = snapshot_dir.join(format!("bridge-history-{id}.manifest.json"));
-    // Everything slow — `VACUUM INTO`, the hash, the manifest write — happens
-    // under dotted, Bridge-prefixed pending names that retention recognises as
-    // this process's own debris. Publication is then two adjacent renames, so
-    // the only torn state a crash can leave is a final-named database with no
-    // manifest, which `reclaim_incomplete_snapshot_artifacts` removes once it
-    // is older than the grace period.
     let pending_database = snapshot_dir.join(format!("{PENDING_PREFIX}{id}.sqlite.tmp"));
     let pending_manifest = snapshot_dir.join(format!("{PENDING_PREFIX}{id}.manifest.tmp"));
     let escaped = pending_database.to_string_lossy().replace('\'', "''");
     db.execute_batch(&format!("VACUUM INTO '{escaped}'"))?;
-    // An incognito chat open right now is not history: erase it from the copy
-    // before the copy is hashed and published.
     if let Err(error) = crate::incognito::scrub_snapshot(&pending_database) {
-        // The copy may still hold the chat: it never stays on disk.
         if let Err(removal) = std::fs::remove_file(&pending_database) {
             diagnostics::record(&format!("bridge: could not remove an unscrubbed snapshot copy: {removal}"));
         }
@@ -318,22 +252,12 @@ pub fn export_history_snapshot(
     std::fs::write(&pending_manifest, manifest_bytes)?;
     std::fs::rename(&pending_database, &database_path)?;
     std::fs::rename(&pending_manifest, &manifest_path)?;
-    // Every producer prunes, so the directory stays within policy no matter
-    // which cadence wrote last. Best effort: a prune failure must not fail the
-    // export that just succeeded.
     prune_history_snapshots_and_report(snapshot_dir);
     Ok((database_path, manifest_path))
 }
 
-/// Prefix of the dotted pending files an export writes before publication.
-/// Retention reclaims only pending files carrying this prefix, so another
-/// tool's `.something.sqlite.tmp` in the directory is never Bridge's to delete.
 const PENDING_PREFIX: &str = ".bridge-history-";
 
-/// Prune under the default policy and log anything worth a human's attention:
-/// deletions, files that could not be deleted, and a retained set over budget.
-/// Both producers call this, and both used to discard the outcome, which left
-/// a heuristic deletion path with no observability at all.
 fn prune_history_snapshots_and_report(snapshot_dir: &Path) {
     match prune_history_snapshots(snapshot_dir, HistorySnapshotRetention::default()) {
         Ok(outcome) if outcome.is_quiet() => {}
@@ -354,10 +278,6 @@ fn prune_history_snapshots_and_report(snapshot_dir: &Path) {
     }
 }
 
-/// Export unless the newest snapshot is younger than `max_age`. Booting used
-/// to export unconditionally, which is where a development restart loop gets
-/// its snapshot-per-restart growth; the skip path still prunes so an
-/// over-full directory converges without waiting for the next export.
 pub fn export_history_snapshot_if_stale(
     db: &Connection,
     snapshot_dir: &Path,
@@ -396,9 +316,6 @@ pub fn verify_history_snapshot(
     Ok(hash_file_streaming(database_path)? == manifest.sha256)
 }
 
-/// Constant-memory SHA-256 of a file, chunked through a buffered reader. The
-/// previous `fs::read` pulled the whole vacuumed database into one allocation
-/// on every snapshot, an allocation spike that grows with total history.
 pub(crate) fn hash_file_streaming(path: &Path) -> Result<String, BridgeError> {
     use std::io::BufRead;
     let file = std::fs::File::open(path)?;
@@ -418,31 +335,15 @@ pub(crate) fn hash_file_streaming(path: &Path) -> Result<String, BridgeError> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistorySnapshotRetention {
-    /// Newest snapshots always kept.
     pub keep_recent: usize,
-    /// Beyond those, the newest snapshot from each of this many further
-    /// distinct days is kept. A day counts only when a snapshot from it
-    /// actually survives, so the ladder is reachable whatever `keep_recent`
-    /// covers.
     pub keep_daily_days: usize,
-    /// Ceiling for retained snapshot pairs. The newest pair survives even when
-    /// it alone exceeds the budget, and that breach is reported in
-    /// `SnapshotPruneOutcome::over_budget_bytes`. Once a pair would cross the
-    /// ceiling, nothing older is retained: the budget never trades a newer
-    /// recovery point for older, smaller ones.
     pub max_total_bytes: u64,
-    /// Interrupted exports are only removed after this grace period so a
-    /// running export can never be mistaken for stale storage.
     pub incomplete_grace: std::time::Duration,
 }
 
 impl Default for HistorySnapshotRetention {
     fn default() -> Self {
         Self {
-            // A snapshot is a complete database copy, not an incremental
-            // backup. Keep a short recent window plus a week-long daily ladder
-            // for late-noticed corruption, and let the byte budget be the
-            // final authority as the database grows.
             keep_recent: 4,
             keep_daily_days: 7,
             max_total_bytes: 2 * 1024 * 1024 * 1024,
@@ -457,18 +358,13 @@ pub struct SnapshotPruneOutcome {
     pub removed_bytes: u64,
     pub removed_incomplete_files: usize,
     pub removed_incomplete_bytes: u64,
-    /// Files retention decided to delete but could not. Deletion is best
-    /// effort per file: one undeletable file must never stall the rest.
     pub skipped_files: usize,
     pub retained_pairs: usize,
     pub retained_bytes: u64,
-    /// How far the retained set sits above `max_total_bytes`. Non-zero only
-    /// when the newest pair alone is larger than the budget.
     pub over_budget_bytes: u64,
 }
 
 impl SnapshotPruneOutcome {
-    /// True when nothing happened that deserves a log line.
     pub fn is_quiet(&self) -> bool {
         self.removed_pairs == 0
             && self.removed_incomplete_files == 0
@@ -484,10 +380,6 @@ pub(crate) struct SnapshotPair {
     pub(crate) created_at: String,
 }
 
-/// Snapshots with a valid manifest/database pairing. Pairs this version
-/// cannot vouch for are simply not retention candidates; they are never
-/// treated as debris on that basis (see
-/// `is_reclaimable_incomplete_snapshot_artifact`).
 pub(crate) fn valid_snapshot_pairs(snapshot_dir: &Path) -> Vec<SnapshotPair> {
     let Ok(entries) = std::fs::read_dir(snapshot_dir) else {
         return Vec::new();
@@ -522,18 +414,11 @@ pub(crate) fn valid_snapshot_pairs(snapshot_dir: &Path) -> Vec<SnapshotPair> {
         .collect()
 }
 
-/// Delete snapshots beyond the retention policy, newest first. Valid pairs
-/// follow the recency/day policy under a byte ceiling; incomplete Bridge
-/// artifacts are reclaimed after `incomplete_grace`; foreign files and pairs
-/// this version cannot read are never touched. Every deletion is best effort:
-/// a file that will not go is counted in `skipped_files` and the pass moves
-/// on, so one stuck file cannot turn retention back into unbounded growth.
 pub fn prune_history_snapshots(
     snapshot_dir: &Path,
     retention: HistorySnapshotRetention,
 ) -> Result<SnapshotPruneOutcome, BridgeError> {
     let mut pairs = valid_snapshot_pairs(snapshot_dir);
-    // The file name embeds the UTC timestamp, so name order is time order.
     pairs.sort_by(|left, right| right.database_file.cmp(&left.database_file));
     let mut days_represented = std::collections::BTreeSet::new();
     let mut daily_days_kept = 0_usize;
@@ -558,13 +443,9 @@ pub fn prune_history_snapshots(
         let within_budget = outcome.retained_pairs == 0
             || outcome.retained_bytes.saturating_add(bytes) <= retention.max_total_bytes;
         if keep_by_age && !within_budget {
-            // Stop at the ceiling rather than packing: an older pair must
-            // never survive in place of the newer one that did not fit.
             budget_exhausted = true;
         }
         if keep_by_age && !budget_exhausted {
-            // Day bookkeeping happens only for pairs that actually survive, so
-            // a pair the budget vetoes cannot mark its day as covered.
             if !in_recent_window {
                 daily_days_kept += 1;
             }
@@ -575,10 +456,6 @@ pub fn prune_history_snapshots(
             retained_paths.insert(pair.manifest_path.clone());
             continue;
         }
-        // Database first: if it will not go, the manifest stays so the pair
-        // remains a valid, verifiable snapshot rather than a torn one. A
-        // manifest that then fails to go is an orphan the reclaim below (or a
-        // later pass) picks up.
         if std::fs::remove_file(&pair.database_path).is_err() {
             outcome.skipped_files += 1;
             continue;
@@ -601,11 +478,6 @@ pub fn prune_history_snapshots(
     Ok(outcome)
 }
 
-/// Remove stale files from a torn snapshot publication. Names are deliberately
-/// narrow and the directory is Bridge-owned, so user files in the snapshot
-/// directory remain outside this cleanup boundary. `retained_paths` is the set
-/// the pair loop just kept, so this pass reuses that scan instead of parsing
-/// every manifest a second time.
 fn reclaim_incomplete_snapshot_artifacts(
     snapshot_dir: &Path,
     grace: std::time::Duration,
@@ -636,14 +508,6 @@ fn reclaim_incomplete_snapshot_artifacts(
     }
 }
 
-/// Return true only when an artifact is provably debris from an interrupted
-/// publication by this manifest version: a Bridge-prefixed pending file, a
-/// final-named database with no manifest file of the same stem at all, or a
-/// readable schema-1 manifest whose database is gone. The load-bearing
-/// distinction is "no manifest exists" versus "a manifest exists that this
-/// version cannot read": the latter is data from a newer Bridge (or a
-/// corrupted file whose checksum exists to make corruption visible) and must
-/// survive unchanged.
 fn is_reclaimable_incomplete_snapshot_artifact(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -657,8 +521,6 @@ fn is_reclaimable_incomplete_snapshot_artifact(path: &Path) -> bool {
         return false;
     }
     if let Some(stem) = name.strip_suffix(".sqlite") {
-        // A same-stem manifest, even one this version cannot parse, proves
-        // the database is not an abandoned manifest-less export.
         return !path
             .with_file_name(format!("{stem}.manifest.json"))
             .exists();
@@ -696,8 +558,6 @@ fn is_older_than(metadata: &std::fs::Metadata, grace: std::time::Duration) -> bo
         .is_some_and(|age| age >= grace)
 }
 
-/// Count and total bytes of everything under the snapshot directory, for
-/// health diagnostics.
 pub fn history_snapshot_stats(snapshot_dir: &Path) -> (u64, u64) {
     let Ok(entries) = std::fs::read_dir(snapshot_dir) else {
         return (0, 0);
@@ -789,7 +649,6 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                 crate::prompt_sections::install_guidance_revision_store(&transaction)?;
                 crate::prompt_mutations::install_store(&transaction)?;
             }
-            // The Insights tab's stored report: one row, replaced on each run.
             56 => crate::usage_insights::install_store(&transaction)?,
             57 => {
                 add_column_if_missing(&transaction, "work_tasks", "source_activity_at", "TEXT")?;
@@ -797,19 +656,12 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             }
             58 => migration_58_connector_inbox(&transaction)?,
             59 => crate::memory_extraction::install_run_modes(&transaction)?,
-            // Fork origin on the sessions table. Deliberately separate from
-            // `parent_session_id`/`depth`, which name the *agent* tree
-            // (orchestrator -> policy-authorized worker). A fork is a
-            // conversation-tree relation: an independent top-level chat that
-            // happens to remember where its history came from.
             60 => {
                 add_column_if_missing(&transaction, "sessions", "fork_parent_session_id", "TEXT")?;
                 add_column_if_missing(&transaction, "sessions", "fork_parent_entry_id", "TEXT")?;
                 add_column_if_missing(&transaction, "sessions", "fork_worktree_policy", "TEXT")?;
             }
             61 => {
-                // A model/thread switch invalidates live context pressure,
-                // while its historical usage remains available for analytics.
                 add_column_if_missing(
                     &transaction,
                     "sessions",
@@ -817,271 +669,107 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
                     "INTEGER NOT NULL DEFAULT 0",
                 )?;
             }
-            // Durable chat-to-PR links behind the in-chat PR status card.
             62 => crate::session_prs::install_store(&transaction)?,
-            // One digest row per chat plus FTS vocabularies, for cross-chat
-            // search. Entries need no reindex: their FTS rows already carry
-            // a session id.
             63 => crate::chat_search::index::install(&transaction)?,
-            // Live context-window readings per harness thread, behind the
-            // in-chat context ring and the Context pane.
             64 => crate::context_windows::install_store(&transaction)?,
-            // The latest Memory Insights report: one row, like usage insights.
             65 => crate::memory_insights::install_store(&transaction)?,
-            // What a direct chat was created for (`storage`), which picks
-            // an extra stable system-prompt section at launch.
             66 => add_column_if_missing(&transaction, "sessions", "purpose", "TEXT")?,
-            // The title job's queue: one row per chat that needs a better name,
-            // with its attempts, outcome and spend.
             67 => crate::title_jobs::install_store(&transaction)?,
-            // The extra Claude or Codex account a chat signs in with; null is
-            // the user's own login. See `provider_accounts`.
             68 => add_column_if_missing(&transaction, "sessions", "account", "TEXT")?,
-            // A chat's title at several lengths, and the title they were
-            // written for: a rename leaves them behind rather than wrong.
             69 => {
                 add_column_if_missing(&transaction, "sessions", "title_ladder", "TEXT")?;
                 add_column_if_missing(&transaction, "sessions", "title_ladder_for", "TEXT")?;
             }
-            // What a person should know about: chats that finished, failed or
-            // need them. See `attention`.
             70 => crate::attention::install_store(&transaction)?,
-            // One usage-history cursor row per transcript instead of one
-            // document covering every transcript. See `usage_import::scan`.
             71 => crate::usage_import::scan::install_file_cursors(&transaction)?,
-            // An orchestrator's armed bridge-wait and the worker results it
-            // holds. See `orchestrator_wait`.
             72 => crate::orchestrator_wait::install_store(&transaction)?,
-            // Messages a chat drafted for a person or a place: the text, where
-            // it is addressed, its style findings and its revision.
             73 => crate::outgoing::install_store(&transaction)?,
-            // Workflows: definitions, immutable revisions, runs and effects.
             74 => crate::workflows::install_store(&transaction)?,
             75 => crate::outgoing::send::install_store(&transaction)?,
-            // Trails: one page per piece of work. Members point at chats,
-            // notes pages, PR links and drafts; nothing is copied.
             76 => crate::trails::store::install_store(&transaction)?,
-            // The latest snapshot of each background task, kept by a trigger,
-            // so finding live work never parses a chat's whole tool history.
             77 => crate::background_activity::install_index(&transaction)?,
-            // GitHub issues on trails: the last read of each issue, and the
-            // hard links between issues and the pull requests that close them.
             78 => crate::trails::issues::install_store(&transaction)?,
-            // Apps: which built-ins are off, and the sidebar pins. Departures
-            // only; a missing row means the default.
             79 => crate::apps::registry::install_store(&transaction)?,
-            // One row per chat a usage limit stopped, while Bridge waits to
-            // resume it or switch it to the backup model. See `limit_recovery`.
             80 => crate::limit_recovery::install_store(&transaction)?,
-            // Personal apps: drafts waiting for their lock, and every locked
-            // version. See `apps::personal`.
             81 => crate::apps::personal::install_store(&transaction)?,
             82 => crate::apps::draft::install_store(&transaction)?,
-            // Opened personal apps and their pending write approvals.
             83 => crate::apps::open::install_store(&transaction)?,
-            // Imported native sessions, the tools that pointed at them, and the
-            // native sessions Bridge itself ran.
             84 => crate::external_import::install_import_native_identity(&transaction)?,
-            // Personal app opens get an owner (chat or the person's surface)
-            // and every locked app a generation.
             85 => crate::apps::open::install_owners(&transaction)?,
-            // The provider threads a chat left on a model switch, per app and
-            // account, so switching back resumes them. See `provider_threads`.
             86 => crate::provider_threads::install_store(&transaction)?,
-            // Claude rows the per-turn fix of migration 54 still wrote as
-            // session running totals, made per-turn.
             87 => migration_87_claude_running_total_repair(&transaction)?,
-            // Screen Time: minutes you spent in Bridge and minutes your chats
-            // worked, with a trigger for new entries and a resumable cursor
-            // for the ones before it. See `screen_time`.
             88 => crate::screen_time::install_store(&transaction)?,
-            // PR reviews as background jobs: the job, one pass per harness that
-            // ran, and the findings a person keeps or drops. See `reviews`.
             89 => crate::reviews::store::install_store(&transaction)?,
-            // The checkout a review job's current attempt reads, so the reaper and
-            // the worktree inventory can tell a live review's checkout from an
-            // orphan without parsing directory names.
             90 => add_column_if_missing(&transaction, "review_jobs", "worktree_path", "TEXT")?,
-            // The reasons ledger is read by kind and entity under the core's
-            // database lock, once a second by the worker pool alone.
             91 => migration_91_events_kind_entity_index(&transaction)?,
-            // Event triggers: event runs carry their events, and each event
-            // is recorded once per workflow. See `workflow_events`.
             92 => crate::workflow_events::install_store(&transaction)?,
-            // The commit a posted review is on: a re-review starts there. It
-            // can be older than the job's own head when a retry found an
-            // earlier attempt's review already on GitHub.
             93 => migration_93_review_identity(&transaction)?,
-            // App trigger reads: what each Gmail, Linear or Notion read found,
-            // and when it last ran. See `workflow_ingress`.
             94 => crate::workflow_ingress::install_store(&transaction)?,
-            // A second opinion: the passes a merged review finding came from,
-            // the identities of the findings merged into it, and the job's
-            // summary with reviewer names for when attribution is shown.
             95 => migration_95_second_opinion(&transaction)?,
-            // The PR's title and author on a review job, for the Reviews
-            // dashboard. Filled when the job prepares.
             96 => {
                 add_column_if_missing(&transaction, "review_jobs", "pr_title", "TEXT")?;
                 add_column_if_missing(&transaction, "review_jobs", "pr_author", "TEXT")?;
             }
-            // What each reviewer pass did, for the Reviews dashboard's
-            // activity view. See `reviews::store::record_activity`.
             97 => crate::reviews::store::install_activity(&transaction)?,
-            // One memory model for every memory job, seeded from the legacy
-            // extraction pin, else the consolidation pin.
             98 => crate::memory_model::install(&transaction)?,
-            // Memory retention: proposal TTL and cap, retiring unused
-            // memories, `last_used_at`, and the sweep log.
             99 => crate::memory_retention::install(&transaction)?,
-            // Screen Time: which chat was open during each minute of your
-            // time, so the Time tab can split it by project. See `screen_time`.
             100 => crate::screen_time::install_chat_store(&transaction)?,
             101 => add_column_if_missing(
                 &transaction, "worker_completion_inputs", "verification_attempt_id", "TEXT",
             )?,
-            // Extraction once a chat goes quiet: a due time, a watermark, and
-            // how many candidates a run found already known.
             102 => crate::memory_extraction::install_idle_schedule(&transaction)?,
-            // Nightly dreaming: a run's trigger and report, the dream hour,
-            // and the records an undo restored.
             103 => crate::memory_consolidation::install_dream(&transaction)?,
-            // Memory search stems words, so a question finds a memory phrased
-            // in another form of the same word.
             104 => crate::memory_ledger::install_stemmed_search(&transaction)?,
-            // The taste layer's fields on the memory ledger: a layer, path
-            // globs, an outcome score, visibility, and evidence links.
             105 => crate::memory_ledger::install_taste_fields(&transaction)?,
-            // The taste layer's decision log, with every review decision and
-            // fix already stored copied in.
             106 => {
-                // The backfill reads each finding's category and hidden state.
-                // Install those columns before copying historical reviews;
-                // schema 107 repeats this idempotently for existing v106 stores.
                 crate::taste::suppress::install(&transaction)?;
                 crate::taste::signals::install(&transaction)?;
             }
-            // A review finding's own category, and why the taste layer hid it.
             107 => crate::taste::suppress::install(&transaction)?,
-            // The taste learner's runs, so a group is offered again only once
-            // it has grown.
             108 => crate::taste::learn::install(&transaction)?,
-            // Who is signed in to Bridge itself. One row, no tokens: the
-            // refresh token lives in the keychain. See `bridge_account`.
             109 => crate::bridge_account::install_store(&transaction)?,
-            // Which taste rules shaped a finding, and which a pass was given.
             110 => crate::taste::review_rules::install(&transaction)?,
-            // A taste rule's pin and why it paused.
             111 => crate::taste::score::install(&transaction)?,
-            // Permission suggestions the person dismissed.
             112 => crate::taste::permissions::install(&transaction)?,
-            // Each workflow step has its own session and outcome.
             113 => crate::workflow_steps::install_store(&transaction)?,
-            // Bridge Cloud sync: this device, the person's switch per
-            // collection, cursors, the outbox and record revs. No token
-            // column. See `cloud_sync`.
             114 => crate::cloud_sync::store::install(&transaction)?,
-            // Index visible sessions, kind/archived filtering, and parent links
-            // so `state/get_app_state` and `sessions/list_sessions` never scan
-            // tens of thousands of background runs.
             115 => migration_115_sessions_visibility_indexes(&transaction)?,
-            // Bridge Cloud's first collections: a change log the triggers
-            // keep for settings and taste rules, and the evidence count
-            // another device reported. See `cloud_sync::store`.
             116 => crate::cloud_sync::store::install_change_log(&transaction)?,
-            // A project can be archived with its chats and restored: the
-            // project's own mark, and which chats its archive put away.
             117 => migration_117_archived_projects(&transaction)?,
-            // Bridge Cloud org mode: records pulled from a team or
-            // organization owner, kept with that owner so they go when the
-            // membership does. See `cloud_sync::store`.
             118 => crate::cloud_sync::store::install_shared_records(&transaction)?,
-            // Bridge Cloud opt-in About me memory sync: change-log triggers
-            // for `account:local` memories and `synced_from_remote` so local
-            // dreaming and consolidation ignore pulled rows.
             119 => crate::cloud_sync::store::install_memory_sync(&transaction)?,
-            // Bridge Cloud opt-in workflow definitions sync: change-log
-            // triggers for `workflows` definition/binding updates.
             120 => crate::cloud_sync::store::install_workflow_sync(&transaction)?,
-            // Exported repository file tracking for project workflows.
             121 => crate::workflow_repo_file::install_store(&transaction)?,
-            // A proof superseded by a changed checkout is re-verified once.
             122 => add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?,
-            // Bridge Cloud organizations and teams: expand memory_records visibility
-            // to ('private', 'team', 'org'), add cloud_owner_id, filter sync triggers
-            // to private rows, and add sync_owners cache.
             123 => {
-                // Org previews used slot 122 before the proof flag landed.
                 add_column_if_missing(&transaction, "eval_attempts", "adoption_reverify", "INTEGER NOT NULL DEFAULT 0")?;
                 if !column_exists(&transaction, "memory_records", "cloud_owner_id")? {
                     crate::cloud_sync::store::install_org_teams(&transaction)?;
                 }
             }
-            // The organization that manages a signed-in person, and whether
-            // they read the notice about it.
             124 => crate::cloud_sync::store::install_managed_notice(&transaction)?,
-            // Each organization's policy, as the signed-in person's last
-            // `/v1/me` listed it.
             125 => crate::cloud_sync::store::install_org_policy(&transaction)?,
-            // Bridge Factory: owner-scoped initiatives, runs, revisions, tasks,
-            // decisions, the outbox and the hash-chained audit log.
             126 => crate::factory::store::install_store(&transaction)?,
-            // Bridge Everywhere: work sessions, their activity, assists,
-            // writing samples and the apps seen in front.
             127 => crate::everywhere::store::install(&transaction)?,
-            // Workflow approvals and "always allow" grants per person, the
-            // person on each write, and the owner a shared workflow will
-            // carry. Backfills today's approvals and grants as the signed-in
-            // person's (or `local`'s), then logs later grant changes for
-            // personal sync. See `workflows::install_people`.
             128 => {
                 crate::bridge_account::install_last_person(&transaction)?;
                 crate::workflows::install_people(&transaction)?;
                 crate::cloud_sync::store::install_workflow_grant_sync(&transaction)?;
             }
-            // A workflow shared by a team or organization belongs to its
-            // owner: its writes and grants stay out of the personal change
-            // log. See `cloud_sync::store::install_shared_workflow_sync`.
             129 => crate::cloud_sync::store::install_shared_workflow_sync(&transaction)?,
-            // What the managing organization records of the person's agent
-            // work, and the level they last read about.
             130 => crate::cloud_sync::store::install_telemetry(&transaction)?,
-            // Agent telemetry waiting to upload to the managing organization,
-            // each source's cursor, and the last upload. See `team_telemetry`.
             131 => crate::team_telemetry::outbox::install(&transaction)?,
-            // When a pass with nothing on last asked whether an organization
-            // manages the person.
             132 => crate::cloud_sync::store::install_management_checks(&transaction)?,
-            // Provider account id active when each usage ledger row was recorded
-            // ("" for the explicit own login, NULL for rows written before this column).
             133 => add_column_if_missing(&transaction, "usage_ledger", "account", "TEXT")?,
-            // The chat list's layout: pinned chats and the manual order. See
-            // `chat_layout`.
             134 => crate::chat_layout::install_store(&transaction)?,
             135 => crate::team_telemetry::budget::install(&transaction)?,
-            // The collector also reads `error` entries, for why a turn failed.
             136 => crate::team_telemetry::outbox::install_failed_turns(&transaction)?,
-            // Project groups and where each project, folder and checkout sits
-            // in the rail. See `project_layout`.
             137 => crate::project_layout::install_store(&transaction)?,
-            // Benchmark tasks mined from the person's chats, their runs and
-            // graded results. See `bench`.
             138 => crate::bench::store::install_store(&transaction)?,
-            // Phones paired with this Mac for the phone link: public device
-            // keys and ticket hashes only. See `phone_link::registry`.
             139 => crate::phone_link::install_registry(&transaction)?,
-            // Topics the nightly dream sorts memories into, and which topic
-            // each memory is in. See `memory_topics`.
             140 => crate::memory_topics::install_store(&transaction)?,
-            // The team and organization rules each memory packet carried, kept
-            // apart from `selected_ids`, which a newer packet compacts to ids.
-            // See `memory_packet::install_team_rules`.
             141 => crate::memory_packet::install_team_rules(&transaction)?,
-            // Playbook proposals a chat drafted, kept here until the person
-            // sends or discards them (#1440). See `playbooks`.
             142 => crate::playbooks::install_store(&transaction)?,
-            // Personal apps in pages (A9): page-block opens, kept reads, and
-            // readers' approvals of other people's app blocks.
             143 => {
                 crate::apps::published::install_store(&transaction)?;
                 crate::apps::artifact_open::install_store(&transaction)?;
@@ -1101,11 +789,6 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
     Ok(migration_backup)
 }
 
-/// The hidden kinds `idx_sessions_app_visible` is built over. A literal, not
-/// `HIDDEN_KINDS_SQL`: a shipped migration must not change, and SQLite only
-/// uses a partial index when the query's predicate matches the index's text.
-/// When the hidden list changes, a new migration has to rebuild the index over
-/// it; `the_app_visible_index_matches_the_hidden_kinds` fails until one does.
 const MIGRATION_115_HIDDEN_KINDS_SQL: &str = "'briefing','suggestion','extraction','outcome_evaluation','consolidation','connector','chat_search','workflow','workflow_draft'";
 
 fn migration_115_sessions_visibility_indexes(
@@ -1160,21 +843,6 @@ fn migration_47_model_profile_selection_mode(
     Ok(())
 }
 
-/// Persist the repair budget and preserve attempts spent before this migration.
-/// The worktree inventory. Bridge cut worktrees from four places and recorded
-/// them — if at all — in whichever table happened to need one, so no query
-/// could answer "what exists on this disk, and who owns it". Orchestrator
-/// checkouts had no record of any kind: they were named only by `sessions.cwd`,
-/// which nothing consulted, so nothing could ever reclaim one.
-///
-/// Backfill works off recorded paths rather than the data directory, which this
-/// layer does not know. Anything it misses is still found later: the reconcile
-/// pass adopts unrecorded directories under the namespace root.
-/// Archiving a chat. Bridge could archive a *workspace* — which deletes every
-/// session in it — but had no way to put one conversation away, so the only
-/// route to reclaiming an isolated chat's checkout was a destructive operation
-/// on hundreds of unrelated chats. This is the per-chat marker: history is kept,
-/// the conversation is simply no longer listed.
 fn migration_51_archived_chats(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     add_column_if_missing(transaction, "sessions", "archived_at", "TEXT")
 }
@@ -1203,8 +871,6 @@ fn migration_50_worktree_inventory(transaction: &Transaction<'_>) -> Result<(), 
         CREATE INDEX IF NOT EXISTS idx_worktrees_state ON worktrees(state,last_used_at);",
     )?;
 
-    // Worker checkouts: the adoption row is the richer record (it carries the
-    // task worktree and the base commit), so it wins where both exist.
     transaction.execute(
         "INSERT OR IGNORE INTO worktrees(
             id,kind,repo_root,path,branch,owner_session_id,owner_workspace_id,
@@ -1240,8 +906,6 @@ fn migration_50_worktree_inventory(transaction: &Transaction<'_>) -> Result<(), 
         params![Utc::now().to_rfc3339()],
     )?;
 
-    // Pull-request checkouts: registered as workspace nodes whose path sits
-    // under the worktrees namespace.
     transaction.execute(
         "INSERT OR IGNORE INTO worktrees(
             id,kind,repo_root,path,branch,owner_session_id,owner_workspace_id,
@@ -1254,8 +918,6 @@ fn migration_50_worktree_inventory(transaction: &Transaction<'_>) -> Result<(), 
         params![Utc::now().to_rfc3339()],
     )?;
 
-    // Orchestrator checkouts, recognisable only by the path convention they
-    // were created with. This is the class that previously leaked permanently.
     transaction.execute(
         "INSERT OR IGNORE INTO worktrees(
             id,kind,repo_root,path,branch,owner_session_id,owner_workspace_id,
@@ -1271,18 +933,6 @@ fn migration_50_worktree_inventory(transaction: &Transaction<'_>) -> Result<(), 
     Ok(())
 }
 
-/// Bridge's own verdict on why a worker failed, kept next to the result
-/// rather than re-derived from it.
-///
-/// The UI used to decide "is this a stall?" with `/stopped responding/i` over
-/// the summary — a regex against a Rust format string, so rewording one
-/// `format!` silently downgraded every stall to a generic failure. And the
-/// classification it was trying to recover is not in the summary anyway:
-/// a stall is something Bridge observed, not something the worker reported.
-/// Per-request usage tracking: the ledger learns the token breakdown and
-/// provenance fields the summary needs, user price overrides get a table, and
-/// the explicitly refreshed rate table gets one cached row. Additive only —
-/// every existing ledger row keeps its values.
 fn migration_53_usage_tracking(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     add_column_if_missing(transaction, "usage_ledger", "reasoning_tokens", "INTEGER")?;
     add_column_if_missing(transaction, "usage_ledger", "serving_model", "TEXT")?;
@@ -1309,19 +959,6 @@ fn migration_53_usage_tracking(transaction: &Transaction<'_>) -> Result<(), Brid
     Ok(())
 }
 
-/// One-shot repair of Claude costs recorded before the per-turn normalizer.
-/// Codex rows have no persisted cumulative/per-request discriminator: neither
-/// timestamps nor monotonic counts prove provenance. Leave them unchanged;
-/// imported provider history supplies the per-request records instead.
-///
-/// Population note: the schema version was deliberately not bumped for the
-/// Codex half of this repair, so two populations exist and stay as they are.
-/// Databases that ran the earlier timestamp-gated Codex repair keep its delta
-/// rows (per-turn figures, the honest shape); databases upgrading now keep
-/// their raw cumulative rows until a history scan imports per-request
-/// observations for those sessions. Guessing a discriminator to reunite them
-/// would risk silently undercounting valid usage, which is worse than the
-/// split — so the split is documented here instead of repaired.
 fn migration_54_usage_ledger_repair(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     if !table_exists(transaction, "usage_ledger")? {
         return Ok(());
@@ -1355,31 +992,6 @@ fn repair_claude_cumulative_cost(transaction: &Transaction<'_>) -> Result<(), Br
     Ok(())
 }
 
-/// The Claude rows written as session running totals, made per-turn.
-///
-/// Migration 54 shipped with code meant to store each Claude `result` as its
-/// difference from the one before. That code cleared the previous totals at
-/// every `system/init`, and the SDK sends one at every turn, so nothing was
-/// ever subtracted: from then until the code that keeps the totals across
-/// `init` and seeds them on a resume, each Claude row held the session's
-/// totals so far, and every usage view summed them. One day read 13.8B tokens
-/// where Claude's own transcripts put it at 226M.
-///
-/// The window is this install's own. It opens at migration 54's `applied_at`,
-/// the first moment that code could write: rows before it were per-turn, and
-/// migration 54 already repaired their cost. Per session it closes at the
-/// first row the fixed code wrote, the first with `context_used_tokens`, which
-/// no earlier code set on a Claude row. Inside the window, per session and
-/// model in id order, a row whose every figure is at least the row before it
-/// carries on the same totals and keeps the difference; a row with any figure
-/// lower is the totals starting again and stays as it is. Without a record of
-/// migration 54 nothing is touched.
-/// Index the reasons ledger by `(kind, entity_id)`.
-///
-/// Most ledger reads ask "has this kind been recorded for this entity", and
-/// without an index each one scanned every row. The worker pool asks it once a
-/// second, under the database lock, for each terminal queue item: 0.55 s a
-/// pass on a 65k-row ledger, while every chat's stream waited on that lock.
 fn migration_91_events_kind_entity_index(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_events_kind_entity ON events(kind, entity_id)",
@@ -1397,7 +1009,6 @@ fn migration_87_claude_running_total_repair(transaction: &Transaction<'_>) -> Re
     let Some(since) = since.and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok()) else {
         return Ok(());
     };
-    // The running figures, in one order for reading and writing back.
     const FIGURES: [&str; 8] = [
         "input_tokens",
         "uncached_input_tokens",
@@ -1489,22 +1100,6 @@ fn migration_49_worker_repair_budget(transaction: &Transaction<'_>) -> Result<()
     Ok(())
 }
 
-/// A harness that just told Bridge it is out of quota is not "unknown" —
-/// `learning_router::harness_capacity` otherwise only sees usage/context from
-/// *live* sessions, so the signal would vanish the moment the failed worker's
-/// session ends. This is the durable record that survives it: a per-workspace
-/// cooldown the router checks in addition to live session state, so the next
-/// delegation in this workspace routes around a harness that just failed for
-/// quota reasons instead of picking it again and hitting the same wall.
-/// The connector inbox: one row per message Bridge has announced.
-///
-/// `item_key` is the primary key and that is the whole dedup mechanism — an
-/// arrival is new exactly when its insert succeeds. Polling re-reads an
-/// overlapping window every cycle, so without this the surface would re-announce
-/// its backlog on every poll and again on every restart.
-///
-/// Nothing here is a credential. Bridge holds no connector token; these rows are
-/// message envelopes and bodies the user can already read in the source app.
 fn migration_58_connector_inbox(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS connector_inbox_items (
@@ -1551,9 +1146,6 @@ fn migration_48_harness_quota_cooldowns(transaction: &Transaction<'_>) -> Result
 }
 
 fn migration_44_agent_usage_analytics(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    // This index intentionally has no foreign keys to workspaces or the
-    // Bridge-owned usage ledger. It represents source-owned, device-wide facts
-    // and must survive workspace deletion or source-file disappearance.
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_usage_sources (
             id TEXT PRIMARY KEY,
@@ -1761,11 +1353,6 @@ fn migration_40_prompt_compilation_accounting(
 fn migration_19_repair_learning_router_schema(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
-    // Migration 15 changed while several feature branches were shipping with
-    // the same schema version. Databases that recorded the earlier v15 shape
-    // never received the later router columns, so worker routing failed before
-    // a child session could be created. Replaying the idempotent migration
-    // repairs every affected table instead of only the first missing column.
     add_column_if_missing(
         transaction,
         "learning_jobs",
@@ -1871,10 +1458,6 @@ fn migration_19_repair_learning_router_schema(
 fn migration_20_repair_legacy_learning_constraints(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
-    // The first migration-15 shape used a required `run_id` column. Adding the
-    // current columns did not relax that constraint, so inserts that correctly
-    // omit the legacy field still failed after v19. Preserve its data, then
-    // remove it now that `learning_run_id` is canonical.
     if table_exists(transaction, "routing_evaluations")?
         && column_exists(transaction, "routing_evaluations", "run_id")?
     {
@@ -1891,8 +1474,6 @@ fn migration_20_repair_legacy_learning_constraints(
         transaction.execute_batch("ALTER TABLE routing_evaluations DROP COLUMN run_id;")?;
     }
 
-    // Rebuild instead of ALTERing because the legacy column was NOT NULL and
-    // used ON DELETE CASCADE; SQLite cannot relax either property in place.
     if table_exists(transaction, "learning_trigger_events")? {
         transaction.execute_batch(
             "CREATE TABLE learning_trigger_events_v20 (
@@ -1912,8 +1493,6 @@ fn migration_20_repair_legacy_learning_constraints(
         )?;
     }
 
-    // Index names, unlike definitions, satisfy IF NOT EXISTS. Recreate this
-    // invariant explicitly so an active policy and a canary cannot coexist.
     if table_exists(transaction, "routing_policies")? {
         transaction.execute_batch(
             "DROP INDEX IF EXISTS idx_routing_policy_active;
@@ -1928,23 +1507,13 @@ fn migration_20_repair_legacy_learning_constraints(
 fn migration_21_approval_deadlines_and_worktree_adoption(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
-    // `waiting` workers were excluded from every watchdog, so an unanswered
-    // in-session approval left the worker pending forever. Stamping the entry
-    // time gives the approval deadline something durable to measure.
     add_column_if_missing(transaction, "worker_runtime", "waiting_since", "TEXT")?;
     add_column_if_missing(transaction, "worker_runtime", "waiting_reason", "TEXT")?;
-    // Completion evidence used to be a bare HEAD string, which cannot say what
-    // the change is relative to or which worker revision produced it.
     add_column_if_missing(transaction, "eval_attempts", "base_ref", "TEXT")?;
     add_column_if_missing(transaction, "eval_attempts", "base_commit", "TEXT")?;
     add_column_if_missing(transaction, "eval_attempts", "worker_branch", "TEXT")?;
     add_column_if_missing(transaction, "eval_attempts", "worker_session_id", "TEXT")?;
-    // Why an attempt ended, when it ended for a reason other than its checks.
-    // A gate that could not be built must keep failing closed; a gate that ran
-    // out of time must release the parent so it can report.
     add_column_if_missing(transaction, "eval_attempts", "escalation", "TEXT")?;
-    // Verified work that lives only in a child worktree must not silently
-    // disappear: it needs a durable adoption state that survives restart.
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS worker_worktree_adoptions (
             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
@@ -1971,20 +1540,6 @@ fn migration_21_approval_deadlines_and_worktree_adoption(
     Ok(())
 }
 
-/// Which backend actually served a session, and the authorization to change it.
-///
-/// `sessions.harness` says which agent a user picked. It has never said which
-/// implementation ran, because until the marketplace there was only ever one —
-/// so a session resumed after an install or a backend swap had no way to know it
-/// had moved. These three columns are that missing provenance.
-///
-/// All nullable, and no backfill. A row written before this migration is
-/// genuinely unbound rather than bound to a guess: inferring a backend for it
-/// would be inventing history, and the read path treats null as "not recorded"
-/// and binds it on its next successful start.
-/// Records where a session's title came from, so a heading Bridge derived from the
-/// first message can later be replaced by the one the harness writes, while a
-/// title the user or the provider chose is never overwritten.
 fn migration_23_session_title_source(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     let has_column = transaction
         .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='title_source'")?
@@ -1992,8 +1547,6 @@ fn migration_23_session_title_source(transaction: &Transaction<'_>) -> Result<()
     if !has_column {
         transaction.execute_batch("ALTER TABLE sessions ADD COLUMN title_source TEXT;")?;
     }
-    // Titles that predate this column were set by the user at creation, so they
-    // stay untouched: an absent source is read as "not ours to replace".
     Ok(())
 }
 
@@ -2001,9 +1554,6 @@ fn migration_22_session_backend_binding(transaction: &Transaction<'_>) -> Result
     add_column_if_missing(transaction, "sessions", "backend_id", "TEXT")?;
     add_column_if_missing(transaction, "sessions", "backend_version", "TEXT")?;
     add_column_if_missing(transaction, "sessions", "backend_installation_id", "TEXT")?;
-    // A backend change is refused until it is authorized for that exact
-    // transition. One pending authorization per session, consumed when it is
-    // used, so it cannot be spent twice or generalize to a later change.
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS backend_change_authorizations (
             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
@@ -2097,10 +1647,6 @@ fn is_structurally_valid_sqlite_backup(path: &Path) -> bool {
         .is_ok_and(|result| result == "ok")
 }
 
-/// Keep one verified-by-name rollback point for the primary database. Schema
-/// upgrades used to append a complete copy forever, so each release multiplied
-/// the user's whole chat history. Names that are not exactly Bridge's timestamp
-/// format are left alone rather than guessed to be disposable.
 fn prune_migration_backups(
     path: &Path,
     protected_backup: Option<&Path>,
@@ -2159,8 +1705,6 @@ fn prune_migration_backups(
                 .cloned(),
         });
 
-    // If no competing candidate is structurally readable, preserve them all.
-    // Failing to reclaim space is safer than deleting the last possible rollback.
     if keep.is_none() && !backups.is_empty() {
         outcome.skipped_files = outcome.skipped_files.saturating_add(backups.len());
         return Ok(outcome);
@@ -2194,25 +1738,8 @@ fn prune_migration_backups_and_report(path: &Path, protected_backup: Option<&Pat
     }
 }
 
-/// The Work board's storage. Five tables, no changes to existing ones: a
-/// database this migration has touched stays readable by the previous binary
-/// apart from tables it never looks at.
-///
-/// `work_fact_cache` is the only one the offline board reads. The other four
-/// exist so the briefing slices have somewhere to land without a second
-/// migration, and so the constraints that keep a board idempotent
-/// (`(run_id, evidence_ref)`, `(run_id, connector_instance_id)`, the task
-/// fingerprint) are declared once, by the schema, rather than by whichever
-/// writer remembers.
-///
-/// Nothing here holds a raw connector payload or a credential: provenance is
-/// kept as digests and Bridge-derived identity, and the hidden briefing session
-/// remains the diagnostic transcript.
 fn migration_24_work_board(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
-        // `trigger_kind`, not `trigger`: TRIGGER is a SQLite keyword and a
-        // column that needs quoting to be read is a column that will one day be
-        // read unquoted.
         "CREATE TABLE IF NOT EXISTS work_brief_runs (
             id TEXT PRIMARY KEY,
             trigger_kind TEXT NOT NULL,
@@ -2323,8 +1850,6 @@ fn migration_24_work_board(transaction: &Transaction<'_>) -> Result<(), BridgeEr
     Ok(())
 }
 
-/// Successful connector results without a stable provider id remain valid run-scoped
-/// evidence. Their tasks are ephemeral and are never deduplicated across runs.
 fn migration_25_ephemeral_work_evidence(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "DROP INDEX IF EXISTS idx_work_evidence_resource;
@@ -2356,15 +1881,7 @@ fn migration_25_ephemeral_work_evidence(transaction: &Transaction<'_>) -> Result
     Ok(())
 }
 
-/// The durable lease that makes racing briefing triggers safe: one active run,
-/// heartbeated by its owner, reclaimable by compare-and-swap once the lease
-/// expires, and a cancellation flag the run loop polls. Columns rather than a
-/// new table because a lease without a run is meaningless — it is the run row
-/// that is leased.
 fn migration_26_briefing_run_leases(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    // Guarded per column: the repair path replays migrations over a database
-    // whose tables may already carry them, and a blind ALTER would refuse the
-    // whole replay over a column that is exactly what it should be.
     for (column, definition) in [
         ("lease_owner", "TEXT"),
         ("lease_expires_at", "TEXT"),
@@ -2379,11 +1896,6 @@ fn migration_26_briefing_run_leases(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
-/// Scope learned routing policies to a workspace. Existing rows become
-/// `legacy:global`, which live routing never selects. The unique live-policy
-/// index stays "one active or canary", now per scope rather than globally —
-/// the previous constant-expression unique index already made those two
-/// statuses mutually exclusive, so the backfill cannot collide.
 fn migration_29_learning_scope(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     add_column_if_missing(
         transaction,
@@ -2418,13 +1930,6 @@ fn migration_29_learning_scope(transaction: &Transaction<'_>) -> Result<(), Brid
     Ok(())
 }
 
-/// The durable home for user input submitted while a turn was already running.
-///
-/// A follow-up the user typed must not live only in a UI state hook: a reconnect
-/// or a daemon restart would lose it, and an in-memory queue drained twice would
-/// deliver it twice. `state` is the exactly-once guard — delivery claims a row
-/// with a compare-and-swap out of `queued`, so two concurrent drains cannot both
-/// win it.
 fn migration_27_queued_session_input(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS queued_session_input (
@@ -2443,18 +1948,7 @@ fn migration_27_queued_session_input(transaction: &Transaction<'_>) -> Result<()
     Ok(())
 }
 
-/// Retry accounting, so a retry has to be earned rather than assumed.
-///
-/// `worker_retry_budget` is keyed by objective rather than by session: retrying
-/// the same objective through a fresh worker is the same spend, and counting per
-/// session let an identical task be paid for again under a new id.
-/// `recovery_turns` records the three kinds of turn Bridge spends on its own
-/// recovery separately, because "the agent used 40 turns" and "the agent used 12
-/// turns and 28 corrections" are very different bills.
 fn migration_32_worker_progress_summary(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    // One truthful line per live worker — "what it is doing right now",
-    // derived from its own event stream — so Mission Control and the
-    // orchestrator's fleet digest read progress without loading a feed.
     add_column_if_missing(transaction, "worker_runtime", "progress_summary", "TEXT")
 }
 
@@ -2518,12 +2012,6 @@ fn migration_45_latest_memory_packet_audit(
     crate::memory_packet::install_bounded_audit_retention(transaction)
 }
 
-/// Single-owner durable claims for provider permissions and questions.
-///
-/// The primary key is the immutable request entry. A claim commits before any
-/// provider response, so another window/process/retry observes ownership and
-/// cannot send a second answer. `status='settling'` deliberately survives a
-/// crash: an uncertain external side effect is never retried automatically.
 fn migration_43_interaction_resolutions(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS interaction_resolutions (
@@ -2665,12 +2153,6 @@ fn migration_1_current_schema(transaction: &Transaction<'_>) -> Result<(), Bridg
     Ok(())
 }
 
-/// The commit a posted review is on, and the GitHub host of each review's
-/// repository. A posted job that is not a retry posted its own review, at its
-/// own head; only a retry can have reconciled an earlier attempt's review at
-/// another head, so a posted retry from before this stays unknown, and a
-/// re-review from it runs as a full review. A row from before this has no
-/// host and so matches no repository's history.
 pub(crate) fn migration_93_review_identity(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     add_column_if_missing(transaction, "review_jobs", "posted_head_sha", "TEXT")?;
     add_column_if_missing(transaction, "review_jobs", "repo_host", "TEXT")?;
@@ -2864,10 +2346,6 @@ fn migration_6_remove_legacy_agent_events(
     Ok(())
 }
 
-/// Make git optional and support direct chats:
-/// - workspaces: project_id, city, branch, path become nullable (repo-less workspaces)
-/// - sessions: workspace_id becomes nullable (standalone chats); add title, kind, cwd
-/// Runs with foreign keys disabled (see `open`), so the parent-table rebuilds are safe.
 fn migration_7_optional_repo_and_direct_chats(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
@@ -3359,9 +2837,6 @@ fn migration_15_role_profiles_and_learning_jobs(
 fn migration_16_complete_role_profile_schema(
     transaction: &Transaction<'_>,
 ) -> Result<(), BridgeError> {
-    // These columns were added to migration 15 after some databases had
-    // already recorded version 15. A new migration is required to repair
-    // those databases because completed migrations are never replayed.
     add_column_if_missing(
         transaction,
         "model_profiles",
@@ -3479,7 +2954,6 @@ fn workspace_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Workspace> {
     Ok(Workspace { id:r.get(0)?, project_id:r.get(1)?, city:r.get(2)?, title:r.get(3)?, branch:r.get(4)?, path:r.get(5)?, status:status(&r.get::<_,String>(6)?), dirty_files:r.get(7)?, additions:r.get(8)?, deletions:r.get(9)?, created_at:r.get(10)? })
 }
 
-/// One workspace row, as the app state carries it.
 pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace>, BridgeError> {
     Ok(db
         .query_row(
@@ -3551,14 +3025,12 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
-/// Wire-compatible response for `sessions/get_session`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionLookup {
     pub session: Option<Session>,
 }
 
-/// Wire-compatible page returned by `sessions/list_sessions`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPage {
@@ -3621,8 +3093,6 @@ fn decode_session_cursor(
     Ok(cursor.before_rowid)
 }
 
-/// One session row by id, including background runs and archived chats that
-/// [`state`] leaves out.
 pub fn session(db: &Connection, session_id: &str) -> Result<Option<Session>, BridgeError> {
     Ok(db
         .query_row(
@@ -3637,11 +3107,6 @@ pub fn session(db: &Connection, session_id: &str) -> Result<Option<Session>, Bri
         .optional()?)
 }
 
-/// The count and page queries behind [`list_sessions`]. Each filter is
-/// written only when it applies: `(?1 IS NULL OR s.kind=?1)` reads as an OR to
-/// SQLite, which then scans every session instead of seeking
-/// `idx_sessions_kind_archived` and the cursor's rowid range. Placeholders bind
-/// in order: kind, then (page only) the cursor rowid and the row limit.
 fn session_page_sql(kind: bool, include_archived: bool, cursor: bool) -> (String, String) {
     let mut filters = Vec::new();
     if kind {
@@ -3678,7 +3143,6 @@ fn session_page_sql(kind: bool, include_archived: bool, cursor: bool) -> (String
     (count, page)
 }
 
-/// Page through sessions newest-first, optionally narrowed to one `kind`.
 pub fn list_sessions(
     db: &Connection,
     kind: Option<&str>,
@@ -3735,10 +3199,6 @@ pub fn list_sessions(
     })
 }
 
-/// The session query behind [`state`] (and, with `background_runs`,
-/// [`state_with_background_runs`]). The app-state predicate repeats
-/// `idx_sessions_app_visible`'s `WHERE` verbatim so SQLite can read that
-/// partial index instead of scanning every background run.
 fn state_sessions_sql(background_runs: bool) -> String {
     let where_clause = if background_runs {
         "WHERE NOT EXISTS(SELECT 1 FROM archived a WHERE a.id=s.id)".to_owned()
@@ -3758,19 +3218,10 @@ fn state_sessions_sql(background_runs: bool) -> String {
     )
 }
 
-/// The app's state: every project, workspace and session a person can open.
-///
-/// Every kind in [`bridge_protocol::HIDDEN_SESSION_KINDS`] (connector polls,
-/// suggestions, briefings, extractions, evaluations, consolidations, chat
-/// searches, workflow runs and workflow drafts) is left out. Screens that
-/// inspect a background run fetch it on demand through `sessions/get_session`
-/// or `sessions/list_sessions`.
 pub fn state(db: &Connection) -> Result<BridgeState, BridgeError> {
     state_including(db, false)
 }
 
-/// Every session, Bridge's background runs included: the `state/get_state`
-/// document, unchanged for clients that read it.
 pub fn state_with_background_runs(db: &Connection) -> Result<BridgeState, BridgeError> {
     state_including(db, true)
 }
@@ -3820,17 +3271,12 @@ fn state_including(db: &Connection, background_runs: bool) -> Result<BridgeState
     )?;
     let workspaces = query(
         db,
-        // An archived project is put away with its chats; restoring it is
-        // `workspaces/unarchive_project`.
         &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE archived_at IS NULL ORDER BY created_at"),
         workspace_from_row,
     )?;
     let sessions = query(db, &state_sessions_sql(background_runs), session_from_row)?;
     let events = query(
         db,
-        // Latency rows are measurements, not activity: the app's recent-events
-        // window (auto-allowed approvals, queued follow-ups) must not lose
-        // real events to them.
         "SELECT id,source,kind,entity_id,body,created_at FROM events WHERE source<>'latency' ORDER BY id DESC LIMIT 200",
         |r| {
             Ok(BridgeEvent {
@@ -3886,13 +3332,10 @@ pub fn status(value: &str) -> SessionStatus {
         "restored" => SessionStatus::Restored,
         "completed" => SessionStatus::Completed,
         "cancelled" => SessionStatus::Cancelled,
-        "interrupted" => SessionStatus::Stopped, // Preserve the existing wire status vocabulary.
+        "interrupted" => SessionStatus::Stopped,
         _ => SessionStatus::Idle,
     }
 }
-/// Interpret the `harness` column. Never guesses: an id this build cannot
-/// parse is preserved as [`Harness::Unknown`] rather than being read as some
-/// other harness. See [`Harness::from_stored`].
 pub fn harness(value: &str) -> Harness {
     Harness::from_stored(value)
 }
@@ -3928,8 +3371,6 @@ fn continuation_fidelity(value: &str) -> ContinuationFidelity {
         _ => ContinuationFidelity::Native,
     }
 }
-/// The value written to the `harness` column, which is also the wire id and
-/// the adapter-registry key. See [`Harness::id`].
 pub fn harness_name(value: &Harness) -> std::borrow::Cow<'static, str> {
     value.id()
 }
@@ -3994,17 +3435,12 @@ pub(crate) fn append_session_entry_tx_with_repository_state(
         params![session_id],
         |row| row.get(0),
     )?;
-    // Every writer passes here, so this is the one place the estimate is
-    // derived. It reads the caller's payload, before Bridge's own
-    // `_bridgeRepoState` is added: that is bookkeeping no model reads.
     let token_estimate =
         token_estimate.or_else(|| crate::entry_tokens::estimate(kind, payload));
     let mut stored_payload = payload.clone();
     let object = stored_payload.as_object_mut().ok_or_else(|| {
         BridgeError::Invalid("session entry payload must be a JSON object".into())
     })?;
-    // From the per-repository cache: `git` under this transaction would hold
-    // the core's one database lock while it scans. See `repo_stamp`.
     object.insert(
         "_bridgeRepoState".into(),
         crate::repo_stamp::for_entry(transaction, session_id, kind, repository_state)?,
@@ -4045,10 +3481,6 @@ pub(crate) fn append_session_entry_tx_with_repository_state(
          ON CONFLICT(session_id) DO UPDATE SET active_entry_id=excluded.active_entry_id,updated_at=excluded.updated_at",
         params![entry.session_id, entry.id, entry.created_at],
     )?;
-    // Every forest entry passes here, adapter events and typed entries alike,
-    // so the attention row commits or rolls back with the entry that caused it.
-    // Best-effort on purpose: a notification bug must never cost a forest
-    // entry. The savepoint undoes a half-written attention change on its own.
     if crate::attention::is_trigger(kind, payload.get("status").and_then(serde_json::Value::as_str)) {
         transaction.execute_batch("SAVEPOINT attention")?;
         match crate::attention::record_in_transaction(transaction, session_id, kind, payload, entry.sequence) {
@@ -4085,8 +3517,6 @@ pub(crate) struct SessionRepositoryLocation {
     database_path: Option<PathBuf>,
 }
 
-/// Read the location without filesystem work, so a caller can release the
-/// database guard before applying the scratch-directory guard.
 pub(crate) fn repository_location_for_session(
     db: &Connection,
     session_id: &str,
@@ -4105,19 +3535,11 @@ pub(crate) fn repository_location_for_session(
 impl SessionRepositoryLocation {
     pub(crate) fn resolve(&self) -> Option<PathBuf> {
         let path = &self.path;
-        // A private chat has no connected repository. Git's normal ancestor
-        // discovery can otherwise reach a home-directory repository and scan it
-        // while a durable event holds the shared database lock. Only an explicit
-        // repository initialized in this scratch directory belongs to the chat.
         if let Some(database_path) = &self.database_path {
             let chats = database_path
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join("chats");
-            // Asides share their source chat's scratch directory, so ownership
-            // follows the directory's parent rather than this session's ID.
-            // SQLite resolves aliases such as macOS /var -> /private/var. The
-            // stored cwd may retain the spelling supplied by the caller.
             let is_scratch = path.parent() == Some(chats.as_path()) || std::fs::canonicalize(path)
                 .and_then(|actual| std::fs::canonicalize(&chats).map(|owned| actual.parent() == Some(owned.as_path())))
                 .unwrap_or(false);
@@ -4129,16 +3551,6 @@ impl SessionRepositoryLocation {
     }
 }
 
-/// The directory a session's base-branch facts describe: the workspace root
-/// when the session belongs to a workspace — the same directory the Work
-/// observer measures and the board projects — falling back to the session's
-/// own cwd only for direct chats, which have no workspace row.
-///
-/// This deliberately differs from [`repository_path_for_session`], whose
-/// cwd-first order answers "where is this session running". A drift fact
-/// measured at the workspace root but acted on at the session cwd produced
-/// issue #306: a fresh measurement of one directory next to a "not a git
-/// repository" failure from another.
 pub fn base_branch_path_for_session(
     db: &Connection,
     session_id: &str,
@@ -4154,7 +3566,6 @@ pub fn base_branch_path_for_session(
     }
 }
 
-/// Measure a repository's state now, outside the database guard.
 pub fn repository_state_for_path(path: &Path) -> serde_json::Value {
     measure_repository_state(path)
 }
@@ -4165,10 +3576,6 @@ pub(crate) fn measure_repository_state(path: &Path) -> serde_json::Value {
         .output() else {
             return serde_json::json!({"status":"unavailable"});
         };
-    // This snapshot needs a commit. An unborn repository cannot provide one;
-    // do not scan all its untracked files while holding a session transaction.
-    // A repository above the workspace (including a user's home) can make that
-    // unnecessary scan stall every daemon request and startup recovery.
     if !head.status.success() {
         return serde_json::json!({"status":"unavailable"});
     }
@@ -4189,9 +3596,6 @@ pub(crate) fn measure_repository_state(path: &Path) -> serde_json::Value {
 }
 
 fn stable_dirty_hash(bytes: &[u8]) -> String {
-    // FNV-1a is sufficient here: this is a deterministic change detector, not a
-    // security boundary. Keeping the algorithm local makes stamps comparable
-    // across controller restarts and Rust versions.
     let mut hash = 0xcbf29ce484222325_u64;
     for byte in bytes {
         hash ^= u64::from(*byte);
@@ -4200,14 +3604,6 @@ fn stable_dirty_hash(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
-/// Durable events for a session with a sequence strictly greater than the
-/// cursor, in sequence order — the replay half of the notify-then-replay
-/// contract. Replayed events carry their durable forest kind (e.g.
-/// `assistant.message`) and payload exactly as persisted; transient frames
-/// (sequence 0 on the live channel) were never stored and are never replayed.
-/// An unreadable row is represented by an `entry.invalid` event at its original
-/// sequence. It consumes one page slot and advances a delivered cursor exactly
-/// like a readable row, without changing the stored entry.
 pub fn session_events_after(
     db: &Connection,
     session_id: &str,
@@ -4282,9 +3678,6 @@ fn session_entries_to_events(
             if let Err(error) = forest.validate_stored_entry(&entry) {
                 invalid_entries += 1;
                 let reason = error.to_string();
-                // A replay carrier exposes the validation failure and row
-                // identity, never the malformed payload. Keep strict forest
-                // reads strict; only this display/recovery path degrades.
                 diagnostics::record(&format!("bridge: replay invalid entry {}", serde_json::json!({
                     "sessionId": entry.session_id, "entryId": entry.id,
                     "sequence": entry.sequence, "reason": reason,
@@ -4391,72 +3784,22 @@ pub fn session_entries(
     )
 }
 
-/// The per-string ceilings a snapshot falls back through, loosest first, when
-/// one session's payloads cannot fit a single frame.
-///
-/// The whole forest travels to the UI as a single JSON frame, and untrimmed
-/// payloads made that frame unopenable: one real chat's `command.started`
-/// entries alone held 115 MB, because each one carries the full command text as
-/// its `title` and the full command output under `data`. Past the daemon's
-/// 64 MB frame ceiling the read fails and takes the whole connection down, so
-/// an old chat did not load slowly — it did not load at all.
-///
-/// The flat 4 KiB cap that fixed it charged every chat for that one chat's
-/// sins. An ordinary 4.6 KiB answer lost its closing `Sources:` list to
-/// `… 578 more bytes not shown` for a snapshot four orders of magnitude under
-/// the ceiling, and because the dropped bytes are reachable only through
-/// `session_entries`, the rendered transcript quietly disagreed with stored
-/// history. So trimming is now the exception: a window is read untrimmed first
-/// and walks this ladder only when it does not fit
-/// [`SNAPSHOT_PAYLOAD_BUDGET_BYTES`], stopping at the first rung that does. The
-/// ladder bottoms out at the old 4 KiB, so no session is ever trimmed harder
-/// than it already was.
 const SNAPSHOT_STRING_CAPS: [usize; 5] = [1024 * 1024, 256 * 1024, 64 * 1024, 16 * 1024, 4 * 1024];
 
-/// The payload bytes one window may carry before [`SNAPSHOT_STRING_CAPS`]
-/// applies.
-///
-/// Deliberately well under `bridge_client::MAX_SERVER_FRAME_BYTES` (64 MB).
-/// Entry payloads are the bulk of a snapshot but not all of it — leases, worker
-/// runtimes, usage and reason events ride in the same frame — and re-encoding
-/// stored JSON can only grow it, so the budget keeps better than 2x headroom
-/// rather than spending the frame right up to its edge.
-///
-/// This is the *default* entry budget, used when the caller has not measured
-/// the snapshot's non-entry overhead. `sessions::session_forest_snapshot_*`
-/// tightens it further once that overhead is known (Codex P1 on this PR:
-/// usage/queue rows could otherwise push a 24 MiB window over the 64 MiB
-/// frame).
 pub const SNAPSHOT_PAYLOAD_BUDGET_BYTES: usize = 24 * 1024 * 1024;
 
-/// The daemon frame ceiling the snapshot must fit. Mirrors
-/// `bridge_client::MAX_SERVER_FRAME_BYTES`; duplicated here so `store` does
-/// not depend on the transport crate for a constant.
 pub const SNAPSHOT_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
-/// Headroom reserved for the snapshot's non-entry fields (head, leaves,
-/// divergence states, completion summary, JSON framing) when deriving the
-/// entry budget from measured overhead.
 pub const SNAPSHOT_FRAME_MARGIN_BYTES: usize = 4 * 1024 * 1024;
 
-/// Derive the entry-payload budget from the snapshot's measured non-entry
-/// overhead: whatever the frame has left after overhead and margin, capped at
-/// the default so ordinary snapshots behave exactly as before.
 pub fn snapshot_entry_budget(overhead_bytes: usize) -> usize {
     SNAPSHOT_FRAME_BYTES
         .saturating_sub(overhead_bytes.saturating_add(SNAPSHOT_FRAME_MARGIN_BYTES))
         .min(SNAPSHOT_PAYLOAD_BUDGET_BYTES)
 }
 
-/// The number of newest entries a snapshot carries.
-///
-/// The window follows the active head's ancestry, so newer entries on sibling
-/// branches can never push the selected conversation out of its own snapshot.
 pub const SNAPSHOT_ENTRY_WINDOW: usize = 1500;
 
-/// A bounded read of the active branch, with the totals the UI needs to tell
-/// the difference between "this is the whole conversation" and "this is the
-/// tail of a longer one".
 #[derive(Debug, Clone)]
 pub struct SessionEntryWindow {
     pub entries: Vec<SessionEntry>,
@@ -4464,19 +3807,10 @@ pub struct SessionEntryWindow {
     pub trimmed_payloads: i64,
 }
 
-/// Whether a string may be shortened at all.
-///
-/// Pasted images are durable history, not verbose textual detail. Cutting their
-/// base64 data produces a plausible-looking but undecodable URI and makes the
-/// image disappear after reload.
 fn is_trimmable(key: Option<&str>, text: &str) -> bool {
     !(key == Some("dataUri") && text.starts_with("data:image/"))
 }
 
-/// Shorten every string in `value` longer than `cap`, in place, reporting
-/// whether anything was cut. Structure is preserved: the transcript codec reads
-/// named fields (`text`, `title`, nested `data`), so trimming has to leave those
-/// fields present and merely shorter.
 fn trim_snapshot_strings(value: &mut serde_json::Value, cap: usize) -> bool {
     trim_snapshot_strings_at_key(value, None, cap)
 }
@@ -4508,11 +3842,6 @@ fn trim_snapshot_strings_at_key(value: &mut serde_json::Value, key: Option<&str>
     }
 }
 
-/// The walk from the session head to the root: the head and every entry it
-/// descends from, nearest first.
-///
-/// Shared verbatim by the count and the page so the two can never disagree
-/// about which entries the window is a window onto.
 macro_rules! branch_walk {
     ($anchor:literal) => {
         concat!(
@@ -4537,41 +3866,21 @@ macro_rules! active_branch_walk {
     };
 }
 
-/// The whole active branch. Only the exact count of a forked history needs it.
 const ACTIVE_BRANCH_CTE: &str = concat!(active_branch_walk!(), "\n     )");
 
-/// The newest `?2` entries of the active branch.
-///
-/// The walk runs from the head toward the root, so its first `?2` rows are the
-/// newest ancestors, and SQLite stops a recursive query at its `LIMIT`. A
-/// 29,101-entry chat used to walk (and sort) every ancestor twice per snapshot,
-/// once for the count and once for the page, to return 1,500 of them.
 const BOUNDED_ACTIVE_BRANCH_CTE: &str = concat!(active_branch_walk!(), "\n         LIMIT ?2\n     )");
 
-/// The `?2` entries just before `?3` on its own branch: the walk starts at
-/// `?3`'s parent, so it pages back through exactly the ancestry the client
-/// already holds the newer end of, and a sibling branch can never slip in.
 const BOUNDED_EARLIER_BRANCH_CTE: &str = concat!(
     branch_walk!("(SELECT parent_entry_id FROM session_entries WHERE session_id=?1 AND id=?3)"),
     "\n         LIMIT ?2\n     )"
 );
 
-/// Where a bounded window starts walking toward the root.
 #[derive(Debug, Clone, Copy)]
 enum WindowAnchor<'a> {
-    /// The session head: the newest entries of the active branch.
     Head,
-    /// The parent of this entry: the page just older than it.
     Before(&'a str),
 }
 
-/// One read of the window at a given per-string ceiling, oldest-first.
-///
-/// `usize::MAX` means "do not trim", and is measured against the stored bytes
-/// exactly. Returns `None` once the accumulated payload crosses `budget`, so a
-/// caller can tighten the ceiling without ever holding an over-budget window in
-/// memory: the remaining rows are still drained to finish the statement, but
-/// their payload column is left unread.
 fn read_session_entry_window(
     db: &Connection,
     session_id: &str,
@@ -4641,11 +3950,6 @@ fn read_session_entry_window(
     Ok(Some((entries, trimmed_payloads)))
 }
 
-/// The newest `limit` ancestors of the active head, oldest-first, with payload
-/// strings shortened only as far as the frame actually demands.
-/// `session_entries` stays the untrimmed read for callers that need real
-/// payloads (compaction, context projection); this one exists only to make the
-/// snapshot a bounded frame.
 pub fn session_entry_window(
     db: &Connection,
     session_id: &str,
@@ -4654,10 +3958,6 @@ pub fn session_entry_window(
     session_entry_window_with_budget(db, session_id, limit, SNAPSHOT_PAYLOAD_BUDGET_BYTES)
 }
 
-/// Same as [`session_entry_window`], but the caller supplies the entry-payload
-/// budget — typically [`snapshot_entry_budget`] of the snapshot's measured
-/// non-entry overhead, so a workspace heavy with usage/queue rows tightens the
-/// window before the full frame is assembled rather than after it overflows.
 pub fn session_entry_window_with_budget(
     db: &Connection,
     session_id: &str,
@@ -4673,8 +3973,6 @@ pub fn session_entry_window_with_budget(
     })
 }
 
-/// One bounded window, untrimmed when it fits `entry_budget` and otherwise
-/// walked down [`SNAPSHOT_STRING_CAPS`] until it does.
 fn read_within_budget(
     db: &Connection,
     session_id: &str,
@@ -4683,8 +3981,6 @@ fn read_within_budget(
     entry_budget: usize,
 ) -> Result<(Vec<SessionEntry>, i64), BridgeError> {
     let window = |cap, budget| read_session_entry_window(db, session_id, anchor, limit, cap, budget);
-    // Untrimmed first. Nearly every session fits, and one that fits must reach
-    // the UI byte-identical to what is stored.
     if let Some(read) = window(usize::MAX, entry_budget)? {
         return Ok(read);
     }
@@ -4696,33 +3992,19 @@ fn read_within_budget(
             return Ok(read);
         }
     }
-    // The floor is forced: a session too large even at the tightest rung still
-    // has to render, and that rung is what every session used to get.
     Ok(window(*floor, usize::MAX)?.expect("an unbounded budget always fits"))
 }
 
-/// The most entries one earlier page carries, and the default when the caller
-/// names none. A page is fetched while the reader scrolls toward it, so it is
-/// sized to arrive in one short read rather than to fill the snapshot frame.
 pub const EARLIER_PAGE_MAX_ENTRIES: usize = bridge_protocol::messages::MAX_EARLIER_ENTRIES_LIMIT as usize;
 pub const EARLIER_PAGE_DEFAULT_ENTRIES: usize = bridge_protocol::messages::DEFAULT_EARLIER_ENTRIES_LIMIT as usize;
 
-/// A page of a branch older than an entry the client already holds.
 #[derive(Debug, Clone)]
 pub struct EarlierEntries {
-    /// Oldest first, ending at the parent of the entry asked about.
     pub entries: Vec<SessionEntry>,
-    /// Whether the oldest entry returned still has a parent: one more page.
     pub has_more: bool,
     pub trimmed_payloads: i64,
 }
 
-/// Up to `limit` ancestors of `before_entry_id`, oldest first, read under the
-/// same payload budget and trim ladder as the snapshot window.
-///
-/// The snapshot carries only the newest [`SNAPSHOT_ENTRY_WINDOW`] entries of
-/// the active branch; this is how a reader scrolls past them. An entry that is
-/// not in the session, or is a root, has nothing before it.
 pub fn session_entries_before(
     db: &Connection,
     session_id: &str,
@@ -4741,13 +4023,6 @@ pub fn session_entries_before(
     Ok(EarlierEntries { entries, has_more, trimmed_payloads })
 }
 
-/// The length of the active branch, given a bounded walk that returned
-/// `walked` of at most `limit` rows.
-///
-/// A walk that stopped short of its limit reached the root, so it is the whole
-/// branch. A longer branch is counted by sequence when the history is a single
-/// chain, which nearly every chat is; only a forked history pays for walking
-/// every ancestor.
 fn active_branch_total(
     db: &Connection,
     session_id: &str,
@@ -4767,16 +4042,6 @@ fn active_branch_total(
     )?)
 }
 
-/// The active branch's length when the session's history is one chain, or
-/// `None` when it is not.
-///
-/// One root, one leaf and no entry with two children make the history a single
-/// chain: with no forks, every entry whose parent sits outside the session
-/// would be one more leaf than there are roots. A child is always appended
-/// after its parent, so sequence increases along the chain, and the head's
-/// ancestors are exactly the entries at or before its sequence. That holds for
-/// a head moved back along the chain too. Each query here reads only the
-/// `(session_id, parent_entry_id)` and `(session_id, sequence)` indexes.
 fn single_chain_branch_total(db: &Connection, session_id: &str) -> Result<Option<i64>, BridgeError> {
     let roots: i64 = db.query_row(
         "SELECT count(*) FROM session_entries WHERE session_id=?1 AND parent_entry_id IS NULL",
@@ -4820,12 +4085,6 @@ fn single_chain_branch_total(db: &Connection, session_id: &str) -> Result<Option
     )?))
 }
 
-/// The entries no other entry of the session descends from, in sequence
-/// order: the tips of every branch.
-///
-/// Reads payloads only for the leaves themselves. Finding them used to load
-/// and parse every entry the chat ever had, 229 MB in one real chat, on every
-/// snapshot.
 pub fn session_leaf_entries(db: &Connection, session_id: &str) -> Result<Vec<SessionEntry>, BridgeError> {
     query_with_params(
         db,
@@ -5062,10 +4321,6 @@ pub fn enqueue_outbox(
     Ok(())
 }
 
-/// The number of newest reason events a snapshot carries. The panel reads as a
-/// recent-activity feed and always did — but the query had no `LIMIT`, so
-/// opening any chat in a busy workspace pulled every event ever recorded for
-/// every session in it (26,430 rows in one real workspace).
 pub const SNAPSHOT_REASON_WINDOW: usize = 500;
 
 pub fn workspace_reason_events(
@@ -5106,9 +4361,6 @@ pub fn update_worker_queue(
     )? == 1)
 }
 
-/// Close a queue row as failed with the reason the queue sweep reports to the
-/// orchestrator. A row closed with no reason was announced as a bare "worker
-/// launch failed", which tells the orchestrator nothing it can act on.
 pub fn fail_worker_queue(db: &Connection, id: &str, reason: &str) -> Result<bool, BridgeError> {
     Ok(db.execute(
         "UPDATE worker_queue SET queue_status='rejected',last_error=?2,updated_at=?3 WHERE id=?1",
@@ -5116,9 +4368,6 @@ pub fn fail_worker_queue(db: &Connection, id: &str, reason: &str) -> Result<bool
     )? == 1)
 }
 
-/// Close a queue row whose launch failed after the launch path already told
-/// the orchestrator the specific reason. The receipt is the one the queue
-/// sweep checks, so the same failure is not announced twice.
 pub fn close_reported_worker_queue(db: &Connection, id: &str, reason: &str) -> Result<bool, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     let closed = fail_worker_queue(&transaction, id, reason)?;
@@ -5127,12 +4376,6 @@ pub fn close_reported_worker_queue(db: &Connection, id: &str, reason: &str) -> R
     Ok(closed)
 }
 
-/// Close a queue row whose launch is now owned by a live approval card.
-///
-/// It is `cancelled`, not `rejected`: `report_terminal_queue_outcomes` treats a
-/// cancellation as already explained, so the parent is never told both "no
-/// worker will start" and "approve this card to start it". The card remains the
-/// one path to the work; declining it produces the declaration notice.
 pub fn cancel_worker_queue_for_approval(
     db: &Connection,
     id: &str,
@@ -5240,14 +4483,6 @@ pub fn usage_ledger(
     query_with_params(db, &sql, params![workspace_id, session_id], usage_ledger_row)
 }
 
-/// The usage rows of one chat's latest turn: its active turn, or the newest
-/// turn it recorded usage for when none is active.
-///
-/// Rows are matched by turn across the workspace, not by session, because a
-/// worker's spawn charge is recorded under the worker's session id against its
-/// orchestrator's turn. This is everything the turn budget reads; the snapshot
-/// used to carry the workspace's entire ledger instead (35,172 rows, 30.7 MB,
-/// in one real project) on every chat open.
 pub fn latest_turn_usage(
     db: &Connection,
     workspace_id: &str,
@@ -5278,11 +4513,6 @@ pub fn record_prompt_compilation(
     Ok(db.last_insert_rowid())
 }
 
-/// The harness and model a session is bound to.
-///
-/// Usage rows fall back to this when no prompt compilation matches their turn,
-/// so a provider row is never written without a harness while the session row
-/// exists.
 pub fn session_harness_and_model(
     db: &Connection,
     session_id: &str,
@@ -5371,16 +4601,6 @@ fn parse_json_column(row: &rusqlite::Row<'_>, index: usize) -> serde_json::Value
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// Runtime control records: durable evidence of what actually happened that is
-/// nevertheless not conversation.
-///
-/// Turn boundaries, per-turn usage and the agent's plan are how a reader
-/// reconstructs *where* a session spent its time and *where* it failed, so
-/// dropping them left the forest unable to answer the questions an
-/// observability surface exists to answer. They are stored, but stored
-/// [`HIDDEN_VISIBILITY`]: the context projector admits only `eligible` entries
-/// and the recall trigger indexes only `eligible`/`visible`, so recording them
-/// widens the record without widening either the prompt or search.
 const HIDDEN_CONTROL_KINDS: [&str; 10] = [
     "turn.started",
     "turn.completed",
@@ -5394,8 +4614,6 @@ const HIDDEN_CONTROL_KINDS: [&str; 10] = [
     "approval.settled",
 ];
 
-/// Written, replayed and exported — never projected into model context and
-/// never an FTS recall hit.
 const HIDDEN_VISIBILITY: &str = "hidden";
 
 pub fn session_event(
@@ -5426,11 +4644,6 @@ pub(crate) fn session_event_with_repository_state(
     Ok(stored)
 }
 
-/// Stamps the forest entry id on the events that carry no id of their own.
-///
-/// An error and a harness's own compaction reach the transcript twice, once
-/// live and once from the forest. Neither has a provider item id, so this is
-/// the only name both copies share. The stored payload stays as it was written.
 fn forest_identity(entry_id: &str, kind: &str, provider_meta: &serde_json::Value) -> serde_json::Value {
     if !matches!(kind, "error" | "runtime.failed" | crate::agent::NATIVE_COMPACTION_KIND) { return provider_meta.clone(); }
     let mut meta = provider_meta.as_object().cloned().unwrap_or_default();
@@ -5438,10 +4651,6 @@ fn forest_identity(entry_id: &str, kind: &str, provider_meta: &serde_json::Value
     serde_json::Value::Object(meta)
 }
 
-/// Append a durable agent event inside a caller-owned transaction.
-///
-/// Callers that update related session state use this helper so the state
-/// change, audit records, and durable notification history commit together.
 pub(crate) fn session_event_in_transaction(
     transaction: &Transaction<'_>,
     session_id: &str,
@@ -5469,8 +4678,6 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
     repository_state: Option<&serde_json::Value>,
 ) -> Result<AgentEvent, BridgeError> {
     event.validate().map_err(BridgeError::Invalid)?;
-    // An agent that printed its environment must not leave the key proxy's
-    // pass in history, an export, or the live stream.
     let scrubbed = crate::credential_broker::scrub_event(event);
     let event = scrubbed.as_ref().unwrap_or(event);
     let parent_entry_id: Option<String> = transaction
@@ -5499,15 +4706,6 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         "providerMeta": provider_meta,
         "traceId": trace_id,
     });
-    // Stamp the turn's ordinal onto the boundary that opens it.
-    //
-    // Every reader wants to say "this happened in turn 3", and every reader
-    // that derives it by counting boundaries gets a different answer from a
-    // different window: a transcript showing the newest page counts from
-    // whatever it loaded, while an export counts from the session's start.
-    // Recording the ordinal once, here, is what makes those answers the same
-    // answer — the same reason the export writes `turnIndex` out rather than
-    // leaving each consumer to compute one.
     if event.kind == "turn.started" {
         let ordinal: i64 = transaction
             .query_row(
@@ -5516,10 +4714,6 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
                 |row| row.get(0),
             )
             .unwrap_or(0);
-        // Into `data`, not the payload root: replay projects a stored entry
-        // back to an `AgentEvent` by lifting `data`, so an ordinal written
-        // beside it would exist in the database and be invisible to every
-        // client reading the stream.
         if !payload["data"].is_object() {
             payload["data"] = serde_json::json!({});
         }
@@ -5532,15 +4726,6 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         || final_kind == "question.settled"
         || final_kind == crate::agent::NATIVE_COMPACTING_KIND
     {
-        // Streaming frames and two control signals are the only events that
-        // leave no trace. A delta is worthless once its terminal event lands
-        // carrying the whole content, and `question.settled` merely tells
-        // `live_turn.rs` to resolve an existing `approval.requested` row; it
-        // is not itself a durable conversation item. A harness announcing it
-        // is compacting is the same shape: true for a moment, then replaced
-        // by the boundary (`context.compacted`) that is the durable record,
-        // and a stored "compacting" row would be a claim history can never
-        // retract if the boundary never arrives.
         return Ok(AgentEvent {
             id: 0,
             session_id: session_id.into(),
@@ -5788,9 +4973,6 @@ mod tests {
 
     #[test]
     fn turn_boundaries_are_durable_but_never_context_eligible() {
-        // Where a turn began is the spine an observability read hangs off. It
-        // used to be dropped, so a reloaded forest could not say which events
-        // belonged to which turn.
         let db = observability_db();
         let started = record(&db, "turn.started", json!({"turnId":"t-1"}));
         let completed = record(&db, "turn.completed", json!({"turnId":"t-1","status":"completed"}));
@@ -5800,8 +4982,6 @@ mod tests {
         assert_eq!(visibility(&db, "turn.started"), "hidden");
         assert_eq!(visibility(&db, "turn.completed"), "hidden");
 
-        // It replays with its kind intact, which is what lets a reader group
-        // the stream by turn after a restart.
         let replayed = session_events_tail(&db, "s", 10).unwrap();
         let kinds = replayed.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>();
         assert_eq!(kinds, vec!["turn.started", "turn.completed"]);
@@ -5837,9 +5017,6 @@ mod tests {
             let entries = ["before", "unreadable", "after"].map(|text| {
                 forest.append("s", crate::session_forest::EntryKind::AssistantMessage, json!({"text": text})).unwrap()
             });
-            // Simulate damaged stored bytes, which bypass the ordinary FTS
-            // trigger's JSON checks. Restore the trigger immediately afterward
-            // so the remaining reads/writes use the production schema.
             let update_trigger: String = db.query_row(
                 "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_entries_au_fts'",
                 [], |row| row.get(0),
@@ -5887,9 +5064,6 @@ mod tests {
 
     #[test]
     fn streaming_frames_are_still_never_stored() {
-        // Widening the record must not turn the delta stream into storage: a
-        // terminal event already carries the whole content a delta was
-        // building, so persisting both would duplicate every message.
         let db = observability_db();
         for kind in ["message.delta", "reasoning.delta", "tool.progress", "question.settled"] {
             let stored = record(&db, kind, json!({"text":"partial"}));
@@ -5903,8 +5077,6 @@ mod tests {
 
     #[test]
     fn a_recorded_control_entry_is_not_a_recall_hit() {
-        // The record widens; search does not. A token count is not something a
-        // reader means to find when they search their own words.
         let db = observability_db();
         record(&db, "usage.updated", json!({"text":"parliamentarian","input_tokens":9}));
         let mut spoken = crate::agent::NormalizedEvent::new("message.completed");
@@ -5928,8 +5100,6 @@ mod tests {
         let entries = session_entries(&db, "s").unwrap();
         assert_eq!(live.provider_meta["bridgeEntryId"], entries[0].id);
         assert_eq!(live.provider_meta["adapter"], "codex");
-        // Old persisted payloads never carried the stamp. Replay derives it
-        // from the immutable forest row, not a sequence or an autoincrement.
         assert!(entries[0].payload["providerMeta"].get("bridgeEntryId").is_none());
         let replayed = session_entries_to_events(&db, entries).unwrap();
         assert_eq!(replayed[0].provider_meta, live.provider_meta);
@@ -5948,14 +5118,11 @@ mod tests {
         let entries = session_entries(&db, "s").unwrap();
         assert_eq!(live.provider_meta["bridgeEntryId"], entries[0].id);
         assert_eq!(live.provider_meta["adapter"], "claude");
-        // History written before the stamp has none, so replay derives it.
         assert!(entries[0].payload["providerMeta"].get("bridgeEntryId").is_none());
         let replayed = session_entries_to_events(&db, entries).unwrap();
         assert_eq!(replayed[0].provider_meta, live.provider_meta);
-        // The same figures twice are still two compactions.
         let second = session_event(&db, "s", &event, &json!({"adapter":"claude"})).unwrap();
         assert_ne!(second.provider_meta["bridgeEntryId"], live.provider_meta["bridgeEntryId"]);
-        // Every other kind already has a name both copies share.
         let turn = session_event(&db, "s", &crate::agent::NormalizedEvent::new("turn.completed"), &json!({})).unwrap();
         assert!(turn.provider_meta.get("bridgeEntryId").is_none());
     }
@@ -5980,10 +5147,6 @@ mod tests {
 
     #[test]
     fn a_native_compaction_is_durable_history() {
-        // The harness's own compaction boundary must survive the process that
-        // reported it: it is the only evidence a provider context actually
-        // shrank, and the transcript card is drawn from the stored entry on
-        // every later reload.
         let db = open(Path::new(":memory:")).unwrap();
         db.execute(
             "INSERT INTO sessions(id,harness,label,status,metric_source) VALUES('s','claude','Chat','idle','reported')",
@@ -6001,8 +5164,6 @@ mod tests {
             "a transient event returns sequence 0 and writes no row"
         );
 
-        // Reading it back runs `validate_stored_entry`, which is where an
-        // entry kind the forest cannot account for would be rejected.
         let replayed = session_events_tail(&db, "s", 10).unwrap();
         assert_eq!(replayed.len(), 1);
         assert_eq!(replayed[0].kind, crate::agent::NATIVE_COMPACTION_KIND);
@@ -6010,8 +5171,6 @@ mod tests {
         assert_eq!(replayed[0].data["postTokens"], 22_500);
         assert_eq!(replayed[0].title.as_deref(), Some("Context compacted"));
 
-        // It is history, not a Bridge compaction: nothing in the controller's
-        // vocabulary was written.
         let bridge_boundaries: i64 = db
             .query_row(
                 "SELECT COUNT(*) FROM session_entries WHERE kind IN ('compaction','compaction.requested','compaction.failed','checkpoint')",
@@ -6021,11 +5180,6 @@ mod tests {
             .unwrap();
         assert_eq!(bridge_boundaries, 0);
 
-        // The head advances to it, exactly as it does for any conversation
-        // entry: a native boundary joins history rather than replacing it.
-        // What it must not do is become a projection boundary, and it does not,
-        // because only a `compaction` entry is one. `context::tests::
-        // a_native_compaction_stays_in_the_projection` holds that end.
         let head: Option<String> = db
             .query_row(
                 "SELECT active_entry_id FROM session_heads WHERE session_id='s'",
@@ -6140,8 +5294,6 @@ mod tests {
                  UPDATE journal_fixture SET payload=randomblob(65536);",
             )
             .unwrap();
-            // Simulate a crash after dirty pages spill, skipping SQLite's
-            // connection destructor and its rollback of the active transaction.
             std::process::exit(0);
         }
 
@@ -6173,8 +5325,6 @@ mod tests {
             "the rollback journal must be left intact"
         );
 
-        // Prove the fixture requires recovery: normal SQLite access rolls it
-        // back, returning the future version and removing its hot journal.
         let recovering = Connection::open(&path).unwrap();
         assert_eq!(current_schema_version(&recovering).unwrap(), LATEST_SCHEMA_VERSION + 1);
         assert!(!journal.exists());
@@ -6201,8 +5351,6 @@ mod tests {
              VALUES('chat','codex','Chat','idle','estimated',?1)",
             params![scratch.to_string_lossy()],
         ).unwrap();
-        // Asides inherit their source chat's cwd rather than getting a
-        // scratch directory named after their own session ID.
         db.execute(
             "INSERT INTO sessions(id,harness,label,status,metric_source,cwd)
              SELECT 'aside',harness,'Aside',status,metric_source,cwd FROM sessions WHERE id='chat'",
@@ -6214,7 +5362,6 @@ mod tests {
             assert_eq!(repository_state_for_session(&db, session_id).unwrap(), json!({"status":"unavailable"}));
         }
 
-        // Initializing a repository explicitly in the chat still works.
         git(&scratch, &["init", "-q"]);
         git(&scratch, &["-c", "user.name=Test", "-c", "user.email=test@example.com",
             "commit", "--allow-empty", "-qm", "chat"]);
@@ -6224,8 +5371,6 @@ mod tests {
             assert_eq!(repository_state_for_session(&db, session_id).unwrap()["status"], "clean");
         }
 
-        // A connected/imported cwd in a repository subdirectory retains
-        // ordinary Git discovery; only Bridge's own private scratch is special.
         let connected = dir.path().join("source");
         std::fs::create_dir(&connected).unwrap();
         db.execute("UPDATE sessions SET cwd=?1 WHERE id='chat'", params![connected.to_string_lossy()]).unwrap();
@@ -6247,8 +5392,6 @@ mod tests {
 
     #[test]
     fn the_harness_column_round_trips_every_shape() {
-        // The column is TEXT and always has been, so opening the identifier
-        // needs no schema migration — only an honest reading of what is there.
         for stored in [
             "claude",
             "codex",
@@ -6269,8 +5412,6 @@ mod tests {
 
     #[test]
     fn an_unreadable_harness_row_never_becomes_a_runnable_harness() {
-        // Regression for `_ => Harness::Shell`: an id this build cannot
-        // interpret used to load as Shell, which is a real, runnable harness.
         for stored in ["", "SHELL", "Claude", "acp:gemini", "gem ini"] {
             let parsed = harness(stored);
             assert_eq!(parsed, Harness::Unknown(stored.to_owned()), "{stored:?}");
@@ -6279,11 +5420,6 @@ mod tests {
         }
     }
 
-    /// Base-branch facts describe the workspace root; only a direct chat —
-    /// which has no workspace row — falls back to the session's own cwd.
-    /// The cwd-first order is `repository_path_for_session`'s job, and the
-    /// two orders disagreeing is what let a drift fact measured at one
-    /// directory fail its action in another (issue #306).
     #[test]
     fn base_branch_path_prefers_the_workspace_root_and_falls_back_to_cwd() {
         let dir = tempfile::tempdir().unwrap();
@@ -6333,15 +5469,12 @@ mod tests {
         assert!(crate::title_jobs::store_ladder(&db, "s", "Rail grouping", &ladder).unwrap());
         let served = |db: &Connection| state(db).unwrap().sessions.into_iter().find(|session| session.id == "s").unwrap().title_ladder;
         assert_eq!(served(&db), ladder);
-        // any rename, by hand or by the harness, leaves the old ladder unserved.
         db.execute("UPDATE sessions SET title='Mine', title_source=NULL WHERE id='s'", []).unwrap();
         assert!(served(&db).is_empty());
     }
 
     #[test]
     fn a_session_of_an_uninstalled_harness_still_loads_with_its_history() {
-        // The acceptance criterion in miniature: uninstalling an agent must
-        // not make its sessions vanish or be re-attributed to another harness.
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir.path().join("bridge.db")).unwrap();
         seed_workspace(&db);
@@ -6691,7 +5824,6 @@ mod tests {
     fn streamed_hash_matches_whole_file_digest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("blob");
-        // Larger than the reader's buffer so chunking is actually exercised.
         let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&path, &payload).unwrap();
         assert_eq!(
@@ -6726,8 +5858,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Move a fixture's mtime two hours into the past so grace-period tests
-    /// never depend on `now()` landing after the write within the same tick.
     fn backdate(path: &Path) {
         let two_hours_ago =
             std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
@@ -6754,8 +5884,6 @@ mod tests {
     #[test]
     fn retention_keeps_recent_pairs_plus_a_daily_ladder_of_further_days() {
         let dir = tempfile::tempdir().unwrap();
-        // Three snapshots on the newest day, two on the day before, one each
-        // on two older days.
         for stamp in [
             "20260820T120000000000000Z-f1",
             "20260820T110000000000000Z-f2",
@@ -6773,10 +5901,6 @@ mod tests {
             ..HistorySnapshotRetention::default()
         };
         let outcome = prune_history_snapshots(dir.path(), retention).unwrap();
-        // The recent window covers the newest day; the ladder then keeps the
-        // newest snapshot of each of the three days beyond it. Days already
-        // represented by the recent window do not consume ladder slots, which
-        // is what keeps the ladder reachable for any `keep_recent`.
         assert_eq!(
             database_names(dir.path()),
             [
@@ -6791,7 +5915,6 @@ mod tests {
         assert_eq!(outcome.retained_pairs, 5);
         assert!(outcome.removed_bytes > 0);
         assert_eq!(outcome.over_budget_bytes, 0);
-        // Deterministic: pruning again removes nothing.
         let second = prune_history_snapshots(dir.path(), retention).unwrap();
         assert_eq!(second.removed_pairs, 0);
         assert_eq!(second.removed_incomplete_files, 0);
@@ -6802,8 +5925,6 @@ mod tests {
     #[test]
     fn default_retention_keeps_a_daily_ladder_under_the_budget() {
         let dir = tempfile::tempdir().unwrap();
-        // Four snapshots a day for three days, all far below the byte budget:
-        // the daily rule must be reachable with the shipped defaults.
         for day in ["20260820", "20260819", "20260818"] {
             for hour in ["12", "11", "10", "09"] {
                 fabricate_snapshot_pair(dir.path(), &format!("{day}T{hour}0000000000000Z-x"));
@@ -6850,9 +5971,6 @@ mod tests {
             },
         )
         .unwrap();
-        // `b` does not fit after `a`; `c` and `d` would, but retaining older
-        // pairs after dropping a newer one leaves a hole in the middle of the
-        // recovery window, so the ceiling ends retention outright.
         assert_eq!(
             database_names(dir.path()),
             ["bridge-history-20260820T120000000000000Z-a.sqlite"]
@@ -6913,9 +6031,6 @@ mod tests {
             },
         )
         .unwrap();
-        // The newest recovery point is never deleted to satisfy the budget,
-        // but the breach is not silent: it is reported for the log line and
-        // the ceiling still stops everything older.
         assert_eq!(
             database_names(dir.path()),
             ["bridge-history-20260820T120000000000000Z-big.sqlite"]
@@ -6949,8 +6064,6 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join(debris[2]), b"x").unwrap();
         std::fs::write(dir.path().join(debris[3]), b"x").unwrap();
-        // Foreign files, also stale: a user's notes and another tool's
-        // dotted temp file that merely shares the `.sqlite.tmp` suffix.
         let foreign = ["user-notes.txt", ".mydb.sqlite.tmp", ".backup.manifest.tmp"];
         for name in foreign {
             std::fs::write(dir.path().join(name), b"keep").unwrap();
@@ -6984,8 +6097,6 @@ mod tests {
         for entry in std::fs::read_dir(dir.path()).unwrap().flatten() {
             backdate(&entry.path());
         }
-        // Zero grace: every file is old enough, so only the classification
-        // stands between the reclaim and the live snapshots.
         let outcome = prune_history_snapshots(
             dir.path(),
             HistorySnapshotRetention {
@@ -7078,8 +6189,6 @@ mod tests {
         )
         .unwrap();
 
-        // An intact database whose manifest this version cannot read is a
-        // recovery point, not debris: nothing here is deleted.
         assert_eq!(outcome, SnapshotPruneOutcome::default());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 6);
     }
@@ -7092,8 +6201,6 @@ mod tests {
         fabricate_snapshot_pair(dir.path(), "20260820T120000000000000Z-f1");
         fabricate_snapshot_pair(dir.path(), "20260820T110000000000000Z-f2");
         fabricate_snapshot_pair(dir.path(), "20260820T100000000000000Z-f3");
-        // A read-only directory refuses every unlink, the same way a busy or
-        // foreign-owned file would refuse one.
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
         let outcome = prune_history_snapshots(
             dir.path(),
@@ -7111,8 +6218,6 @@ mod tests {
             "both stale databases were attempted"
         );
         assert_eq!(outcome.removed_pairs, 0);
-        // Manifests stay with their databases, so the skipped pairs remain
-        // valid snapshots rather than torn ones.
         assert_eq!(database_names(dir.path()).len(), 3);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 6);
     }
@@ -7135,8 +6240,6 @@ mod tests {
         );
         assert!(database.exists() && manifest.exists());
         assert!(verify_history_snapshot(&database, &manifest).unwrap());
-        // The pending names retention recognises are the ones the export
-        // actually writes.
         let stem = database.file_name().unwrap().to_str().unwrap();
         let stem = stem
             .strip_prefix("bridge-history-")
@@ -7279,11 +6382,6 @@ mod tests {
             1
         );
         assert_eq!(db.query_row("SELECT COUNT(*) FROM learning_triggers WHERE kind IN ('manual','in_app') AND registration_id='built-in'", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
-        // Migration 22 adds the backend binding without inventing one. A row
-        // that predates it stays readable and reads as unbound — a guessed
-        // backend would be fabricated provenance for a session that never had
-        // any, and the resume path treats null as "not recorded", not as
-        // "changed".
         let (backend, version, installation): (
             Option<String>,
             Option<String>,
@@ -7309,8 +6407,6 @@ mod tests {
             transaction.commit().unwrap();
         }
 
-        // Legacy agent_events were backfilled into the immutable forest, and
-        // the fixture's `working` chat gained its interrupted mark on top.
         assert_eq!(session_entries(&db, "s").unwrap().len(), 3);
         drop(db);
         let backups = backup_paths(dir.path());
@@ -8099,7 +7195,6 @@ mod tests {
         assert_eq!(head.resume_eligibility, ResumeEligibility::Fresh);
     }
 
-    /// Inserts one run and returns its id, satisfying every NOT NULL column.
     fn insert_work_run(db: &Connection, id: &str) {
         db.execute(
             "INSERT INTO work_brief_runs(id,trigger_kind,status,max_wall_seconds,max_turns,
@@ -8122,7 +7217,6 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert!(columns.iter().any(|name| name == "revision"), "{columns:?}");
-        // Later migrations may follow; this one must have run.
         assert!(current_schema_version(&db).unwrap() >= 73);
     }
 
@@ -8138,7 +7232,6 @@ mod tests {
             )
             .unwrap();
         }
-        // A chat with no kind is a direct chat.
         db.execute(
             "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('untyped',NULL,'claude','Chat','ready','reported')",
             [],
@@ -8171,8 +7264,6 @@ mod tests {
         );
     }
 
-    /// The partial index is only read while its `WHERE` matches the query's,
-    /// so a new hidden kind needs a migration that rebuilds it.
     #[test]
     fn the_app_visible_index_matches_the_hidden_kinds() {
         let db = open(Path::new(":memory:")).unwrap();
@@ -8239,12 +7330,10 @@ mod tests {
             .unwrap();
         }
 
-        // get_session returns hidden and archived runs by id, and None when absent.
         assert_eq!(session(&db, "wf-2").unwrap().map(|s| s.kind), Some("workflow".into()));
         assert_eq!(session(&db, "wf-archived").unwrap().map(|s| s.id), Some("wf-archived".into()));
         assert!(session(&db, "missing").unwrap().is_none());
 
-        // list_sessions filters by kind, excludes archived by default, and pages newest-first.
         let first = list_sessions(&db, Some("workflow"), None, Some(2), false).unwrap();
         assert_eq!(first.total, 3);
         assert_eq!(
@@ -8261,12 +7350,10 @@ mod tests {
         );
         assert!(second.next_cursor.is_none());
 
-        // Cursors reject corruption or filter mismatches rather than falling back to page 1.
         assert!(list_sessions(&db, Some("workflow"), Some("not-a-cursor"), Some(2), false).is_err());
         assert!(list_sessions(&db, Some("connector"), Some(cursor), Some(2), false).is_err());
         assert!(list_sessions(&db, Some("workflow"), Some(cursor), Some(2), true).is_err());
 
-        // include_archived includes archived runs.
         let with_archived = list_sessions(&db, Some("workflow"), None, Some(10), true).unwrap();
         assert_eq!(with_archived.total, 4);
         assert!(with_archived.sessions.iter().any(|s| s.id == "wf-archived"));
@@ -8277,8 +7364,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir.path().join("bridge.db")).unwrap();
         assert!(current_schema_version(&db).unwrap() >= 91);
-        // The worker pool's once-a-second read, as `report_terminal_queue_outcomes`
-        // issues it. Before the index its correlated subquery scanned `events`.
         let plan: Vec<String> = db
             .prepare(
                 "EXPLAIN QUERY PLAN SELECT q.id FROM worker_queue q JOIN sessions s ON s.id=q.parent_session_id
@@ -8346,8 +7431,6 @@ mod tests {
                 "missing migration-24 table {table}"
             );
         }
-        // The upgrade is additive: the fixture's own rows are still there, which
-        // is what "readable by the previous binary" rests on.
         let sessions: i64 = db
             .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
             .unwrap();
@@ -8355,8 +7438,6 @@ mod tests {
         let entries: i64 = db
             .query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))
             .unwrap();
-        // Two backfilled entries plus the interrupted mark for the fixture's
-        // `working` chat.
         assert_eq!(entries, 3, "backfilled entries survive the Work migration");
     }
 
@@ -8404,10 +7485,6 @@ mod tests {
         assert_eq!(state(&db).unwrap().workspaces.len() as i64, workspaces);
     }
 
-    /// The inventory has to arrive already knowing what the machine holds,
-    /// because the worktrees that motivated it were created long before it
-    /// existed. Backfill works off recorded paths — the data directory is not
-    /// visible from this layer — so each source table contributes its own rows.
     #[test]
     fn migration_50_backfills_the_worktrees_it_can_recognise() {
         let db = open(Path::new(":memory:")).unwrap();
@@ -8459,8 +7536,6 @@ mod tests {
         )
         .unwrap();
 
-        // Re-run the migration against the populated database: `open` applied it
-        // to an empty one, so this is what an upgrade in place actually does.
         let mut db = db;
         let transaction = db.transaction().unwrap();
         migration_50_worktree_inventory(&transaction).unwrap();
@@ -8505,7 +7580,6 @@ mod tests {
             .unwrap();
         assert_eq!(base.as_deref(), Some("abc123"));
 
-        // Idempotent: a second pass adds nothing.
         let transaction = db.transaction().unwrap();
         migration_50_worktree_inventory(&transaction).unwrap();
         transaction.commit().unwrap();
@@ -8633,9 +7707,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
         let mut db = Connection::open(&path).unwrap();
-        // A view cannot be indexed, and `CREATE TABLE IF NOT EXISTS` over a view
-        // is a silent no-op — so this fails partway through the batch, after
-        // `work_brief_runs` has already been created.
         db.execute_batch("CREATE VIEW work_brief_sources AS SELECT 1 AS run_id;")
             .unwrap();
         let transaction = db
@@ -8695,8 +7766,6 @@ mod tests {
         create_legacy_fixture(&path);
         let db = open(&path).unwrap();
         let entries = session_entries(&db, "s").unwrap();
-        // The two legacy events, then the mark open writes because the
-        // fixture's chat was still `working` when Bridge closed.
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[2].kind, "session.status");
         assert_eq!(entries[2].payload["reason"], "interrupted");
@@ -8740,8 +7809,6 @@ mod tests {
         let window = session_entry_window(&db, "s", 4).unwrap();
         assert_eq!(window.total, 10, "the total counts the active branch");
         assert_eq!(window.entries.len(), 4);
-        // Oldest-first inside the window: branch projection walks parents from
-        // the head, and the transcript renders in order.
         assert_eq!(
             window
                 .entries
@@ -8760,8 +7827,6 @@ mod tests {
         );
     }
 
-    /// The active branch the slow way: every entry loaded, parents followed
-    /// from the head in Rust. The oracle the bounded walk must agree with.
     fn walked_branch_sequences(db: &Connection, session_id: &str) -> Vec<i64> {
         let entries = session_entries(db, session_id).unwrap();
         let by_id: HashMap<&str, &SessionEntry> =
@@ -8778,7 +7843,6 @@ mod tests {
         branch
     }
 
-    /// Leaves the slow way: every entry no other entry names as its parent.
     fn scanned_leaf_ids(db: &Connection, session_id: &str) -> Vec<String> {
         let entries = session_entries(db, session_id).unwrap();
         let parents: HashSet<&str> = entries
@@ -8821,8 +7885,6 @@ mod tests {
             db.query_row("SELECT token_estimate FROM session_entries WHERE id=?1", params![id], |row| row.get(0))
                 .unwrap()
         };
-        // Derived from the text alone, not the stored payload, which also
-        // carries `_bridgeRepoState`.
         assert_eq!(derived.token_estimate, Some(10));
         assert_eq!(stored(&derived.id), Some(10));
         assert_eq!(explicit.token_estimate, Some(99));
@@ -8843,11 +7905,9 @@ mod tests {
                 .unwrap();
         };
 
-        // An empty session: no head, no branch.
         assert_eq!(session_entry_window(&db, "s", 4).unwrap().total, 0);
         assert!(session_leaf_entries(&db, "s").unwrap().is_empty());
 
-        // One chain, head at its tip: the sequence-count fast path.
         let mut chain = Vec::new();
         let mut parent: Option<String> = None;
         for index in 0..12 {
@@ -8858,12 +7918,10 @@ mod tests {
         assert!(single_chain_branch_total(&db, "s").unwrap().is_some());
         assert_window_matches_walk(&db, "chain");
 
-        // The head moved back along the chain, nothing appended yet.
         set_head(&chain[6].id);
         assert_eq!(single_chain_branch_total(&db, "s").unwrap(), Some(7));
         assert_window_matches_walk(&db, "rewound chain");
 
-        // A fork from the rewound head: two leaves, so the exact walk counts.
         let mut fork_parent = chain[6].id.clone();
         for index in 0..3 {
             fork_parent = append(Some(&fork_parent), &format!("fork {index}")).id;
@@ -8873,7 +7931,6 @@ mod tests {
         set_head(&chain[11].id);
         assert_window_matches_walk(&db, "original branch after a fork");
 
-        // A second root in the same session, with the head on its chain.
         let mut orphan_parent = append(None, "second root").id;
         for index in 0..5 {
             orphan_parent = append(Some(&orphan_parent), &format!("second chain {index}")).id;
@@ -8887,10 +7944,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir.path().join("bridge.db")).unwrap();
         seed_workspace(&db);
-        // A chain from the root, plus a second chain whose first entry names a
-        // parent that is not in this session. Still one NULL-parent root and
-        // no forks, but the extra chain brings its own leaf, so the shape check
-        // refuses the sequence count.
         let root = append_session_entry(&db, "s", None, "assistant.message", &json!({"text": "root"}), None, "eligible", Some(1)).unwrap();
         append_session_entry(&db, "s", Some(&root.id), "assistant.message", &json!({"text": "tip"}), None, "eligible", Some(1)).unwrap();
         db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
@@ -8990,9 +8043,6 @@ mod tests {
 
     #[test]
     fn trimming_preserves_payload_structure() {
-        // The real shape that made a chat unopenable: a `command.started`
-        // whose title is the whole command and whose nested data carries the
-        // whole output.
         const CAP: usize = 4 * 1024;
         let huge = "x".repeat(CAP * 3);
         let mut payload = json!({
@@ -9003,8 +8053,6 @@ mod tests {
         });
         assert!(trim_snapshot_strings(&mut payload, CAP));
 
-        // Structure survives: the codec reads these fields by name, so trimming
-        // has to shorten them, never drop them.
         assert_eq!(payload["itemId"], json!("call-1"));
         assert_eq!(payload["status"], json!("inProgress"));
         for value in [
@@ -9045,8 +8093,6 @@ mod tests {
 
     #[test]
     fn trimming_a_payload_never_splits_a_character() {
-        // A multi-byte character straddling the cap: `String::truncate` panics
-        // off a char boundary, so the cut walks back to one.
         const CAP: usize = 4 * 1024;
         let filler = "e".repeat(CAP - 1);
         let mut value = json!({"text": format!("{filler}\u{1f600}tail")});
@@ -9057,13 +8103,6 @@ mod tests {
         assert!(text.contains("more bytes not shown"));
     }
 
-    /// The regression guard for the bug the budget exists to fix.
-    ///
-    /// An ordinary answer a little over the old flat 4 KiB cap lost its tail —
-    /// the reported case was a `Sources:` list cut by `… 578 more bytes not
-    /// shown` — even though the whole snapshot was four orders of magnitude
-    /// under the frame ceiling. A session that fits must arrive byte-identical
-    /// to storage.
     #[test]
     fn the_snapshot_window_leaves_an_ordinary_session_untrimmed() {
         let dir = tempfile::tempdir().unwrap();
@@ -9110,9 +8149,6 @@ mod tests {
         );
     }
 
-    /// The ladder must stop at the loosest rung that fits rather than dropping
-    /// straight to the floor: a session over budget still deserves as much of
-    /// its text as one frame can carry.
     fn chain(db: &Connection, parent: Option<&str>, count: usize, label: &str) -> Vec<SessionEntry> {
         let mut parent = parent.map(str::to_owned);
         (0..count)
@@ -9174,7 +8210,6 @@ mod tests {
         seed_workspace(&db);
         let trunk = chain(&db, None, 3, "trunk");
         let active = chain(&db, Some(&trunk[2].id), 3, "active");
-        // Newer by sequence, interleaved with nothing the active branch holds.
         let sibling = chain(&db, Some(&trunk[1].id), 5, "sibling");
         db.execute(
             "UPDATE session_heads SET active_entry_id=?1 WHERE session_id='s'",
@@ -9256,8 +8291,6 @@ mod tests {
     #[test]
     fn the_snapshot_window_trims_no_harder_than_the_budget_requires() {
         const STRING_BYTES: usize = 80 * 1024;
-        // Chosen so the untrimmed window (~27 MiB) exceeds the budget while the
-        // 64 KiB rung (~22 MiB) fits, leaving the two tighter rungs unused.
         const ENTRIES: i64 = 350;
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir.path().join("bridge.db")).unwrap();
@@ -9322,18 +8355,6 @@ mod tests {
         );
     }
 
-    /// The regression guard for the bug this window exists to fix.
-    ///
-    /// A forest snapshot crosses to the UI as **one** newline-delimited JSON
-    /// frame, and `bridge_client::MAX_SERVER_FRAME_BYTES` caps that frame at
-    /// 64 MB. Past the cap the read does not degrade — it errors, the reader
-    /// thread exits, and every subscriber on that daemon connection is
-    /// dropped. So an oversized snapshot is not a slow chat, it is a chat that
-    /// cannot be opened and takes the connection with it.
-    ///
-    /// Shaped after the real payload that caused it: a `command.started` whose
-    /// `title` is the entire command and whose nested `data` carries the
-    /// entire output. One real session held 7,344 of these, 123 MB in total.
     #[test]
     fn a_snapshot_of_a_pathological_session_stays_inside_the_client_frame_limit() {
         const MAX_SERVER_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -9343,10 +8364,6 @@ mod tests {
 
         let fat = "x".repeat(24 * 1024);
         let entries = 2_000i64;
-        // Inserted directly rather than through `append_session_entry`: that
-        // opens its own transaction per call, and 2,000 of them is the
-        // difference between a test that runs in a second and one nobody
-        // wants in CI.
         let transaction = db.unchecked_transaction().unwrap();
         for index in 0..entries {
             let payload = json!({
@@ -9377,7 +8394,6 @@ mod tests {
             .unwrap();
         transaction.commit().unwrap();
 
-        // What the snapshot used to carry: every entry, untrimmed.
         let before = serde_json::to_vec(&session_entries(&db, "s").unwrap())
             .unwrap()
             .len();
@@ -9405,17 +8421,10 @@ mod tests {
             "snapshot bytes: {before} -> {after} ({:.1}x smaller)",
             before as f64 / after as f64
         );
-        // Deliberately generous. This fixture is uniformly worst-case — every
-        // entry maximally fat — which understates the win: on a real database
-        // the heaviest session measured 123.1 MB -> 6.6 MB. The assertion
-        // guards the order of magnitude so ordinary payload churn cannot turn
-        // it into a brittle failure.
         assert!(
             after * 5 < before,
             "the window must cut the payload by at least 5x: {before} -> {after}"
         );
-        // The whole session is still counted, so the UI can say how much of it
-        // is on screen instead of presenting the tail as the entire chat.
         let window = session_entry_window(&db, "s", SNAPSHOT_ENTRY_WINDOW).unwrap();
         assert_eq!(window.total, entries);
         assert_eq!(window.entries.len(), SNAPSHOT_ENTRY_WINDOW);
@@ -9767,9 +8776,6 @@ mod tests {
         reader.execute_batch("ROLLBACK").unwrap();
     }
 
-    // Issue #400 foundation: a whole-Mac analytics index that is structurally
-    // separate from the workspace-scoped usage ledger. These tests lock the
-    // schema and its independence before any importer exists to fill it.
     #[test]
     fn the_ledger_repair_corrects_claude_costs_without_guessing_codex_provenance() {
         let mut db = open(Path::new(":memory:")).unwrap();
@@ -9816,8 +8822,6 @@ mod tests {
         let inputs = |session: &str| -> Vec<(Option<i64>, Option<i64>, Option<i64>)> {
             usage_ledger(&db, "w", Some(session)).unwrap().iter().map(|row| (row.input_tokens, row.uncached_input_tokens, row.output_tokens)).collect()
         };
-        // Even rows before the old timestamp cutoff can be per-request.
-        // No persisted provenance proves these were cumulative counters.
         assert_eq!(inputs("x-total"), vec![(Some(1000), Some(1000), Some(50)), (Some(2500), Some(2500), Some(120)), (Some(4000), Some(4000), Some(120))]);
         assert_eq!(inputs("x-last"), vec![(Some(1000), Some(1000), Some(300)), (Some(1500), Some(1500), Some(90)), (Some(2100), Some(2100), Some(400))]);
         assert_eq!(inputs("x-new"), vec![(Some(1000), Some(100), Some(10)), (Some(2000), Some(100), Some(20)), (Some(3000), Some(100), Some(30))]);
@@ -9851,29 +8855,21 @@ mod tests {
             .unwrap();
             db.execute("UPDATE usage_ledger SET model=?1 WHERE id=last_insert_rowid()", params![model]).unwrap();
         };
-        // Before migration 54: per-turn rows, monotonic by chance. Never touched.
         row("c", "opus", "2026-09-08T10:00:00+00:00", [1, 1, 10, 100, 5, 0, 50, 7], None);
         row("c", "opus", "2026-09-08T11:00:00+00:00", [2, 2, 20, 200, 6, 0, 60, 8], None);
-        // After it: the session's running totals, one row per model per result.
         row("c", "opus", "2026-09-10T10:00:00.5+00:00", [10, 10, 100, 1_000, 50, 1, 500, 70], None);
         row("c", "haiku", "2026-09-10T10:00:00.5+00:00", [3, 3, 30, 0, 0, 0, 9, 0], None);
         row("c", "opus", "2026-09-10T11:00:00+00:00", [15, 15, 160, 1_800, 60, 1, 900, 120], None);
         row("c", "haiku", "2026-09-10T11:00:00+00:00", [3, 3, 30, 0, 0, 0, 9, 0], None);
         row("c", "opus", "2026-09-10T12:00:00+00:00", [17, 17, 200, 2_900, 61, 2, 1_400, 190], None);
-        // The totals start again (a /clear): kept as it is, and the next row
-        // carries on from it.
         row("c", "opus", "2026-09-10T13:00:00+00:00", [4, 4, 40, 300, 20, 0, 200, 30], None);
         row("c", "opus", "2026-09-10T14:00:00+00:00", [6, 6, 70, 900, 25, 0, 450, 80], None);
-        // Session n: old running totals, then the fixed code from its first
-        // `context_used_tokens` row on, helper row included. The fixed rows
-        // are per-turn and grow by chance; none may change.
         row("n", "opus", "2026-11-20T10:00:00+00:00", [10, 10, 100, 1_000, 10, 0, 100, 10], None);
         row("n", "opus", "2026-11-20T11:00:00+00:00", [12, 12, 150, 1_500, 15, 0, 150, 15], None);
         row("n", "opus", "2026-11-20T12:00:00+00:00", [13, 13, 160, 1_600, 16, 0, 160, 16], Some(1_000));
         row("n", "haiku", "2026-11-20T12:00:00+00:00", [3, 3, 30, 0, 0, 0, 9, 0], None);
         row("n", "opus", "2026-11-20T13:00:00+00:00", [14, 14, 170, 1_700, 17, 0, 170, 17], Some(1_100));
         row("n", "haiku", "2026-11-20T13:00:00+00:00", [4, 4, 40, 0, 0, 0, 10, 0], None);
-        // Another provider, monotonic: never touched.
         row("x", "gpt", "2026-09-10T10:00:00+00:00", [100, 100, 10, 0, 0, 0, 0, 0], None);
         row("x", "gpt", "2026-09-10T11:00:00+00:00", [200, 200, 20, 0, 0, 0, 0, 0], None);
         db
@@ -9984,7 +8980,6 @@ mod tests {
              INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES('s','w','codex','s','ready');",
         )
         .unwrap();
-        // A row written with the pre-migration column set only.
         db.execute(
             "INSERT INTO usage_ledger(workspace_id,session_id,turn_id,input_tokens,output_tokens,cache_read_tokens,uncached_input_tokens,cost_microusd,cost_source,source,created_at)
              VALUES('w','s','t',100,10,40,60,250,'provider_reported','provider.codex','then')",
@@ -9992,7 +8987,6 @@ mod tests {
         )
         .unwrap();
 
-        // Running the migration again is a no-op rather than an error.
         let transaction = db.transaction().unwrap();
         migration_53_usage_tracking(&transaction).unwrap();
         transaction.commit().unwrap();
@@ -10025,7 +9019,6 @@ mod tests {
                 .unwrap();
             assert!(exists, "{table} is missing after migration");
         }
-        // The rate cache holds one row by construction.
         db.execute(
             "INSERT INTO usage_rate_cache(id,fetched_at,source_url,body) VALUES(1,'now','url','{}')",
             [],
@@ -10065,8 +9058,6 @@ mod tests {
             assert!(exists, "{table} is missing after migration");
         }
 
-        // Dedupe constraints: the same native record cannot be indexed twice,
-        // and a source location is admitted once under one fingerprint.
         db.execute_batch(
             "INSERT INTO agent_usage_sources(id,agent,provider,location_fingerprint,coverage_state,importer_version,created_at,updated_at)
                  VALUES('s1','codex','openai','sha256:loc','empty','test','now','now');
@@ -10113,8 +9104,6 @@ mod tests {
         )
         .unwrap();
 
-        // The same cleanup a workspace deletion performs on the legacy ledger:
-        // usage rows and their sessions are workspace-owned and go with it.
         let tx = db.unchecked_transaction().unwrap();
         tx.execute("DELETE FROM usage_ledger WHERE workspace_id='w'", [])
             .unwrap();
@@ -10157,9 +9146,7 @@ mod tests {
             .unwrap()
         };
         assert_eq!(insert("o1", "msg_1:req_1", 10), 1);
-        // Same native record under a different row id: refused, silently.
         assert_eq!(insert("o2", "msg_1:req_1", 999), 0);
-        // A different source may hold the same native id.
         db.execute_batch(
             "INSERT INTO agent_usage_sources(id,agent,provider,location_fingerprint,coverage_state,importer_version,created_at,updated_at)
                  VALUES('s2','claude','anthropic','sha256:other','partial','test','now','now');
@@ -10267,7 +9254,6 @@ mod tests {
         assert_eq!(file_path, None);
         assert_eq!(file_error, None);
 
-        // Re-running install_store directly is a no-op.
         let tx = db.transaction().unwrap();
         crate::workflow_repo_file::install_store(&tx).unwrap();
         tx.commit().unwrap();

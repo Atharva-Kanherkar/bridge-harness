@@ -1,9 +1,3 @@
-// Shared chrome for every docs-site page: sidebar nav, icon sprite, theme
-// toggle, mobile overlay, code-copy buttons, and TOC/pager auto-generated
-// from each page's own content. Every page under pages/ is one level
-// deeper than index.html, so every relative link this file builds accounts
-// for that via pathPrefix() — a page file itself never hardcodes ../ or ./.
-
 var NAV_GROUPS = [
   { label: 'Getting started', items: [
     { id: 'intro', label: 'Introduction' },

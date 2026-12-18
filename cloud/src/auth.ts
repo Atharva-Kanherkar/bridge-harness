@@ -9,20 +9,7 @@ import {
 import { HttpError } from "./http";
 import { WORKOS_API } from "./workos-base";
 
-/**
- * WorkOS access token verification. The API holds no secret from the app: it
- * trusts a token only after checking it itself against WorkOS's public keys.
- *
- * Order matters. The unverified `client_id` claim picks which key set to use,
- * and a client id outside the allowlist is refused before anything is
- * fetched. The signature is then checked against that client's JWKS, so the
- * claim that picked the keys is itself signed. AuthKit tokens carry no `aud`
- * claim by default, so none is checked.
- */
-
-/** Keys and issuer are refreshed at least this often. */
 const KEYS_MAX_AGE_MS = 60 * 60 * 1000;
-/** A token with an unknown `kid` refetches the JWKS at most this often per client. */
 const REFETCH_COOLDOWN_MS = 30 * 1000;
 const FETCH_TIMEOUT_MS = 5_000;
 const BEARER = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
@@ -30,9 +17,7 @@ const MAX_SUBJECT_CHARS = 255;
 const SESSION_ID = /^[A-Za-z0-9_]{1,128}$/;
 
 export interface Caller {
-  /** The WorkOS user id: the token's `sub`. */
   personId: string;
-  /** The WorkOS session: the token's `sid`. Device revocation ends it here. */
   sessionId: string;
   clientId: string;
 }
@@ -46,7 +31,6 @@ interface ClientKeys {
 const cache = new Map<string, ClientKeys>();
 const inflight = new Map<string, Promise<ClientKeys>>();
 
-/** Tests only: forget cached keys between cases. */
 export function resetAuthCache(): void {
   cache.clear();
   inflight.clear();
@@ -88,7 +72,6 @@ async function fetchClientKeys(clientId: string, now: number, base: string): Pro
   return { jwks: { keys } as JSONWebKeySet, issuer, fetchedAt: now };
 }
 
-/** Fetch once per client at a time; concurrent callers share the request. */
 function refresh(clientId: string, now: number, base: string): Promise<ClientKeys> {
   const slot = `${base} ${clientId}`;
   const pending = inflight.get(slot);
@@ -103,7 +86,6 @@ function refresh(clientId: string, now: number, base: string): Promise<ClientKey
   return request;
 }
 
-/** Cached keys when fresh; a stale cache is kept if WorkOS cannot be reached. */
 async function keysFor(clientId: string, now: number, base: string): Promise<ClientKeys> {
   const cached = cache.get(`${base} ${clientId}`);
   if (cached && now - cached.fetchedAt < KEYS_MAX_AGE_MS) return cached;
@@ -119,11 +101,6 @@ function hasKid(keys: ClientKeys, kid: string): boolean {
   return keys.jwks.keys.some((key) => key.kid === kid);
 }
 
-/**
- * The caller behind an `Authorization` header, or null when the token is not
- * one this API accepts. Throws `auth_unavailable` (503) only when WorkOS
- * cannot be reached and nothing is cached.
- */
 export async function verifyCaller(
   authorization: string | null,
   allowlist: Set<string>,
@@ -147,7 +124,6 @@ export async function verifyCaller(
 
   let keys = await keysFor(clientId, now, base);
   if (!hasKid(keys, kid) && now - keys.fetchedAt >= REFETCH_COOLDOWN_MS) {
-    // A rotated key: refetch once. A forged kid costs at most one fetch per cooldown.
     try {
       keys = await refresh(clientId, now, base);
     } catch {

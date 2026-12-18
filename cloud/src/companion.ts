@@ -5,14 +5,6 @@ import { badRequest, HttpError, json, notFound, unauthorized } from "./http";
 import type { Context } from "./routes";
 import { readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * Paired phones. The Mac side (pair, list, remove, send events) runs as the
- * signed-in person; the phone side has no WorkOS token and proves itself with
- * the pairing code once, then with its credential. See `companion-hub.ts` for
- * what is stored.
- */
-
-/** A phone route: no person, no device header. */
 export interface PublicContext {
   request: Request;
   env: Env;
@@ -34,7 +26,6 @@ export const COMPANION_LIMITS = {
   title: 120,
   body: 400,
   limits: 6,
-  /** The Live Activity shows the Mac's status as stale after this long without an update. */
   staleAfterSeconds: 20 * 60,
 } as const;
 
@@ -61,7 +52,6 @@ export function hubForPerson(env: Env, personId: string) {
   return env.COMPANION_HUB.get(hubIdFor(env, personId));
 }
 
-/** The hub a phone names, or null for an id this namespace never made. */
 function hubFromId(env: Env, hub: string) {
   if (!HUB_ID.test(hub)) return null;
   try {
@@ -70,8 +60,6 @@ function hubFromId(env: Env, hub: string) {
     return null;
   }
 }
-
-// ---------------------------------------------------------------- input
 
 function text(value: unknown, max: number, where: string): string {
   if (typeof value !== "string") throw badRequest(`${where}: expected a string`);
@@ -162,7 +150,6 @@ export interface Headline {
   at: number;
 }
 
-/** The Live Activity's content state, as the iPhone app decodes it. */
 export interface Status {
   updated_at: number;
   running: number;
@@ -247,8 +234,6 @@ export function parseEventInput(body: unknown): EventInput {
   return { status, notification };
 }
 
-// ---------------------------------------------------------------- Mac routes
-
 export async function createPairing(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   if (!apnsConfig(ctx.env)) throw pushUnavailable();
@@ -289,8 +274,6 @@ export async function postEvents(ctx: Context): Promise<Response> {
   return json(200, { companions: targets.length, delivered });
 }
 
-// ---------------------------------------------------------------- delivery
-
 const EMPTY_STATUS = (now: number): Status => ({
   updated_at: Math.floor(now / 1000),
   running: 0,
@@ -305,12 +288,6 @@ function alertOf(notification: Notification) {
     : { title: notification.title, body: "" };
 }
 
-/**
- * One phone, at most two pushes:
- * - its Live Activity, updated if it has one, started (throttled) if it can
- *   be, carrying the notification as the activity's alert;
- * - a regular notification only when no activity carried it.
- */
 async function deliver(
   config: ApnsConfig,
   target: Target,
@@ -385,9 +362,6 @@ async function deliver(
   return settlement;
 }
 
-// ---------------------------------------------------------------- phone routes
-
-/** The phone behind the `Authorization` header, or the same 401 for every refusal. */
 async function authenticatePhone(ctx: PublicContext) {
   const found = CREDENTIAL.exec(ctx.request.headers.get("authorization") ?? "");
   if (!found) throw unauthorized();
@@ -402,7 +376,6 @@ async function authenticatePhone(ctx: PublicContext) {
 export async function pairPhone(ctx: PublicContext): Promise<Response> {
   strictQuery(ctx.url, []);
   const { hub: hubId, code, input } = parsePairInput(await readJson(ctx.request));
-  // A wrong hub, a malformed code and a spent code all answer the same 404.
   if (!CODE.test(code)) throw notFound();
   const hub = hubFromId(ctx.env, hubId);
   if (!hub) throw notFound();
@@ -436,22 +409,14 @@ export async function deletePhone(ctx: PublicContext): Promise<Response> {
   return json(200, { removed: true });
 }
 
-// ---------------------------------------------------------------- mentions (A8)
-
 export interface MentionInput {
   pageId: string;
   threadId: string;
   commentId: string;
-  /** The page's published title, or "" when it has none. */
   pageTitle: string;
-  /** Who wrote the comment, as the reader sees them. */
   actorName: string;
 }
 
-/**
- * The phone push for a mention: the page title, "<name> mentioned you", and
- * ids. Never the comment's text, so a lock screen shows nothing from the page.
- */
 export function mentionPush(target: Pick<Target, "apns_token" | "apns_environment">, input: MentionInput): Push | null {
   if (!target.apns_token) return null;
   return {
@@ -470,7 +435,6 @@ export function mentionPush(target: Pick<Target, "apns_token" | "apns_environmen
   };
 }
 
-/** Push a mention to each of the person's paired phones. Best effort: no push config or no phone sends nothing. */
 export async function notifyMention(env: Env, personId: string, input: MentionInput, now: number): Promise<number> {
   const config = apnsConfig(env);
   if (!config) return 0;

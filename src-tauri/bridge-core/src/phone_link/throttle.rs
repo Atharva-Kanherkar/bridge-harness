@@ -1,9 +1,3 @@
-//! Failed sign-ins per address. Five within a minute shut the address out,
-//! for 30 seconds the first time and twice as long each time after, up to 15
-//! minutes. A success forgets the address. A shut-out address costs the Mac
-//! one key agreement per try: its sign-in is answered `throttled`, sealed, and
-//! never checked.
-
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -12,8 +6,6 @@ pub(crate) const MAX_FAILURES: usize = 5;
 pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 const FIRST_BLOCK: Duration = Duration::from_secs(30);
 pub(crate) const MAX_BLOCK: Duration = Duration::from_secs(15 * 60);
-/// Addresses remembered at once. Past it, the quietest are dropped first; a
-/// flood of addresses cannot grow this without bound.
 const MAX_ADDRESSES: usize = 4096;
 
 #[derive(Default)]
@@ -25,13 +17,11 @@ pub(crate) struct Throttle {
 struct Entry {
     failures: Vec<Instant>,
     blocked_until: Option<Instant>,
-    /// Times this address was shut out; each one doubles the next.
     strikes: u32,
     last: Option<Instant>,
 }
 
 impl Throttle {
-    /// May this address try now?
     pub(crate) fn allows(&self, address: IpAddr, now: Instant) -> bool {
         self.addresses.get(&address).and_then(|entry| entry.blocked_until).is_none_or(|until| now >= until)
     }
@@ -56,8 +46,6 @@ impl Throttle {
         self.addresses.remove(&address);
     }
 
-    /// Drop addresses not shut out and quiet for a window; if that frees
-    /// nothing, the one heard from longest ago.
     fn forget_stale(&mut self, now: Instant) {
         self.addresses.retain(|_, entry| {
             entry.blocked_until.is_some_and(|until| until > now)
@@ -92,14 +80,12 @@ mod tests {
         assert!(!throttle.allows(address(), at));
         assert!(!throttle.allows(address(), at + FIRST_BLOCK - Duration::from_millis(1)));
         assert!(throttle.allows(address(), at + FIRST_BLOCK));
-        // The second time is twice as long.
         let again = at + FIRST_BLOCK;
         for _ in 0..MAX_FAILURES {
             throttle.failed(address(), again);
         }
         assert!(!throttle.allows(address(), again + FIRST_BLOCK));
         assert!(throttle.allows(address(), again + FIRST_BLOCK * 2));
-        // Other addresses are not affected.
         assert!(throttle.allows("192.168.1.21".parse().unwrap(), again));
     }
 

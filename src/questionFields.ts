@@ -1,32 +1,13 @@
-// One answerable shape for every harness's question.
-//
-// Each provider asks differently, and the card must not care which one asked:
-//   - Claude `AskUserQuestion`: questions with `header`, `options`
-//     ({label, description, preview}), `multiSelect`; a typed "Other" is
-//     always allowed (core stamps `allowOther` and a positional `id`).
-//   - OpenCode `question`: the same shape with `multiple`, and `custom`
-//     (default true) for a typed answer.
-//   - Codex `requestUserInput`: questions with `id`, `header`, `question`,
-//     `options` or none (free text), `isOther`, `isSecret`.
-//   - MCP elicitation (Codex): a JSON Schema `requestedSchema` whose
-//     properties are strings, numbers, booleans, enums or arrays of enums.
-//
-// Answers go back keyed by field id as string arrays, which is what
-// `resolve_question` takes for every provider.
-
 export type QuestionOption = { value: string; label: string; description?: string; preview?: string };
 
 export type QuestionField = {
   id: string;
-  /** A short chip above the prompt ("Database", "Auth method"). */
   header?: string;
   prompt: string;
-  /** Extra explanation shown under the prompt. */
   hint?: string;
   kind: "choice" | "text" | "number" | "boolean";
   options: QuestionOption[];
   multiple: boolean;
-  /** A choice field that also takes a typed answer. */
   allowOther: boolean;
   secret: boolean;
   required: boolean;
@@ -60,7 +41,6 @@ function questionListFields(questions: unknown[], typedByDefault: boolean): Ques
     const options = Array.isArray(value.options) ? value.options.map(readOption).filter((option): option is QuestionOption => option !== null) : [];
     const header = text(value.header);
     const prompt = text(value.question) ?? header ?? text(value.label) ?? "Answer";
-    // Claude stamps `allowOther`; OpenCode's `custom` defaults on; Codex says `isOther`.
     const allowOther = value.allowOther === true || value.isOther === true || (value.custom !== undefined ? value.custom !== false : typedByDefault);
     return [{
       id: text(value.id) ?? String(index),
@@ -132,15 +112,12 @@ function schemaFields(schema: Json): QuestionField[] {
   });
 }
 
-/** The fields a pending question asks, in the order the provider asked them. */
 export function questionFields(data: Json): QuestionField[] {
-  // OpenCode's `custom` is documented as on unless the question turns it off.
   if (Array.isArray(data.questions) && data.questions.length) return questionListFields(data.questions, data.requestMethod === "opencode.question");
   if (isObject(data.requestedSchema)) return schemaFields(data.requestedSchema);
   return [];
 }
 
-/** Whether one field's answer is complete enough to send. */
 export function fieldAnswered(field: QuestionField, values: readonly string[] | undefined): boolean {
   const filled = (values ?? []).filter(value => value.trim());
   if (!filled.length) return false;
@@ -148,20 +125,16 @@ export function fieldAnswered(field: QuestionField, values: readonly string[] | 
   return true;
 }
 
-/** Whether the whole set can be sent: every required field answered, and at
- *  least one answer when every field is optional. */
 export function canSubmit(fields: readonly QuestionField[], answers: Record<string, string[]>): boolean {
   if (!fields.length) return false;
   const anyAnswered = fields.some(field => fieldAnswered(field, answers[field.id]));
   return anyAnswered && fields.every(field => !field.required || fieldAnswered(field, answers[field.id]));
 }
 
-/** The starting answers: a schema's defaults, nothing else. */
 export function initialAnswers(fields: readonly QuestionField[]): Record<string, string[]> {
   return Object.fromEntries(fields.filter(field => field.defaultValue.length).map(field => [field.id, field.defaultValue]));
 }
 
-/** The answers as they will be sent: trimmed, empties dropped. */
 export function cleanAnswers(fields: readonly QuestionField[], answers: Record<string, string[]>): Record<string, string[]> {
   return Object.fromEntries(fields.flatMap(field => {
     const values = (answers[field.id] ?? []).map(value => value.trim()).filter(Boolean);
@@ -169,7 +142,6 @@ export function cleanAnswers(fields: readonly QuestionField[], answers: Record<s
   }));
 }
 
-/** A settled answer as words: option labels where they exist, never a secret. */
 export function answerSummary(field: QuestionField, values: readonly string[] | undefined): string | null {
   if (field.secret) return values?.length ? "Hidden" : null;
   const shown = (values ?? []).map(value => field.options.find(option => option.value === value)?.label ?? value).filter(Boolean);

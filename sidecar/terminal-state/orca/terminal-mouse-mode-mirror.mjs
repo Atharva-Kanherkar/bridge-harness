@@ -1,14 +1,4 @@
-// Adapted from Orca terminal-mouse-mode-mirror.ts at f2d5711b2d32e9f11277cd63805c76b0b5f9ddf7.
-// Copyright (c) 2026 Lovecast Inc. MIT; see THIRD_PARTY_NOTICES.md.
-// Why: PTY/SSH chunks can split a long combined DECSET before the final h/l.
-// Keep parser state far beyond normal mode lists while still bounding memory.
 const PRIVATE_MODE_SCAN_TAIL_LIMIT = 4096;
-/**
- * Mirrors DECSET mouse-protocol/encoding state from the raw byte stream.
- * xterm's public modes API does not expose which mouse protocol is active,
- * so snapshots track it independently of the headless terminal; callers
- * must feed `scan()` the same bytes the terminal parsed, in order.
- */
 export class TerminalMouseModeMirror {
     scanTail = '';
     trackingModeState = 'none';
@@ -24,12 +14,6 @@ export class TerminalMouseModeMirror {
         return this.sgrMousePixelsModeState;
     }
     scan(data) {
-        // Why the pre-filter: this runs on the daemon's per-chunk hot path for
-        // every session; a flood chunk with no private-mode/reset introducer
-        // must not pay the regex pass (measured share of a 2.2x ingest
-        // regression — findings log 2026-07-03). Split sequences stay correct:
-        // an introducer split across chunks either left a non-empty scanTail
-        // (previous partial) or ends this chunk, which extractScanTail retains.
         if (this.scanTail.length === 0 &&
             !data.includes('\x1b[?') &&
             !data.includes('\x1bc') &&

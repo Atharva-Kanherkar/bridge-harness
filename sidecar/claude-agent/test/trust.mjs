@@ -102,7 +102,6 @@ test("a Bridge worktree of a trusted checkout is trusted; one of an untrusted ch
   const untrusted = join(root, "repos", "theirs");
   repo(trusted);
   repo(untrusted);
-  // Bridge keeps worktrees under its data directory, outside the repository.
   const mineWorktree = join(root, "data", "worktrees", "mine-task");
   const theirsWorktree = join(root, "data", "worktrees", "theirs-task");
   git(trusted, "worktree", "add", "-q", "-b", "task", mineWorktree);

@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Import fidelity eval for T3 Code: does each thread's chat in Bridge say what
-// T3 Code itself shows for that thread?
-//
-//   T3=<t3 binary> T3_BASE=<T3 Code base dir with a running `t3 serve`> \
-//   BRIDGE_DUMP=<json from: T3_EVAL_OUT=<file> cargo test -p bridge-core --lib -- --ignored dump_the_t3code_import_for_the_eval> \
-//     node scripts/e2e/import-t3code-fidelity.mjs
-//
-// The oracle is T3 Code's own CLI (`t3 thread show --json`), not its database,
-// so the reader under test is not checking itself. For every thread T3 Code
-// lists, the Bridge chat with its title must exist and every user and
-// assistant text T3 Code shows must appear in that chat, same role, in order.
-// Prints one line per thread and a score; exits non-zero below 100%.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -36,7 +24,6 @@ for (const listed of threads) {
   total += 1;
   const shown = t3("thread", "show", id, "--messages", "500");
   const title = norm(shown.thread?.title ?? listed.title);
-  // Threads can share a title: try each unused chat with it, keep the first that matches.
   const check = chat => {
     const problems = [];
     const byRole = role => norm(chat.entries.filter(entry => entry.role === role).map(entry => entry.text).join(" "));

@@ -27,19 +27,14 @@ describe("PermissionsSection", () => {
     );
     const toggle = container.querySelector<HTMLButtonElement>('[role="switch"]')!;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    // The state is the switch, not a word beside it, and never a native
-    // checkbox: Settings renders no `input[type=checkbox]` anywhere.
     expect(container.querySelector('input[type="checkbox"]')).toBeNull();
     await unmount();
   });
 
-  /// The issue makes this copy part of the contract: a switch that claims to
-  /// silence everything and then still prompts has to say where, up front.
   it("names the host gates that keep asking either way", async () => {
     const { container, unmount } = await mount(
       <PermissionsSection policy={policy(true)} autoApprovals={[]} busy={false} onChange={() => undefined} />,
     );
-    // Full access covers worker write scope, so it is not listed as asking.
     expect(container.textContent).not.toContain("Worker write scope");
     expect(container.textContent).toContain("let background tasks write to their assigned files");
     expect(container.textContent).toContain("Sending or publishing from a browser");
@@ -52,15 +47,12 @@ describe("PermissionsSection", () => {
   });
 
   it("reports the requested flip rather than applying it locally", async () => {
-    // The switch is a security control: it must render from what the host
-    // stored, so the component asks and re-renders from the returned policy.
     const onChange = vi.fn();
     const { container, unmount } = await mount(
       <PermissionsSection policy={policy(false)} autoApprovals={[]} busy={false} onChange={onChange} />,
     );
     await act(async () => container.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     expect(onChange).toHaveBeenCalledWith({ ...policy(false), autoApproveProviderPermissions: true });
-    // Still off in the DOM: nothing changed until the host says so.
     expect(container.querySelector('[role="switch"]')!.getAttribute("aria-checked")).toBe("false");
     await unmount();
   });
@@ -120,7 +112,6 @@ describe("PermissionsSection", () => {
     const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Allow implementation prompt proposals"]')!;
     await act(async () => toggle.click());
     expect(onChange).toHaveBeenCalledWith({ ...current, workerPromptProposalRoles: enabled ? ["research", "implementation"] : ["research"] });
-    // The saved host policy owns the visible state even after a requested flip.
     expect(toggle.getAttribute("aria-checked")).toBe(String(!enabled));
     await unmount();
   });

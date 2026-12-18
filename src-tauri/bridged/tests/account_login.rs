@@ -1,12 +1,3 @@
-//! Extra-account sign-in and limits end to end, through the daemon.
-//!
-//! Only the vendors are fake: `testing/fixtures/account-login-e2e/bin` holds
-//! stand-ins for `claude`, `codex` and `opencode` whose sign-in records a login
-//! in whatever folder Bridge pointed them at, and whose usage probes answer
-//! from that folder. The daemon does everything else for real: it resolves the
-//! account from Settings, creates its folder, launches the CLI in a PTY with
-//! the account's environment, and reads each account's limits separately.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use bridged::{Daemon, DaemonConfig};
@@ -22,8 +13,6 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/account-login-e2e")
 }
 
-/// Point every vendor lookup at the fakes and every inherited home at the
-/// test's own folder, so nothing touches the real `~/.codex` or data home.
 fn fake_vendors(root: &Path) {
     let mut paths = vec![fixtures().join("bin")];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
@@ -32,8 +21,6 @@ fn fake_vendors(root: &Path) {
     std::env::set_var("CODEX_HOME", root.join("codex-main"));
     std::env::set_var("XDG_DATA_HOME", root.join("xdg"));
     std::env::remove_var("CLAUDE_CONFIG_DIR");
-    // An inherited key would outrank an account's own login; the sign-in
-    // must not see it.
     std::env::set_var("ANTHROPIC_API_KEY", "inherited-e2e-key");
     std::fs::create_dir_all(root.join("codex-main")).unwrap();
     std::fs::create_dir_all(root.join("xdg")).unwrap();
@@ -91,7 +78,6 @@ fn every_cli_account_signs_in_to_its_own_folder_and_reports_its_own_limits() {
     let daemon = RunningDaemon::start(&data_dir);
     let mut rpc = daemon.rpc();
 
-    // Sign every CLI account in. None of the folders exist beforehand.
     let logins = [
         ("claude", "work", root.join("claude_work/.e2e-login.json")),
         ("claude", "personal", root.join("claude_personal/.e2e-login.json")),
@@ -111,10 +97,8 @@ fn every_cli_account_signs_in_to_its_own_folder_and_reports_its_own_limits() {
             assert_eq!(login["inheritedKey"], false, "{account} saw the inherited ANTHROPIC_API_KEY");
         }
     }
-    // The shared Codex home never received a login of its own.
     assert!(!root.join("codex-main/auth.json").exists());
 
-    // An API-key account has no CLI sign-in; an unknown one is refused.
     let refused = rpc.request("auth/start_provider_login", json!({ "provider": "cursor", "account": "team" })).unwrap_err();
     assert!(refused.to_string().contains("API key"), "{refused}");
     let missing = rpc.request("auth/start_provider_login", json!({ "provider": "claude", "account": "ghost" })).unwrap_err();
@@ -123,7 +107,6 @@ fn every_cli_account_signs_in_to_its_own_folder_and_reports_its_own_limits() {
         assert!(rpc.request("auth/start_provider_login", json!({ "provider": "claude", "account": hostile })).is_err(), "{hostile:?} was accepted");
     }
 
-    // Limits: each account row reports the login in its own folder.
     let overview = rpc.call("usage/refresh_provider_usage_overviews_interactive", Value::Null);
     let rows = overview["providers"].as_array().unwrap();
     let row = |provider: &str, account: Option<&str>| rows.iter()
@@ -142,17 +125,12 @@ fn every_cli_account_signs_in_to_its_own_folder_and_reports_its_own_limits() {
         assert!(!snapshot["windows"].as_array().unwrap().is_empty(), "{provider}/{account} has no windows");
         assert!(snapshot.get("resetCredits").is_none());
     }
-    // The user's own Codex login was never signed in, and stays that way.
     assert!(row("codex", None)["account"].is_null());
-    // Rows follow their provider: default first, then its accounts.
     let order: Vec<_> = rows.iter().map(|row| format!("{}/{}", row["provider"].as_str().unwrap(), row["accountId"].as_str().unwrap_or("-"))).collect();
     assert_eq!(&order[..3], ["codex/-", "codex/personal", "codex/solo"]);
     assert_eq!(&order[3..6], ["claude/-", "claude/work", "claude/personal"]);
-    // Cursor's menu toggle is off, but its account is configured: it lists,
-    // honestly unread.
     assert!(row("cursor", Some("team"))["error"].as_str().is_some());
 
-    // Removing an account removes its limits.
     set_accounts(&data_dir, "claude", json!([{ "id": "work", "label": "Work", "homePath": folder("claude_work") }]));
     let overview = rpc.call("usage/refresh_provider_usage_overviews_interactive", Value::Null);
     let ids: Vec<_> = overview["providers"].as_array().unwrap().iter()

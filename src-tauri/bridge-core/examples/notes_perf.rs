@@ -1,21 +1,3 @@
-//! Times the reads the Notes screen makes when it opens.
-//!
-//! The screen's cold open is three serial core calls: `notes/list_notes` for the
-//! rows, `notes/read_page` for the system database (the tabs), then
-//! `notes/query_database` for the open tab's rows. This example seeds a store
-//! the size of a busy one and prints the median of each call, plus the serial
-//! chain the person waits on.
-//!
-//!   cargo run --release -p bridge-core --example notes_perf -- [pages] [runs]
-//!
-//! The default 600 pages is about a year of daily capture with a few
-//! agent-written pages and tasks. To time a real store instead, pass its
-//! `notes.db` directory as the first argument:
-//!
-//!   cargo run --release -p bridge-core --example notes_perf -- --store <data dir>
-//!
-//! Nothing is written to a real store: it is only read.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -57,9 +39,6 @@ fn fmt(duration: Duration) -> String {
     format!("{:.1}ms", duration.as_secs_f64() * 1000.0)
 }
 
-/// A store people actually accumulate: plain pages, pages with children,
-/// tasks under pages, tags, and a few agent-written pages, each edited twice
-/// after it was made.
 fn seed(service: &NotesService, pages: usize) {
     for index in 0..pages {
         let task = index % 6 == 5;
@@ -101,7 +80,6 @@ fn main() {
     let pages: usize = args.next().and_then(|value| value.parse().ok()).unwrap_or(600);
     let runs: usize = args.next().and_then(|value| value.parse().ok()).unwrap_or(15);
 
-    // A seeded store lives in a scratch directory that goes away with this run.
     let scratch = (store.is_none()).then(|| tempfile::tempdir().unwrap());
     let data_dir: PathBuf = store.clone().unwrap_or_else(|| scratch.as_ref().unwrap().path().to_path_buf());
     let seeded = Instant::now();
@@ -147,14 +125,12 @@ fn main() {
         pages_times.push(started.elapsed());
         assert!(!result.rows.is_empty());
 
-        // The chain the screen waits on, with the tab read as it was ...
         let started = Instant::now();
         let _ = service.list(&filter).unwrap();
         let _ = service.read(&system).unwrap();
         let _ = service.query_database(&system, &spec(false)).unwrap();
         before_chain.push(started.elapsed());
 
-        // ... and as it is.
         let started = Instant::now();
         let _ = service.list(&filter).unwrap();
         let _ = service.read(&system).unwrap();

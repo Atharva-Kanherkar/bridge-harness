@@ -43,8 +43,6 @@ function frameOf(scope: ParentNode = container) {
   return scope.querySelector<HTMLIFrameElement>("iframe[data-html-render]")!;
 }
 
-/** jsdom leaves `event.source` unset on postMessage, so the page's messages
- *  are dispatched with the frame's window as their source. */
 function fromPage(frame: HTMLIFrameElement, data: unknown, source: Window | null = frame.contentWindow) {
   act(() => { window.dispatchEvent(new MessageEvent("message", { data, source })); });
 }
@@ -69,7 +67,6 @@ describe("a shown page", () => {
     expect(box.style.height).toBe("240px");
     fromPage(frame, { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 412.4 } });
     expect(box.style.height).toBe("413px");
-    // Another window cannot resize it.
     fromPage(frame, { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 900 } }, window);
     expect(box.style.height).toBe("413px");
   });

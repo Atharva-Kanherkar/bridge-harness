@@ -1,10 +1,3 @@
-//! Global toggle for hiding AI attribution in model-generated git and GitHub text.
-//!
-//! When ON, Bridge prepends a strict no-attribution rule as the first prompt
-//! content for every target, so models never add Co-authored-by, Generated-by,
-//! or harness mentions to commits, PR descriptions, or comments. When OFF
-//! (the default), prompts are unchanged.
-
 use crate::BridgeError;
 use bridge_protocol::messages::{AttributionSettings, SaveAttributionSettingsParams};
 use rusqlite::{params, Connection, OptionalExtension};

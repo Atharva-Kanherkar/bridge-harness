@@ -2,10 +2,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ScreenHeading } from "./screen";
 
-// The heading sits in the window minus the sidebar, and zoom narrows it
-// further. These are the classes that decide whether a crowded header wraps
-// its actions under the title or squeezes the title away beside them.
-
 function parts(markup: string) {
   const title = /<div class="([^"]*)"><h1/.exec(markup)?.[1].split(" ") ?? [];
   const action = /<\/div><div class="([^"]*)">/.exec(markup)?.[1].split(" ") ?? [];
@@ -17,7 +13,6 @@ describe("ScreenHeading", () => {
     const { title } = parts(renderToStaticMarkup(<ScreenHeading title="Usage" action={<button>Refresh</button>} />));
     expect(title).toContain("grow");
     expect(title).toContain("basis-40");
-    // `flex-1` is a zero basis: the row never wraps and the title shrinks to nothing.
     expect(title).not.toContain("flex-1");
   });
 

@@ -120,7 +120,6 @@ fn a_finished_result_reads_back_whole() {
     assert!(result_detail(&db, "one", "nope").is_err());
 }
 
-/// The table itself refuses a pass nothing stands behind.
 #[test]
 fn resolved_without_a_tier_is_refused() {
     let (_dir, db) = db();
@@ -190,8 +189,6 @@ fn the_migration_adds_the_tables_to_the_previous_schema() {
 fn the_migration_rolls_back_whole_when_one_statement_fails() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = Connection::open(dir.path().join("bare.db")).unwrap();
-    // `CREATE TABLE IF NOT EXISTS` over a view does nothing, and its index
-    // then fails, after `bench_tasks` was already made.
     db.execute_batch("CREATE VIEW bench_runs AS SELECT 1 AS status;").unwrap();
     let transaction = db.transaction().unwrap();
     assert!(install_store(&transaction).is_err());

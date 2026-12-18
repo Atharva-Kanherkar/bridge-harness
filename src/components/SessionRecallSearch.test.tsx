@@ -86,8 +86,6 @@ describe("SessionRecallSearch", () => {
     expect(onJump).toHaveBeenCalledWith("e1");
   });
 
-  // Contract: testing/feat-session-observability.md §D1–D4 (issue #446).
-
   const page = (offset: number, count: number): SessionRecallHit[] =>
     Array.from({ length: count }, (_, index) => ({
       entryId: `e${offset + index}`,
@@ -111,7 +109,6 @@ describe("SessionRecallSearch", () => {
     await act(async () => {
       showMore()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    // Appended, not replaced: paging is reading further, not searching again.
     expect(search).toHaveBeenLastCalledWith("chat-a", "hit", RECALL_PAGE_SIZE, RECALL_PAGE_SIZE);
     expect(container.querySelectorAll("li")).toHaveLength(RECALL_PAGE_SIZE * 2);
     expect(container.textContent).toContain("hit 0");
@@ -127,8 +124,6 @@ describe("SessionRecallSearch", () => {
   });
 
   it("treats a daemon that predates paging as having no further page", async () => {
-    // An app talking to an older bridged gets no flag. Offering Show more
-    // there would lead to nothing; the honest reading is that this is all.
     mount(async (sessionId, query) => ({ sessionId, query, hits: page(0, RECALL_PAGE_SIZE) } as SearchSessionEntriesResult));
     typeQuery("hit");
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
@@ -143,8 +138,6 @@ describe("SessionRecallSearch", () => {
   });
 
   it("drops a page that arrives after the query changed", async () => {
-    // Show more, then edit the query before the page lands. Appending the old
-    // query's hits would make the new search appear to find things it did not.
     let releaseFirstPage: ((value: SearchSessionEntriesResult) => void) | undefined;
     const search = vi.fn((sessionId: string, query: string, _limit?: number | null, offset?: number | null) => {
       if (query === "alpha" && offset === RECALL_PAGE_SIZE) {
@@ -167,7 +160,6 @@ describe("SessionRecallSearch", () => {
     const showMore = [...container.querySelectorAll("button")].find(button => button.textContent === "Show more")!;
     await act(async () => { showMore.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 
-    // The query moves on while that page is still in flight.
     typeQuery("beta");
     await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(container.textContent).toContain("beta only");
@@ -177,14 +169,12 @@ describe("SessionRecallSearch", () => {
       await Promise.resolve();
     });
 
-    // Still only beta's single hit, and no Show more borrowed from alpha.
     expect(container.querySelectorAll("li")).toHaveLength(1);
     expect(container.textContent).toContain("beta only");
     expect(container.textContent).not.toContain(`hit ${RECALL_PAGE_SIZE}`);
     expect([...container.querySelectorAll("button")].some(button => button.textContent === "Show more")).toBe(false);
   });
 
-  // Issue #1547: a changed query or chat retires the old rows at once.
   const slow = () => {
     const pending: Array<{ query: string; sessionId: string; resolve: () => void }> = [];
     const search = vi.fn((sessionId: string, query: string) => new Promise<SearchSessionEntriesResult>(resolve => {
@@ -250,7 +240,6 @@ describe("SessionRecallSearch", () => {
     expect(rows()[0]).toContain("alpha in chat-b");
   });
 
-  // Issue #1547 §5: step through the matches with Enter and Shift+Enter.
   const field = () => container.querySelector<HTMLInputElement>('input[aria-label="Search this chat"]')!;
   const key = async (shiftKey = false) => {
     await act(async () => { field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true })); });

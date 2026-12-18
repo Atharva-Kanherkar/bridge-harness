@@ -27,7 +27,6 @@ const FINDINGS = [
   finding("outside", { path: "src/z.rs", severity: "major", line: 400, outsideDiff: true }),
 ];
 
-/** A store that applies decisions the way `reviews/decide_review` does. */
 function mockStore(initial: ReviewFinding[]) {
   let findings = initial.map(item => ({ ...item }));
   vi.spyOn(bridgeApi, "getReview").mockImplementation(async () => ({
@@ -218,7 +217,6 @@ describe("ReviewDraft", () => {
     expect(document.activeElement).toBe(item("a-nit"));
     await press(item("a-nit"), "e");
     expect(item("a-nit").querySelector("textarea")).not.toBeNull();
-    // Typing in the editor is text, not a shortcut.
     const editor = item("a-nit").querySelector("textarea")!;
     const calls = decide.mock.calls.length;
     await press(editor, "d");

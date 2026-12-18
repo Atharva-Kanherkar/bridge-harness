@@ -26,12 +26,6 @@ const dot: Record<Tone, string> = {
   faint: "bg-faint",
 };
 
-/*
- * Each entry plays itself from `p` 0 to 1: text streams in, tool rows spin and then settle,
- * diff lines land one by one, checks move from pending to running to passed. At `p = 1` the
- * entry is exactly the finished state the scene data describes, which is what the server
- * renders. `entryTicks` is how long the player gives each kind to play out.
- */
 export function entryTicks(entry: Entry) {
   switch (entry.kind) {
     case "user":
@@ -56,7 +50,6 @@ export function entryTicks(entry: Entry) {
 }
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
-/** Progress through the slice [from, to] of the entry's own 0..1. */
 const span = (p: number, from: number, to: number) => clamp((p - from) / (to - from));
 const stream = (text: string, p: number) => (p >= 1 ? text : text.slice(0, Math.ceil(text.length * p)));
 
@@ -76,7 +69,6 @@ function Code({ children }: { children: string }) {
   );
 }
 
-/** The app tints whole lines rather than inline spans, and keeps the gutter monospaced. */
 function Diff({ text, shown }: { text: string; shown: number }) {
   return (
     <div className="mt-2 overflow-hidden rounded-md border border-border bg-code font-mono text-[11px] leading-[1.7]">
@@ -210,7 +202,6 @@ export default function TranscriptEntry({ entry, p = 1 }: { entry: Entry; p?: nu
     }
 
     case "checks": {
-      // Each check runs in turn and settles to the state the data gives it.
       const states = entry.checks.map((check, i) => {
         const at = span(p, 0, 0.95) * entry.checks.length;
         if (check.state === "pending" || at < i) return "pending";

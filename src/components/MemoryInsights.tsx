@@ -9,12 +9,6 @@ import type { MemoryInsightsResult } from "../types";
 import { relative, rise, SECTION, Themes, TONE } from "./UsageInsights";
 import { Button } from "@/components/ui/button";
 
-// The Memory Insights tab: the same harness-written report as usage Insights,
-// over the memory ledger. Figures are Bridge's own (recall counts, budget);
-// the words are the model's, and the footer says which is which. Opening the
-// tab only reads the stored report. Running the model sends memory text to the
-// user's harness, so it is always an explicit click.
-
 const LOADING_STEPS = ["Reading your memories", "Counting recalls", "Asking your harness to write it up"];
 
 export function MemoryInsights({ onError }: { onError: (message: string) => void }) {
@@ -22,7 +16,6 @@ export function MemoryInsights({ onError }: { onError: (message: string) => void
   const [loading, setLoading] = useState(true);
   const [step, setStep] = useState(0);
 
-  // The read itself; its state lands from timers and the answer.
   const read = (refresh: boolean) => {
     const ticker = window.setInterval(() => setStep(current => current + 1), refresh ? 4_000 : 1_000);
     bridgeApi.memoryInsights(refresh)
@@ -40,7 +33,6 @@ export function MemoryInsights({ onError }: { onError: (message: string) => void
     read(refresh);
   };
 
-  // The first read starts already loading, at the first step.
   useEffect(() => { read(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const report = result?.report ?? null;

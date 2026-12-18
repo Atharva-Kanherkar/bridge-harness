@@ -1,9 +1,3 @@
-// Whether Mission Control auto-surfaces worker chats (sessions with a
-// parentSessionId) alongside the orchestrator that spawned them. Off by
-// default: a busy orchestrator can spawn many workers at once, and showing
-// every one of them makes it hard to tell which tile is the chat the user is
-// actually steering. Explicitly pinning a worker tile always overrides this.
-
 import { useEffect, useState } from "react";
 
 export const SHOW_WORKER_CHATS_STORAGE_KEY = "bridge.missionControl.showWorkerChats";
@@ -25,11 +19,9 @@ export function writeShowWorkerChatsInMissionControl(
   try {
     storage.setItem(SHOW_WORKER_CHATS_STORAGE_KEY, value ? "true" : "false");
   } catch {
-    // A read-only storage should never stop Mission Control from rendering.
   }
 }
 
-/** Reads the stored preference and stays in sync with writes from any other mounted consumer. */
 export function useShowWorkerChatsInMissionControl(): [boolean, (next: boolean) => void] {
   const [value, setValue] = useState<boolean>(() => readShowWorkerChatsInMissionControl());
 

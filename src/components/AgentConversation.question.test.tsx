@@ -8,9 +8,6 @@ import type { AgentEvent, Session, SessionEntry } from "../types";
 
 const session: Session = { id: "s", workspaceId: "w", harness: "claude", label: "Chat", status: "waiting", startedAt: "now", endedAt: null, contextPercent: null, usagePercent: null, metricSource: "reported", model: "claude-opus-5-5", restorationMode: "fresh", continuationFidelity: "native", kind: "direct" };
 
-// The shapes Claude's AskUserQuestion is stored with: the permission callback
-// becomes the question, and the assistant's tool_use is reported as a tool call
-// under the same id.
 const question = { tool_use_id: "toolu_q", tool_name: "AskUserQuestion", requestId: "root-permission-1", requestMethod: "claude.askUserQuestion", interactionKind: "question", questions: [{ id: "0", header: "Junk chats", question: "What should Bridge do with them?", multiSelect: false, allowOther: true, options: [{ label: "Remove them", description: "" }, { label: "Leave them", description: "" }] }] };
 const toolUse = { type: "tool_use", id: "toolu_q", name: "AskUserQuestion", phase: "running" };
 

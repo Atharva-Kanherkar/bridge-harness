@@ -1,10 +1,3 @@
-//! Badge counts: what each app is waiting on the person for.
-//!
-//! Each count uses the same rule the frontend used before core owned it, so a
-//! badge does not change meaning when it moves. An app that is off has no
-//! badge, and a count that cannot be read is no badge rather than a failed
-//! app list.
-
 use std::sync::{Mutex, PoisonError};
 
 use bridge_protocol::messages::{AppBadge, AppSummary, TrailState};
@@ -20,8 +13,6 @@ fn count(db: &Connection, sql: &str) -> Result<u32, BridgeError> {
     Ok(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
-/// Runs waiting for approval, and finished runs the person has not read
-/// (`src/components/workflows/notify.ts` `needsYouCount`).
 pub fn workflow_runs(db: &Connection) -> Result<u32, BridgeError> {
     count(
         db,
@@ -30,8 +21,6 @@ pub fn workflow_runs(db: &Connection) -> Result<u32, BridgeError> {
     )
 }
 
-/// Proposals waiting for review in the account scope. Uncapped: the list
-/// read the frontend used stopped at 50.
 pub fn memory_proposals(db: &Connection) -> Result<u32, BridgeError> {
     let value: i64 = db.query_row(
         "SELECT COUNT(*) FROM memory_records WHERE scope_key=?1 AND layer='memory' AND status='proposed'",
@@ -41,8 +30,6 @@ pub fn memory_proposals(db: &Connection) -> Result<u32, BridgeError> {
     Ok(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
-/// Trails that are not archived and need the person (`src/trails.ts`
-/// `needsYouCount`).
 pub fn trails_needing_you(db: &Connection, notes: &dyn NoteSource) -> Result<u32, BridgeError> {
     let mut waiting = 0u32;
     for row in crate::trails::store::list(db, false)? {
@@ -53,21 +40,12 @@ pub fn trails_needing_you(db: &Connection, notes: &dyn NoteSource) -> Result<u32
     Ok(waiting)
 }
 
-/// The trails count, kept until the next `trails/changed`.
-///
-/// `apps/changed` follows every memory and workflow-run hint, and each one
-/// makes every client reread the app list. Deriving every trail summary on
-/// each of those reads would turn a workflow run's status hints into
-/// whole-trail derivations under the database lock. The frontend refreshed
-/// trails only on `trails/changed`; the cached count keeps that freshness.
 #[derive(Debug, Default)]
 pub struct BadgeCache {
-    /// `(trails generation it was counted at, count)`.
     trails: Mutex<Option<(u64, u32)>>,
 }
 
 impl BadgeCache {
-    /// The cached count, when it was taken at `generation` or later.
     pub fn trails(&self, generation: u64) -> Option<u32> {
         match *self.trails.lock().unwrap_or_else(PoisonError::into_inner) {
             Some((counted_at, count)) if counted_at >= generation => Some(count),
@@ -83,8 +61,6 @@ impl BadgeCache {
     }
 }
 
-/// What a badge read may reuse: the cache and the trails generation the
-/// caller saw before reading notes.
 #[derive(Clone, Copy)]
 pub struct Cached<'a> {
     pub cache: &'a BadgeCache,
@@ -113,9 +89,6 @@ fn badge(db: &Connection, notes: &dyn NoteSource, app: &BuiltinApp, cached: Opti
     }
 }
 
-/// Every app with its state on this Mac and its badge. `notes` is read
-/// before the caller takes the database lock (see `NoteSnapshot`); with a
-/// cache hit for trails it is not consulted.
 pub fn summaries(db: &Connection, notes: &dyn NoteSource, cached: Option<Cached<'_>>) -> Result<Vec<AppSummary>, BridgeError> {
     let off = registry::disabled_ids(db)?;
     let pins = registry::pins(db)?;

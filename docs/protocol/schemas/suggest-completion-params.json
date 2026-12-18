@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "text": {
-      "description": "The composer's current, unsent draft text, verbatim. Sent to the model only because and while the setting above is enabled.",
       "type": "string"
     }
   },

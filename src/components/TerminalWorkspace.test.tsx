@@ -17,7 +17,6 @@ const record = (id: string, overrides: Partial<TerminalRecord> = {}): TerminalRe
 let host: HTMLDivElement, root: Root;
 const onError = vi.fn<(message: string) => void>();
 
-// Menus are portalled to the body, so look there rather than in the host.
 const name = (element: Element) => (element.getAttribute("aria-label") ?? element.textContent ?? "").trim();
 const button = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(b => name(b).startsWith(label));
 const click = async (label: string) => {
@@ -37,7 +36,6 @@ const key = (value: string) => new KeyboardEvent("keydown", { key: value, bubble
 const menuItems = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>(`[role="menu"][aria-label="${label}"] [role="menuitem"]`)];
 const itemLabels = (menu: string) => menuItems(menu).map(item => item.querySelector(".truncate")?.textContent);
 const item = (menu: string, label: string) => menuItems(menu).find(entry => entry.querySelector(".truncate")?.textContent === label);
-/** Pick from an open menu; the strip may carry a control with the same name. */
 const pick = async (menu: string, label: string) => {
   const target = item(menu, label);
   if (!target) throw new Error(`No "${label}" in ${menu}: ${itemLabels(menu).join(" | ")}`);
@@ -67,7 +65,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.terminalWorkspace.mockResolvedValue({ terminals: [record("a")], layout: layoutOf("a") });
   api.terminalSnapshot.mockImplementation(async (_workspace, id) => ({ record: record(id, { cwd: "/tmp/observed" }), sequence: 0, ansi: "" }));
-  // The host titles an agent terminal with the agent's id.
   api.createTerminal.mockImplementation(async params => record(params.terminalId, { agentId: params.agentId, title: params.agentId ?? params.terminalId, generation: "new" }));
   api.renameTerminal.mockImplementation(async (_workspace, id, title) => record(id, { title }));
   api.saveTerminalLayout.mockResolvedValue(undefined); api.closeTerminal.mockResolvedValue(undefined);
@@ -75,15 +72,12 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
-// ── Strip and tabs ────────────────────────────────────────────────────────
-
 it("T1 draws one tab strip in place of the old toolbar", async () => {
   await mount();
   expect(host.querySelectorAll('[role="tablist"][aria-label="Terminal tabs"]')).toHaveLength(1);
   expect(button("New Terminal")).toBeUndefined();
   expect(button("New Agent")).toBeUndefined();
   expect(button("New tab")).toBeDefined();
-  // A lone tab needs no underline to say which one is active.
   expect(host.querySelectorAll("[data-tab-underline]")).toHaveLength(0);
   await click("New tab"); await pick("New tab", "Terminal");
   expect(host.querySelectorAll("[data-tab-underline]")).toHaveLength(1);
@@ -175,8 +169,6 @@ it("T7 closes a tab on middle-click but not on another button", async () => {
   expect(tabNames()).toEqual(["b"]);
 });
 
-// ── New-tab menu ──────────────────────────────────────────────────────────
-
 it("N1 lists a terminal and every agent CLI in the new-tab menu", async () => {
   await mount(); await click("New tab");
   expect(itemLabels("New tab")).toEqual(["Terminal", "Codex", "Claude Code", "OpenCode", "Cursor", "Grok"]);
@@ -228,8 +220,6 @@ it("P2 opens a new tab, never a split, from the new-tab shortcut", async () => {
   expect(tabs()).toHaveLength(2);
   expect(terminals()).toHaveLength(2);
 });
-
-// ── Closing ───────────────────────────────────────────────────────────────
 
 it("C1 closes every pane of a tab and hands focus to the right neighbour", async () => {
   let layout = layoutOf("a", "b", "c");
@@ -287,8 +277,6 @@ it("C4 closes only the addressed pane of a split and keeps it on failure", async
   expect(terminals()).toEqual([created]);
   expect(tabs()).toHaveLength(1);
 });
-
-// ── Splits and panes ──────────────────────────────────────────────────────
 
 it("S1 splits the focused pane with its cwd and nests distinct terminals", async () => {
   await mount(); expect(api.createTerminal).not.toHaveBeenCalled();
@@ -407,7 +395,6 @@ it("S6 moves the focused pane to a new tab without spawning, blurring its input 
 });
 
 it("S7 starts an ended CLI only on explicit Restart", async () => {
-  // Codex resumes its own conversation on restart (feat-terminal-history F7).
   api.terminalWorkspace.mockResolvedValue({ terminals: [record("a", { status: "exited", agentId: "codex" })], layout: null });
   await mount(); expect(api.createTerminal).not.toHaveBeenCalled();
   expect(host.textContent).toContain("Process ended");
@@ -422,8 +409,6 @@ it("S8 footers the focused pane's cwd and the branch", async () => {
   expect(footer.textContent).toContain("main");
   expect(footer.textContent).toContain("History trimmed");
 });
-
-// ── Drag and drop ─────────────────────────────────────────────────────────
 
 it("D1 shows an insertion bar and reorders tabs on drop", async () => {
   api.terminalWorkspace.mockResolvedValue({ terminals: ["a", "b", "c"].map(id => record(id)), layout: layoutOf("a", "b", "c") });
@@ -480,8 +465,6 @@ it("D3 ignores background drops that land on a pane", async () => {
   expect(terminals()).toEqual(before);
 });
 
-// ── Persistence ───────────────────────────────────────────────────────────
-
 it("P1 flushes the complete split tree when navigating away", async () => {
   await mount(); await click("Split down");
   await act(async () => root.render(null));
@@ -491,11 +474,8 @@ it("P1 flushes the complete split tree when navigating away", async () => {
   expect(leafIds((saved[1] as TerminalLayout).tabs[0].root)).toHaveLength(2);
 });
 
-// ── Adversarial regressions ───────────────────────────────────────────────
-
 it("renames from the tab menu with the latest title, ignores right-click while editing, and restores focus", async () => {
   await mount();
-  // First leave a blank draft via double-click, then rename through the tab menu.
   await fire(tabs()[0], mouse("dblclick"));
   const firstInput = host.querySelector<HTMLInputElement>('input[aria-label="Rename tab a"]')!;
   await type(firstInput, "   ");
@@ -507,7 +487,6 @@ it("renames from the tab menu with the latest title, ignores right-click while e
   const input = host.querySelector<HTMLInputElement>('input[aria-label="Rename tab a"]')!;
   expect(input.value).toBe("a");
 
-  // Right-clicking while renaming keeps the native edit menu instead of opening Tab actions.
   await fire(input, mouse("contextmenu", { clientX: 20, clientY: 10 }));
   expect(document.body.querySelector('[role="menu"][aria-label="Tab actions"]')).toBeNull();
 
@@ -532,7 +511,6 @@ it("syncs a tab's title when its first pane is closed or detached", async () => 
   expect(terminals()).toEqual(["s1"]);
   expect(tabNames()).toEqual(["zsh"]);
 
-  // Detaching the first pane of a split gives the remaining tab its new first pane's title.
   const created = await split();
   await act(async () => { host.querySelector<HTMLElement>('[data-leaf-id="s1"]')!.dispatchEvent(new Event("pointerdown", { bubbles: true })); });
   await click("Move focused pane to a new tab");
@@ -551,7 +529,6 @@ it("never shows Restore panes on a single-pane tab and clears maximize when its 
   await pick("Tab actions", "Split right");
   expect(button("Restore panes")).toBeUndefined();
 
-  // Maximize a, then close both siblings via pane menu/close until a is alone.
   await click("Maximize a");
   expect(button("Restore panes")).toBeDefined();
   await click("Restore panes");
@@ -560,7 +537,6 @@ it("never shows Restore panes on a single-pane tab and clears maximize when its 
   await click("Maximize a");
   await click("Restore panes");
   await click("Maximize a");
-  // Close the hidden sibling directly by simulating pane close via tab? Restore then close leaves one pane.
   await click("Restore panes");
   await click(`Close ${third}`);
   expect(terminals()).toEqual(["a"]);
@@ -587,19 +563,16 @@ it("clears drag indicators on dragend, uses drop clientX for side, and skips sel
   const tabC = tabShell("c");
   const fromC = tabC.getAttribute("data-tab-id")!;
 
-  // Dragging a tab over itself draws no insertion bar.
   await fire(tabC, drag("tab", "dragstart", fromC));
   await fire(tabC, drag("tab", "dragover", fromC, { clientX: 110 }));
   expect(tabC.className).not.toContain("before:bg-ring");
   expect(tabC.className).not.toContain("after:bg-ring");
 
-  // Hovering another tab then canceling with dragend clears the insertion bar.
   await fire(target, drag("tab", "dragover", fromC, { clientX: 120 }));
   expect(target.className).toContain("before:bg-ring");
   await act(async () => { window.dispatchEvent(new Event("dragend")); });
   expect(target.className).not.toContain("before:bg-ring");
 
-  // Dropping directly on the left half without a prior dragover still inserts before the target.
   await fire(target, drag("tab", "drop", fromC, { clientX: 110 }));
   expect(tabNames()).toEqual(["a", "c", "b"]);
 });
@@ -628,16 +601,13 @@ it("focuses context menus from a focused terminal, closes sibling menus, and ign
   await act(async () => input.focus());
   expect(document.activeElement).toBe(input);
 
-  // Opening Tab actions while a terminal textarea is focused moves focus to the menu.
   await fire(tabShell("a"), mouse("contextmenu", { clientX: 20, clientY: 10 }));
   expect(document.activeElement?.textContent).toBe("Split right");
 
-  // Opening New tab closes Tab actions so two menus are never open together.
   await click("New tab");
   expect(document.body.querySelector('[role="menu"][aria-label="Tab actions"]')).toBeNull();
   expect(document.body.querySelector('[role="menu"][aria-label="New tab"]')).not.toBeNull();
 
-  // Modified ArrowRight on a focused tab does not switch tabs.
   await act(async () => { tabs()[0].click(); tabs()[0].focus(); });
   await fire(tabs()[0], new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
   expect(name(selected()!)).toBe("a");
@@ -661,8 +631,6 @@ it("shows the tab ended dot only when every pane in a split tab has ended", asyn
   await mount();
   expect(tabShell("a").querySelector(".rounded-full")).not.toBeNull();
 });
-
-// ── feat/terminal-history: testing/feat-terminal-history.md F5-F7 ─────────
 
 const closedRecords = () => [
   record("old", { status: "closed", closedAt: "2026-12-01T00:00:00Z", title: "Shell", command: "npm test" }),
@@ -731,8 +699,6 @@ it("F7 a Claude terminal offers to resume its conversation", async () => {
   expect(button("Resume conversation")).toBeTruthy();
   expect(button("Start shell here")).toBeUndefined();
 });
-
-// ── testing/fix-fleet-typed-agents.md F3 ─────────────────────────────────
 
 it("F3 a tab takes the agent typed into its shell and then its conversation's title, live", async () => {
   let changed: (() => void) | undefined;

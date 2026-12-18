@@ -20,17 +20,8 @@ import {
   type WebSession,
 } from "./tickets";
 
-/**
- * Browser sign-in for private pages (`docs/artifacts.md`, A4): WorkOS AuthKit,
- * authorization code with PKCE. `/auth/start` keeps the state, the verifier
- * and where to go next in a signed cookie for ten minutes; `/auth/callback`
- * trades the code for the user with the server-side API key and sets the
- * signed `bridge_web_session` cookie. No WorkOS token reaches the browser.
- */
-
 const FETCH_TIMEOUT_MS = 10_000;
 
-/** Where sign-in may send the reader afterwards: a private page or an invite, never anywhere else. */
 export function safeNext(raw: string | null): string {
   if (!raw || raw.length > 200) return "/";
   const parts = raw.split("/");
@@ -80,13 +71,11 @@ function redirect(location: string, cookies: string[] = [], status = 302): Respo
   return new Response(null, { status, headers });
 }
 
-/** The signed-in reader, or null. Signature and expiry only; revocation is checked per artifact. */
 export async function readSession(env: PagesEnv, request: Request): Promise<WebSession | null> {
   const session = await verify<WebSession>(env, readCookie(request, SESSION_COOKIE), "web_sess", nowSeconds());
   return session && typeof session.personId === "string" && typeof session.sid === "string" ? session : null;
 }
 
-/** A POST from this site's own pages, never from another one (CSRF). */
 export function sameOrigin(env: PagesEnv, request: Request, url: URL): boolean {
   const site = request.headers.get("sec-fetch-site");
   return request.headers.get("origin") === origin(env, url) && (site === null || site === "same-origin");
@@ -125,7 +114,6 @@ interface WorkosAuthentication {
   access_token?: unknown;
 }
 
-/** The `sid` claim of WorkOS's access token. It came straight from WorkOS over TLS, so it is read, not verified. */
 function sessionIdOf(accessToken: unknown): string | null {
   if (typeof accessToken !== "string") return null;
   const payload = accessToken.split(".")[1];
@@ -170,7 +158,6 @@ async function callback(request: Request, env: PagesEnv, url: URL): Promise<Resp
   if (!user || typeof user.id !== "string" || user.id.length === 0 || user.id.length > 128 || typeof user.email !== "string" || !sid) {
     return plain(400, "Sign-in failed. Open the link again.", { "set-cookie": clearState });
   }
-  // A reader who never installed Bridge still gets a person row, as the API gives a first call.
   const name = [user.first_name, user.last_name].filter((part): part is string => typeof part === "string" && part.length > 0).join(" ");
   await ensurePersonAndOwner(
     primary(env),

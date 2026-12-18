@@ -18,7 +18,6 @@ fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-11-28T12:00:00Z").unwrap().with_timezone(&Utc)
 }
 
-/// Answer `count` requests for `command` in `chat`, `days_ago`.
 fn answer(db: &Connection, chat: &str, first_event: i64, count: i64, command: &str, decision: &str, days_ago: i64) {
     let request = json!({"tool_name": "Bash", "tool_input": {"command": command}});
     for event in first_event..first_event + count {
@@ -63,10 +62,10 @@ fn repeated_answers_across_chats_are_suggested_and_nothing_less() {
     let (_scratch, db) = open();
     answer(&db, "a", 1, 3, "cargo test --lib", "accept", 5);
     answer(&db, "b", 1, 3, "cargo test -p bridge-core", "acceptForSession", 2);
-    answer(&db, "a", 10, 6, "bun run lint", "accept", 3); // one chat only
+    answer(&db, "a", 10, 6, "bun run lint", "accept", 3);
     answer(&db, "a", 20, 3, "git push origin main", "decline", 4);
     answer(&db, "b", 20, 2, "git push --force", "decline", 1);
-    answer(&db, "a", 30, 3, "git push", "accept", 50); // allowed long ago, risky anyway
+    answer(&db, "a", 30, 3, "git push", "accept", 50);
     let found = suggestions(&db, now()).unwrap();
     let summary: Vec<(String, String, usize, usize)> =
         found.iter().map(|item| (item.verdict.clone(), item.pattern.clone(), item.count, item.sessions)).collect();

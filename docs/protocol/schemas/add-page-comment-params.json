@@ -5,7 +5,6 @@
   "definitions": {
     "CommentAnchor": {
       "additionalProperties": false,
-      "description": "A W3C Web Annotation `TextQuoteSelector` over the page's Markdown, with where it was when written.",
       "properties": {
         "endUtf16": {
           "format": "uint32",
@@ -37,7 +36,6 @@
         },
         "versionHash": {
           "default": null,
-          "description": "The published version the quote was taken from (the web viewer).",
           "type": [
             "string",
             "null"
@@ -62,8 +60,7 @@
           "type": "null"
         }
       ],
-      "default": null,
-      "description": "The passage a new thread is on; none is a page comment."
+      "default": null
     },
     "body": {
       "type": "string"
@@ -87,7 +84,6 @@
     },
     "threadId": {
       "default": null,
-      "description": "Reply in this thread; none starts a new one.",
       "type": [
         "string",
         "null"

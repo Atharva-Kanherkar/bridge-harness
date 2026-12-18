@@ -11,12 +11,7 @@
   },
   "properties": {
     "harness": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/HarnessId"
-        }
-      ],
-      "description": "Which harness the prepared session will use when the user eventually sends.\n\nChosen by the caller, the same way a new chat's harness is: availability is a frontend concern, and inventing a different default here would give a task-started session a provider the user never picks anywhere else."
+      "$ref": "#/definitions/HarnessId"
     },
     "model": {
       "type": [

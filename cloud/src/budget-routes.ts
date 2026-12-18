@@ -20,14 +20,6 @@ import { inScope, type TelemetryAccess } from "./telemetry-access";
 import { isOrgMember, peopleNames, runnerStore, teamNames } from "./telemetry-read";
 import { readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * Budgets and spend alerts (#1434). Org owners and admins set budgets for the
- * organization, a team or a person; a team admin sets them for people in their
- * teams and reads their teams' budgets. Members, guests and other
- * organizations get a 404, as for seats. Every write is an `audit_events`
- * row without a URL or secret in it.
- */
-
 const BUDGET_ID = /^bud_[0-9a-f]{32}$/;
 const CHANNEL_ID = /^ch_[0-9a-f]{12}$/;
 const MAX_BUDGET_JSON_BYTES = 32 * 1024;
@@ -51,11 +43,9 @@ function refused(refusal: BudgetRefusal): never {
 
 const isOrgAdmin = (access: TelemetryAccess) => access.scope === "org";
 
-/** Whether the caller may create, change or archive a budget on this target. */
 const mayEdit = (access: TelemetryAccess, kind: BudgetTarget, targetId: string) =>
   isOrgAdmin(access) || (kind === "person" && inScope(access, targetId));
 
-/** Whether the caller may read a budget on this target. */
 function mayRead(access: TelemetryAccess, kind: BudgetTarget, targetId: string): boolean {
   if (isOrgAdmin(access)) return true;
   if (kind === "person") return inScope(access, targetId);
@@ -75,7 +65,6 @@ async function audit(ctx: Context, orgOwnerId: string, action: "budget.create" |
   await auditStatement(ctx.env.DB, { action, targetId: orgOwnerId, detail }, { personId: ctx.caller.personId, deviceId: ctx.deviceId }, nowIso(ctx), "1 = 1").run();
 }
 
-/** What an audit row says about a budget: never a URL, hint or secret. */
 const budgetDetail = (budget: BudgetRecord) => ({
   budget_id: budget.budget_id,
   target_kind: budget.target_kind,
@@ -85,7 +74,6 @@ const budgetDetail = (budget: BudgetRecord) => ({
   channels: budget.channels.map((channel) => channel.kind),
 });
 
-/** Names for every target and email person in `budgets`. */
 async function namesFor(db: D1Database, orgId: string, orgName: string, budgets: BudgetRecord[]) {
   const people = new Set<string>();
   const teams = new Set<string>();
@@ -106,7 +94,6 @@ async function namesFor(db: D1Database, orgId: string, orgName: string, budgets:
 
 const KIND_ORDER: Record<BudgetTarget, number> = { org: 0, team: 1, person: 2 };
 
-/** Who and what the caller may budget or email: members they can see, and every live team for org admins. */
 export async function choicesFor(db: D1Database, orgId: string, access: TelemetryAccess) {
   const { results: members } = await db
     .prepare(
@@ -131,7 +118,6 @@ export async function choicesFor(db: D1Database, orgId: string, access: Telemetr
   };
 }
 
-/** GET /v1/organizations/:org_id/budgets */
 export async function listBudgetsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, orgId, store } = await runnerStore(ctx);
@@ -159,7 +145,6 @@ export async function listBudgetsHandler(ctx: Context): Promise<Response> {
   );
 }
 
-/** The org's members among `ids`, by one directory read. */
 async function membersAmong(db: D1Database, orgId: string, ids: string[]): Promise<Set<string>> {
   if (ids.length === 0) return new Set();
   const { results } = await db
@@ -172,7 +157,6 @@ async function membersAmong(db: D1Database, orgId: string, ids: string[]): Promi
   return new Set(results.map((row) => row.id));
 }
 
-/** The body's channels, checked. `{channel_id}` keeps a stored channel, in a change only. */
 export async function channelsOf(ctx: Context, access: TelemetryAccess, orgId: string, value: unknown, keep: boolean): Promise<ChannelInput[]> {
   if (!Array.isArray(value) || value.length > BUDGET_LIMITS.maxChannels) throw badRequest(`body.channels: at most ${BUDGET_LIMITS.maxChannels} channels`);
   const out: ChannelInput[] = [];
@@ -217,7 +201,6 @@ export async function channelsOf(ctx: Context, access: TelemetryAccess, orgId: s
   return out;
 }
 
-/** POST /v1/organizations/:org_id/budgets */
 export async function createBudgetHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, orgId, store } = await runnerStore(ctx);
@@ -248,7 +231,6 @@ export async function createBudgetHandler(ctx: Context): Promise<Response> {
   return json(201, { budget: { ...made.budget, target_name: targetName(made.budget), can_edit: true }, signing_secrets: made.signing_secrets }, undefined, NO_STORE);
 }
 
-/** The budget in the path, if the caller may change it: 404 when unknown, archived or out of sight, 403 when only readable. */
 async function editableBudget(ctx: Context) {
   const opened = await runnerStore(ctx);
   const budgetId = ctx.params[1] ?? "";
@@ -261,7 +243,6 @@ async function editableBudget(ctx: Context) {
   return { ...opened, budget };
 }
 
-/** PATCH /v1/organizations/:org_id/budgets/:budget_id */
 export async function updateBudgetHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, orgId, store, budget } = await editableBudget(ctx);
@@ -287,7 +268,6 @@ export async function updateBudgetHandler(ctx: Context): Promise<Response> {
   return json(200, { budget: { ...changed.budget, target_name: targetName(changed.budget), can_edit: true }, signing_secrets: changed.signing_secrets }, undefined, NO_STORE);
 }
 
-/** POST /v1/organizations/:org_id/budgets/:budget_id:archive */
 export async function archiveBudgetHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { orgId, store, budget } = await editableBudget(ctx);
@@ -298,10 +278,8 @@ export async function archiveBudgetHandler(ctx: Context): Promise<Response> {
   return json(200, { budget: archived.budget }, undefined, NO_STORE);
 }
 
-/** The highest percent the Mac reads (`u32::MAX`); a $1 budget can pass it. */
 const DEVICE_PERCENT_MAX = 4_294_967_295;
 
-/** One budget as a person's Mac reads it. */
 function deviceView(status: BudgetStatus, name: string) {
   const percent = Math.min(Math.floor(status.percent), DEVICE_PERCENT_MAX);
   return {
@@ -314,13 +292,6 @@ function deviceView(status: BudgetStatus, name: string) {
   };
 }
 
-/**
- * GET /v1/me/telemetry/budget: the active budgets that cover the caller this
- * month, most used first. Their own person budget always; their teams' and
- * the org's only when the org's member visibility shows those totals (org
- * owners and admins see all). Nothing when no org manages them or capture is
- * off.
- */
 export async function myBudgetHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const month = monthOf(new Date(ctx.now).toISOString().slice(0, 10));

@@ -1,11 +1,3 @@
-//! API keys for accounts on agents whose own login cannot be kept apart per
-//! folder (Cursor keeps its CLI login in one global Keychain item). T3 Code
-//! holds such keys as instance secrets; Bridge keeps them in the macOS
-//! Keychain under its own service, one item per account, and never in the
-//! settings record. Reads go through the same `bridged` helper as Bridge's
-//! other Keychain reads, so an unsigned rebuild does not prompt. Saved API
-//! keys (`api_keys`) use the same [`keychain`] store under their own service.
-
 use crate::BridgeError;
 use zeroize::Zeroizing;
 
@@ -16,7 +8,6 @@ fn item(harness: &str, account: &str) -> String {
     format!("{harness}/{account}")
 }
 
-/// Save (or replace) an account's key.
 pub fn save(harness: &str, account: &str, key: &str) -> Result<(), BridgeError> {
     let key = key.trim();
     if key.is_empty() {
@@ -28,12 +19,10 @@ pub fn save(harness: &str, account: &str, key: &str) -> Result<(), BridgeError> 
     keychain::save(SERVICE, &item(harness, account), key)
 }
 
-/// An account's key, or `None` when none was saved.
 pub fn read(harness: &str, account: &str) -> Result<Option<Zeroizing<String>>, BridgeError> {
     keychain::read(SERVICE, &item(harness, account))
 }
 
-/// Forget an account's key. Missing is not an error.
 pub fn delete(harness: &str, account: &str) -> Result<(), BridgeError> {
     keychain::delete(SERVICE, &item(harness, account))
 }
@@ -48,8 +37,6 @@ pub(crate) mod keychain {
     }
 
     pub fn read(service: &str, item: &str) -> Result<Option<Zeroizing<String>>, BridgeError> {
-        // The helper reports a missing item and a refused read alike; both
-        // mean there is no key this launch can use.
         Ok(crate::provider_usage::credentials::keychain(service, Some(item))
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -85,7 +72,6 @@ pub(crate) mod keychain {
     }
 }
 
-/// Tests never touch the real Keychain.
 #[cfg(test)]
 pub(crate) mod keychain {
     use super::{BridgeError, Zeroizing};

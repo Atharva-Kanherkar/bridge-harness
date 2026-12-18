@@ -1,15 +1,3 @@
-//! The `taste_rule` collection: a person's taste rules, so a second Mac
-//! reviews with the same taste. A rule travels with what the person decided
-//! about it. Its evidence (review findings that quote code), the learner's
-//! rationale, the chat it came from and its score stay on the Mac that has
-//! them.
-//!
-//! Each rule is two records. The rule itself (`{id}`) carries the person's
-//! decisions: its text, state and pin. Its trust (`{id}:trust`) carries what
-//! reviews keep moving on their own, the last confirmation and the evidence
-//! count, and merges by taking the later and the larger. Kept apart, a review
-//! confirming a rule on one Mac never overwrites a pause made on another.
-
 use super::collection::{valid_record_id, Applied, Collection, LocalChange, LocalChanges, PulledRecord};
 use super::store;
 use crate::events::CoreEvent;
@@ -25,20 +13,16 @@ use std::sync::Mutex;
 
 pub(crate) const NAME: &str = "taste_rule";
 pub(crate) const SCHEMA_VERSION: u32 = 1;
-/// The suffix of a rule's trust record id.
 pub(crate) const TRUST: &str = ":trust";
-/// The cloud's name for the account-wide scope.
 const ACCOUNT: &str = "account";
 const MAX_GLOBS: usize = 64;
 const MAX_GLOB_CHARS: usize = 512;
 const MAX_REASON_CHARS: usize = 500;
-/// Statuses a rule can travel in. Proposals and rejections stay local.
 const STATUSES: [&str; 4] = ["active", "paused", "superseded", "expired"];
 const REFUSED: &str = "A taste rule from another device could not be used by this version of Bridge, so it was not applied.";
 
 #[derive(Default)]
 pub(crate) struct TasteRules {
-    /// Local scopes written by the page being applied, for `applied`.
     touched: Mutex<BTreeSet<String>>,
 }
 
@@ -48,8 +32,6 @@ impl TasteRules {
     }
 }
 
-/// The cloud scope of a local one; `None` for a scope that stays on this Mac
-/// (a local workspace).
 fn cloud_scope(local: &str) -> Option<String> {
     if local == ACCOUNT_MEMORY_SCOPE {
         Some(ACCOUNT.into())
@@ -60,7 +42,6 @@ fn cloud_scope(local: &str) -> Option<String> {
     }
 }
 
-/// The local scope of a cloud one.
 fn local_scope(cloud: &str) -> Option<String> {
     if cloud == ACCOUNT {
         return Some(ACCOUNT_MEMORY_SCOPE.into());
@@ -68,10 +49,6 @@ fn local_scope(cloud: &str) -> Option<String> {
     cloud.strip_prefix("project:").and(memory_ledger::parse_scope_key(cloud).ok())
 }
 
-/// Whether a rule leaves this Mac, and how: `Some(true)` as records,
-/// `Some(false)` as deletes, `None` not at all. A rule that ended travels
-/// only if it ever held: a proposal that expired or was merged unreviewed
-/// has an empty interval.
 fn travels(rule: &SyncedTasteRule) -> Option<bool> {
     match rule.status.as_str() {
         "active" | "paused" => Some(true),
@@ -98,9 +75,6 @@ fn rule_payload(rule: &SyncedTasteRule) -> Value {
     })
 }
 
-/// Read one personal taste rule as its `(cloud_scope, payload)` ready to push
-/// to the person's own owner before sharing it with a team. Returns `None` if
-/// the record is missing, non-private, workspace-scoped, or not active/paused.
 pub(crate) fn shareable_record(db: &Connection, record_id: &str) -> Result<Option<(String, Value)>, BridgeError> {
     let visibility: Option<String> = rusqlite::OptionalExtension::optional(db.query_row(
         "SELECT visibility FROM memory_records WHERE id = ?1 AND layer = 'taste'",
@@ -126,8 +100,6 @@ fn trust_payload(rule: &SyncedTasteRule) -> Value {
     json!({ "last_confirmed_at": rule.last_confirmed_at, "evidence_count": rule.evidence_count })
 }
 
-/// A pulled rule. Fields this build does not know are ignored, so a newer
-/// Mac's rule still applies here.
 #[derive(Deserialize)]
 struct WireRule {
     kind: String,
@@ -166,8 +138,6 @@ fn printable(text: &str, max: usize) -> bool {
     !text.trim().is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control)
 }
 
-/// The rule a pulled payload describes, if this build can use it. Its trust
-/// fields are left empty: they arrive in their own record.
 fn parse_rule(scope_key: &str, payload: &Value) -> Option<SyncedTasteRule> {
     let wire: WireRule = serde_json::from_value(payload.clone()).ok()?;
     let scope_key = local_scope(scope_key)?;
@@ -215,9 +185,6 @@ impl TasteRules {
         if !memory_ledger::apply_synced_taste_rule(tx, record_id, &rule, &at)? {
             return Ok(Applied::Refused(REFUSED.into()));
         }
-        // The same rule written on two Macs before either synced becomes one.
-        // A local twin that has synced is left alone: both are in the cloud,
-        // and folding one here would fight the other Mac folding the other.
         if rule.status == "active" {
             for twin in memory_ledger::same_active_taste_rules(tx, &rule.scope_key, &rule.body, record_id)? {
                 if !store::ever_synced(tx, NAME, &twin)? {
@@ -236,8 +203,6 @@ impl TasteRules {
         if trust.last_confirmed_at.as_deref().is_some_and(|at| !instant(at)) {
             return Ok(Applied::Refused(REFUSED.into()));
         }
-        // A rule this Mac does not have (refused, or never sent): nothing to
-        // merge into.
         if let Some(scope_key) = memory_ledger::merge_synced_taste_trust(tx, rule_id, trust.last_confirmed_at.as_deref(), trust.evidence_count)? {
             self.touch(&scope_key);
         }
@@ -268,8 +233,6 @@ impl Collection for TasteRules {
                     changes.push(LocalChange { record_id: id, scope_key: scope_key.clone(), payload: record.then(|| rule_payload(&rule)) });
                     changes.push(LocalChange { record_id: trust_id, scope_key, payload: record.then(|| trust_payload(&rule)) });
                 }
-                // Gone, or moved off the taste layer (nothing does either
-                // today): the engine sends deletes only for what it synced.
                 _ => {
                     changes.push(LocalChange { record_id: id, scope_key: ACCOUNT.into(), payload: None });
                     changes.push(LocalChange { record_id: trust_id, scope_key: ACCOUNT.into(), payload: None });
@@ -287,7 +250,6 @@ impl Collection for TasteRules {
     }
 
     fn apply_tombstone(&self, tx: &Transaction<'_>, record_id: &str) -> Result<Applied, BridgeError> {
-        // A rule's trust goes with the rule; on its own it changes nothing.
         if record_id.ends_with(TRUST) {
             return Ok(Applied::Done);
         }

@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "ReviewFindingDecision": {
-      "description": "What a person decided about a finding. Every decision is kept.",
       "enum": [
         "pending",
         "kept",
@@ -15,19 +14,12 @@
     },
     "ReviewFindingDecisionInput": {
       "additionalProperties": false,
-      "description": "What a person decided about one finding of a drafted job.",
       "properties": {
         "decision": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ReviewFindingDecision"
-            }
-          ],
-          "description": "`kept`, `dropped` or `edited`."
+          "$ref": "#/definitions/ReviewFindingDecision"
         },
         "editedBody": {
           "default": null,
-          "description": "The body to post instead of the reviewer's. Required with `edited`, refused with anything else.",
           "type": [
             "string",
             "null"
@@ -44,7 +36,6 @@
       "type": "object"
     }
   },
-  "description": "Decide findings of a drafted job. All or nothing.",
   "properties": {
     "decisions": {
       "items": {

@@ -1,7 +1,3 @@
-// "Needs attention" (#1439) through the Worker: who sees, acknowledges and
-// configures what, what ingest keeps of a failed turn at each level, and the
-// lines the weekly digest gets.
-
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_FINDING_SETTINGS } from "../src/detectors";
@@ -58,10 +54,6 @@ const failed = (hours: number, reason: string, harness = "claude") => ({
   failure: { reason },
 });
 
-/**
- * Ada (team A) and the member (no team) both blocked on a sign-in, and a
- * provider failing for two people. `teamAdmin` runs team A.
- */
 async function seeded() {
   const w = await world();
   await patchPolicy(w.org, { telemetry_level: 2 });
@@ -130,7 +122,6 @@ describe("who sees what", () => {
   });
 });
 
-/** The id of the sign-in finding about a person, or of the one about no one. */
 const idOf = async (sub: string | null) => {
   const found = (await list(w.org, w.org.owner)).body.findings.find((item) => (item.person?.person_id ?? null) === sub);
   if (!found) throw new Error(`no finding about ${sub}`);

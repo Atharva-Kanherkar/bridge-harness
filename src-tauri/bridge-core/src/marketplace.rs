@@ -45,9 +45,6 @@ pub struct PluginVariant {
     pub provider: MarketplaceProvider,
     pub plugin_id: String,
     pub name: String,
-    /// True when the provider listing carried no display name and `name` is
-    /// only the provider id. The UI hides these until an app identity names
-    /// them; it must never render the id as if it were a name.
     pub name_is_fallback: bool,
     pub description: Option<String>,
     pub marketplace: Option<String>,
@@ -113,9 +110,6 @@ pub struct MarketplaceAppAuthState {
     pub provider: MarketplaceProvider,
     pub connector_id: String,
     pub display_name: Option<String>,
-    /// Identity carried alongside the auth verdict so the UI can name rows
-    /// whose provider listing only exposed an `app-<hex>` id. Never used for
-    /// authentication decisions.
     pub description: Option<String>,
     pub icon_url: Option<String>,
     pub category: Option<String>,
@@ -128,11 +122,6 @@ pub struct MarketplaceAppAuthState {
 pub struct ClaudeSdkConfiguration {
     pub plugins: Vec<String>,
     pub mcp_servers: BTreeMap<String, Value>,
-    /// What `mcp list` said about each server's health: `Some(true)` connected,
-    /// `Some(false)` failed or needing authentication, `None` when the line
-    /// carried no verdict. A live session's own finding overrides the line
-    /// in the connector cache (see [`CONNECTOR_SIGN_IN_HOLD`]). Advisory only — a briefing run still records the
-    /// truth per source from its own tool results.
     pub connector_health: BTreeMap<String, Option<bool>>,
     pub diagnostics: Vec<CapabilityDiscoveryDiagnostic>,
 }
@@ -158,12 +147,6 @@ pub fn catalog() -> MarketplaceCatalog {
     }
 }
 
-/// Which parts of Claude's own configuration a caller actually reads.
-///
-/// Discovery is two provider subprocesses, and each is expensive for its own
-/// reason: `plugin list` walks the installed plugin tree, `mcp list` connects
-/// to every configured connector and waits for its health verdict. A caller
-/// that discards one of the two must not pay for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClaudeDiscovery {
     pub plugins: bool,
@@ -174,7 +157,6 @@ impl ClaudeDiscovery {
     pub(crate) const PLUGINS: Self = Self { plugins: true, connectors: false };
     pub(crate) const CONNECTORS: Self = Self { plugins: false, connectors: true };
 
-    /// Everything: what the settings, workflow and connector surfaces show.
     pub const ALL: Self = Self {
         plugins: true,
         connectors: true,
@@ -185,9 +167,6 @@ pub fn claude_sdk_configuration() -> ClaudeSdkConfiguration {
     claude_sdk_configuration_for(ClaudeDiscovery::ALL)
 }
 
-/// Discovery for launches and the connector inventory. Each part can refresh
-/// independently. Settings use the uncached read; workflow surfaces use
-/// [`connectors_now`], which probes from a neutral folder.
 pub fn cached_claude_sdk_configuration(discovery: ClaudeDiscovery) -> ClaudeSdkConfiguration {
     discovery_cache().get(discovery, claude_sdk_configuration_for)
 }
@@ -197,9 +176,6 @@ fn discovery_cache() -> &'static discovery::DiscoveryCache {
     CACHE.get_or_init(discovery::DiscoveryCache::default)
 }
 
-/// The environment a discovery probe runs in: the chat account's, so `claude
-/// plugin list` and `claude mcp list` describe that account's own folder, or
-/// the daemon's own for the user's own login.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProbeAccount {
     set: Vec<(String, String)>,
@@ -207,7 +183,6 @@ pub(crate) struct ProbeAccount {
 }
 
 impl ProbeAccount {
-    /// Only a Claude account changes what discovery sees.
     pub(crate) fn of(account: Option<&crate::provider_accounts::AccountLaunch>) -> Self {
         match account {
             Some(account) if account.harness() == "claude" => Self {
@@ -222,7 +197,6 @@ impl ProbeAccount {
         self.set.is_empty() && self.removed.is_empty()
     }
 
-    /// One cache entry per account folder.
     fn key(&self) -> String {
         self.set
             .iter()
@@ -241,8 +215,6 @@ impl ProbeAccount {
     }
 }
 
-/// Discovery caches of extra accounts, by account folder. The own login keeps
-/// [`discovery_cache`].
 fn account_discovery_caches() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<discovery::DiscoveryCache>>> {
     static CACHES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<discovery::DiscoveryCache>>>> =
         std::sync::OnceLock::new();
@@ -258,15 +230,10 @@ fn account_discovery_cache(key: &str) -> std::sync::Arc<discovery::DiscoveryCach
         .clone()
 }
 
-/// A change made through Bridge reaches every account at its next launch:
-/// their entries are dropped, so the next one probes again.
 fn forget_account_discovery() {
     account_discovery_caches().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
-/// [`cached_claude_sdk_configuration`] for the account a chat runs on: an
-/// extra account is probed in its own folder and cached apart, so its plugins
-/// and connector health are its own.
 pub fn cached_claude_sdk_configuration_on(
     discovery: ClaudeDiscovery,
     account: Option<&crate::provider_accounts::AccountLaunch>,
@@ -294,49 +261,19 @@ pub(crate) fn warm_claude_discovery() {
     }
 }
 
-/// How long a connector answer counts as fresh for the surfaces a person acts
-/// on (a workflow's save, its options, a draft, a run's pre-check). An older
-/// answer is still returned at once and refreshed in the background.
 pub const CONNECTOR_FRESH: Duration = Duration::from_secs(60);
 
-/// How long an `mcp list` for the connector cache may take. Long, because
-/// connecting to every configured server takes 15 to 25 s on a busy Mac and a
-/// probe that times out has nothing to say.
 pub const CONNECTOR_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long a live session's "this connector needs sign-in" outranks what
-/// `claude mcp list` says about it.
-///
-/// For claude.ai account connectors (Gmail and the other Google ones),
-/// `claude mcp list` can print "Connected" while every real session reports
-/// the server `needs-auth`. A workflow run learns the truth from its sidecar's
-/// own `mcpServerStatus()` check, and [`ConnectorCache::mark_needs_sign_in`]
-/// records it here so the editor, a draft and the next run's pre-check stop
-/// calling the connector healthy. Only two things clear the mark, because only
-/// they can see a fix: a live session that reports the server `connected`
-/// (see [`ConnectorCache::mark_connected`]), or this much time passing. The time bound
-/// exists because while the mark holds, the pre-check stops every run that
-/// grants the connector, so no session would ever get to report it fixed.
-/// Ten minutes keeps a frequent schedule from failing the same way on every
-/// tick, and lets someone who has signed in again run it soon after. If the
-/// connector is still broken, that run's sidecar check (which sends no turn
-/// and spends nothing) marks it again.
 pub const CONNECTOR_SIGN_IN_HOLD: Duration = Duration::from_secs(10 * 60);
 
-/// The last connector answer and whether a refresh is under way.
 #[derive(Default)]
 pub struct ConnectorCache {
     answer: Option<(Instant, ClaudeSdkConfiguration)>,
     refreshing: bool,
-    /// Servers a live session found needing sign-in, and when. Overlaid on
-    /// every answer read out, so a probe that still says "Connected" does not
-    /// undo them. In memory only: a restart forgets them, and the next run's
-    /// own check finds the truth again.
     needs_sign_in: BTreeMap<String, Instant>,
 }
 
-/// Why a connector answer cannot be trusted, when it cannot: the probe failed
-/// or timed out, so it lists nothing.
 pub fn connector_answer_problem(configuration: &ClaudeSdkConfiguration) -> Option<String> {
     configuration
         .diagnostics
@@ -345,10 +282,6 @@ pub fn connector_answer_problem(configuration: &ClaudeSdkConfiguration) -> Optio
         .map(|diagnostic| diagnostic.message.clone())
 }
 
-/// Whether a probe's answer can stand in for what Claude is configured with.
-/// `mcp list` that failed or timed out reports no servers at all, and must not
-/// replace a real answer: a busy Mac would otherwise flip every connector to
-/// "not configured" until the next probe.
 fn connector_answer_usable(configuration: &ClaudeSdkConfiguration) -> bool {
     !configuration
         .diagnostics
@@ -357,12 +290,9 @@ fn connector_answer_usable(configuration: &ClaudeSdkConfiguration) -> bool {
 }
 
 impl ConnectorCache {
-    /// The cached answer, and whether the caller should start a refresh.
-    /// Claims the refresh so only one caller starts it.
     pub fn read(&mut self, now: Instant, fresh: Duration) -> (Option<ClaudeSdkConfiguration>, bool) {
         match &self.answer {
             Some((at, configuration)) => {
-                // A failed answer is never fresh: the next read retries.
                 let stale = now.saturating_duration_since(*at) >= fresh || !connector_answer_usable(configuration);
                 let refresh = stale && !self.refreshing;
                 if refresh {
@@ -374,21 +304,15 @@ impl ConnectorCache {
         }
     }
 
-    /// A live session found `server` needing sign-in at `at`: every answer
-    /// read out reports it `Some(false)` until a live session reports it
-    /// connected or [`CONNECTOR_SIGN_IN_HOLD`] passes.
     pub fn mark_needs_sign_in(&mut self, server: &str, at: Instant) {
         self.needs_sign_in.retain(|_, marked| at.saturating_duration_since(*marked) < CONNECTOR_SIGN_IN_HOLD);
         self.needs_sign_in.insert(server.to_owned(), at);
     }
 
-    /// A live session reached `server`: its sign-in mark, if any, is gone.
     pub fn mark_connected(&mut self, server: &str) {
         self.needs_sign_in.remove(server);
     }
 
-    /// `configuration` with every held sign-in mark applied. Only servers the
-    /// answer lists change: one it no longer lists stays missing.
     fn overlay(&self, mut configuration: ClaudeSdkConfiguration, now: Instant) -> ClaudeSdkConfiguration {
         for (server, marked) in &self.needs_sign_in {
             if now.saturating_duration_since(*marked) >= CONNECTOR_SIGN_IN_HOLD {
@@ -401,8 +325,6 @@ impl ConnectorCache {
         configuration
     }
 
-    /// Store a probe's answer. An unusable one keeps the previous answer (its
-    /// age is left alone, so the next read retries) unless there is none yet.
     pub fn store(&mut self, configuration: ClaudeSdkConfiguration, at: Instant) {
         self.refreshing = false;
         if connector_answer_usable(&configuration) || self.answer.is_none() {
@@ -410,28 +332,20 @@ impl ConnectorCache {
         }
     }
 
-    /// A refresh ended without an answer (it panicked or was abandoned).
     pub fn release(&mut self) {
         self.refreshing = false;
     }
 
-    /// Store a probe's answer and return what the cache now holds, without
-    /// claiming a refresh: the caller has just probed, and a claim nobody
-    /// serves would stop every later read from retrying (R4).
     pub fn settle(&mut self, configuration: ClaudeSdkConfiguration, at: Instant) -> ClaudeSdkConfiguration {
         self.store(configuration, at);
         self.answer(at).unwrap_or_default()
     }
 
-    /// The cached answer, fresh or not, without claiming a refresh.
     pub fn answer(&self, now: Instant) -> Option<ClaudeSdkConfiguration> {
         self.answer.as_ref().map(|(_, answer)| self.overlay(answer.clone(), now))
     }
 }
 
-/// Change the connector cache every workflow surface reads: for writing back
-/// what a live session found ([`ConnectorCache::mark_needs_sign_in`],
-/// [`ConnectorCache::mark_connected`]), whatever `claude mcp list` says.
 pub fn with_connector_cache<R>(change: impl FnOnce(&mut ConnectorCache) -> R) -> R {
     change(&mut connector_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
@@ -441,22 +355,15 @@ fn connector_cache() -> &'static std::sync::Mutex<ConnectorCache> {
     CACHE.get_or_init(|| std::sync::Mutex::new(ConnectorCache::default()))
 }
 
-/// Serialises cold probes, so callers racing an empty cache start one `mcp list`.
 fn connector_probe_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
-/// Claude's connectors as the person's own surfaces read them: the last answer
-/// at once, refreshed in the background once older than [`CONNECTOR_FRESH`].
-/// Only a cold cache probes inline. Saving a workflow used to wait 13 to 16 s
-/// for `claude mcp list` on every save.
 pub fn connectors_now() -> ClaudeSdkConfiguration {
     if let Some(answer) = connectors_peek() {
         return answer;
     }
-    // Cold. Another caller may be probing already: wait for it, and probe
-    // only if it left nothing behind.
     let _probe = connector_probe_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(answer) = connector_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).answer(Instant::now()) {
         return answer;
@@ -465,9 +372,6 @@ pub fn connectors_now() -> ClaudeSdkConfiguration {
     connector_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).settle(configuration, Instant::now())
 }
 
-/// The cached answer at any age, without ever probing inline: for a list or a
-/// run's pre-check, which must not wait for `mcp list`. A stale or cold cache
-/// starts a background refresh.
 pub fn connectors_peek() -> Option<ClaudeSdkConfiguration> {
     let (answer, refresh) = connector_cache()
         .lock()
@@ -486,18 +390,13 @@ pub fn connectors_peek() -> Option<ClaudeSdkConfiguration> {
     answer
 }
 
-/// Probe now and store the answer: a person asked for it, or the cache is cold.
 pub fn refresh_connectors() -> ClaudeSdkConfiguration {
     let _probe = connector_probe_lock().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let configuration = connector_probe();
     connector_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).settle(configuration, Instant::now())
 }
 
-/// Fill the cache in the background at boot, so the first workflow save or
-/// options read does not wait for `mcp list`.
 pub fn warm_connectors() {
-    // A thread that cannot start leaves the cache cold: the first reader
-    // probes inline instead.
     if let Err(error) = std::thread::Builder::new().name("connector-warm".into()).spawn(|| {
         refresh_connectors();
     }) {
@@ -505,44 +404,28 @@ pub fn warm_connectors() {
     }
 }
 
-/// Return the last connector answer and its age without starting a probe.
 pub fn peek_claude_connectors() -> Option<(ClaudeSdkConfiguration, Duration)> {
     discovery_cache().peek_connectors()
 }
 
-/// Discover only the parts of Claude's configuration `discovery` asks for.
-///
-/// A chat launch keeps `plugins` (its sidecar is handed the enabled plugin
-/// paths) and drops `connectors` — see `claude_adapter::sidecar_mcp_servers`
-/// for why a chat is handed no explicit connector list. A briefing run is the
-/// mirror image: it is handed connectors and no plugins.
 pub fn claude_sdk_configuration_for(discovery: ClaudeDiscovery) -> ClaudeSdkConfiguration {
     claude_sdk_configuration_within(discovery, CLAUDE_MCP_STATUS_TIMEOUT)
 }
 
-/// [`claude_sdk_configuration_for`] with its own `mcp list` deadline: a probe
-/// nobody waits on can afford a busy Mac's 20-plus seconds.
 pub fn claude_sdk_configuration_within(discovery: ClaudeDiscovery, mcp_timeout: Duration) -> ClaudeSdkConfiguration {
     claude_sdk_configuration_from(discovery, mcp_timeout, None)
 }
 
-/// A folder with no Claude Code project state of its own, so `mcp list`
-/// reports each connector as a workflow run (which starts in a fresh folder)
-/// sees it, not as toggled for whatever directory Bridge happens to run in.
-/// Claude Code keeps "disabled for this project" per directory.
 fn neutral_probe_dir() -> Option<PathBuf> {
     let dir = std::env::temp_dir().join("bridge-connector-probe");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }
 
-/// The connector cache's probe: generous deadline, neutral folder.
 fn connector_probe() -> ClaudeSdkConfiguration {
     claude_sdk_configuration_from(ClaudeDiscovery::ALL, CONNECTOR_PROBE_TIMEOUT, neutral_probe_dir().as_deref())
 }
 
-/// What a probe answers without a `claude` to ask: nothing, and why, so the
-/// cache never holds it as a fresh, empty list.
 fn claude_not_installed() -> ClaudeSdkConfiguration {
     ClaudeSdkConfiguration {
         diagnostics: vec![capability_diagnostic("runtime", "unavailable", "Claude CLI is not installed")],
@@ -684,14 +567,6 @@ fn claude_mcp_output_is_recognized(output: &str) -> bool {
         || !parse_claude_native_connector_configs(output).is_empty()
 }
 
-/// The native connectors a briefing run may be handed explicitly: only the
-/// ones `mcp list` reported as connected.
-///
-/// Chat sessions get no explicit connector list at all — see
-/// `claude_adapter::sidecar_mcp_servers` for why an SDK-scoped copy of a
-/// claude.ai connector costs every turn a 30-second handshake. A briefing
-/// runs under `strictMcpConfig` and needs the list, but a connector that
-/// already needs authentication at discovery time can only stall it.
 fn sdk_connector_configs(mcp_list: &str) -> BTreeMap<String, Value> {
     let health = parse_claude_connector_health(mcp_list);
     parse_claude_native_connector_configs(mcp_list)
@@ -755,7 +630,6 @@ fn provider_catalog(provider: MarketplaceProvider) -> ProviderCatalog {
     }
 }
 
-/// An identifier the provider echoed as if it were a name: `app-<hex>`.
 fn looks_like_app_id(value: &str) -> bool {
     value.strip_prefix("app-").is_some_and(|suffix| {
         suffix.len() >= 16 && suffix.chars().all(|c| c.is_ascii_hexdigit())
@@ -832,8 +706,6 @@ fn parse_variant(provider: MarketplaceProvider, value: &Value) -> Option<PluginV
     let object = value.as_object()?;
     let plugin_id = string_field(object, &["id", "pluginId", "plugin_id", "name"])?;
     let base_id = plugin_id.split('@').next().unwrap_or(plugin_id.as_str());
-    // Codex listings echo the id into `name` (`name: "app-<hex>"`); a slug
-    // that repeats the id's base ("browser@openai-bundled") is still a name.
     let display_name = string_field(object, &["displayName", "display_name", "title", "name"])
         .filter(|name| name != &plugin_id && !(name.as_str() == base_id && looks_like_app_id(name)));
     let name_is_fallback = display_name.is_none();
@@ -903,9 +775,6 @@ fn parse_variant(provider: MarketplaceProvider, value: &Value) -> Option<PluginV
     } else if connector_type.is_none() && mcp_endpoint.is_some() {
         connector_type = Some(MCP_CONNECTOR.into());
     }
-    // Remote app rows carry no connector metadata, only the id. Classifying
-    // them here lets authentication route to the app installer that opens the
-    // provider's authorization page, and lets the UI offer Connect at all.
     if connector_type.is_none()
         && provider == MarketplaceProvider::Codex
         && looks_like_app_id(base_id)
@@ -1478,9 +1347,6 @@ fn parse_app_auth_states(result: &Value) -> Vec<MarketplaceAppAuthState> {
         .collect()
 }
 
-/// The app directory entry's own name — the identity the plugin listing
-/// omitted. Codes like `app-<hex>@openai-curated-remote` join to this by the
-/// id `<hex>`.
 fn codex_app_name(app: &Value) -> Option<String> {
     string_field(
         app.as_object()?,
@@ -1558,10 +1424,6 @@ fn parse_claude_mcp_auth_states(output: &str) -> Vec<MarketplaceAppAuthState> {
         .collect()
 }
 
-/// The health verdict `mcp list` prints at the end of each server line, keyed
-/// by the same connector ids `parse_claude_native_connector_configs` keeps.
-/// The CLI's vocabulary: `✓ Connected`, `✗ Failed to connect`,
-/// `⚠ Needs authentication`. A line saying none of these carries no verdict.
 fn parse_claude_connector_health(output: &str) -> BTreeMap<String, Option<bool>> {
     parse_claude_native_connector_configs(output)
         .into_keys()
@@ -1571,8 +1433,6 @@ fn parse_claude_connector_health(output: &str) -> BTreeMap<String, Option<bool>>
                 .find(|line| line.trim_start().starts_with(&connector_id))
                 .map(str::to_lowercase)
                 .and_then(|line| {
-                    // Failure markers first: "failed to connect" must never
-                    // read as connected off a substring.
                     if line.contains('✗')
                         || line.contains('⚠')
                         || line.contains("failed")
@@ -1616,7 +1476,6 @@ pub(crate) fn bounded_output(
     bounded_output_in(binary_path, args, timeout, None)
 }
 
-/// [`bounded_output`] run from `cwd`, when one is given.
 pub(crate) fn bounded_output_in(
     binary_path: &Path,
     args: &[&str],
@@ -1626,7 +1485,6 @@ pub(crate) fn bounded_output_in(
     bounded_output_as(binary_path, args, timeout, cwd, &ProbeAccount::default())
 }
 
-/// [`bounded_output_in`] in an account's environment.
 pub(crate) fn bounded_output_as(
     binary_path: &Path,
     args: &[&str],
@@ -2135,7 +1993,6 @@ mod tests {
 
     #[test]
     fn names_that_fall_back_to_the_provider_id_are_marked() {
-        // The live Codex listing echoes the id into `name`; that is not a name.
         let unnamed = parse_variants(
             MarketplaceProvider::Codex,
             &json!([{
@@ -2150,7 +2007,6 @@ mod tests {
         );
         assert!(unnamed.name_is_fallback);
 
-        // A slug that repeats the id's base is still a name.
         let named = parse_variants(
             MarketplaceProvider::Codex,
             &json!([{"pluginId": "browser@openai-bundled", "name": "browser"}]),
@@ -2159,7 +2015,6 @@ mod tests {
         assert_eq!(named.name, "browser");
         assert!(!named.name_is_fallback);
 
-        // A displayName always wins, even over an id-shaped base.
         let display = parse_variants(
             MarketplaceProvider::Claude,
             &json!([{"id": "app-6a057d268ebc81919918d37eec718425@official", "displayName": "Remote Desktop Commander"}]),
@@ -2207,7 +2062,6 @@ mod tests {
         assert!(!fallback.name_is_fallback);
         assert_eq!(fallback.description.as_deref(), Some("A demo plugin"));
 
-        // Two fallbacks stay a fallback; the id is still not a name.
         let mut other = parse_variants(
             MarketplaceProvider::Claude,
             &json!([{"id": "other@official"}]),
@@ -2278,9 +2132,6 @@ mod tests {
 
     #[test]
     fn sdk_configuration_passes_only_connected_connectors_explicitly() {
-        // An unauthenticated connector on the explicit SDK list costs every
-        // turn a 30-second handshake timeout before the first token; the CLI
-        // still lists it natively, so dropping it here loses nothing.
         let configs = sdk_connector_configs(
             "claude.ai Notion: https://mcp.example/notion - ✔ Connected\n\
              claude.ai Slack: https://mcp.example/slack - ⚠ Needs authentication\n\
@@ -2479,7 +2330,6 @@ mod tests {
         let states = crate::workflows::connector_states(&definition, Some(&failed));
         assert_eq!(states[0].state, bridge_protocol::messages::WorkflowConnectorState::Unknown);
         assert_eq!(crate::workflows::unavailable_summary(&definition, Some(&failed)), None, "nothing is known, so the run is not stopped");
-        // A probe that worked and lists no Slack does mean it is gone.
         let worked = answer(&["claude.ai Linear"], &[]);
         assert_eq!(crate::workflows::connector_states(&definition, Some(&worked))[0].state, bridge_protocol::messages::WorkflowConnectorState::Missing);
     }
@@ -2491,33 +2341,25 @@ mod tests {
         cache.store(answer(&["claude.ai Slack"], &[]), start);
         let later = start + CONNECTOR_FRESH * 2;
         assert!(cache.read(later, CONNECTOR_FRESH).1);
-        // `mcp list` timed out under load: no servers, a timed-out diagnostic.
         cache.store(answer(&[], &["mcp"]), later);
         let (kept, refresh) = cache.read(later, CONNECTOR_FRESH);
         assert!(kept.unwrap().mcp_servers.contains_key("claude.ai Slack"), "the real answer stands");
         assert!(refresh, "and it is still stale, so the next read retries");
-        // A refresh that ended without an answer gives up its claim, so the
-        // next read can start one; without it, no probe would ever run again.
         assert!(!cache.read(later, CONNECTOR_FRESH).1, "claimed by the read above");
         cache.release();
         assert!(cache.read(later, CONNECTOR_FRESH).1, "released: the next read refreshes");
         cache.release();
 
-        // A cold cache's first probe failed: what `connectors_now` and
-        // `refresh_connectors` settle must leave the next read free to retry.
         let mut failed_first = ConnectorCache::default();
         let settled = failed_first.settle(answer(&[], &["mcp"]), start);
         assert!(connector_answer_problem(&settled).is_some());
         assert!(failed_first.answer(start).is_some());
         assert!(failed_first.read(start, CONNECTOR_FRESH).1, "no claim was left behind: the next read refreshes");
-        // With nothing better, a failed answer is still an answer, but never
-        // a fresh one: the very next read refreshes it.
         let mut cold = ConnectorCache::default();
         cold.store(answer(&[], &["runtime"]), start);
         let (failed, refresh) = cold.read(start, CONNECTOR_FRESH);
         assert!(failed.is_some() && refresh);
         assert!(connector_answer_problem(&failed.unwrap()).is_some());
-        // Without Claude installed, the answer says so and is never fresh.
         let missing = claude_not_installed();
         assert_eq!(connector_answer_problem(&missing).as_deref(), Some("Claude CLI is not installed"));
         assert!(!connector_answer_usable(&missing));
@@ -2545,8 +2387,6 @@ mod tests {
         assert_eq!(cache.read(at, CONNECTOR_FRESH).0.unwrap().connector_health[gmail], Some(false), "read sees it too");
         assert_eq!(cache.answer(at).unwrap().connector_health["claude.ai Slack"], Some(true), "only the marked server changes");
 
-        // `mcp list` still says Connected: the mark stands, through store,
-        // settle and a stale read.
         let probed = start + Duration::from_secs(120);
         cache.store(healthy(&[(gmail, Some(true)), ("claude.ai Slack", Some(true))]), probed);
         assert_eq!(cache.answer(probed).unwrap().connector_health[gmail], Some(false));
@@ -2554,16 +2394,13 @@ mod tests {
         assert_eq!(settled.connector_health[gmail], Some(false));
         let (stale, _) = cache.read(probed + CONNECTOR_FRESH, CONNECTOR_FRESH);
         assert_eq!(stale.unwrap().connector_health[gmail], Some(false));
-        // A probe without a verdict for it is overridden as well.
         cache.store(healthy(&[(gmail, None)]), probed);
         assert_eq!(cache.answer(probed).unwrap().connector_health[gmail], Some(false));
 
-        // A live session reached it: the mark is gone at once.
         cache.store(healthy(&[(gmail, Some(true))]), probed);
         cache.mark_connected(gmail);
         assert_eq!(cache.answer(probed).unwrap().connector_health[gmail], Some(true));
 
-        // Or the hold runs out: the next run's own check gets to look again.
         cache.mark_needs_sign_in(gmail, probed);
         let just_before = probed + CONNECTOR_SIGN_IN_HOLD - Duration::from_millis(1);
         assert_eq!(cache.answer(just_before).unwrap().connector_health[gmail], Some(false));
@@ -2579,12 +2416,10 @@ mod tests {
         assert!(cache.answer(start).is_none(), "a cold cache stays cold");
         cache.store(healthy(&[("claude.ai Slack", Some(true))]), start);
         assert!(!cache.answer(start).unwrap().connector_health.contains_key("claude.ai Gmail"), "missing stays missing");
-        // A later mark prunes an expired one; an unexpired one stays.
         cache.mark_needs_sign_in("claude.ai Drive", start + Duration::from_secs(1));
         assert_eq!(cache.needs_sign_in.len(), 2);
         cache.mark_needs_sign_in("claude.ai Slack", start + CONNECTOR_SIGN_IN_HOLD);
         assert_eq!(cache.needs_sign_in.keys().map(String::as_str).collect::<Vec<_>>(), ["claude.ai Drive", "claude.ai Slack"]);
-        // Marking again moves the mark's clock forward.
         cache.mark_needs_sign_in("claude.ai Slack", start + CONNECTOR_SIGN_IN_HOLD * 2);
         assert_eq!(cache.answer(start + CONNECTOR_SIGN_IN_HOLD * 2 + Duration::from_secs(1)).unwrap().connector_health["claude.ai Slack"], Some(false));
     }
@@ -2615,7 +2450,6 @@ mod tests {
         Ok(())
     }
 
-    /// A CLI that answers from whatever `CLAUDE_CONFIG_DIR` it was started with.
     #[cfg(unix)]
     fn account_aware_cli(dir: &Path) -> std::io::Result<PathBuf> {
         let cli = dir.join("claude");
@@ -2646,8 +2480,6 @@ mod tests {
         assert!(one.mcp_servers.contains_key("claude.ai personal") && !one.mcp_servers.contains_key("claude.ai work"));
         assert!(two.mcp_servers.contains_key("claude.ai work"));
         assert!(one.diagnostics.is_empty() && two.diagnostics.is_empty(), "{:?}", one.diagnostics);
-        // The removed override is gone from the account probe: the same CLI
-        // fails `mcp list` when it is still set.
         let mut command = Command::new("/usr/bin/env");
         command.env("ANTHROPIC_API_KEY", "inherited");
         personal.apply(&mut command);
@@ -2681,11 +2513,9 @@ mod tests {
         let plugins = |path: &'static str| move |_| ClaudeSdkConfiguration { plugins: vec![path.into()], ..Default::default() };
         assert_eq!(first.get(ClaudeDiscovery::PLUGINS, plugins("/acct/a/p")).plugins, ["/acct/a/p"]);
         assert_eq!(other.get(ClaudeDiscovery::PLUGINS, plugins("/acct/b/p")).plugins, ["/acct/b/p"]);
-        // Cached: a later probe answer is not used until a change drops the entry.
         assert_eq!(account_discovery_cache(&a.key()).get(ClaudeDiscovery::PLUGINS, plugins("/later")).plugins, ["/acct/a/p"]);
         forget_account_discovery();
         assert_eq!(account_discovery_cache(&a.key()).get(ClaudeDiscovery::PLUGINS, plugins("/later")).plugins, ["/later"]);
-        // A Codex or Cursor launch never changes what Claude discovery sees.
         let home = tempfile::tempdir().unwrap();
         let codex = crate::provider_accounts::prepare_launch(
             "codex",
@@ -2695,7 +2525,6 @@ mod tests {
         assert!(codex.is_ok());
         assert!(ProbeAccount::of(codex.as_ref().ok()).is_own());
         assert!(ProbeAccount::of(None).is_own());
-        // A Claude account probes in its own folder.
         let claude = crate::provider_accounts::prepare_launch(
             "claude",
             &crate::provider_accounts::ProviderAccount { id: "p".into(), label: "P".into(), home_path: "~/.claude_p".into(), shadow_home_path: String::new() },
@@ -2705,7 +2534,6 @@ mod tests {
         let probe = ProbeAccount::of(Some(&claude));
         assert!(!probe.is_own());
         assert!(probe.key().ends_with("/.claude_p"), "{}", probe.key());
-        // A chat on that account reads its own cache entry.
         account_discovery_cache(&probe.key()).get(ClaudeDiscovery::PLUGINS, plugins("/acct/p/primed"));
         assert_eq!(cached_claude_sdk_configuration_on(ClaudeDiscovery::PLUGINS, Some(&claude)).plugins, ["/acct/p/primed"]);
     }

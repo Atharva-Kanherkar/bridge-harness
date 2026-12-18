@@ -9,19 +9,11 @@ import {
 import type { ConversationItem } from "../conversation";
 import { useNow } from "../useNow";
 
-/// One line of news after a task leaves the list: which task, and how it ended.
 export type BackgroundNotice = { key: string; label: string; outcome: BackgroundOutcome; more: number };
 
 const NO_ITEMS: ConversationItem[] = [];
 export const NOTICE_MS = 4000;
 
-/**
- * The open chat's background tasks, read from what its transcript published.
- * Another chat's tasks are never returned, and the clock only ticks while
- * something is running. A task that leaves the list with an outcome the
- * runtime reported becomes a notice for a few seconds; a launch
- * acknowledgement, a lost task or a chat switch announces nothing.
- */
 export function useBackgroundTasks(scope: string | undefined, store: BackgroundWorkStore = backgroundWork) {
   const work = useSyncExternalStore(store.subscribe, store.read);
   const items = work && scope && work.scope === scope ? work.items : NO_ITEMS;
@@ -55,7 +47,6 @@ export function useBackgroundTasks(scope: string | undefined, store: BackgroundW
   return { tasks, notice } as { tasks: BackgroundTaskView[]; notice: BackgroundNotice | null };
 }
 
-/** Just the count, for a badge: re-renders its owner only when the count moves. */
 export function useBackgroundTaskCount(scope: string | undefined, store: BackgroundWorkStore = backgroundWork): number {
   return useSyncExternalStore(store.subscribe, () => {
     const work = store.read();

@@ -1,5 +1,3 @@
-//! Voice configuration persistence and secure cloud STT API key storage.
-
 use super::catalog;
 use crate::{api_keys, BridgeError};
 use bridge_protocol::messages as wire;
@@ -44,14 +42,10 @@ impl Default for VoiceConfig {
 pub struct VoiceConfigStore {
     path: Option<PathBuf>,
     config: Mutex<VoiceConfig>,
-    /// In-memory key store for unit tests only.
     #[cfg(test)]
     memory_keys: Mutex<HashMap<wire::VoiceCloudProviderId, Zeroizing<String>>>,
-    /// Optional test hook to simulate transient Keychain read failures.
     #[cfg(test)]
     fail_reads: std::sync::atomic::AtomicBool,
-    /// Caches only confirmed-present cloud keys so transient Keychain failures
-    /// or lockouts never poison status as "no API key" until restart.
     known_present_keys: Mutex<HashSet<wire::VoiceCloudProviderId>>,
 }
 
@@ -164,8 +158,6 @@ impl VoiceConfigStore {
         if lock_unpoisoned(&self.known_present_keys).contains(&provider) {
             return true;
         }
-        // Only cache positive reads: a locked Keychain or transient timeout
-        // returns Ok(None) or Err(_) and must be retried on the next call.
         if self.read_cloud_api_key(provider).ok().flatten().is_some() {
             lock_unpoisoned(&self.known_present_keys).insert(provider);
             return true;
@@ -318,7 +310,6 @@ mod tests {
         store.fail_reads.store(true, Ordering::Release);
         assert!(!store.has_cloud_api_key(wire::VoiceCloudProviderId::Deepgram));
 
-        // Once Keychain unlocks / responds, the next poll finds the saved key.
         store.fail_reads.store(false, Ordering::Release);
         assert!(store.has_cloud_api_key(wire::VoiceCloudProviderId::Deepgram));
     }

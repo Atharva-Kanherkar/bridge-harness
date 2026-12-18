@@ -56,7 +56,6 @@ describe("everywhere helpers", () => {
     expect(lastTryWords({ app: "Mail", outcome: "nothing_to_suggest", detail: null, atMs: at })).toBe("Mail · nothing to suggest");
     expect(lastTryWords({ app: "Slack", outcome: "error", detail: "rate_limit", atMs: at })).toBe("Slack · error: rate_limit");
     expect(lastTryWords({ app: "Mail", outcome: "something_newer" as EverywhereLastTryOutcome, detail: null, atMs: at })).toBe("Mail · something newer");
-    // The same six outcomes the native layer reports (EverywhereLastTry.Outcome).
     expect(Object.keys(LAST_TRY_LABEL).sort()).toEqual(["error", "no_caret", "no_field", "not_read", "nothing_to_suggest", "suggested"]);
   });
 
@@ -86,7 +85,6 @@ describe("everywhere helpers", () => {
     const off = withConnector(settings(), linear, false);
     expect(off.connectors).toEqual([{ harness: "claude", server: "claude.ai Linear", enabled: false }]);
     expect(withConnector(off, linear, true).connectors).toEqual([]);
-    // A connector on a harness without read-only limits starts off, so the rule switches it on.
     const notion = { harness: "codex", server: "notion", readOnly: false };
     const on = withConnector(settings(), notion, true);
     expect(on.connectors).toEqual([{ harness: "codex", server: "notion", enabled: true }]);

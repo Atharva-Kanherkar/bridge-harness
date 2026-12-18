@@ -13,13 +13,10 @@ export function sessionModeDescription(mode: WorkspaceSessionKind): string {
   return SESSION_MODES.find(item => item.id === mode)!.description;
 }
 
-/** How a new workspace chat runs. Chosen once, before the first message: the
- *  session keeps its kind for every later turn. */
 export function SessionModeToggle({ value, onChange, disabled, describedBy }: {
   value: WorkspaceSessionKind;
   onChange: (mode: WorkspaceSessionKind) => void;
   disabled?: boolean;
-  /** Id of the visible explanation of the active mode. */
   describedBy?: string;
 }) {
   return <SegmentedRadio
@@ -46,8 +43,6 @@ export function chatRunModeDescription(mode: ChatRunMode): string {
   return CHAT_RUN_MODES.find(item => item.id === mode)!.description;
 }
 
-/** Top-centered `Normal | Auto` switch inside the regular chat pane.
- *  Pairs with either `Direct` or `Orchestrator` and locks after the first message. */
 export function AutoModeToggle({ value, onChange, disabled, describedBy, className }: {
   value: ChatRunMode;
   onChange?: (mode: ChatRunMode) => void;
@@ -84,8 +79,6 @@ const AUTO_RUN_STATE_PRESENTATION: Record<AutoRunState, { label: string; variant
   cancelled: { label: "Cancelled", variant: "muted" },
 };
 
-/** Where an Auto chat's run stands, beside the locked run-mode switch. Renders
- *  nothing for a state this build does not know. */
 export function AutoRunStatePill({ state }: { state: AutoRunState | null | undefined }) {
   const presentation = state && Object.hasOwn(AUTO_RUN_STATE_PRESENTATION, state) ? AUTO_RUN_STATE_PRESENTATION[state] : undefined;
   if (!presentation) return null;

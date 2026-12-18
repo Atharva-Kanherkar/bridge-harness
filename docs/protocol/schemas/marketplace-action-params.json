@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "MarketplaceAction": {
-      "description": "What to do to a plugin. Mirrors `bridge_core::marketplace::MarketplaceAction`.",
       "enum": [
         "install",
         "enable",
@@ -16,7 +15,6 @@
       "type": "string"
     },
     "MarketplaceProvider": {
-      "description": "Whose plugin system a plugin lives in. Mirrors `bridge_core::marketplace::MarketplaceProvider`.",
       "enum": [
         "codex",
         "claude"
@@ -29,7 +27,6 @@
       "$ref": "#/definitions/MarketplaceAction"
     },
     "marketplace": {
-      "description": "The marketplace the plugin comes from; omitted uses the provider's default marketplace.",
       "type": [
         "string",
         "null"

@@ -1,12 +1,3 @@
-//! Signing in: the phone's first sealed frame, and the Mac's answer.
-//!
-//! The first time, the phone presents the QR's single-use ticket together
-//! with a fresh Ed25519 device key and a signature over this connection's
-//! transcript hash. The Mac stores the key and retires the ticket. From then
-//! on the phone signs each connection's transcript hash with that key, so
-//! there is no bearer secret to leak: a captured sign-in cannot be replayed
-//! on another connection, and the QR is worthless once used.
-
 use crate::encoding::{b64, b64_exact, b64url, b64url_exact, is_display_name, is_id};
 use crate::{Bytes32, MAX_HANDSHAKE_TEXT_BYTES};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -30,8 +21,6 @@ pub enum AuthError {
     BadProof,
 }
 
-/// The phone's Ed25519 device key. The phone keeps the seed in the Keychain;
-/// the Mac only ever sees the public half.
 pub struct DeviceKey(SigningKey);
 
 impl DeviceKey {
@@ -71,7 +60,6 @@ fn proof_message(label: &[u8], transcript_hash: &Bytes32) -> Vec<u8> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthRequest {
-    /// First sign-in: trade the QR's ticket for a device key.
     Ticket {
         device_id: String,
         ticket: String,
@@ -80,7 +68,6 @@ pub enum AuthRequest {
         protocol_version: u32,
         proof: [u8; 64],
     },
-    /// Every later sign-in.
     DeviceKey { device_id: String, protocol_version: u32, proof: [u8; 64] },
 }
 
@@ -181,12 +168,9 @@ impl AuthRequest {
                 proof: b64(proof),
             }),
         };
-        // Strings and integers only: serialization cannot fail.
         json.unwrap_or_default()
     }
 
-    /// Parse and check the shape. The signature is checked against the
-    /// registry's key by [`verify_registration`] or [`verify_device_proof`].
     pub fn parse(text: &str) -> Result<AuthRequest, AuthError> {
         if text.len() > MAX_HANDSHAKE_TEXT_BYTES {
             return Err(AuthError::TooLarge);
@@ -241,44 +225,35 @@ impl AuthRequest {
     }
 }
 
-/// Check a first sign-in's signature with the key it presents.
 pub fn verify_registration(transcript_hash: &Bytes32, device_key: &Bytes32, proof: &[u8; 64]) -> Result<(), AuthError> {
     verify(REGISTER_LABEL, transcript_hash, device_key, proof)
 }
 
-/// Check a later sign-in's signature with the key the registry holds.
 pub fn verify_device_proof(transcript_hash: &Bytes32, device_key: &Bytes32, proof: &[u8; 64]) -> Result<(), AuthError> {
     verify(AUTH_LABEL, transcript_hash, device_key, proof)
 }
 
 fn verify(label: &[u8], transcript_hash: &Bytes32, device_key: &Bytes32, proof: &[u8; 64]) -> Result<(), AuthError> {
     let key = VerifyingKey::from_bytes(device_key).map_err(|_| AuthError::BadProof)?;
-    // Strict: rejects small-order keys and non-canonical signatures.
     key.verify_strict(&proof_message(label, transcript_hash), &Signature::from_bytes(proof))
         .map_err(|_| AuthError::BadProof)
 }
 
-/// A fresh ticket for an offer: the text for the QR, and the hash to store.
 pub fn new_ticket<R: RngCore + CryptoRng>(rng: &mut R) -> (String, Bytes32) {
     let mut raw = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(raw.as_mut_slice());
     (b64url(raw.as_slice()), Sha256::digest(raw.as_slice()).into())
 }
 
-/// What the Mac stores for a ticket: SHA-256 of its 32 bytes. `None` for text
-/// that is not a ticket.
 pub fn hash_ticket(ticket: &str) -> Option<Bytes32> {
     let raw = Zeroizing::new(b64url_exact::<32>(ticket)?);
     Some(Sha256::digest(raw.as_slice()).into())
 }
 
-/// Constant-time check of a presented ticket against a stored hash.
 pub fn ticket_matches(stored_hash: &Bytes32, presented: &str) -> bool {
     hash_ticket(presented).is_some_and(|hash| bool::from(hash.ct_eq(stored_hash)))
 }
 
-/// Why the Mac refused a sign-in. The phone maps each to what the person
-/// should do next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RejectCode {
@@ -371,7 +346,6 @@ mod tests {
         let AuthRequest::Ticket { device_key, proof, ticket: presented, .. } = parsed else { panic!() };
         assert!(ticket_matches(&hash, &presented));
         assert_eq!(verify_registration(&th, &device_key, &proof), Ok(()));
-        // The registration proof is not a sign-in proof, and binds the transcript.
         assert_eq!(verify_device_proof(&th, &device_key, &proof), Err(AuthError::BadProof));
         assert_eq!(verify_registration(&[9u8; 32], &device_key, &proof), Err(AuthError::BadProof));
     }

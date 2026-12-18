@@ -1,7 +1,5 @@
 import AppKit
 
-/// A panel that never takes focus or clicks, above other apps' windows and
-/// in every Space. "Hide in screen shares" keeps it out of captures.
 class EverywherePanel: NSPanel {
     init(size: CGSize, focusable: Bool) {
         super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -26,7 +24,6 @@ class EverywherePanel: NSPanel {
     }
 }
 
-/// Ghost text at the caret, and a chip under it naming the sources and the key.
 final class Overlay {
     let panel = EverywherePanel(size: CGSize(width: 10, height: 10), focusable: false)
     private let ghost = NSTextField(wrappingLabelWithString: "")
@@ -53,7 +50,6 @@ final class Overlay {
 
     var visible: Bool { panel.isVisible }
 
-    /// Ghost text from the caret, wrapped like the field's own text.
     func show(text: String, chip chipText: String, caret: CGRect, textLeft: CGFloat?, fieldRight: CGFloat?) {
         let visible = Overlay.visibleFrame(at: CGPoint(x: caret.midX, y: caret.midY))
         let placement = OverlayGeometry.placement(caret: caret, textLeft: textLeft, fieldRight: fieldRight, visible: visible)
@@ -72,7 +68,6 @@ final class Overlay {
         shownChip = chipText
     }
 
-    /// Just the chip at the caret: Tab twice is writing.
     func showBusy(_ label: String, caret: CGRect) {
         let visible = Overlay.visibleFrame(at: CGPoint(x: caret.midX, y: caret.midY))
         let placement = OverlayGeometry.placement(caret: caret, textLeft: caret.maxX, fieldRight: nil, visible: visible)
@@ -114,8 +109,6 @@ final class Overlay {
     }
 }
 
-/// The chip's rounded box, drawn rather than layer-styled so it follows the
-/// appearance and renders the same in a view snapshot.
 final class ChipView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)

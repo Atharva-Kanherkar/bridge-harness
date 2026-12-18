@@ -1,20 +1,7 @@
-//! The review job's transition table. Every status write in `store` checks
-//! here first, so an illegal move is an error rather than a silent overwrite.
-//!
-//! ```text
-//! queued -> preparing -> reviewing -> drafted -> posting -> posted
-//!             |             |                      |
-//!             +-> queued <--+   (lease reclaim)    +-> drafted (post failed, retry)
-//! ```
-//!
-//! `failed`, `cancelled` and `interrupted` are reachable from every
-//! non-terminal status. Nothing leaves a terminal status: a retry is a new job.
-
 use bridge_protocol::messages::ReviewJobStatus as Status;
 
 use crate::BridgeError;
 
-/// Whether a job may move from `from` to `to`.
 pub fn allowed(from: Status, to: Status) -> bool {
     if from.is_terminal() {
         return false;
@@ -29,15 +16,12 @@ pub fn allowed(from: Status, to: Status) -> bool {
             | (Status::Reviewing, Status::Drafted)
             | (Status::Drafted, Status::Posting)
             | (Status::Posting, Status::Posted)
-            // A runner died holding the lease: the job goes back to the queue.
             | (Status::Preparing, Status::Queued)
             | (Status::Reviewing, Status::Queued)
-            // A post a person asked for failed: back to the draft to try again.
             | (Status::Posting, Status::Drafted)
     )
 }
 
-/// [`allowed`] as an error a caller can return.
 pub fn check(from: Status, to: Status) -> Result<(), BridgeError> {
     if allowed(from, to) {
         Ok(())

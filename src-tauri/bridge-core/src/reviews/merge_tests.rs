@@ -57,8 +57,6 @@ fn seven_lines_apart_stay_separate() {
     assert_eq!(merges(&[entry("a", "p1", 10, "Division by zero on empty slice"), c]).len(), 1, "six apart is still near");
 }
 
-/// A live pair word for word: Codex and OpenCode (GPT-5.5) on one line, no
-/// title word in common.
 #[test]
 fn quoted_code_in_the_bodies_merges() {
     let codex = with(entry("codex", "p1", 8, "Reject indices equal to the slice length"), |f| {
@@ -73,8 +71,6 @@ fn quoted_code_in_the_bodies_merges() {
     assert_eq!(merges(&[codex, gpt]).len(), 1);
 }
 
-/// A live pair: Claude points at the end of the `if` (line 12), Codex at the
-/// condition (line 8).
 #[test]
 fn four_lines_apart_merge_when_the_bodies_agree() {
     let claude = with(entry("claude", "p1", 12, "Off-by-one in `get`: `index <= items.len()` panics when index == len"), |f| {
@@ -86,8 +82,6 @@ fn four_lines_apart_merge_when_the_bodies_agree() {
     assert_eq!(merges(&[claude, codex]).len(), 1);
 }
 
-/// Live negatives: a finding that the PR has no tests, three lines from the
-/// bug, and the naming finding four lines away, stay their own findings.
 #[test]
 fn a_test_gap_finding_near_the_bug_stays_separate() {
     let tests = with(entry("tests", "p1", 11, "No tests for the new functions"), |f| {
@@ -165,8 +159,6 @@ fn longer_body_wins_unless_confidence_differs() {
 
 #[test]
 fn each_finding_merges_once() {
-    // p1's finding is close to two of p2's; the exact title wins it, and the
-    // other p2 finding stays on its own.
     let a = entry("a", "p1", 10, "Division by zero on empty slice");
     let exact = entry("exact", "p2", 12, "Division by zero on empty slice");
     let close = entry("close", "p2", 10, "Division by zero for empty input slice");
@@ -175,9 +167,6 @@ fn each_finding_merges_once() {
     assert!(pairs(&merges)[0] == ("a".into(), "exact".into()) || pairs(&merges)[0] == ("exact".into(), "a".into()));
 }
 
-/// The reviewer's case: a 100-line insertion puts a new endpoint's missing
-/// authorization check at RIGHT:10, and deleting the old account guard sits at
-/// LEFT:10. Both quote the guard; they are different bugs.
 #[test]
 fn other_sides_stay_separate() {
     let missing = with(entry("missing", "p1", 10, "New team endpoint skips the authorization check"), |f| {

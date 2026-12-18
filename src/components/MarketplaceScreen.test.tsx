@@ -138,7 +138,6 @@ describe("Apps catalog", () => {
     expect(view.text()).toContain("Popular A");
     expect(view.text()).not.toContain("Obscure Tool");
     expect(view.text()).not.toContain("Zero Count Tool");
-    // installed + FEATURED_LIMIT, not the whole catalog
     expect(view.articles().length).toBe(13);
     await view.unmount();
   });

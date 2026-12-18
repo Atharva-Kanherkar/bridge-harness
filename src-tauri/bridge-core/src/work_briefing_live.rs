@@ -1,23 +1,3 @@
-//! The production briefing run: a hidden worker on the user's harness.
-//!
-//! The correction this module embodies: Bridge does not talk to connectors. The
-//! harness the user chose already holds them — its own MCP configuration, its
-//! own credentials, its own tools — so a briefing spawns one provider session
-//! (`kind = 'briefing'`, no workspace) under the scoped read policy, asks for
-//! what needs the user's attention, and reads back **one typed result**.
-//!
-//! Evidence is observed, never taken on the model's word. Bridge watches the
-//! provider's own stream: each successful `tool_result` earns a ledger entry
-//! keyed to the `tool_use` id the model authored, the brief cites those ids,
-//! and Bridge translates them to ledger references before commit. A citation of
-//! a call that failed, was denied, or never happened does not resolve, and the
-//! parser's existing single-repair path refuses it — reused, not duplicated.
-//!
-//! Every exit is a written run row. An accepted brief commits through
-//! `work_reconcile::commit_brief` under a compare-and-swap lease assertion; a
-//! refused, cancelled, or crashed run abandons through `abandon_run`, which
-//! touches no task — the previous board stays byte-identical.
-
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::sync::mpsc;
@@ -45,9 +25,6 @@ use crate::work_evidence::RunLedger;
 use crate::work_reconcile::{self, Commit};
 use crate::{BridgeCore, BridgeError};
 
-/// The system instructions appended to the provider's prompt. They name no
-/// connector: the harness knows which tools it has, and a Bridge-supplied list
-/// would go stale the moment the user connects another.
 fn briefing_instructions() -> String {
     format!(
         "You are Bridge's background briefing worker. Your only job is to read the \
@@ -73,7 +50,6 @@ fn briefing_instructions() -> String {
     )
 }
 
-/// The task turn. Deliberately connector-agnostic.
 fn briefing_task(now: chrono::DateTime<Utc>) -> String {
     let since = now - chrono::Duration::hours(24);
     format!(
@@ -100,11 +76,6 @@ fn repair_prompt(rejection: &BriefRejection) -> String {
     )
 }
 
-/// Which connector family a harness-configured MCP server most plausibly is.
-/// Used for evidence resolution and the board's logos, never for authority:
-/// scope admission is `briefing_scope`'s job and ignores family entirely. The
-/// match is on whole name tokens, not substrings, so `nonlinear-mcp` is not
-/// Linear and `unslacker` is not Slack.
 pub fn family_for_server(server: &str) -> Option<ConnectorFamily> {
     let lowered = server.to_lowercase();
     let tokens: Vec<&str> = lowered
@@ -117,11 +88,6 @@ pub fn family_for_server(server: &str) -> Option<ConnectorFamily> {
         .find(|family| tokens.iter().any(|token| *token == family.as_str()))
 }
 
-/// Which servers a run may read. Admission is exactly two facts, neither of
-/// them family: the server exists in the harness's own MCP configuration, and
-/// the user has not narrowed it out. A server whose family Bridge cannot
-/// resolve is still readable — the model may use it for context — but its
-/// results earn no citations, so nothing on the board can rest on it.
 pub fn briefing_scope(
     configured: &[String],
     enabled: &[String],
@@ -133,7 +99,6 @@ pub fn briefing_scope(
         .collect()
 }
 
-/// Accumulated provider usage across the run's turns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct UsageTotals {
     input_tokens: i64,
@@ -160,15 +125,10 @@ impl UsageTotals {
     }
 }
 
-/// Everything Bridge learns by watching one provider turn's stream.
 struct StreamObserver {
     ledger: RunLedger,
-    /// tool_use id → wire tool name, for attributing the matching result.
     pending_calls: BTreeMap<String, String>,
-    /// tool_use id → the ledger reference its successful result earned. The
-    /// keys are what the model may cite; the values are what commit stores.
     citable: BTreeMap<String, String>,
-    /// The current turn's assistant prose.
     text: String,
     usage: UsageTotals,
     turn_done: bool,
@@ -193,7 +153,6 @@ impl StreamObserver {
         self.turn_done = false;
     }
 
-    /// Fold one raw sidecar line into the run's record.
     fn observe_line(&mut self, line: &str, now: &str) {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return;
@@ -259,8 +218,6 @@ impl StreamObserver {
     }
 
     fn record_result(&mut self, call_id: &str, tool: &str, block: &Value, now: &str) {
-        // Only an `mcp__<server>__<tool>` result is connector evidence; anything
-        // else was denied by the gate or is a built-in that slipped a result.
         let Some((server, _bare)) = tool
             .strip_prefix("mcp__")
             .and_then(|rest| rest.split_once("__"))
@@ -268,16 +225,11 @@ impl StreamObserver {
             return;
         };
         let Some(family) = family_for_server(server) else {
-            // Readable but unresolvable: the model may use it for context, but
-            // it can earn no citation, so nothing on the board can rest on it.
             return;
         };
         let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
         if is_error {
             let detail = result_text(block);
-            // A gate denial arrives as an error result too. The model tried,
-            // which is worth recording, but the connector was never touched, so
-            // it must not read as the connector failing.
             if detail.contains("not one of the reviewed connector reads")
                 || detail.contains("-byte limit")
             {
@@ -299,8 +251,6 @@ impl StreamObserver {
     }
 }
 
-/// A tool result's content, flattened to text whether it arrived as a string or
-/// as content blocks.
 fn result_text(block: &Value) -> String {
     match block.get("content") {
         Some(Value::String(text)) => text.clone(),
@@ -327,8 +277,6 @@ fn bounded(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-/// The citable view the parser validates against: the tool_use ids of calls
-/// that earned evidence in this run.
 struct CitableIds<'a>(&'a BTreeMap<String, String>);
 
 impl crate::work_brief_parser::EvidenceLedger for CitableIds<'_> {
@@ -337,9 +285,6 @@ impl crate::work_brief_parser::EvidenceLedger for CitableIds<'_> {
     }
 }
 
-/// Rewrite a validated brief's citations from the tool_use ids the model knows
-/// to the ledger references the board stores. Total by construction: the parser
-/// only accepted ids present in the map.
 fn translate_citations(brief: WorkBrief, citable: &BTreeMap<String, String>) -> WorkBrief {
     let translate = |reference: &str| {
         citable
@@ -361,8 +306,6 @@ fn translate_citations(brief: WorkBrief, citable: &BTreeMap<String, String>) -> 
     }
 }
 
-/// One provider turn, read to completion under the run's deadline, heartbeat,
-/// and cancellation flag.
 enum TurnEnd {
     Completed,
     ProviderEnded,
@@ -370,16 +313,10 @@ enum TurnEnd {
     Cancelled,
 }
 
-/// Execute a claimed run to a terminal row, then tell clients to re-read.
-///
-/// Never returns an error to its caller: a briefing has nobody attached to
-/// surface one to, so every failure is written onto the run row instead.
 pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedRun) {
     let run_id = claimed.run_id.clone();
     let lease_owner = claimed.lease_owner.clone();
     if let Err(error) = run(core, claimed) {
-        // A database-level failure after which the row may still say running;
-        // settle it if this worker still owns it, so the run stays askable.
         let db = core.db.lock().unwrap();
         let _ = db.execute(
             "UPDATE work_brief_runs SET status='failed',failure_code='internal',
@@ -394,9 +331,6 @@ pub fn execute(core: &Arc<BridgeCore>, claimed: ClaimedRun) {
 fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
     let ClaimedRun { run_id, lease_owner, selection, settings, .. } = claimed;
 
-    // The servers in scope: whatever the harness's own MCP configuration holds,
-    // narrowed to the instances the user enabled (when they narrowed anything)
-    // and to families Bridge can resolve evidence for.
     let configured = crate::marketplace::claude_sdk_configuration();
     let configured_servers: Vec<String> = configured.mcp_servers.keys().cloned().collect();
     let mut observer = StreamObserver::new(&run_id);
@@ -435,8 +369,6 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
     };
     let mut guard = BriefingGuard::new(&policy);
 
-    // The hidden session. A real row so the transcript, usage accounting, and
-    // failure surfacing all exist — and `kind='briefing'` so no surface lists it.
     let session_id = Uuid::new_v4().to_string();
     let scratch = core.chat_scratch_dir(&session_id);
     std::fs::create_dir_all(&scratch)?;
@@ -486,8 +418,6 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
         )?;
     }
 
-    // Reader thread → channel, so the main loop can tick its deadline,
-    // heartbeat, and cancellation poll even when the provider goes quiet.
     let (lines, receiver) = mpsc::channel::<String>();
     let mut reader = started.reader;
     std::thread::spawn(move || {
@@ -509,7 +439,6 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
         + StdDuration::from_secs(settings.limits.max_wall_seconds.max(1) as u64);
     let mut turns: i64 = 0;
 
-    // One closure drives a whole provider turn to its result marker.
     let mut last_heartbeat = Instant::now();
     let mut read_turn = |observer: &mut StreamObserver,
                          guard: &mut BriefingGuard|
@@ -525,7 +454,6 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
                     &db, &run_id, &lease_owner, Utc::now(),
                 )?;
                 if !held {
-                    // Reclaimed under us: the board is someone else's now.
                     return Ok(TurnEnd::Cancelled);
                 }
                 if work_briefing_trigger::cancellation_requested(&db, &run_id)? {
@@ -556,7 +484,6 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
         }
     };
 
-    // Turn one: the task.
     let first_turn = (|| -> Result<TurnEnd, BridgeError> {
         if guard.begin_turn().is_err() {
             return Ok(TurnEnd::DeadlineExceeded);
@@ -586,9 +513,6 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
         }
     }
 
-    // Parse, with the existing single-repair behaviour. The repair closure runs
-    // one more provider turn; a turn that cannot complete returns None, which
-    // the parser treats as a provider that cannot be asked again.
     let answer = observer.text.clone();
     let mut repair_failed_terminally: Option<TurnEnd> = None;
     let outcome = {
@@ -620,16 +544,11 @@ fn run(core: &Arc<BridgeCore>, claimed: ClaimedRun) -> Result<(), BridgeError> {
 
     runtime.stop(ShutdownReason::Completed);
 
-    // A repair turn earns no new citations by design: the citable set was
-    // snapshotted before the repair, so evidence gathered during a "repair" that
-    // did more work cannot be cited — the repair prompt says do not work.
     match outcome {
         BriefOutcome::Accepted { brief, .. } => {
             let translated = translate_citations(brief, &observer.citable);
             let completed_at = Utc::now().to_rfc3339();
             let mut db = core.db.lock().unwrap();
-            // The stale-worker gate. Exclusive with a reclaim by construction:
-            // this requires an unexpired lease, a reclaim requires an expired one.
             if !work_briefing_trigger::assert_lease_for_commit(&db, &run_id, &lease_owner, Utc::now())? {
                 drop(db);
                 settle_session(core, &session_id, "idle");
@@ -698,8 +617,6 @@ fn brief_digest(brief: &WorkBrief) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Close the run without touching the board, keeping the ledger it earned. Only
-/// the lease owner writes; a reclaimed run was already settled by the reclaimer.
 #[allow(clippy::too_many_arguments)]
 fn abandon(
     core: &Arc<BridgeCore>,
@@ -742,9 +659,6 @@ fn settle_session(core: &Arc<BridgeCore>, session_id: &str, status: &str) {
     );
 }
 
-/// The cadence loop. Started once per host beside the other maintenance
-/// threads; every due tick funnels through the same claim path as every other
-/// trigger, so it can never start a second concurrent run.
 pub fn start_briefing_maintenance(core: Arc<BridgeCore>) {
     std::thread::spawn(move || loop {
         let claimed = {
@@ -809,8 +723,6 @@ mod tests {
         assert_eq!(family_for_server("linear"), Some(ConnectorFamily::Linear));
         assert_eq!(family_for_server("notion-team"), Some(ConnectorFamily::Notion));
         assert_eq!(family_for_server("internal-crm"), None);
-        // Token match, not substring: a name merely containing a family word
-        // is not that family.
         assert_eq!(family_for_server("nonlinear-mcp"), None);
         assert_eq!(family_for_server("unslacker"), None);
     }
@@ -819,8 +731,6 @@ mod tests {
     fn scope_admission_ignores_family_and_honours_only_the_users_narrowing() {
         let configured = vec!["slack-work".to_owned(), "internal-crm".to_owned(), "gmail".to_owned()];
 
-        // No narrowing: everything the harness configured is readable — the
-        // unresolvable-family server included. Family is not authority.
         let scope = briefing_scope(&configured, &[]);
         assert_eq!(
             scope.iter().map(|(server, _)| server.as_str()).collect::<Vec<_>>(),
@@ -828,7 +738,6 @@ mod tests {
         );
         assert_eq!(scope[1], ("internal-crm".to_owned(), None));
 
-        // Narrowed: the user's list is the only filter that removes a server.
         let narrowed = briefing_scope(&configured, &["internal-crm".to_owned()]);
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed[0], ("internal-crm".to_owned(), None));

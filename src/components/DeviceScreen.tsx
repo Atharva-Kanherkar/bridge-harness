@@ -9,16 +9,10 @@ import { Textarea } from "./ui/textarea";
 
 export type DeviceScreenHandle = { send: (input: DeviceInput) => boolean; picture: () => Promise<File> };
 
-/** The size a screen is drawn at until its first frame says otherwise. */
 const UPRIGHT: Size = { width: 9, height: 19.5 };
 
-/**
- * One live device: its picture in a plain body, with the pointer as a finger
- * and the keyboard typed into it while it has focus.
- */
 export const DeviceScreen = forwardRef<DeviceScreenHandle, {
   name: string;
-  /** Absent while the device starts: the body is drawn empty. */
   streamUrl?: string;
   onEnd: (message: string) => void;
 }>(function DeviceScreen({ name, streamUrl, onEnd }, ref) {
@@ -60,7 +54,6 @@ export const DeviceScreen = forwardRef<DeviceScreenHandle, {
     };
   }, [streamUrl, ended, wheel]);
 
-  // React's wheel listener is passive, so it cannot keep the pane still.
   useEffect(() => {
     const element = screen.current;
     if (!element) return;
@@ -79,16 +72,12 @@ export const DeviceScreen = forwardRef<DeviceScreenHandle, {
     finger.current = phase === "end" ? null : { id: event.pointerId, at: { ...at, phase } };
     touch({ x: at.x, y: at.y, phase });
   };
-  // Text an input method inserts. A plain key never gets here: it was sent
-  // and cancelled on the way down.
   const commit = (field: HTMLTextAreaElement) => {
     const text = field.value;
     field.value = "";
     if (text) send({ type: "text", text });
   };
 
-  // The field is invisible, so its caret cannot show where the keyboard is. A
-  // ring does, only when the keyboard brought focus here.
   const clicking = useRef(false);
   const [tabbed, setTabbed] = useState(false);
 
@@ -108,7 +97,6 @@ export const DeviceScreen = forwardRef<DeviceScreenHandle, {
           if (event.button !== 0 || finger.current) return;
           const at = toScreenPoint(event, event.currentTarget.getBoundingClientRect());
           if (!at) return;
-          // Focus moves to the keyboard field, not to the pressed element.
           event.preventDefault();
           clicking.current = true;
           keyboard.current?.focus({ preventScroll: true });
@@ -125,7 +113,6 @@ export const DeviceScreen = forwardRef<DeviceScreenHandle, {
       >
         <canvas ref={canvas} className="pointer-events-none size-full" />
         {!picture && <div className="absolute inset-0 opacity-20"><SkeletonRegion label={`Starting ${name}`} className="size-full"><Skeleton className="size-full" /></SkeletonRegion></div>}
-        {/* Holds focus so input methods compose; each committed text is sent once. */}
         <div className="pointer-events-none absolute bottom-0 left-0 size-px overflow-hidden opacity-0"><Textarea
           ref={keyboard}
           unstyled

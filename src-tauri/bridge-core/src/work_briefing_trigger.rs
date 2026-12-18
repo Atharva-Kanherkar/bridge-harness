@@ -1,15 +1,3 @@
-//! One claim path for every briefing trigger.
-//!
-//! Manual, focus, and cadence all arrive here, and no provider starts any other
-//! way. That single entrance is what makes the guarantees checkable: at most one
-//! active run, a lease that outlives a crash, an idempotency key per occasion,
-//! and a cooldown that no caller can forget to apply.
-//!
-//! The lease shape is `learning_job.rs`'s, deliberately: a 15-minute lease,
-//! heartbeated by the worker that holds it, reclaimed by compare-and-swap once
-//! it expires. Zero rows changed on the CAS means another trigger won, and the
-//! loser observes rather than racing.
-
 use bridge_protocol::messages as wire;
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -20,31 +8,21 @@ use crate::work_brief_store::{begin_run, RunStart};
 use crate::work_briefing_config::{resolve_briefing, BriefingSelection};
 use crate::BridgeError;
 
-/// How long a claim holds without a heartbeat. The run's wall deadline is
-/// enforced inside the run loop; this is the crash boundary, not the budget.
 pub const LEASE_MINUTES: i64 = 15;
 
-/// A run this trigger now owns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedRun {
     pub run_id: String,
-    /// The token every later write must present. A worker that lost its lease
-    /// keeps the token but the row no longer matches it — which is the whole
-    /// mechanism behind "a stale worker cannot commit".
     pub lease_owner: String,
     pub trigger: wire::WorkBriefTrigger,
     pub selection: BriefingSelection,
     pub settings: wire::WorkSettings,
 }
 
-/// What a trigger got.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimOutcome {
     Claimed(ClaimedRun),
-    /// Another trigger's run is active. Not an error: the racing trigger's job
-    /// is done the moment somebody is running.
     Observed { run_id: String },
-    /// Nothing ran and nothing will, with a stable code saying why.
     Refused { code: String, detail: String },
 }
 
@@ -52,10 +30,6 @@ fn refused(code: &str, detail: impl Into<String>) -> ClaimOutcome {
     ClaimOutcome::Refused { code: code.into(), detail: detail.into() }
 }
 
-/// Claim the right to run one briefing.
-///
-/// `reported_versions` is what each registered harness reports right now — the
-/// caller passes the adapter registry's view so this module stays store-only.
 pub fn claim(
     db: &Connection,
     trigger: wire::WorkBriefTrigger,
@@ -72,8 +46,6 @@ pub fn claim(
         Err(unavailable) => return Ok(refused(unavailable.code(), unavailable.reason())),
     };
 
-    // One active run. An unexpired lease is observed; an expired one is settled
-    // by CAS so exactly one racing trigger performs the settlement.
     let active: Option<(String, Option<String>)> = db
         .query_row(
             "SELECT id,lease_expires_at FROM work_brief_runs
@@ -90,8 +62,6 @@ pub fn claim(
         if !expired {
             return Ok(ClaimOutcome::Observed { run_id });
         }
-        // `IS`, not `=`: a legacy row with no lease must still be settleable,
-        // and `= NULL` matches nothing.
         let settled = db.execute(
             "UPDATE work_brief_runs SET
                  status='failed',failure_code='lease_expired',
@@ -101,12 +71,6 @@ pub fn claim(
             params![run_id, now.to_rfc3339(), lease_expires_at],
         )?;
         if settled == 0 {
-            // Lost the CAS: between our read and our write the row changed
-            // hands. Which way matters — a peer may have re-leased it (still
-            // running: observe them), or settled it terminally (nothing is
-            // running any more, and observing a dead run id would silently
-            // skip the briefing this trigger came to start). Re-read rather
-            // than assume.
             let still_running: Option<String> = db
                 .query_row(
                     "SELECT id FROM work_brief_runs WHERE status='running'
@@ -118,13 +82,9 @@ pub fn claim(
             if let Some(active) = still_running {
                 return Ok(ClaimOutcome::Observed { run_id: active });
             }
-            // Terminal now — fall through and claim.
         }
     }
 
-    // Cooldown guards the two unattended triggers. A human pressing Refresh is
-    // not a loop, so manual is exempt — the one-active-run rule above still
-    // holds it to a single run at a time.
     if trigger != wire::WorkBriefTrigger::Manual && settings.cooldown_minutes > 0 {
         let last_started: Option<String> = db
             .query_row(
@@ -148,8 +108,6 @@ pub fn claim(
         }
     }
 
-    // The occasion key. Deterministic per cause, so a race on the same cause
-    // collapses on the schema's partial unique index rather than double-running.
     let idempotency_key = match trigger {
         wire::WorkBriefTrigger::Manual => None,
         wire::WorkBriefTrigger::Focus => {
@@ -181,8 +139,6 @@ pub fn claim(
         },
     );
     if inserted.is_err() {
-        // The one insert failure this path expects: the occasion was already
-        // claimed. Anything else propagates as the database error it is.
         if let Some(existing) = idempotency_key.as_deref().and_then(|key| {
             db.query_row(
                 "SELECT id FROM work_brief_runs WHERE idempotency_key=?1",
@@ -206,7 +162,6 @@ pub fn claim(
     }))
 }
 
-/// Extend a held lease. Returns whether the caller still holds it.
 pub fn heartbeat(
     db: &Connection,
     run_id: &str,
@@ -221,10 +176,6 @@ pub fn heartbeat(
     Ok(extended == 1)
 }
 
-/// The pre-commit assertion: still the owner, still running, lease not yet
-/// expired. The expiry condition is what makes this exclusive with a reclaim —
-/// the reclaimer requires `expiry <= now`, this requires `expiry > now`, and
-/// SQLite serialises the two writes on the same row.
 pub fn assert_lease_for_commit(
     db: &Connection,
     run_id: &str,
@@ -245,7 +196,6 @@ pub fn assert_lease_for_commit(
     Ok(held == 1)
 }
 
-/// Drop the lease once the run row is terminal.
 pub fn release(db: &Connection, run_id: &str, lease_owner: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE work_brief_runs SET lease_owner=NULL,lease_expires_at=NULL
@@ -255,7 +205,6 @@ pub fn release(db: &Connection, run_id: &str, lease_owner: &str) -> Result<(), B
     Ok(())
 }
 
-/// Ask the active run to stop. Returns its id, or `None` when nothing is running.
 pub fn request_cancel(db: &Connection) -> Result<Option<String>, BridgeError> {
     let active: Option<String> = db
         .query_row(
@@ -274,7 +223,6 @@ pub fn request_cancel(db: &Connection) -> Result<Option<String>, BridgeError> {
     Ok(active)
 }
 
-/// Has somebody asked this run to stop? Polled from the run loop.
 pub fn cancellation_requested(db: &Connection, run_id: &str) -> Result<bool, BridgeError> {
     let requested: Option<i64> = db
         .query_row(
@@ -286,7 +234,6 @@ pub fn cancellation_requested(db: &Connection, run_id: &str) -> Result<bool, Bri
     Ok(requested.unwrap_or(0) != 0)
 }
 
-/// Record which hidden session serves this run, once the live path creates it.
 pub fn record_session(db: &Connection, run_id: &str, session_id: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE work_brief_runs SET session_id=?2 WHERE id=?1",
@@ -295,8 +242,6 @@ pub fn record_session(db: &Connection, run_id: &str, session_id: &str) -> Result
     Ok(())
 }
 
-/// Is a cadence run due? The maintenance thread's cheap pre-check; `claim`
-/// re-verifies everything, so a stale answer here costs one refused claim.
 pub fn schedule_due(db: &Connection, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let snapshot = work::read_settings(db)?;
     if !snapshot.configured || snapshot.settings.briefing.is_none() {
@@ -528,8 +473,6 @@ mod tests {
         let first = claimed(claim(&db, wire::WorkBriefTrigger::Schedule, &versions, now()).unwrap());
         finish(&db, &first.run_id, "2026-08-19T12:00:30+00:00");
 
-        // Same cadence bucket, run already terminal: the unique key is what
-        // refuses the double, and the caller observes the run that claimed it.
         let again = claim(&db, wire::WorkBriefTrigger::Schedule, &versions, now() + Duration::seconds(30)).unwrap();
         assert_eq!(again, ClaimOutcome::Observed { run_id: first.run_id });
     }

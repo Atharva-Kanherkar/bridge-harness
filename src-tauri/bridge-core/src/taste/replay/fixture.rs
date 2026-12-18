@@ -1,19 +1,3 @@
-//! A synthetic review history for the taste replay and the sub-issues that
-//! tune against it (#1200, #1201). Built through the review store itself, at
-//! fixed instants, so every signal is the one the real producers write.
-//!
-//! `octo/repo`, one PR a day:
-//!
-//! | PR  | the nit (`helper` docs) | SQL injection (critical) | others |
-//! |-----|-------------------------|--------------------------|--------|
-//! | 101 | dropped                 | dropped                  | unwrap → edited |
-//! | 102 | dropped                 | dropped                  | unwrap → edited |
-//! | 103 | dropped                 | dropped                  | off-by-one kept, posted, fixed by its next commit |
-//! | 104 | dropped                 | kept                     | `Api` docs (near the nit) kept |
-//! | 105 | dropped                 |                          | |
-//!
-//! `octo/other`, PR 7 between 104 and 105: the same nit, kept.
-
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection};
 
@@ -30,18 +14,14 @@ pub const NEAR_NIT: &str = "Add a doc comment to the public `Api` type";
 pub const UNWRAP: &str = "Use `?` instead of `unwrap()`";
 pub const OFF_BY_ONE: &str = "Off-by-one in `get`";
 
-/// The finding ids, by what they are.
 #[derive(Debug, Default)]
 pub struct Fixture {
-    /// The nit in PRs 101 to 105, in order.
     pub nit: Vec<String>,
-    /// The critical finding in PRs 101 to 104, in order.
     pub critical: Vec<String>,
     pub near_nit: String,
     pub other_repo_nit: String,
     pub unwrap: Vec<String>,
     pub off_by_one: String,
-    /// Review jobs in the order they started.
     pub jobs: Vec<String>,
 }
 
@@ -67,8 +47,6 @@ pub fn finding(path: &str, severity: ReviewSeverity, title: &str) -> DraftFindin
     }
 }
 
-/// A drafted review of `octo/<repo>#number` at `sha`, started at `at`.
-/// Returns the job and its finding ids in the order given.
 pub fn review(
     db: &Connection,
     repo: &str,
@@ -123,7 +101,6 @@ pub fn decide(db: &Connection, job: &str, at: DateTime<Utc>, choices: &[(&str, D
     store::decide(db, job, &decisions, at).unwrap();
 }
 
-/// Write the history into `db`, a freshly opened Bridge database.
 pub fn build(db: &Connection) -> Fixture {
     let mut fixture = Fixture::default();
     for (index, number) in (101..=105).enumerate() {
@@ -169,7 +146,6 @@ pub fn build(db: &Connection) -> Fixture {
                 params![fixture.off_by_one, store::stamp(at + Duration::hours(2))],
             )
             .unwrap();
-            // The author's next commit fixes it; the re-review says so.
             let (fix_job, _) =
                 review(db, "repo", 103, "sha-103-fix", at + Duration::hours(6), vec![], vec![fixture.off_by_one.clone()]);
             fixture.jobs.push(fix_job);

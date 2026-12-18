@@ -1,16 +1,3 @@
-//! The half of Work's facts that cannot be read from SQLite.
-//!
-//! Base-branch divergence is measured by running git, which the Work board's
-//! read path must never do. So it is measured here — on a maintenance thread,
-//! and write-through whenever the user asks for a divergence reading anyway —
-//! and stamped into `work_fact_cache` with the instant it was observed.
-//! [`crate::work`] reads that cache and reports the age.
-//!
-//! This module is deliberately separate from [`crate::work`]: keeping the
-//! subprocess on this side of the file boundary is what makes "the board is
-//! store-only" something a test can check rather than something a comment
-//! claims.
-
 use std::thread;
 use std::time::Duration;
 
@@ -20,35 +7,16 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::{git, work, BridgeCore, BridgeError};
 use std::sync::Arc;
 
-/// How often a workspace is re-measured. Well inside
-/// [`work::WORK_FACT_STALE_AFTER_SECONDS`], so a board that is being looked at
-/// normally shows `live` numbers and only goes stale when the observer itself
-/// has stopped running.
 pub const REFRESH_INTERVAL_SECONDS: i64 = 300;
 
-/// How often the maintenance pass wakes up. The pass is cheap when nothing is
-/// due — one indexed read — and the per-workspace interval above is what keeps
-/// git from being run on a timer.
 const MAINTENANCE_TICK: Duration = Duration::from_secs(60);
 
-/// Store one observation. A failure records *that* it failed and keeps no
-/// numbers: leaving the previous payload in place would let a stale reading
-/// masquerade as a fresh one, which is the whole thing this cache exists to
-/// stop.
 pub fn record_base_divergence(
     db: &Connection,
     workspace_id: &str,
     observation: Result<&git::BaseBranchDivergence, &str>,
     observed_at: DateTime<Utc>,
 ) -> Result<(), BridgeError> {
-    // Git runs outside the database lock, so a slow observation that started
-    // first can finish after a reading the user asked for. Whoever measured most
-    // recently wins: otherwise an in-flight observer silently replaces a fresher
-    // write-through — including one measured against a freshly fetched ref — and
-    // stamps its own older numbers with a newer time, so they read as `live`.
-    //
-    // Compared in Rust for the same reason `due_workspaces` compares ages there:
-    // it must not depend on SQLite agreeing with chrono about timestamp formats.
     let stored: Option<String> = db
         .query_row(
             "SELECT observed_at FROM work_fact_cache WHERE kind=?1 AND cache_key=?2",
@@ -65,11 +33,6 @@ pub fn record_base_divergence(
     }
 
     let (status, payload, detail) = match observation {
-        // A reading that could compare nothing is not a successful observation
-        // of "no drift". `should_warn` is false without a base ref, so storing
-        // this as `ok` would have the projection drop it silently and a
-        // workspace Bridge can no longer measure would look fine. No comparison
-        // means nothing is known, which is what `failed` says.
         Ok(divergence) if divergence.unavailable_reason.is_some() => {
             ("failed", None, divergence.unavailable_reason.clone())
         }
@@ -100,9 +63,6 @@ pub fn record_base_divergence(
     Ok(())
 }
 
-/// Workspaces whose divergence is due for a look: they have a session (so the
-/// fact would have somewhere to send a human), and their last observation is
-/// missing or older than [`REFRESH_INTERVAL_SECONDS`].
 fn due_workspaces(
     db: &Connection,
     now: DateTime<Utc>,
@@ -126,8 +86,6 @@ fn due_workspaces(
     let mut due = Vec::new();
     for row in rows {
         let (workspace_id, path, observed_at) = row?;
-        // The age comparison happens here rather than in SQL so it does not
-        // depend on SQLite agreeing with chrono about timestamp formats.
         let fresh = observed_at
             .as_deref()
             .and_then(|seen| DateTime::parse_from_rfc3339(seen).ok())
@@ -143,11 +101,6 @@ fn due_workspaces(
     Ok(due)
 }
 
-/// Re-measure every workspace that is due, and cache the result.
-///
-/// Resolves what to look at under the lock and runs git outside it, the same way
-/// `api::workspace_base_divergence` does: a measurement can be slow, and holding
-/// the database while it runs would stall every other reader.
 pub fn refresh_base_divergence(core: &Arc<BridgeCore>) {
     let now = Utc::now();
     let due = {
@@ -177,9 +130,6 @@ pub fn refresh_base_divergence(core: &Arc<BridgeCore>) {
             continue;
         };
         let path = std::path::PathBuf::from(path);
-        // No fetch: the observer must not put the network on a background timer.
-        // Git runs without the workspace operation lock so a slow status cannot
-        // stall checkout or chat start.
         let observation = if path.is_dir() {
             Ok(git::base_branch_divergence(&path, false))
         } else {
@@ -196,8 +146,6 @@ pub fn refresh_base_divergence(core: &Arc<BridgeCore>) {
     }
 }
 
-/// Keep the Work fact cache observed. Its own thread, because the one-second
-/// worker-pool loop must not be made to wait on a git subprocess.
 pub fn start_work_fact_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || loop {
         thread::sleep(MAINTENANCE_TICK);
@@ -279,7 +227,6 @@ mod tests {
             serde_json::from_str(&payload.expect("payload")).unwrap();
         assert_eq!(stored.behind, 31);
 
-        // Read back through the board: fresh, and offering the fast-forward.
         let facts = work::facts(&db, at("2026-08-19T09:05:00+00:00")).unwrap();
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].kind, wire::WorkFactKind::WorkspaceBehindBase);
@@ -380,11 +327,8 @@ mod tests {
     fn a_slower_observation_never_clobbers_a_newer_reading() {
         let db = memory_db();
         seed(&db, "/tmp/w");
-        // What the user asked for, measured at 09:05.
         record_base_divergence(&db, "w", Ok(&divergence(44)), at("2026-08-19T09:05:00+00:00"))
             .unwrap();
-        // An observer that started earlier finishing later. Its git ran outside
-        // the lock, so it arrives second with older numbers.
         record_base_divergence(&db, "w", Ok(&divergence(31)), at("2026-08-19T09:04:00+00:00"))
             .unwrap();
 
@@ -398,7 +342,6 @@ mod tests {
             serde_json::from_str(&payload.expect("the newer payload survives")).unwrap();
         assert_eq!(stored.behind, 44, "and its numbers");
 
-        // A late failure must not discard a newer good reading either.
         record_base_divergence(&db, "w", Err("git went away"), at("2026-08-19T09:04:30+00:00"))
             .unwrap();
         let (status, _, _, observed_at) = cached(&db);
@@ -431,8 +374,6 @@ mod tests {
             "and the reason reaches the reader"
         );
 
-        // The board must say it does not know, rather than silently omitting a
-        // workspace it can no longer measure.
         let facts = work::facts(&db, at("2026-08-19T09:01:00+00:00")).unwrap();
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].freshness, wire::WorkFactFreshness::Unknown);
@@ -463,8 +404,6 @@ mod tests {
 
     #[test]
     fn a_divergence_reading_the_user_asked_for_is_written_through() {
-        // The board reads observations, so a measurement someone already paid for
-        // should land in the cache rather than being computed and dropped.
         let fixture = tempfile::tempdir().unwrap();
         let data_dir = fixture.path();
         let repository = data_dir.join("repo");
@@ -573,10 +512,6 @@ mod tests {
         assert!(!after.fetch_attempted);
     }
 
-    /// Issue #306: the board showed a fresh measurement of the workspace root
-    /// while the card's action failed with "not a git repository", because the
-    /// action ran git in the session's cwd. A workspace session must be
-    /// measured at its workspace root no matter where its cwd points.
     #[test]
     fn a_measurement_for_a_workspace_session_measures_the_workspace_root() {
         let fixture = tempfile::tempdir().unwrap();
@@ -596,8 +531,6 @@ mod tests {
                 .unwrap();
             assert!(status.success(), "git {args:?} failed");
         }
-        // The session runs somewhere that is not a repository at all — the
-        // exact shape of the scratch-dir cwd that produced the issue.
         let elsewhere = data_dir.join("scratch");
         std::fs::create_dir(&elsewhere).unwrap();
 
@@ -640,8 +573,6 @@ mod tests {
             "the reading describes the workspace root, not the session cwd"
         );
 
-        // The board must now hold the workspace root's reading — the same
-        // directory the observer measures — instead of a failure.
         let db = core.db.lock().unwrap();
         let (status, payload, _, _) = cached(&db);
         assert_eq!(status, "ok");

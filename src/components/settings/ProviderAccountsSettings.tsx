@@ -1,9 +1,4 @@
-// Extra sign-ins for a coding agent, each picked per chat from the model
-// picker. Adapted from T3 Code's "Add account" flow and its provider docs
 // (https://github.com/pingdotgg/t3code, MIT; see THIRD_PARTY_NOTICES.md). How
-// an account signs in comes from the agent's row in `ACCOUNT_PROVIDERS`: its
-// own CLI against the account's folder, a key handed to a private agent
-// server for that folder, or an API key Bridge keeps in the macOS Keychain.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert } from "lucide-react";
@@ -19,15 +14,10 @@ import {
   Field, GhostButton, PrimaryButton, SettingsBlockRow, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton,
 } from "./kit";
 
-/** A row of the Accounts group: the own login (no id) or an extra account. */
 type LoginRow = { id?: string; label: string };
 const OWN_LOGIN: LoginRow = { label: "Your own login" };
-/** The email each row's login was last signed in with, by account id; the
- *  own login's under `own`. Absent where the agent's CLI recorded none. */
 export type SignIns = { own?: string; accounts: Record<string, string> };
 
-/** The first other row holding the same sign-in as `row`, compared without
- *  case. Two rows on one sign-in share one subscription and its limits. */
 export function sameSignInAs(row: LoginRow, rows: LoginRow[], signIns: SignIns): LoginRow | undefined {
   const emailOf = (item: LoginRow) => (item.id ? signIns.accounts[item.id] : signIns.own)?.toLowerCase();
   const mine = emailOf(row);
@@ -35,7 +25,6 @@ export function sameSignInAs(row: LoginRow, rows: LoginRow[], signIns: SignIns):
   return rows.find(other => other.id !== row.id && emailOf(other) === mine);
 }
 
-/** Hand an account's key to wherever its agent keeps it. */
 async function saveAccountKey(harness: string, provider: AccountProvider, account: string, key: string): Promise<void> {
   if (provider.signIn === "apiKey") {
     await bridgeApi.setAccountApiKey(harness, account, key);
@@ -59,21 +48,15 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
   const [error, setError] = useState<string | null>(null);
   const [savedKey, setSavedKey] = useState<string | null>(null);
   const [loginAccount, setLoginAccount] = useState<LoginRow | null>(null);
-  // The last sign-in's verdict, so the pane closing is never silent.
   const [loginResult, setLoginResult] = useState<{ account: LoginRow; ok: boolean } | null>(null);
   const startLogin = (account: LoginRow) => { setLoginResult(null); setLoginAccount(account); };
   const busy = disabled || saving;
 
-  // Which sign-in each row holds. A sign-in ends the same way whichever
-  // account the browser picked, so without this two rows can hold one
-  // subscription, or each other's, and nothing says so.
   const [signIns, setSignIns] = useState<SignIns>({ accounts: {} });
   const ticket = useRef(0);
-  /** Answers whether this read landed. */
   const readSignIns = useCallback(async (): Promise<boolean> => {
     if (provider.signIn !== "cli") return false;
     const mine = ++ticket.current;
-    // Best effort: a failed read leaves the rows as they were before this.
     const view = await bridgeApi.getSharedCapabilities(harness).catch(() => undefined);
     if (!view || mine !== ticket.current) return false;
     setSignIns({
@@ -82,8 +65,6 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
     });
     return true;
   }, [harness, provider.signIn]);
-  // A row that just signed in and could not be read back holds an unknown
-  // sign-in, not the one it held before.
   const forgetSignIn = (row: LoginRow) => setSignIns(current => row.id
     ? { ...current, accounts: Object.fromEntries(Object.entries(current.accounts).filter(([id]) => id !== row.id)) }
     : { ...current, own: undefined });
@@ -178,13 +159,9 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
       onClose={() => setLoginAccount(null)}
       onExited={async output => {
         const ok = !loginOutputFailed(output);
-        // Read who it signed in as before the verdict, so the verdict names
-        // the sign-in and never says "signed in" and then changes its mind.
         if (ok && !(await readSignIns())) forgetSignIn(loginAccount);
         setLoginResult({ account: loginAccount, ok });
         setLoginAccount(null);
-        // A new login has limits of its own; read them now rather than at
-        // the next background tick.
         if (ok) void bridgeApi.refreshProviderUsageOverviews().catch(() => undefined);
       }}
     />}
@@ -202,8 +179,6 @@ export function ProviderAccountsSettings({ harness, label, accounts, providerOve
   </SettingsGroup>;
 }
 
-/** How a sign-in ended: who it signed in as, and whether another row already
- *  holds that sign-in, which is how two rows end up on one subscription. */
 function LoginVerdict({ row, ok, email, twin, disabled, onAgain, onDone }: {
   row: LoginRow;
   ok: boolean;
@@ -278,12 +253,8 @@ function AddAccountForm({ harness, provider, label, accounts, disabled, onAdd, o
   const id = accountIdFromLabel(name, harness, accounts.map(account => account.id));
   const [folderEdited, setFolderEdited] = useState<string | null>(null);
   const folder = folderEdited ?? suggestedFolder(harness, id);
-  // Codex can share one home's sessions and settings between logins, so a chat
-  // can move to the other account and keep its thread. Others cannot.
   const [shared, setShared] = useState(true);
   const [key, setKey] = useState("");
-  // A required key starts empty; say so only once the field has been used,
-  // while Add stays disabled either way.
   const [keyTouched, setKeyTouched] = useState(false);
 
   const account: ProviderAccount = !usesFolder

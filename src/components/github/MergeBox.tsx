@@ -40,11 +40,6 @@ import { MergeGraph } from "./MergeGraph";
 import { RollupMeter } from "../GitHubPane";
 import { useResetOnChange } from "../../useResetOnChange";
 
-// The merge box (issue #1028): one card that owns readiness, the strategy,
-// the confirm step and the receipt. Merge expands the card into the confirm
-// step in place — no dialog — the hairline sweeps while `gh` runs, the commits
-// gather into main on success, and a refusal shakes once and keeps the form.
-
 export type MergePhase = "idle" | "confirming" | "merging" | "merged" | "failed";
 
 export type MergeState = {
@@ -52,15 +47,10 @@ export type MergeState = {
   strategy: MergeStrategy;
   subject: string;
   deleteBranch: boolean;
-  /** Merge with admin rights, bypassing branch rules. Unchecked on every open. */
   admin: boolean;
-  /** The refusal reason, verbatim from `gh`. */
   message?: string;
-  /** GitHub refused the last attempt for its branch rules, which an admin may bypass. */
   refusedByRules?: boolean;
-  /** The landing choreography plays once, on a real `executed: true`. */
   celebrate: boolean;
-  /** False when the PR was already merged on load: the strategy is unknown. */
   strategyKnown?: boolean;
 };
 
@@ -73,15 +63,12 @@ export type MergeEvent =
   | { type: "subject"; subject: string }
   | { type: "deleteBranch"; value: boolean }
   | { type: "admin"; value: boolean }
-  /** `admin` is what the write actually carries, so the receipt never claims a bypass that was not sent. */
   | { type: "merging"; admin?: boolean }
   | { type: "succeed" }
   | { type: "fail"; message: string; refusedByRules?: boolean };
 
-/** Collapsed regions leave the tab order too, not just the pointer. */
 const inertWhen = (shut: boolean) => (shut ? ({ inert: "" } as Record<string, string>) : {});
 
-/** The default commit subject for a strategy, as `gh` would write it. */
 export function defaultMergeSubject(summary: PullRequestSummary, strategy: MergeStrategy): string {
   return strategy === "merge"
     ? `Merge pull request #${summary.number} from ${summary.headBranch}`
@@ -94,17 +81,13 @@ export function mergeReducer(state: MergeState, event: MergeEvent): MergeState {
       return initialMergeState(event.summary);
     case "config":
       if (state.phase !== "idle" || state.strategy === event.strategy) return state;
-      // The repo default arrives late; a re-open recomputes the subject.
       return { ...state, strategy: event.strategy };
     case "open":
       return state.phase === "idle"
         ? { ...state, phase: "confirming", subject: event.subject, message: undefined, admin: false, refusedByRules: false }
         : state;
     case "pick":
-      // A merge in flight or done is not reopened by a stale menu.
       if (state.phase === "merging" || state.phase === "merged") return state;
-      // Opening from idle starts unchecked; switching strategy in the open
-      // confirm keeps what the person already chose.
       return {
         ...state,
         phase: "confirming",
@@ -130,7 +113,6 @@ export function mergeReducer(state: MergeState, event: MergeEvent): MergeState {
   }
 }
 
-/** A detail that already reports merged renders the receipt, never a replay. */
 export function initialMergeState(summary?: PullRequestSummary): MergeState {
   if (summary?.state === "merged") {
     return { phase: "merged", strategy: "squash", subject: "", deleteBranch: false, admin: false, celebrate: false, strategyKnown: false };
@@ -138,19 +120,12 @@ export function initialMergeState(summary?: PullRequestSummary): MergeState {
   return { phase: "idle", strategy: "squash", subject: "", deleteBranch: false, admin: false, celebrate: false };
 }
 
-/** A `gh pr merge` refusal that came from the repository's branch rules
- *  (protection, required reviews or checks, rulesets, the merge queue), the
- *  kind an admin merge may bypass. Conflicts and auth failures are not. */
 export function refusedByBranchRules(message: string): boolean {
   return /branch protection|protected branch|base branch policy|required status check|approving review|review is required|repository rule|rule violation|merge queue|--admin/i.test(message);
 }
 
-/** GitHub merge states where nothing stands in the way. */
 const CLEAR_MERGE_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
 
-/** Whether the confirm step offers the admin bypass: the viewer administers
- *  the repository and the branch rules hold this pull request back (or just
- *  refused it). Bypass never fixes a draft or a conflict, so neither offers it. */
 export function mayBypassRules(summary: PullRequestSummary, config: GithubMergeConfigResult | undefined, state: MergeState): boolean {
   if (config?.viewerCanBypass !== true || summary.isDraft || summary.mergeability === "conflicting") return false;
   return !CLEAR_MERGE_STATES.has(summary.mergeStateStatus.toUpperCase()) || state.refusedByRules === true;
@@ -162,7 +137,6 @@ export const MERGE_BUTTON_LABEL: Record<MergeStrategy, string> = {
   rebase: "Rebase and merge",
 };
 
-/** The confirm button once the admin bypass is checked, as GitHub words it. */
 export const BYPASS_BUTTON_LABEL: Record<MergeStrategy, string> = {
   merge: "Bypass rules and merge",
   squash: "Bypass rules and squash",
@@ -205,7 +179,6 @@ function ReadinessRow({ tone, icon: Icon, title, note, trailing, live }: {
   );
 }
 
-/** The mockup's mini commit-graph glyphs for the three strategies. */
 function StrategyGlyph({ kind }: { kind: MergeStrategy }) {
   return (
     <svg viewBox="0 0 34 20" className="mt-0.5 h-5 w-[34px] shrink-0" aria-hidden="true">
@@ -251,15 +224,12 @@ export type MergeBoxProps = {
   dispatch: (event: MergeEvent) => void;
   busy: boolean;
   reviewBusy: boolean;
-  /** Whether the review picker is open. */
   reviewOpen?: boolean;
-  /** Reviews of this PR still running on Bridge (queued, preparing, reviewing, posting). */
   reviewing?: number;
   onToggleReview: () => void;
   onApprove: () => void;
   overflow: OverflowItem[];
   onConfirm: () => void;
-  /** The receipt's Restore branch (a confirmed write; slice 5). */
   onRestore: () => void;
 };
 
@@ -277,14 +247,10 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
   const showConfirm = state.phase === "confirming" || merging || failed;
   const canBypass = mayBypassRules(summary, config, state);
   const bypassing = canBypass && state.admin;
-  // Reduced motion never plays: the receipt renders its settled frame.
   const celebrate = merged && state.celebrate && !reduced;
 
-  // The refusal shakes the button once; it re-arms for the next "Try again".
   useResetOnChange([failed, reduced], () => { if (failed && !reduced) setShaking(true); });
 
-  // Menus close on any press outside or on Escape (the confirm's own Escape
-  // is handled at the detail level).
   useEffect(() => {
     if (!menuOpen) return;
     const close = () => { setMenuOpen(false); };
@@ -326,7 +292,6 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
         "relative rounded-panel border bg-card transition-colors duration-300",
         failed ? "border-destructive/55" : merged ? "border-merged/40" : "border-border-card",
       )}>
-        {/* Readiness */}
         <div className={cn("u-collapse", !open && "shut")} aria-hidden={!open} {...inertWhen(!open)}>
           <div>
             {rollup.total > 0 && (() => {
@@ -376,9 +341,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
           </div>
         </div>
 
-        {/* Actions */}
         <div className={cn("u-collapse", !open && "shut")} aria-hidden={!open} {...inertWhen(!open)}>
-          {/* Wraps in a narrow dock rather than pushing the pane sideways. */}
           <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-3">
             <span className="inline-flex shrink-0 overflow-hidden rounded-lg bg-primary text-primary-foreground">
               <Button variant="default" size="xs"
@@ -399,7 +362,6 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                 <ChevronDown size={12} aria-hidden="true" />
               </Button>
             </span>
-            {/* Approve, Review and More wrap as one group: never one alone. */}
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
             <Button variant="ghost" size="xs" onClick={onApprove} disabled={busy}>
               <ThumbsUp className="size-3" aria-hidden="true" /> Approve
@@ -422,8 +384,6 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
               >
                 <Ellipsis aria-hidden="true" />
               </Button>
-              {/* Portalled: the actions sit in a collapsing row that clips anything
-                  drawn outside it, which hid this menu entirely. */}
               <MenuPanel controller={more} label="More pull request actions">
                 {overflow.map(item => <MenuItem
                   key={item.label}
@@ -438,7 +398,6 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
           </div>
         </div>
 
-        {/* Confirm step */}
         <div className={cn("u-collapse", !showConfirm && "shut")} aria-hidden={!showConfirm} {...inertWhen(!showConfirm)}>
           <div className="px-3.5 pb-3.5 pt-2">
             <div className="flex items-center gap-2 rounded-lg bg-muted px-2.5 py-2 text-caption text-muted-foreground">
@@ -532,7 +491,6 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
           </div>
         </div>
 
-        {/* Receipt */}
         <div className={cn("u-collapse", !merged && "shut")} aria-hidden={!merged} {...inertWhen(!merged)}>
           <div className={cn("px-3.5 pb-3.5 pt-3", celebrate ? "merge-graph-play" : "merge-graph-final")}>
             <MergeGraph strategy={state.strategy} commits={commitCount} baseBranch={baseBranch} headBranch={headBranch} celebrate={celebrate} />
@@ -569,11 +527,9 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
           </div>
         </div>
 
-        {/* The indeterminate hairline while the gh call is in flight */}
         <div className={cn("merge-hairline", merging && "merge-hairline-live")} aria-hidden="true" />
       </div>
 
-      {/* Strategy menu, anchored above the split button */}
       <AnimatePresence>
         {menuOpen && (
           <motion.div

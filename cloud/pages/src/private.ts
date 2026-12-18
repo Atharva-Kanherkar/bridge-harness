@@ -26,20 +26,9 @@ import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, sandb
 import { assetOf, versionImages } from "./public";
 import { TICKET_COOKIE, TICKET_TTL_S, clearCookie, readCookie, setCookie, sign, verify, type ArtifactTicket, type WebSession } from "./tickets";
 
-/**
- * Private pages (`/a/<artifactId>`), for signed-in readers only, never cached
- * by anyone. A reader allowed in gets a ten-minute ticket cookie scoped to the
- * artifact's path. While it lasts, a request is checked against three small
- * markers (the artifact's, the reader's and the organization's epochs) that
- * the Workers Cache keeps for 30 s and a revocation purges by tag, so a
- * repeat visit reads nothing from D1. Any mismatch rechecks D1.
- */
-
 const MARKER_CACHE = "public, max-age=0, s-maxage=30";
 const SUBJECT = /^[A-Za-z0-9_-]{1,128}$/;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
-
-// ---------------------------------------------------------------- markers
 
 export interface ArtifactMarker {
   live: boolean;
@@ -48,7 +37,6 @@ export interface ArtifactMarker {
   orgId: string | null;
   currentVersion: string | null;
   allowViewerHistory: boolean;
-  /** Viewers may write `shared` block state (A9). Absent in a marker cached before A9: no. */
   allowViewerSharedStorage?: boolean;
   title: string;
   summary: string;
@@ -78,7 +66,6 @@ function markerTag(marker: Marker): string {
   return `org:${marker.orgId}`;
 }
 
-/** Parse `/m/...` back into a marker; anything else is null. */
 export function parseMarker(parts: string[]): Marker | null {
   const [kind, first, second, extra] = parts;
   if (extra !== undefined || !first) return null;
@@ -88,7 +75,6 @@ export function parseMarker(parts: string[]): Marker | null {
   return null;
 }
 
-/** A marker read from the primary. */
 async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker | PersonMarker | OrgMarker> {
   const db = primary(env);
   if (marker.kind === "a") {
@@ -121,11 +107,6 @@ async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker
   return { policyEpoch: org?.policy_epoch ?? -1, artifactsOn: org?.artifacts === "on" };
 }
 
-/**
- * `GET /m/...`, answered only through the Worker's own `SELF` binding (whose
- * `props` mark it internal): a cacheable, tagged JSON body. The cache keys on
- * `props`, so no outside request can read or poison these entries.
- */
 export async function markerResponse(env: PagesEnv, parts: string[]): Promise<Response> {
   const marker = parseMarker(parts);
   if (!marker) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
@@ -134,11 +115,9 @@ export async function markerResponse(env: PagesEnv, parts: string[]): Promise<Re
   });
 }
 
-/** A marker through the Workers Cache. Without a `SELF` binding (local dev), straight from D1. */
 async function fetchMarker<T>(env: PagesEnv, marker: Marker): Promise<T | null> {
   if (!env.SELF || !env.PAGES_ORIGIN) return (await readMarker(env, marker)) as T;
   try {
-    // The zone's own host: a purge by tag reaches entries cached under it (spike, 2026-12-12).
     const response = await env.SELF.fetch(`${env.PAGES_ORIGIN}${markerPath(marker)}`);
     return response.ok ? ((await response.json()) as T) : null;
   } catch {
@@ -146,26 +125,20 @@ async function fetchMarker<T>(env: PagesEnv, marker: Marker): Promise<T | null> 
   }
 }
 
-// ---------------------------------------------------------------- the gate
-
 export interface Allowed {
   ok: true;
   artifactId: string;
   role: PageRole;
   marker: ArtifactMarker;
-  /** A fresh ticket to set, when one was minted on this request. */
   ticket: string | null;
 }
 
 export interface Refused {
   ok: false;
-  /** What the reader may be told: only someone with a role hears more than "no access". */
   reason: "no_access" | "taken_down" | "policy_off" | "unpublished" | "signed_out";
-  /** Only a member of the artifact's organization may ask its owner. */
   canRequest: boolean;
 }
 
-/** The artifact for this signed-in reader, from the ticket and markers when they agree, else from D1. */
 export async function authorize(env: PagesEnv, request: Request, session: WebSession, artifactId: string): Promise<Allowed | Refused> {
   const ticket = await verify<ArtifactTicket>(env, readCookie(request, TICKET_COOKIE), "art_tkt", nowSeconds());
   if (ticket && ticket.artifactId === artifactId && ticket.personId === session.personId && ticket.sid === session.sid) {
@@ -192,7 +165,6 @@ export async function authorize(env: PagesEnv, request: Request, session: WebSes
   return recheck(env, session, artifactId);
 }
 
-/** The full check on the primary, then a fresh ticket. Epochs are read before the role, so a change in between fails the next ticket check. */
 async function recheck(env: PagesEnv, session: WebSession, artifactId: string): Promise<Allowed | Refused> {
   const db = primary(env);
   const person = await db.prepare("SELECT authz_epoch FROM persons WHERE id = ?1").bind(session.personId).first<{ authz_epoch: number }>();
@@ -249,7 +221,6 @@ async function recheck(env: PagesEnv, session: WebSession, artifactId: string): 
   };
 }
 
-/** Whether this reader may read older versions: editors and owners, or anyone when the owner allows history. */
 export function historyAllowed(allowed: Allowed): boolean {
   return atLeast(allowed.role, "editor") || allowed.marker.allowViewerHistory;
 }
@@ -258,13 +229,10 @@ export function mayReadVersion(allowed: Allowed, hash: string): boolean {
   return hash === allowed.marker.currentVersion || historyAllowed(allowed);
 }
 
-// ---------------------------------------------------------------- responses
-
 function privateHeaders(extra: Record<string, string>): Headers {
   return new Headers({ ...SECURITY_HEADERS, "cache-control": PRIVATE_CACHE, ...extra });
 }
 
-/** The ticket goes to the page's path and its API path; each artifact keeps its own. */
 function ticketCookies(headers: Headers, artifactId: string, ticket: string | null, clear: boolean): void {
   if (ticket) {
     headers.append("set-cookie", setCookie(TICKET_COOKIE, ticket, `/a/${artifactId}`, TICKET_TTL_S));
@@ -277,7 +245,6 @@ function ticketCookies(headers: Headers, artifactId: string, ticket: string | nu
 
 const GENERIC_TITLE = "Bridge Page";
 
-/** The viewer page with boot data. A refused or signed-out reader sees the generic title only. */
 async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, csp = viewerCsp(sandboxOrigin(env.SANDBOX_ORIGIN))): Promise<Response> {
   const template = await viewerTemplate(env, url.origin);
   const headers = privateHeaders({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
@@ -291,14 +258,12 @@ function dataNotFound(cookies: (headers: Headers) => void = () => {}): Response 
   return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers });
 }
 
-/** `/a/:id`, `/a/:id/v/:hash`, `/a/:id/pointer`, `/a/:id/bundle/:hash.json`, `/a/:id/assets/:sha256`. */
 export async function privateRoute(request: Request, env: PagesEnv, url: URL, parts: string[]): Promise<Response> {
   const [artifactId = "", kind, file, extra] = parts;
   const isPage = kind === undefined || (kind === "v" && file !== undefined && extra === undefined);
   const session = await readSession(env, request);
   if (!session) {
     if (!isPage) return dataNotFound();
-    // Nothing about the artifact, not even whether it exists.
     const next = url.pathname;
     return page(env, request, url, 200, GENERIC_TITLE, { mode: "signed_out", signIn: signInPath(next) }, () => {});
   }
@@ -318,11 +283,6 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
   }
   let allowed: Allowed = verdict;
   const cookies = (headers: Headers) => ticketCookies(headers, artifactId, allowed.ticket, false);
-  /**
-   * Whether the reader may have this. A publish moves no epoch, so for up to
-   * 30 s the cached marker can still name the version before; a refusal based
-   * on it asks the primary once before it stands.
-   */
   const settles = async (holds: (reader: Allowed) => boolean | Promise<boolean>): Promise<boolean> => {
     if (await holds(allowed)) return true;
     if (allowed.ticket !== null) return false;
@@ -377,7 +337,6 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     const hash = file.endsWith(".json") ? file.slice(0, -5) : "";
     if (!CONTENT_HASH.test(hash) || !(await settles((reader) => mayReadVersion(reader, hash)))) return dataNotFound(cookies);
     const key = `artifacts/${artifactId}/versions/${hash}.json`;
-    // A deleted version waits in the GC queue; it is gone for readers at once.
     if (hash !== allowed.marker.currentVersion) {
       const queued = await primary(env).prepare("SELECT 1 AS hit FROM r2_gc_queue WHERE r2_key = ?1").bind(key).first();
       if (queued) return dataNotFound(cookies);
@@ -389,7 +348,6 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     return new Response(request.method === "HEAD" ? null : object.body, { headers });
   }
   if (kind === "assets" && file !== undefined && CONTENT_HASH.test(file)) {
-    // History readers may see any recorded version's images; everyone else only the current one's.
     const listed = async (reader: Allowed) =>
       historyAllowed(reader) || (reader.marker.currentVersion !== null && (await versionImages(env, artifactId, reader.marker.currentVersion)).has(file));
     if (!(await settles(listed))) return dataNotFound(cookies);
@@ -397,7 +355,6 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     if (!asset) return dataNotFound(cookies);
     const object = await env.PAGES_BUCKET.get(`owners/${asset.owner_id}/assets/${file}`);
     if (!object) return dataNotFound(cookies);
-    // Never kept by the browser either: a sign-out or a revocation reaches images at once.
     const headers = new Headers({
       ...SECURITY_HEADERS,
       "cache-control": PRIVATE_CACHE,
@@ -411,8 +368,6 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
   return dataNotFound(cookies);
 }
 
-// ---------------------------------------------------------------- invites and the API
-
 function acting(env: PagesEnv, session: WebSession): ActingWith {
   return {
     env: { DB: env.DB, WORKOS_API_KEY: env.WORKOS_API_KEY, WORKOS_API_BASE: env.WORKOS_API_BASE },
@@ -422,12 +377,6 @@ function acting(env: PagesEnv, session: WebSession): ActingWith {
   };
 }
 
-/**
- * `/i/:token`, the invite link A3 hands out. `GET` only asks: a link preview,
- * a prefetch or a mail scanner can open it without using it up. The reader's
- * same-origin `POST` from that page accepts with A3's rules and opens the page.
- * `HEAD` and anything else is refused.
- */
 export async function inviteRoute(request: Request, env: PagesEnv, url: URL, token: string | undefined): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") {
     return new Response("Method not allowed", { status: 405, headers: privateHeaders({ allow: "GET, POST" }) });
@@ -455,11 +404,6 @@ function apiJson(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: privateHeaders({ "content-type": "application/json", "content-security-policy": DATA_CSP }) });
 }
 
-/**
- * `/api/a/:id/*`, the viewer's same-origin API. A write or a WebSocket must
- * come from this site's own pages (`Origin` and `Sec-Fetch-Site`), so no
- * other site can act with the reader's cookies. A8, A9 and A13 add to it.
- */
 export async function apiRoute(request: Request, env: PagesEnv, url: URL, parts: string[]): Promise<Response> {
   const [scope, artifactId = "", action, ...rest] = parts;
   const writes = (request.method !== "GET" && request.method !== "HEAD") || request.headers.get("upgrade") !== null;
@@ -487,17 +431,8 @@ export async function apiRoute(request: Request, env: PagesEnv, url: URL, parts:
   return apiJson(404, { error: "not_found" });
 }
 
-
-// ---------------------------------------------------------------- comments (A8)
-
-/** Fields only a Bridge app sends: its agent's replies. The web posts as the reader. */
 const APP_ONLY_FIELDS = ["actor", "dispatch_id", "claim_token"];
 
-/**
- * `/api/a/:id/comments*`: the signed-in reader's comments at the role the
- * gate gives them, through the same rules as `bridge-cloud`
- * (`page-comments.ts`) and the page's own `PageRoom`.
- */
 async function commentsRoute(request: Request, env: PagesEnv, session: WebSession, artifactId: string, rest: string[]): Promise<Response> {
   if (!env.PAGE_ROOM) return apiJson(503, { error: "comments_unavailable" });
   const verdict = await authorize(env, request, session, artifactId);
@@ -549,13 +484,6 @@ async function commentsRoute(request: Request, env: PagesEnv, session: WebSessio
   }
 }
 
-// ---------------------------------------------------------------- block storage (A9)
-
-/**
- * `/api/a/:id/storage`: the signed-in reader's block storage at the role the
- * gate gives them, through the same rules as `bridge-cloud`
- * (`page-storage.ts`). Writes already passed the same-origin check.
- */
 async function storageRoute(request: Request, env: PagesEnv, session: WebSession, artifactId: string, url: URL): Promise<Response> {
   if (!env.PAGE_ROOM) return apiJson(503, { error: "storage_unavailable" });
   const verdict = await authorize(env, request, session, artifactId);

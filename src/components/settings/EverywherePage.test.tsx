@@ -85,7 +85,6 @@ function buttonNamed(text: string, scope: ParentNode = container): HTMLButtonEle
   return found;
 }
 
-/** Open a kit select and pick the option whose label starts with `text`. */
 async function choose(label: string, text: string) {
   const trigger = container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
   if (!trigger) throw new Error(`no ${label} select`);
@@ -155,7 +154,6 @@ describe("Settings → Everywhere", () => {
   });
 
   it("asks before letting Ask use Codex's connectors, which start off and are marked All tools", async () => {
-    // As the host does: Codex's rows become usable once Codex is allowed.
     vi.mocked(bridgeApi.listEverywhereConnectors).mockImplementation(async () => {
       const allowed = save.mock.calls.at(-1)?.[0].unrestrictedHarnesses?.includes("codex") ?? false;
       return { lookups: "ask", connectors: connectors.map(row => row.harness === "codex" && allowed ? { ...row, usable: true, reason: null } : row) };
@@ -178,7 +176,6 @@ describe("Settings → Everywhere", () => {
     await click(switchNamed("Use Notion"));
     expect(lastSaved().connectors).toEqual([{ harness: "codex", server: "notion", enabled: true }]);
 
-    // Taking it back needs no confirmation.
     await click(switchNamed("Use Codex connectors"));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(lastSaved().unrestrictedHarnesses).toEqual([]);

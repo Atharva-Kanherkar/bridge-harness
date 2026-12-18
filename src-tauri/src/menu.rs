@@ -1,22 +1,10 @@
-//! The macOS menu bar.
-//!
-//! Every Bridge item carries a command id from `src/keymap.ts` and the
-//! accelerator that table declares, so a menu pick and a chord reach the same
-//! handler in the webview — the menu is a second way in, never a second
-//! implementation. The predefined Edit items are not decoration: a custom
-//! macOS menu without them takes copy and paste away from the webview.
-
 use tauri::{
     menu::{Menu, MenuEvent, MenuItem, MenuItemBuilder, SubmenuBuilder},
     AppHandle, Emitter, Runtime,
 };
 
-/// The event the webview listens on. Mirrors `MENU_COMMAND_EVENT` in
-/// `src/keymap.ts`.
 pub const MENU_COMMAND_EVENT: &str = "bridge-menu-command";
 
-/// Command id, menu label, accelerator. Mirrors the keymap entries that name a
-/// submenu; the ids are the contract, the labels are Apple's title casing.
 const APP_COMMANDS: &[Command] = &[Command("open-settings", "Settings…", "CmdOrCtrl+,")];
 const FILE_COMMANDS: &[Command] = &[
     Command("new-chat", "New Chat", "CmdOrCtrl+N"),
@@ -26,8 +14,6 @@ const FILE_COMMANDS: &[Command] = &[
 const VIEW_COMMANDS: &[Command] = &[
     Command("toggle-sidebar", "Toggle Sidebar", "CmdOrCtrl+B"),
     Command("toggle-fullscreen", "Fullscreen Layout", "Alt+CmdOrCtrl+F"),
-    // Zoom, spelled the way `src/keymap.ts` spells it. The step itself is the
-    // webview's to take, in `src/zoom.ts`.
     Command("zoom-in", "Zoom In", "CmdOrCtrl+="),
     Command("zoom-out", "Zoom Out", "CmdOrCtrl+-"),
     Command("zoom-reset", "Actual Size", "CmdOrCtrl+0"),
@@ -64,9 +50,6 @@ fn groups() -> [&'static [Command]; 7] {
     ]
 }
 
-/// True for an id this module put in the menu. Predefined items — quit, copy,
-/// minimize — own their own ids and are handled by the platform, so they must
-/// not reach the webview as commands.
 fn is_command(id: &str) -> bool {
     groups()
         .iter()
@@ -122,8 +105,6 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .separator()
         .close_window()
         .build()?;
-    // Undo through Select All are what make the webview a text field. Losing
-    // them is the classic cost of replacing the default macOS menu.
     let edit = SubmenuBuilder::new(handle, "Edit")
         .undo()
         .redo()
@@ -157,8 +138,6 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     )
 }
 
-/// Forward a Bridge menu pick to the webview, which dispatches it exactly as
-/// it dispatches the same command's chord.
 pub fn dispatch<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     let id = event.id().as_ref();
     if is_command(id) {
@@ -174,7 +153,6 @@ mod tests {
     fn every_menu_command_is_forwarded_and_nothing_else_is() {
         assert!(is_command("new-chat"));
         assert!(is_command("show-shortcuts"));
-        // Predefined ids belong to the platform, not to the webview.
         assert!(!is_command("quit"));
         assert!(!is_command("copy"));
     }

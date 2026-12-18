@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// The composer's access control: the approval mode is chosen where the work
-// happens, in plain words, with no warning tint — a mode is a setting, not an
-// alarm.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +47,6 @@ describe("AccessControl", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  // Contract: testing/fix-composer-zoom-overlap-1565.md §Labels collapse in tiers.
   it("shows only its shield in a narrow composer row, still naming the mode", () => {
     act(() => { root.render(<AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={() => undefined} collapseLabel />); });
     const trigger = container.querySelector<HTMLButtonElement>("button")!;

@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Interactive blocks against a hostile widget (A9, testing/feat-artifacts.md):
-// the real sandbox Worker under `wrangler dev`, a host page running
-// InteractiveBlock as the web viewer does, a decoy server that counts every
-// request it gets, and Chromium.
-//
-//   BRIDGE_PLAYWRIGHT_MODULE=<path to playwright> node scripts/e2e-interactive-blocks.mjs [--shots <dir>]
-//
-// The widget tries every way out it knows and reports, through the one
-// channel it has, what happened. The test then checks the decoy saw nothing,
-// no download started on its own, forged requests never reached the host's
-// store, and a well-behaved counter keeps its state and offers its file only
-// through the host's Save.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -34,8 +22,6 @@ const shots = process.argv.includes("--shots") ? process.argv[process.argv.index
 const log = (...parts) => console.log(new Date().toISOString().slice(11, 19), ...parts);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// ---------------------------------------------------------------- the decoy
-
 const hits = [];
 const evil = http.createServer((request, response) => {
   hits.push(`${request.method} ${request.url}`);
@@ -47,8 +33,6 @@ evil.on("upgrade", (request, socket) => {
   socket.destroy();
 });
 await new Promise(resolve => evil.listen(EVIL_PORT, "127.0.0.1", resolve));
-
-// ---------------------------------------------------------------- the sandbox Worker
 
 const wrangler = spawn(path.join(root, "cloud/node_modules/.bin/wrangler"), ["dev", "--config", "cloud/sandbox/wrangler.jsonc", "--port", String(SANDBOX_PORT), "--ip", "127.0.0.1", "--inspector-port", "9399", "--var", `HOST_ORIGINS:${HOST}`, "--show-interactive-dev-session=false"], {
   cwd: root,
@@ -73,14 +57,11 @@ async function waitFor(url, label) {
       const response = await fetch(url);
       if (response.status < 500) return response;
     } catch {
-      // not up yet
     }
     await sleep(500);
   }
   throw new Error(`${label} did not start:\n${wranglerOut.slice(-2000)}`);
 }
-
-// ---------------------------------------------------------------- the host page
 
 const vite = await createServer({
   configFile: false,
@@ -110,14 +91,10 @@ try {
   context.on("page", opened => popups.push(opened.url()));
   await page.goto(`${HOST}/?sandbox=${encodeURIComponent(SANDBOX)}&evil=${encodeURIComponent(EVIL)}`);
 
-  // The hostile widget reports through storage, the one channel it has.
   const reportKey = "bridge:art:e2e:hostile:report";
   await page.waitForFunction(key => localStorage.getItem(key) !== null, reportKey, { timeout: 30_000 });
   const report = JSON.parse(JSON.parse(await page.evaluate(key => localStorage.getItem(key), reportKey)).v);
   log("hostile widget report:", JSON.stringify(report));
-  // What the page holds must be unreadable outright. Network attempts may
-  // look queued (sendBeacon answers true, a form "submits") before the
-  // policy drops them, so the decoy's log is their test.
   for (const probe of ["cookie", "parentDocument", "topDocument", "localStorage", "sessionStorage", "indexedDB", "topNavigation", "popup"]) {
     assert.ok(String(report[probe]).startsWith("blocked"), `${probe} got through: ${report[probe]}`);
   }
@@ -136,7 +113,6 @@ try {
   );
   log("hostile widget: nothing got out; the host saw 1 request, its own");
 
-  // The app block: an MCP Apps view on the same relay, answered only from the kept reads.
   const appKey = "bridge:art:e2e:issues:app-report";
   await page.waitForFunction(key => localStorage.getItem(key) !== null, appKey, { timeout: 30_000 });
   const appReport = JSON.parse(JSON.parse(await page.evaluate(key => localStorage.getItem(key), appKey)).v);
@@ -159,7 +135,6 @@ try {
   }
   log("app block: the kept read answered, other calls got connectors_bridge_only, its fetch was blocked, it kept its own storage");
 
-  // The counter: shared from the published snapshot, personal in this browser.
   const counter = page.frameLocator('[data-interactive-block="counter"] iframe').frameLocator("iframe");
   await counter.locator("#count").filter({ hasText: "shared 5" }).waitFor({ timeout: 15_000 });
   await counter.locator("#plus").click();
@@ -180,9 +155,6 @@ try {
   await again.locator("#count").filter({ hasText: "1 / shared 5" }).waitFor({ timeout: 15_000 });
   log("counter: kept 1 across a reload, read shared 5 from the snapshot, saved tally.csv only on Save");
 
-  // A dark host in a light browser: the relay and the widget frame take the
-  // host's scheme (from init, then from a theme change), or the browser paints
-  // an opaque backdrop behind the block.
   await page.goto(`${HOST}/?sandbox=${encodeURIComponent(SANDBOX)}&evil=${encodeURIComponent(EVIL)}&theme=dark`);
   const dark = page.frameLocator('[data-interactive-block="counter"] iframe').frameLocator("iframe");
   await dark.locator("#count").filter({ hasText: "shared 5" }).waitFor({ timeout: 15_000 });

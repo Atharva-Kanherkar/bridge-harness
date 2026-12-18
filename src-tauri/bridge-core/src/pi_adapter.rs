@@ -1,6 +1,3 @@
-//! Pi's native JSONL RPC transport. Credentials and inference belong to Pi.
-//! Only full-access execution is advertised; the bundled extension mediates
-//! tool authorization and project resources are explicitly disabled.
 mod normalize;
 mod rpc;
 #[cfg(test)]
@@ -66,15 +63,8 @@ fn system_executable() -> Result<PathBuf, BridgeError> {
     binary::resolve("pi").ok_or_else(|| invalid("Pi is not installed. Install @earendil-works/pi-coding-agent and configure providers with pi, then refresh Coding agents."))
 }
 
-/// Budget for the one retry after a `--version` timeout. Omarchy's lazy
-/// launchers (`~/.local/bin/pi` running `mise use -g` then `mise x`) install
-/// the tool on their first run, which takes far longer than a version read.
 const FIRST_RUN_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// --version must have a deadline as well; do not let a wrong PATH executable
-/// wedge discovery or a desktop launch. Its output is never a diagnostic. A
-/// timeout is retried once with a longer budget, so a launcher that installs
-/// on first use is not reported as unavailable; a failure is not retried.
 fn version(executable: &Path, cwd: &str) -> Result<String, BridgeError> {
     version_with_retry(executable, cwd, COMMAND_TIMEOUT, FIRST_RUN_TIMEOUT)
 }
@@ -210,8 +200,6 @@ fn launch_args(
     if completion {
         args.extend(["--no-session".into(), "--no-tools".into()]);
     } else if crate::incognito::launch_is_incognito(request.session_id) {
-        // An incognito chat: Pi keeps no session file. Bridge never resumes
-        // it natively, so `resume` is never set alongside.
         args.push("--no-session".into());
     }
     if let Some(resume) = resume {
@@ -271,7 +259,6 @@ fn model_candidates(
             if !ids.insert(id.clone()) {
                 return Err(invalid("Pi returned duplicate provider/model IDs"));
             }
-            // Retain no API URLs, headers, keys, or raw model objects.
             Ok(CatalogCandidate::stable(
                 id.clone(),
                 format!(
@@ -289,9 +276,6 @@ fn model_candidates(
             ))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    // A single aggregator key (OpenRouter lists ~400 models) exceeds Bridge's
-    // catalog limit. Keep Pi's own default and the first entries rather than
-    // making Pi unavailable.
     if let Some(index) =
         preferred.and_then(|id| candidates.iter().position(|candidate| candidate.id == id))
     {
@@ -531,13 +515,7 @@ impl HarnessAdapter for PiAdapter {
                 .iter()
                 .any(|model| model.available && model.compatible)
         });
-        // A usable model means Pi accepted set_model, which checks the
-        // provider's credential (keyless local providers pass too). Never
-        // report signed-out: Bridge has no Pi sign-in flow to offer.
         let auth_state = if available { AuthState::SignedIn } else { AuthState::Unknown };
-        // The kind comes from the same match as the sentence: a failed
-        // discovery (no executable, or one that would not answer) cannot
-        // start; no usable model yet, or discovery still running, is not ready.
         let blocked: Option<(UnavailableKind, String)> = (!available).then(|| match &reason {
             Some(reason) => (UnavailableKind::CannotStart, reason.clone()),
             None if profile.is_some() => (UnavailableKind::NotReady, "Pi has no usable configured model; configure a provider with pi and refresh Coding agents".into()),
@@ -616,8 +594,6 @@ impl HarnessAdapter for PiAdapter {
             if let Some(notify) = &notify {
                 notify();
             }
-            // A refresh asked for mid-discovery (say, right after configuring a
-            // provider in pi) must not be answered with the older result.
             if !rediscover.load(Ordering::Acquire) || discovering.swap(true, Ordering::AcqRel) {
                 break;
             }
@@ -708,14 +684,9 @@ impl PiRuntime {
         {
             return Err(invalid("Pi RPC cannot receive Bridge's private credential context. Use credentials configured directly in Pi."));
         }
-        // RPC has no hidden trusted-context channel. The session packet is
-        // deliberately omitted rather than folded into visible user text.
         if text.trim_start().starts_with(['/', '!']) {
             return Err(invalid("Pi slash commands and direct shell input are unavailable in Bridge. Use plain text or Bridge's compaction control."));
         }
-        // Pi answers a prompt only after preflight, which can include a
-        // pre-prompt compaction. Waiting for it here would hold the adapter
-        // map for that long; the reader settles a rejection instead.
         let mut command = json!({"type":"prompt","message":text,"streamingBehavior":"steer"});
         if let Some(images) = images {
             if !self.images {

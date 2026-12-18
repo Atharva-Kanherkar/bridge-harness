@@ -1,8 +1,3 @@
-//! `chats_history` on raw bytes as arguments: bytes that are not JSON become a
-//! string, any JSON is passed through. It never panics, refuses only with the
-//! documented statuses, and a page holds only the caller's entries before
-//! `before`, oldest first, under the server's ceiling, with no planted
-//! credential and nothing from another chat.
 #![no_main]
 
 use std::sync::{Mutex, OnceLock};

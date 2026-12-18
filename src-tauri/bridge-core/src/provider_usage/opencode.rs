@@ -4,8 +4,6 @@ use regex::Regex;
 const SUBSCRIPTION: &str = "7abeebee372f304e050aaaf92be863f4a86490e382f8c79db68fd94040d691b4";
 const BILLING: &str = "c83b78a614689c38ebee981f9b39a8b377716db85c1fd7dbab604adc02d3313d";
 pub(super) fn read(workspace_override: Option<&str>) -> Result<AccountUsage, String> {
-    // OpenCode's own Go credentials are authoritative: never fall back to a
-    // different browser account when they expire or their request fails.
     let credentials = opencode_go::credentials()?;
     if !credentials.is_empty() {
         return opencode_go::read(&credentials);
@@ -52,8 +50,6 @@ pub(super) fn read(workspace_override: Option<&str>) -> Result<AccountUsage, Str
     Ok(result)
 }
 
-// SolidStart responses are data encoded as JavaScript. We only recognize
-// bounded fields; never execute the response or follow arbitrary references.
 fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let pattern = format!(
         r#"(?:^|[{{,])\s*(?:"{0}"|{0})\s*:\s*(?:\$R\[\d+\]\s*=\s*)?"#,
@@ -162,8 +158,6 @@ fn parse_subscription(text: &str, now: i64) -> Result<Option<AccountUsage>, Stri
             ]
             .iter()
             .find_map(|k| raw_number(raw, k))
-            // OpenCode's direct fields accept fractional utilization, unlike
-            // Cursor's percent fields. Match its dashboard normalization.
             .map(|v| if v <= 1.0 { v * 100.0 } else { v });
             let relative = [
                 "resetInSec",
@@ -220,7 +214,7 @@ fn parse_billing(text: &str, now: i64) -> Result<AccountUsage, String> {
         return Err("OpenCode subscription limits are unavailable".into());
     }
     let spent =
-        raw_number(text, "monthlyUsage").ok_or("OpenCode monthly spend is unavailable")? / 100.0; // 1e8 fixed-point USD -> micro-USD.
+        raw_number(text, "monthlyUsage").ok_or("OpenCode monthly spend is unavailable")? / 100.0;
     let limit = raw_number(text, "monthlyLimit").map(|v| v * 1_000_000.0);
     let balance = raw_number(text, "balance").map(|v| v / 100.0);
     let mut usage = AccountUsage {
@@ -242,8 +236,6 @@ fn parse_billing(text: &str, now: i64) -> Result<AccountUsage, String> {
             None,
         ));
     }
-    // This is an account balance read now, not a claim that the billing cycle
-    // resets on the local calendar's next month boundary.
     Ok(usage)
 }
 #[cfg(test)]

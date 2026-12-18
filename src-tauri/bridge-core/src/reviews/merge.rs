@@ -1,39 +1,19 @@
-//! Merging two reviewers' findings (a second opinion).
-//!
-//! Two passes of one job review the same prepared PR on different harnesses.
-//! A finding both flagged becomes one finding with `agreed_by = 2`, so it ranks
-//! first in the draft. Pure: the runner reads the stored findings, asks for the
-//! merges, and the store writes them under the job's claim.
-
 use std::collections::HashSet;
 
 use super::contract::severity_rank;
 use super::steps::DraftFinding;
 
-/// Ranges further apart than this are about different code. Wider than a
-/// hunk's context because a reviewer may point at the end of a block (Claude
-/// gives an `if`'s closing line with no `start_line`).
 pub const MAX_LINE_GAP: u32 = 6;
-/// Title-word overlap (Jaccard) at or above which two near findings match.
 pub const MIN_TITLE_OVERLAP: f64 = 0.5;
-/// Overlap of the code two findings quote (backticked spans in title and body)
-/// at or above which they match. Measured on live reviews: one finding seen by
-/// two reviewers scored 0.29 to 0.86, two different findings at most 0.08.
 pub const MIN_CODE_OVERLAP: f64 = 0.25;
-/// Title-and-body word overlap at or above which two findings match. Live:
-/// 0.21 to 0.42 for one finding, at most 0.14 for two different ones; this
-/// only catches what the quoted code misses.
 pub const MIN_TEXT_OVERLAP: f64 = 0.3;
-/// Confidences further apart than this pick the more confident body.
 const CONFIDENCE_GAP: f64 = 0.2;
 
-/// Words too common in finding titles to say what a finding is about.
 const STOPWORDS: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "for", "from", "if", "in", "is", "it", "its", "of", "on", "or",
     "the", "this", "to", "when", "with",
 ];
 
-/// One stored finding of one pass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub id: String,
@@ -41,26 +21,19 @@ pub struct Entry {
     pub finding: DraftFinding,
 }
 
-/// Two findings that are one: `keep` stays (with the body chosen for it),
-/// `drop` goes, and the kept one takes `severity` and `confidence`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Merge {
     pub keep: String,
     pub drop: String,
     pub severity: bridge_protocol::messages::ReviewSeverity,
     pub confidence: f64,
-    /// Both passes, the kept finding's first.
     pub pass_ids: [String; 2],
 }
 
-/// The merges among `entries`, one to one, best pair first: equal
-/// fingerprints, then the higher overlap, then nearer lines.
 pub fn merges(entries: &[Entry]) -> Vec<Merge> {
     let mut candidates = Vec::new();
     for (left_index, left) in entries.iter().enumerate() {
         for (right_index, right) in entries.iter().enumerate().skip(left_index + 1) {
-            // Lines on different diff sides are in different files' worth of
-            // numbering: LEFT:10 and RIGHT:10 can be unrelated code.
             if left.pass_id == right.pass_id || left.finding.path != right.finding.path || left.finding.side != right.finding.side {
                 continue;
             }
@@ -112,7 +85,6 @@ fn merge(left: &Entry, right: &Entry) -> Merge {
     }
 }
 
-/// Lines between two findings' ranges; 0 when they overlap.
 fn line_gap(a: &DraftFinding, b: &DraftFinding) -> u32 {
     let (a_start, a_end) = range(a);
     let (b_start, b_end) = range(b);
@@ -130,14 +102,10 @@ fn range(finding: &DraftFinding) -> (u32, u32) {
     (start.min(finding.line), start.max(finding.line))
 }
 
-/// How alike two findings read, three ways.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Similarity {
-    /// Title words.
     pub title: f64,
-    /// Code quoted in backticks, in title and body.
     pub code: f64,
-    /// Title and body words.
     pub text: f64,
 }
 
@@ -160,12 +128,10 @@ impl Similarity {
     }
 }
 
-/// Jaccard overlap of two titles' meaningful words.
 pub fn title_overlap(a: &str, b: &str) -> f64 {
     jaccard(&words(a), &words(b))
 }
 
-/// Jaccard overlap of the code two texts quote in backticks.
 pub fn code_overlap(a: &str, b: &str) -> f64 {
     jaccard(&quoted(a), &quoted(b))
 }
@@ -179,8 +145,6 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     shared as f64 / union as f64
 }
 
-/// The code a finding quotes: each backticked span, lowercased, whitespace
-/// removed, so `index <= items.len()` and `index<=items.len()` are one.
 fn quoted(text: &str) -> HashSet<String> {
     text.split('`')
         .skip(1)

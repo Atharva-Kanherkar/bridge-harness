@@ -1,5 +1,3 @@
-//! Service, outbox worker and crash-recovery tests.
-
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,8 +9,6 @@ use super::store::tests::{agent, at, blueprint_reply, person, prototype_reply, s
 use super::store::{self, OutboxStatus, OwnerScope};
 use super::*;
 
-/// Effects that remember everything, and Notes pages by tag, the way the
-/// real Notes service would.
 #[derive(Default)]
 struct Recorder {
     run_changes: RefCell<Vec<wire::FactoryRunChanged>>,
@@ -20,10 +16,7 @@ struct Recorder {
     pages: RefCell<HashMap<String, (String, String)>>,
     created: Cell<usize>,
     discarded: RefCell<Vec<String>>,
-    /// Simulate a crash right after a page is created, before it is recorded.
     die_after_create: Cell<bool>,
-    /// Runs once, inside the next `create_note`, before the page exists: a
-    /// stand-in for another worker acting while this one is between steps.
     before_create: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
@@ -78,7 +71,6 @@ fn crash_mid_transition_leaves_nothing_behind() {
     };
     let outbox_before = store::list_outbox(&file_db(dir.path()), &run.id).unwrap().len();
     {
-        // The daemon writes the transition and dies before COMMIT.
         let db = file_db(dir.path());
         let tx = rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate).unwrap();
         let applied = store::apply_command_in(&tx, &solo(), &run.id, &person(), &RunCommand::Pause, at(1)).unwrap();
@@ -93,7 +85,6 @@ fn crash_mid_transition_leaves_nothing_behind() {
     assert_eq!(kinds, vec!["run_started"], "no audit row survived");
     assert_eq!(store::list_outbox(&db, &run.id).unwrap().len(), outbox_before, "no outbox row survived");
     assert_eq!(store::verify_audit_chain(&db, "owner-solo").unwrap(), 2);
-    // Replaying after restart lands exactly once.
     store::apply_command(&db, &solo(), &run.id, &person(), &RunCommand::Pause, at(2)).unwrap();
     let kinds: Vec<String> = store::list_audit_events(&db, &solo(), Some(&run.id)).unwrap().into_iter().map(|event| event.event_kind).collect();
     assert_eq!(kinds, vec!["run_started", "run_paused"]);
@@ -121,8 +112,6 @@ fn restart_mid_outbox_dispatch_completes_exactly_once() {
     let rows = store::list_outbox(&old_daemon, &run.id).unwrap().len();
     assert_eq!(rows, 6, "start, take note, take stage, blueprint note, blueprint stage, decision");
 
-    // The old daemon claims everything, performs every effect, and dies before
-    // acking a single row. One Notes page is created and never recorded.
     let effects = Recorder::default();
     effects.die_after_create.set(true);
     let lock_old = || &old_daemon;
@@ -139,10 +128,8 @@ fn restart_mid_outbox_dispatch_completes_exactly_once() {
     assert_eq!(effects.created.get(), 2, "one page per revision so far");
     assert!(store::get_revision(&old_daemon, &solo(), &take.id).unwrap().unwrap().notes_page_id.is_none());
 
-    // The new daemon starts while the old leases are still live: nothing to do.
     let lock_new = || &new_daemon;
     assert_eq!(drain_outbox(&lock_new, &effects, "daemon-b", &|| at(30)).unwrap(), DrainReport::default());
-    // Once they expire it takes every row over and finishes it.
     let report = drain_outbox(&lock_new, &effects, "daemon-b", &|| at(70)).unwrap();
     assert_eq!(report, DrainReport { done: rows, retried: 0, dead: 0, lost: 0 });
     assert_eq!(effects.created.get(), 2, "no page was created twice");
@@ -153,11 +140,9 @@ fn restart_mid_outbox_dispatch_completes_exactly_once() {
     assert!(effects.pages.borrow().get(&note_tag(&blueprint.id)).unwrap().1.contains(&blueprint.sha256));
     assert!(statuses(&new_daemon, &run.id).iter().all(|status| *status == OutboxStatus::Done));
 
-    // The old daemon wakes up and tries to finish: fenced off.
     for item in &claimed {
         assert_eq!(store::ack(&old_daemon, &item.id, "daemon-a", item.attempts, at(71)).unwrap_err().code(), "lease_lost");
     }
-    // Draining again finds nothing; the hints went out at least once each.
     assert_eq!(drain_outbox(&lock_new, &effects, "daemon-b", &|| at(500)).unwrap(), DrainReport::default());
     assert!(effects.decisions.borrow().iter().any(|created| created.decision_id == decision.id));
     let last = effects.run_changes.borrow().last().cloned().unwrap();
@@ -201,7 +186,6 @@ fn a_failing_effect_backs_off_and_an_unknown_kind_goes_dead() {
     let report = drain_outbox(&lock, &effects, "w", &|| at(5)).unwrap();
     assert_eq!(report, DrainReport { done: 0, retried: 1, dead: 1, lost: 0 });
     assert_eq!(store::outbox_by_key(&db, &solo(), "odd").unwrap().unwrap().status, OutboxStatus::Dead);
-    // A notification for a run that is gone is simply done.
     store::enqueue(
         &db,
         &scope,
@@ -244,8 +228,6 @@ fn a_worker_that_lost_its_claim_mid_effect_records_nothing_and_discards_its_page
     let effects = std::rc::Rc::new(Recorder::default());
     let claimed = store::claim_due(&db_a, "daemon-a", at(10), Duration::seconds(60), 100).unwrap();
     let note = claimed.iter().find(|item| item.kind == store::OUTBOX_MATERIALIZE_NOTE).unwrap().clone();
-    // Daemon A looked for the page, found none, and stalls past its lease.
-    // Meanwhile daemon B takes the row over and finishes it.
     let b_effects = effects.clone();
     let b_path = dir.path().to_owned();
     *effects.before_create.borrow_mut() = Some(Box::new(move || {
@@ -256,7 +238,6 @@ fn a_worker_that_lost_its_claim_mid_effect_records_nothing_and_discards_its_page
     let lock_a = || &db_a;
     let error = handle_outbox_item(&lock_a, effects.as_ref(), "daemon-a", &note).unwrap_err();
     assert_eq!(error.code(), "lease_lost");
-    // B's page is on record; A's duplicate was discarded, not recorded.
     let recorded = store::get_revision(&db_b, &solo(), &revision.id).unwrap().unwrap().notes_page_id;
     assert_eq!(recorded.as_deref(), Some("page-1"));
     assert_eq!(*effects.discarded.borrow(), vec!["page-2".to_owned()]);
@@ -285,13 +266,10 @@ fn a_backlog_drains_in_one_pass_and_an_idle_outbox_takes_no_write_lock() {
     let effects = Recorder::default();
     let lock = || &db;
     assert_eq!(drain_outbox(&lock, &effects, "w", &|| at(1)).unwrap().done, OUTBOX_BATCH * 2 + 3);
-    // Nothing due: the claim must not open a write transaction. A reader
-    // holding a write lock elsewhere would make BEGIN IMMEDIATE fail.
     let changes_before = db.total_changes();
     assert!(store::claim_due(&db, "w", at(2), Duration::seconds(60), 10).unwrap().is_empty());
     assert_eq!(db.total_changes(), changes_before);
     assert!(db.is_autocommit());
-    // Done rows are pruned once they are old enough.
     assert_eq!(store::prune_outbox(&db, at(1)).unwrap(), 0, "kept while recent");
     assert_eq!(store::prune_outbox(&db, at(3600)).unwrap(), OUTBOX_BATCH * 2 + 3);
 }
@@ -309,7 +287,6 @@ fn an_abandoned_dead_row_never_crowds_out_live_ones() {
         .unwrap();
     };
     enqueue("spent", 1);
-    // A worker claims the one-attempt row and dies holding it.
     assert_eq!(store::claim_due(&db, "dead-worker", t0(), Duration::seconds(10), 1).unwrap().len(), 1);
     enqueue("live", 3);
     let claimed = store::claim_due(&db, "w", at(20), Duration::seconds(10), 1).unwrap();
@@ -363,8 +340,6 @@ fn personal_scope_is_the_signed_in_personal_owner_or_local() {
             [],
         )
         .unwrap();
-        // Signed in, owners not synced yet: refused, never the signed-out
-        // owner another account could also land in.
         assert_eq!(personal_scope(&db).unwrap_err().code(), "owner_pending");
         for (owner, kind, org) in [("own_team", "team", Some("org_9")), ("own_me", "person", None), ("own_org", "org", Some("org_9"))] {
             db.execute(
@@ -382,7 +357,6 @@ fn personal_scope_is_the_signed_in_personal_owner_or_local() {
     }
 }
 
-/// An initiative and an L2 run under it, both through the service.
 fn service_run(core: &BridgeCore) -> (wire::FactoryInitiative, wire::FactoryRun) {
     let initiative = create_initiative(
         core,
@@ -412,7 +386,6 @@ fn service_run(core: &BridgeCore) -> (wire::FactoryInitiative, wire::FactoryRun)
     (initiative, run)
 }
 
-/// Every `FactoryRunChanged` published so far.
 fn run_changes(events: &mut crate::events::EventReceiver) -> Vec<wire::FactoryRunChanged> {
     let mut changes = Vec::new();
     while let Ok(event) = events.try_recv() {
@@ -423,7 +396,6 @@ fn run_changes(events: &mut crate::events::EventReceiver) -> Vec<wire::FactoryRu
     changes
 }
 
-/// Stop the run, then check the lists and the audit chain.
 fn stop_and_list(core: &BridgeCore, initiative: &wire::FactoryInitiative, run: &wire::FactoryRun) {
     let listed = list_runs(core, &wire::RunListParams { initiative_id: Some(initiative.id.clone()), include_finished: false }).unwrap();
     assert_eq!(listed.runs.len(), 1);
@@ -451,7 +423,6 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
             .unwrap();
     let refused = prose.unwrap_err();
     assert_eq!(refused.code(), "missing_block");
-    // The call itself performs no side effects; the worker does.
     assert!(read_run(&core, &wire::RunGetParams { run_id: run.id.clone() }).unwrap().revisions[0].notes_page_id.is_none());
     drain(&core).unwrap();
     let read = read_run(&core, &wire::RunGetParams { run_id: run.id.clone() }).unwrap();
@@ -486,7 +457,6 @@ fn the_service_runs_a_goal_to_an_approved_blueprint() {
     assert!(changes.iter().all(|changed| changed.run_id == run.id && changed.initiative_id == initiative.id));
     assert_eq!(changes.last().unwrap().overlay, wire::FactoryRunOverlay::Running);
 
-    // Draining again creates no second page.
     assert_eq!(drain(&core).unwrap(), DrainReport::default());
     let tagged = core
         .notes
@@ -505,13 +475,11 @@ fn a_page_left_by_a_crashed_attempt_is_reused() {
         let (scope, _) = personal_scope(&db).unwrap();
         started(&db, &scope, machine::AutonomyTier::L1)
     };
-    // Record without the service so the outbox is not drained yet.
     let revision = {
         let db = core.db.lock().unwrap();
         let (scope, _) = personal_scope(&db).unwrap();
         store::record_blueprint(&db, &scope, &run.id, &agent(), &blueprint_reply(&[("a", &[])]), Utc::now()).unwrap()
     };
-    // A previous daemon created the page and died before recording it.
     let orphan = CoreEffects(&core).create_note("Onboarding", &revision.markdown, &note_tag(&revision.id)).unwrap();
     drain(&core).unwrap();
     let recorded = {

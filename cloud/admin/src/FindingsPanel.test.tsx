@@ -29,7 +29,6 @@ const titles = (host: HTMLElement) => [...host.querySelectorAll("li[data-finding
 const links = (host: HTMLElement, id: string) =>
   [...host.querySelectorAll<HTMLAnchorElement>(`li[data-finding="${id}"] a`)].map((link) => [link.textContent, link.getAttribute("href")]);
 
-/** Answers like the API: a PATCH changes the finding, and `open` leaves the rest out. */
 function store(findings: Finding[]) {
   const held = new Map(findings.map((finding) => [finding.finding_id, finding]));
   const cloud = new FakeCloud().on(FINDINGS, (sent) => {

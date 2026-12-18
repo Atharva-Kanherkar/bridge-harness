@@ -56,7 +56,6 @@ describe("SessionToolbar", () => {
     mount();
     expect(container.querySelectorAll("h1")).toHaveLength(1);
     expect(container.querySelector("h1")!.textContent).toBe("Orchestrator");
-    // The old header printed the harness twice: "Orchestrator · Claude · Claude Opus".
     expect(container.textContent).not.toContain("Orchestrator · Claude");
   });
 
@@ -79,8 +78,6 @@ describe("SessionToolbar", () => {
   it("carries the model and nothing else as quiet context", () => {
     mount();
     expect(container.textContent).toContain("Claude Opus");
-    // The branch and its dirty count were the line the user asked to lose; the
-    // count rides on the dock's Changes tab.
     expect(container.textContent).not.toContain("isolated worktree");
     expect(container.textContent).not.toContain("changed");
     expect(container.textContent).not.toMatch(/codex\/|feat\//);
@@ -118,7 +115,6 @@ describe("SessionToolbar", () => {
     const text = menu()!.textContent ?? "";
     expect(text).toContain("Browser");
     expect(text).toContain("Fullscreen");
-    // No End for a session that is not live, and no router entry without a repo.
     expect(text).not.toContain("End session");
     expect(text).not.toContain("Learning router");
   });
@@ -157,7 +153,6 @@ describe("SessionToolbar", () => {
     expect(row.className).toContain("u-traffic-inset");
     expect(row.className).toContain("pl-24");
     expect(row.className).not.toContain("pl-4");
-    // Leading edge of the row, ahead of the title, and desktop-only.
     const cluster = row.firstElementChild as HTMLElement;
     expect(cluster.textContent).toBe("Show sidebar");
     expect(cluster.className).toContain("sm:flex");
@@ -204,8 +199,6 @@ describe("SessionToolbar", () => {
     expect(onOpenNav).toHaveBeenCalledTimes(1);
   });
 
-  // Issue #1252: the panes moved to the Overview card, so the strip keeps no
-  // pane buttons of its own.
   it("folds dock panes into the overflow menu and leaves no pane buttons on the strip", () => {
     const onOpenPane = vi.fn();
     const dockPanes: DockPaneDescriptor[] = [
@@ -244,12 +237,10 @@ describe("SessionToolbar", () => {
     const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Toggle dock"]')!;
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector('[data-testid="dock-alert-toggle"]')).not.toBeNull();
-    // The open card already shows the alert on the pane's own row.
     mount({ dockPanes, dockOpen: false, overviewOpen: true });
     expect(container.querySelector('[data-testid="dock-alert-toggle"]')).toBeNull();
   });
 
-  // Contract: testing/feat-dock-clone.md §3.
   it("lists an alerting overflow pane in the menu, opens it, and marks it when it needs you", () => {
     const onOpenPane = vi.fn();
     const dockPanes: DockPaneDescriptor[] = [
@@ -288,8 +279,6 @@ describe("SessionToolbar trail chip", () => {
     mount({ trail: { ...trail, harnesses: [], sessionIds: ["s1"] }, onOpenTrail: vi.fn() });
     const chip = container.querySelector<HTMLButtonElement>('[data-testid="trail-chip"]')!;
     const classes = chip.className.split(/\s+/);
-    // Sized by the toolbar's own width, not the window's, and shrinkable: a
-    // rigid chip left the title one letter wide beside the sidebar.
     expect(classes).toContain("shrink");
     expect(classes).not.toContain("shrink-0");
     expect(classes.some(name => name.endsWith("/toolbar:inline-flex"))).toBe(true);

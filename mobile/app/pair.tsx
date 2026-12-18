@@ -1,6 +1,3 @@
-// A pairing link from the Camera app or a tap (bridge-companion://pair), or
-// a code pasted by hand. Both go through the same parser as a scan.
-
 import * as Clipboard from 'expo-clipboard'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { ClipboardPaste } from 'lucide-react-native'
@@ -33,7 +30,6 @@ export default function Pair() {
     router.replace('/pair-confirm')
   }
 
-  // Opened from a link: read it once and move on, so the code leaves the route.
   const linked = typeof params.code === 'string' ? params.code : null
   const [fromLink] = useState(() => (linked ? decodePairingOffer(PAIRING_LINK_PREFIX + linked, Date.now()) : null))
   useEffect(() => {

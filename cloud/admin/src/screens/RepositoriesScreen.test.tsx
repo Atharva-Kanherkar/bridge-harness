@@ -196,7 +196,6 @@ describe("a repository's page", () => {
     ]);
     expect(byText<HTMLAnchorElement>("Ada", "a").getAttribute("href")).toBe("/org_1/people/p_ada");
     expect(byText<HTMLAnchorElement>("p_bo@acme.test", "a").getAttribute("href")).toBe("/org_1/people/p_bo");
-    // The sessions read asks for the stored (lowercase) name, inside the page's range.
     const asked = reads(fake, SESSIONS)[0];
     expect(asked).toMatchObject({ repo: "acme/api", limit: "20" });
     expect(asked?.from).toBe(reads(fake, `${BASE}/Acme/API`)[0]?.from);

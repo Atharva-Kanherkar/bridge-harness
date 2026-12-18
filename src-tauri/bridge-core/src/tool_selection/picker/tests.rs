@@ -91,8 +91,6 @@ fn source_of(result: &GetChatToolsResult, kind: Kind) -> &ChatToolSource {
     result.sources.iter().find(|source| source.kind == kind).unwrap_or_else(|| panic!("no {kind:?} in {:#?}", result.sources))
 }
 
-/// A warm Codex runtime. It answers each read through the app-control path,
-/// or fails each one, and counts each call that could start work.
 struct Codex {
     owner: &'static str,
     asked: Arc<Mutex<Vec<String>>>,
@@ -137,7 +135,6 @@ impl crate::adapters::AdapterRuntime for Codex {
     }
 }
 
-/// A warm OpenCode runtime that answers the MCP list with a V1 map.
 struct OpenCode {
     listed: Value,
 }
@@ -184,7 +181,6 @@ fn a_cold_codex_chat_keeps_its_choice_and_waits_for_the_first_turn() {
     assert!(!runtime.available);
     assert_eq!(runtime.note.as_deref(), Some(COLD_NOTE));
     assert!(result.sources.iter().all(|source| source.note.as_deref() != Some(CODEX_SKILLS_NOTE)), "{:#?}", result.sources);
-    // No runtime started for the read.
     assert!(core.adapters.lock().unwrap().is_empty());
 
     let draft = of_draft(&core, "codex", None, Some("a"));
@@ -233,7 +229,6 @@ fn the_picker_stores_nothing_and_changes_no_launch_state() {
     let (_dir, core) = core();
     chat(&core, "codex-warm", "codex", None, Some("a"));
     save_row(&core, "codex-warm", json!({"harness": "codex", "codexSkillsOff": ["lint"]}));
-    // The warm runtime dropped the skills part at its launch.
     let applied = crate::tool_selection::AppliedTools {
         revision: 1,
         effective_hash: crate::tool_selection::all_on_hash("codex"),
@@ -251,8 +246,6 @@ fn the_picker_stores_nothing_and_changes_no_launch_state() {
     let before = rows();
     core.adapters.lock().unwrap().insert("codex-warm".to_owned(), Box::new(Codex { owner: "codex-warm", asked: Arc::default(), fail: false }));
 
-    // The read shows no `skills` key of the user, but the process runs each
-    // skill on, so the saved skill is fixed with the reason.
     let warm = of_session(&core, "codex-warm");
     let lint = item(&warm, Skill, "lint");
     assert_eq!((lint.state, lint.fixed_reason.as_deref()), (Fixed, Some(crate::tool_selection::CODEX_SKILLS_DROPPED_REASON)));
@@ -260,7 +253,6 @@ fn the_picker_stores_nothing_and_changes_no_launch_state() {
     assert_eq!(core.applied_tools.lock().unwrap().get("codex-warm"), Some(&applied), "the applied entry stays");
     assert!(!crate::tool_selection::stale(&core, "codex-warm"));
 
-    // A launch that applied the skills part lists the skills as units.
     let stored = crate::tool_selection::read(&core.db.lock().unwrap(), "codex-warm").unwrap().unwrap();
     let effective_hash = crate::tool_selection::ToolLaunch::from_row(&stored).effective_hash;
     let applied = crate::tool_selection::AppliedTools { skills_dropped: false, effective_hash, ..applied };
@@ -268,7 +260,6 @@ fn the_picker_stores_nothing_and_changes_no_launch_state() {
     assert_eq!(item(&of_session(&core, "codex-warm"), Skill, "lint").state, Off);
     assert_eq!(rows(), before);
 
-    // A cold chat keeps nothing of the warm read.
     core.adapters.lock().unwrap().clear();
     let cold = of_session(&core, "codex-warm");
     let lint = item(&cold, Skill, "lint");
@@ -296,7 +287,6 @@ fn a_failed_read_never_drops_a_saved_choice() {
     assert!(failed.iter().all(|source| !source.available && source.note.is_some()), "{failed:#?}");
     assert!(failed.iter().all(|source| source.note.as_deref() != Some(CODEX_SKILLS_NOTE)), "a failed read keeps its error");
 
-    // A row that fails its checks keeps its revision, so a save can replace it.
     let db = core.db.lock().unwrap();
     crate::chat_defaults::write(&db, crate::tool_selection::KIND, "codex-fail", &json!({"revision": 4, "harness": "codex", "serversOff": ["bridge"]})).unwrap();
     drop(db);
@@ -342,8 +332,6 @@ fn an_inherited_opencode_config_that_does_not_parse_shows_as_not_applied() {
         claude_skills: None,
         codex_skills_off: Vec::new(),
     };
-    // The guard reads the environment of Bridge, so the test calls the same
-    // check with a fixed value.
     assert_eq!(opencode_not_applied_reason(Some("{bad"), &choice.servers_off), Some(OPENCODE_CONFIG_REASON));
     let guarded = not_applied(selection.clone(), OPENCODE_CONFIG_REASON);
     assert_eq!((guarded.applies, guarded.not_applied_reason.as_deref()), (false, Some(OPENCODE_CONFIG_REASON)));
@@ -388,7 +376,6 @@ fn a_claude_draft_borrows_the_newest_init_of_the_same_account_and_workspace_firs
     chat(&core, "work", "claude", Some("work"), Some("a"));
     init(&core, "work", 1, &["salesforce"], &[]);
     chat(&core, "codex", "codex", None, Some("a"));
-    // A child chat never lends its init.
     core.db
         .lock()
         .unwrap()
@@ -450,13 +437,11 @@ fn update_returns_the_new_revision_or_the_refusal() {
     let params = UpdateChatToolsParams { session_id: "c".into(), expected_revision: 0, selection };
     assert_eq!(update(&core, &params).unwrap(), UpdateChatToolsResult { revision: Some(1), refusal: None });
 
-    // A send holds the input lease, so the save is refused and nothing changes.
     let lease = core.input_activity.read().unwrap();
     let refused = update(&core, &UpdateChatToolsParams { expected_revision: 1, ..params.clone() }).unwrap();
     assert_eq!(refused, UpdateChatToolsResult { revision: None, refusal: Some(SEND_BUSY.to_owned()) });
     drop(lease);
     assert_eq!(of_session(&core, "c").selection.revision, 1);
 
-    // A stale revision is an error, not a refusal.
     assert!(matches!(update(&core, &params), Err(BridgeError::Invalid(message)) if message.contains("changed in another window")));
 }

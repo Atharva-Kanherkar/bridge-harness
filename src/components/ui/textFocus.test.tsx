@@ -17,7 +17,6 @@ import { Textarea } from "./textarea";
 
 const SRC = join(__dirname, "../..");
 const LOOKS: Look[] = ["app", "chat"];
-/** A class that changes how a frame is drawn because something in it has focus. */
 const FRAME_FOCUS = /(?:focus-within|has-focus-visible|has-\[[^\]\s]*:focus[^\s"'`]*\])[^\s"'`]*:(?:border|ring|shadow|outline)[^\s"'`]*/g;
 
 let host: HTMLDivElement;

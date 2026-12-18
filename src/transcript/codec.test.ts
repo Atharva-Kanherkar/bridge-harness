@@ -15,12 +15,6 @@ const durable = (kind: string, payload: Record<string, unknown> = {}, overrides:
   tokenEstimate: null, createdAt: "now", ...overrides,
 });
 
-/**
- * The vocabulary the Rust normalizers and the durable writer own, and the
- * variant each kind has to land on. Table-driven because the point of the
- * codec is that this table is the whole of it: if a kind is missing here it is
- * missing from the codec, and the transcript will say so out loud.
- */
 const VOCABULARY: [kind: string, type: string][] = [
   ["message.delta", "message.delta"],
   ["message.completed", "message.completed"],
@@ -127,8 +121,6 @@ describe("normalizeAgentEvent", () => {
   });
 
   it("reports an unmapped kind once, not once per flush", () => {
-    // reduceConversation re-normalizes the whole live window on every 50ms
-    // flush; a kind nothing here has a name for must not log once per flush.
     const reported = vi.spyOn(console, "error").mockImplementation(() => undefined);
     normalizeAgentEvent(live("phantom.sighted"));
     normalizeAgentEvent(live("phantom.sighted"));
@@ -136,8 +128,6 @@ describe("normalizeAgentEvent", () => {
   });
 
   it("keeps a live raw provider frame out of the transcript", () => {
-    // It has no stable identity to reconcile against the durable twin the
-    // forest holds a moment later, so drawing it would double every raw row.
     expect(normalizeAgentEvent(live("provider.unknown"))).toMatchObject({ type: "raw", inspectable: false });
   });
 
@@ -169,7 +159,6 @@ describe("normalizeAgentEvent", () => {
     expect(patchOf({ changes: [{ path: "a.rs", diff: patch }, { path: "b.rs", diff: "@@ -9 +9 @@\n+c" }] }))
       .toBe(`${patch}\n@@ -9 +9 @@\n+c`);
     expect(patchOf({}, patch)).toBe(patch);
-    // ACP describes an edit as before/after text, not as a patch.
     expect(patchOf({ kind: "edit", update: { content: [{ type: "diff", path: "a.rs", oldText: "a", newText: "b" }] } }))
       .toContain("+b");
   });
@@ -186,9 +175,6 @@ describe("normalizeSessionEntry", () => {
   it.each(["approval.settled", "commands.updated", "mode.updated", "config.updated"])(
     "keeps a replayed ACP %s out of the conversation, as the live frame is",
     kind => {
-      // The payloads `acp_events.rs` and `acp_session.rs` persist. Replayed as
-      // notices they drew "Approval settled" and "3 commands" as tool rows, so
-      // every ACP run read "used 2 tools" more than it ran.
       const payloads: Record<string, Record<string, unknown>> = {
         "approval.settled": { status: "selected", data: { requestId: 0, outcome: "selected" }, providerMeta: { adapter: "antigravity-acp" } },
         "commands.updated": { title: "3 commands", data: { sessionUpdate: "available_commands_update", availableCommands: [] } },
@@ -201,7 +187,6 @@ describe("normalizeSessionEntry", () => {
   );
 
   it("draws an imported harness compaction as Context compacted, not a Bridge checkpoint", () => {
-    // The exact payload the importer stores (bridge-core import_bundle::lower_compaction).
     const imported = normalizeSessionEntry(durable("context.compacted", {
       sourceId: "c1", role: "system", kind: "context.compacted", status: "completed", title: "Context compacted",
       text: "Summary: fixed the invoice email header.", data: { harness: "claude", summary: "Summary: fixed the invoice email header." },
@@ -209,7 +194,6 @@ describe("normalizeSessionEntry", () => {
     }));
     expect(imported?.type).toBe("context.compacted");
     expect((imported as { title?: string }).title).toBe("Context compacted");
-    // The kind the importer used to write is Bridge's own checkpoint.
     const old = normalizeSessionEntry(durable("compaction", { schemaVersion: 1, summary: "Summary", imported: true }));
     expect(old?.type).not.toBe("context.compacted");
   });
@@ -248,24 +232,15 @@ describe("normalizeSessionEntry", () => {
       .toMatchObject({ type: "model.change" });
   });
 
-  /**
-   * Which runtime a row came from is the row's fact, not the session's. Both
-   * doors read it off `providerMeta` — live from the event, durably from the
-   * copy `store::session_event_in_transaction` writes into the payload.
-   */
   it("carries the originating adapter onto the envelope from both doors", () => {
     expect(normalizeAgentEvent(live("error", { text: "boom", providerMeta: { adapter: "codex" } })).envelope.adapter)
       .toBe("codex");
     expect(normalizeSessionEntry(durable("error", { text: "boom", providerMeta: { adapter: "codex" } }))?.envelope.adapter)
       .toBe("codex");
-    // An entry stored before the stamp existed simply has none; nothing guesses.
     expect(normalizeSessionEntry(durable("error", { text: "boom" }))?.envelope.adapter).toBeUndefined();
   });
 
   it("reads a live error's text from the same places its replay does", () => {
-    // The two doors used to disagree: live read only `text`, replay fell back
-    // to `data.error.message`. One failure then said two different things —
-    // and the merge, which matches errors on their words, kept both rows.
     const nested = { data: { error: { message: "You've hit your usage limit." } } };
     expect(normalizeAgentEvent(live("error", nested))).toMatchObject({ type: "error", text: "You've hit your usage limit." });
     expect(normalizeSessionEntry(durable("error", nested))).toMatchObject({ type: "error", text: "You've hit your usage limit." });
@@ -277,8 +252,6 @@ describe("normalizeSessionEntry", () => {
   });
 
   it("draws the compacted card from the harness's own boundary, live and replayed", () => {
-    // The card exists to say the provider's context actually shrank, so it is
-    // drawn from the provider's own report and nowhere else.
     const facts = { harness: "claude", trigger: "auto", preTokens: 184_000, postTokens: 22_500 };
     const liveEvent = normalizeAgentEvent(live("context.compacted", { status: "completed", data: facts }));
     expect(liveEvent).toMatchObject({
@@ -291,7 +264,6 @@ describe("normalizeSessionEntry", () => {
       text: "Claude summarised its context, 184k tokens down to 23k tokens.",
     });
 
-    // The durable twin reads the same, from the stored `data` wrapper.
     const replayed = normalizeSessionEntry(durable("context.compacted", { status: "completed", title: "Context compacted", data: facts }));
     expect(replayed).toMatchObject({
       type: "context.compacted",
@@ -309,8 +281,6 @@ describe("normalizeSessionEntry", () => {
   });
 
   it("names a token figure only when the provider sent one", () => {
-    // Codex and OpenCode report a boundary with no numbers at all. A zero
-    // rendered as a figure would read as "the context shrank to nothing".
     for (const harness of ["codex", "opencode"]) {
       const event = normalizeAgentEvent(live("context.compacted", { data: { harness } }));
       expect(event).toMatchObject({ type: "context.compacted", preTokens: undefined, postTokens: undefined });
@@ -319,15 +289,11 @@ describe("normalizeSessionEntry", () => {
     expect(normalizeAgentEvent(live("context.compacted", { data: { harness: "codex" } })))
       .toMatchObject({ text: "Codex summarised its own context." });
 
-    // A boundary that summarized everything reports no post figure.
     expect(normalizeAgentEvent(live("context.compacted", { data: { harness: "claude", preTokens: 90_000 } })))
       .toMatchObject({ text: "Claude summarised its context at 90k tokens." });
   });
 
   it("does not let a Bridge checkpoint claim the context shrank", () => {
-    // Committing a Bridge checkpoint writes forest entries and moves the
-    // session head. It never touches the adapter, so on a hot session the
-    // provider's context is exactly as full as it was.
     expect(normalizeSessionEntry(durable("compaction", { summary: "Kept the API stable", reason: "phase_boundary" })))
       .toMatchObject({ type: "compaction", phase: "completed", title: "Checkpoint saved", text: "Kept the API stable" });
     expect(normalizeSessionEntry(durable("compaction.requested", { reason: "manual" })))
@@ -368,8 +334,6 @@ describe("a compaction in flight", () => {
   });
 
   it("is not closed by a turn opening around it", () => {
-    // Claude and Codex both open a turn for a `/compact` they were asked for,
-    // after Bridge has already announced it.
     expect(compactionInFlight([compacting(1), closing("turn.started", 2)])).toMatchObject({ since: 1000 });
   });
 

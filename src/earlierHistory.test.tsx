@@ -13,7 +13,6 @@ const chain = (sessionId: string, count: number): SessionEntry[] => Array.from({
   contextVisibility: "eligible", tokenEstimate: null, createdAt: "now",
 }));
 
-/** What the daemon would answer for a chat whose whole branch is `all`. */
 function pageOf(all: readonly SessionEntry[], beforeEntryId: string, limit = EARLIER_PAGE_ENTRIES): EarlierEntries {
   const index = all.findIndex(entry => entry.id === beforeEntryId);
   const entries = index <= 0 ? [] : all.slice(Math.max(0, index - limit), index);
@@ -67,7 +66,6 @@ describe("earlierAnchor", () => {
     expect(earlierAnchor(all, "missing")).toBeNull();
   });
   it("follows the active branch, not the oldest entry held", () => {
-    // A sibling branch reaching further back is not this branch's history.
     const sibling = { ...all[2]!, id: "sib", parentEntryId: "s-1", sequence: 20 };
     expect(earlierAnchor([...all.slice(1, 3), sibling, ...all.slice(5)], "s-9")).toBe("s-5");
   });
@@ -140,7 +138,6 @@ describe("useEarlierHistory", () => {
     const probe = await mount({ sessionId: "s", entries: live.slice(700, 1000), leaf: "s-999" });
     await load();
     expect(branchLength("s-999")).toBe(700);
-    // The chat keeps running: each poll's window is the newest 300 entries.
     for (const end of [1100, 1250, 1400, 1600]) {
       await probe.update({ sessionId: "s", entries: live.slice(end - 300, end), leaf: `s-${end - 1}` });
       expect(branchLength(`s-${end - 1}`)).toBe(end - 300);
@@ -183,7 +180,6 @@ describe("useEarlierHistory", () => {
     await act(async () => { answer(pageOf(all, "s-700")); });
     expect(latest.entries).toBe(other);
     expect(latest.loading).toBe(false);
-    // Coming back starts from the snapshot again, not from a page fetched for it while away.
     await probe.update({ sessionId: "s", entries: window, leaf: "s-999" });
     expect(latest.entries).toBe(window);
     await probe.unmount();
@@ -193,7 +189,6 @@ describe("useEarlierHistory", () => {
     vi.spyOn(bridgeApi, "earlierEntries").mockImplementation(async (_sessionId, before, limit) => pageOf(all, before, limit));
     const probe = await mount({ sessionId: "s", entries: window, leaf: "s-999" });
     await load();
-    // The session swaps a commit before its forest does.
     await probe.update({ sessionId: "s", entries: chain("t", 10), leaf: "t-9" });
     expect(latest.entries?.every(entry => entry.sessionId === "s")).toBe(true);
     await probe.unmount();

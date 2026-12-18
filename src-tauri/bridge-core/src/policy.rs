@@ -60,9 +60,6 @@ impl RouteReason {
         }
     }
 
-    /// What the decision-maker — orchestrator or human — can actually do about
-    /// this reason. Projected into the parent's routing notice and the approval
-    /// card so neither has to guess why a launch stopped.
     pub fn remediation(self) -> &'static str {
         match self {
             Self::OwnedPathProvenanceRequired => {
@@ -110,11 +107,8 @@ impl RouteReason {
 pub struct OwnedPathProvenance {
     pub trusted_paths: Vec<String>,
     pub source_entry_ids: Vec<String>,
-    /// The user accepted this turn's card for a writer that named no paths.
-    /// No path list can express that grant, so it is its own fact.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unscoped_write_approved: bool,
-    /// Full access was on, which authorizes whatever scope the agent proposed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub full_access: bool,
 }
@@ -198,11 +192,6 @@ pub struct PolicyConfig {
     pub max_capability_units_per_turn: i64,
 }
 
-/// Count budgets default to unlimited. Every worker is its own process in its
-/// own read-only sandbox or worktree, so running them side by side is safe;
-/// the gates that protect correctness (depth, write scope, one writer per
-/// worktree, approvals, independent verification) are not counts and stay.
-/// A workspace can still set its own caps in worker settings.
 impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
@@ -218,8 +207,6 @@ impl Default for PolicyConfig {
 }
 
 impl PolicyConfig {
-    /// The caps the policy shipped with before counts became unlimited. Tests
-    /// that exercise the budget gates opt into them explicitly.
     pub fn capped() -> Self {
         Self {
             max_concurrent_workers: 2,
@@ -289,7 +276,6 @@ impl PolicyEngine {
             );
         }
 
-        // Do not ask the user to approve work that cannot pass a hard limit.
         if input.requires_user_approval {
             return outcome(RouteDecision::RequireUserApproval, RouteReason::UserApprovalRequired, 0);
         }
@@ -305,10 +291,6 @@ impl PolicyEngine {
         if writer_conflict(input, self.config.max_writers_per_worktree) {
             return outcome(RouteDecision::Queue, RouteReason::WriterConflict, units);
         }
-        // `Isolated` is a promise to the caller that the worker's writes land in
-        // their own checkout. A lone isolated writer used to skip the child
-        // worktree entirely and mutate the shared task worktree, so the promise
-        // held only when a second writer happened to be active.
         let requires_child_worktree = input.request.write_mode == WriteMode::Isolated;
         if requires_child_worktree && !input.child_worktrees_available {
             return outcome(
@@ -339,8 +321,6 @@ impl PolicyEngine {
     }
 }
 
-/// Whether the user authorized this exact claim themselves, by a `Write scope:`
-/// line or an accepted card, without leaning on Full access.
 pub fn scope_explicitly_authorized(claimed: &[String], provenance: &OwnedPathProvenance) -> bool {
     (claimed.is_empty() && provenance.unscoped_write_approved)
         || owned_paths_are_provenanced(claimed, &provenance.trusted_paths)
@@ -378,10 +358,6 @@ fn trusted_pattern_covers(scope: &str, claim: &str) -> bool {
     claim_literal.starts_with(&descendant_prefix)
 }
 
-/// Does any owned-path pattern cover this concrete repository path? Used to
-/// check derived repository evidence against the lease a worker was granted:
-/// paths outside every pattern are writes the worker was never authorized to
-/// make.
 pub fn owned_paths_cover_path(patterns: &[String], path: &str) -> bool {
     let Ok(path) = normalize_owned_pattern(path) else {
         return false;
@@ -393,15 +369,10 @@ pub fn owned_paths_cover_path(patterns: &[String], path: &str) -> bool {
         if glob_matches(pattern, path.as_str()) {
             return true;
         }
-        // `Write scope: src` is accepted by `trusted_pattern_covers` and by the
-        // overlap check, so it must grant `src/foo.rs` here too — otherwise a
-        // valid lease would mark every write out of scope.
         !pattern.contains(['*', '?', '[']) && path.starts_with(&format!("{pattern}/"))
     })
 }
 
-/// Match one normalized pattern against one normalized path. `**` spans path
-/// separators, `*` and `?` do not.
 pub(crate) fn glob_matches(pattern: &str, path: &str) -> bool {
     let pattern: Vec<&str> = pattern.split('/').collect();
     let path: Vec<&str> = path.split('/').collect();
@@ -410,7 +381,6 @@ pub(crate) fn glob_matches(pattern: &str, path: &str) -> bool {
 
 fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
     match pattern.split_first() {
-        // A trailing `**` covers the rest, including nothing.
         None => path.is_empty(),
         Some((&"**", rest)) => {
             if rest.is_empty() {
@@ -430,8 +400,6 @@ fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
 fn segment_matches(pattern: &str, segment: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let segment: Vec<char> = segment.chars().collect();
-    // Iterative wildcard match with backtracking: linear in the common case and
-    // never recurses, so a hostile pattern cannot blow the stack.
     let (mut p, mut s) = (0usize, 0usize);
     let (mut star, mut star_s) = (None, 0usize);
     while s < segment.len() {
@@ -707,8 +675,6 @@ impl UsageReport {
     }
 }
 
-/// True the first time a session reports a request without a window figure.
-/// Process-wide; a restart may log a session once more, which is fine.
 fn first_missing_window_for(session_id: &str) -> bool {
     static LOGGED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
         std::sync::OnceLock::new();
@@ -747,15 +713,6 @@ fn decimal_alias(value: &Value, keys: &[&str]) -> Option<f64> {
     })
 }
 
-/// Write one ledger row per request per model for a provider `usage.updated`
-/// event.
-///
-/// The provider-specific normalization lives in [`crate::usage`]; this binds
-/// each record to its prompt compilation or, failing that, the session's own
-/// harness and model, then prices it. A row the provider priced keeps that
-/// figure (`provider_reported`); one it did not is priced from the rate table
-/// when the model has a rate (`model_priced`) and otherwise stays `unpriced`
-/// with no cost — never a zero standing in for a price.
 pub fn record_provider_usage(
     db: &Connection,
     workspace_id: &str,
@@ -772,8 +729,6 @@ pub fn record_provider_usage(
         && records.iter().any(|record| record.context_used_tokens.is_none())
         && first_missing_window_for(session_id)
     {
-        // Once per session: a server that omits the figure omits it on every
-        // step, and one line per frame would bury everything else.
         eprintln!(
             "[bridge] usage: OpenCode sent a step without an input token count for {session_id}; \
              its window used stays unknown (later steps in this session are not logged)"
@@ -783,11 +738,6 @@ pub fn record_provider_usage(
         Some(turn_id) => store::prompt_compilation_for_turn(db, session_id, turn_id)?,
         None => store::latest_prompt_compilation(db, session_id)?,
     };
-    // A compilation binds to one turn per launch, while a session runs many
-    // turns, so most rows find no match above and used to land with every
-    // dimension NULL — 13,178 of them locally. Harness and model are the two
-    // the session itself already knows; the rest genuinely belong to a
-    // compilation and stay NULL rather than being invented here.
     let session_dimensions = if prompt.is_none() {
         store::session_harness_and_model(db, session_id)?
     } else {
@@ -805,10 +755,6 @@ pub fn record_provider_usage(
             workspace_id: workspace_id.into(),
             session_id: Some(session_id.into()),
             turn_id: turn_id.map(str::to_owned),
-            // The provider's own input figure, whatever it includes: exclusive
-            // for Anthropic, cache-inclusive elsewhere. `uncached_input_tokens`
-            // is the comparable column; this one stays as reported so old and
-            // new rows read the same way.
             input_tokens: match record.tokens.exact_total_formula {
                 ExactTotalFormula::AnthropicExclusiveInputPlusCacheAndOutput => {
                     record.tokens.uncached_input_tokens
@@ -859,9 +805,6 @@ pub fn record_provider_usage(
             row.harness = Some(harness.clone());
             row.model = model.clone();
         }
-        // Attribute usage to the serving model when Codex reroutes, or to
-        // the provider's per-request model (Claude's `modelUsage`, OpenCode's
-        // `modelID`). Prompt and session models remain what Bridge asked for.
         if let Some(model) = record.serving_model.as_ref().or(record.model.as_ref()) {
             row.model = Some(model.clone());
         }
@@ -941,9 +884,6 @@ fn worker_from_lease(db: &Connection, lease: WorkerLease) -> Result<WorkerSnapsh
     })
 }
 
-/// Persist the routing decision. Returns the approval id when the decision
-/// raised (or re-used) a pending approval card, so the caller can report an
-/// approval-pending launch instead of a failure.
 pub fn record_decision(
     db: &Connection,
     parent_session_id: &str,
@@ -1004,8 +944,6 @@ pub fn record_decision(
         payload["approvalType"] = Value::String("delegation_path_scope".into());
         payload["status"] = Value::String("pending".into());
         payload["title"] = Value::String("Approve delegation write scope".into());
-        // An empty scope used to read "write only within: " with nothing
-        // after it, which asks the user to approve a limit that is not there.
         let scope = if request.owned_paths.is_empty() {
             "Allow this worker to write with no path limit; it named no owned paths".to_owned()
         } else {
@@ -1150,9 +1088,6 @@ fn parse_write_mode(value: &str) -> WriteMode {
 #[cfg(test)]
 mod tests {
 
-    /// Evidence paths are compared against the lease with this, so its reading of
-    /// a pattern must match the reading used to *grant* the lease. `src` and
-    /// `src/**` both authorize `src/foo.rs`.
     #[test]
     fn owned_path_coverage_matches_how_the_lease_was_granted() {
         let scope = |values: &[&str]| {
@@ -1179,7 +1114,6 @@ mod tests {
                 "{pattern:?}"
             );
         }
-        // `*` and `?` stay inside one segment.
         assert!(owned_paths_cover_path(&scope(&["src/*.rs"]), "src/foo.rs"));
         assert!(!owned_paths_cover_path(
             &scope(&["src/*.rs"]),
@@ -1189,7 +1123,6 @@ mod tests {
             &scope(&["src/f?o.rs"]),
             "src/foo.rs"
         ));
-        // An exact file authorizes only itself.
         assert!(owned_paths_cover_path(
             &scope(&["src/index.css"]),
             "src/index.css"
@@ -1198,7 +1131,6 @@ mod tests {
             &scope(&["src/index.css"]),
             "src/index.css.map"
         ));
-        // A traversal attempt is never covered.
         assert!(!owned_paths_cover_path(
             &scope(&["src/**"]),
             "../secrets.env"
@@ -1863,17 +1795,11 @@ mod tests {
         assert_eq!(report.output_tokens, Some(10));
         assert_eq!(report.cache_read_tokens, Some(70));
         assert_eq!(report.cache_write_tokens, Some(5));
-        // Codex reports no uncached figure of its own; `record_provider_usage`
-        // derives it, because `inputTokens` is inclusive of both cache figures.
         assert_eq!(report.uncached_input_tokens, None);
     }
 
     #[test]
     fn a_codex_frame_without_a_last_breakdown_records_nothing() {
-        // The regression this guards: the normalizer preserves the raw frame so
-        // `modelContextWindow` stays readable, and without an explicit `usage`
-        // key the recursive alias search reaches `tokenUsage.total` and books
-        // the cumulative thread counter as if it were one request.
         let events = crate::agent::normalize_codex_message(&json!({
             "method":"thread/tokenUsage/updated",
             "params":{
@@ -1951,7 +1877,6 @@ mod tests {
         assert!(first_missing_window_for(&session));
         assert!(!first_missing_window_for(&session), "the second step is not logged");
         assert!(first_missing_window_for(&format!("{session}-other")), "another session logs once too");
-        // The row is still written, with the window left unknown.
         assert!(record_provider_usage(&db, "w", "parent", None, "provider.opencode", &step).unwrap());
         let rows = store::usage_ledger(&db, "w", Some("parent")).unwrap();
         assert_eq!(rows[0].context_used_tokens, None);
@@ -1961,8 +1886,6 @@ mod tests {
     #[test]
     fn provider_usage_falls_back_to_the_session_harness() {
         let db = database();
-        // No compilation is bound to this turn, which is the common case once a
-        // session runs more than one turn per launch.
         assert!(record_provider_usage(
             &db,
             "w",
@@ -1974,16 +1897,12 @@ mod tests {
         .unwrap());
         let rows = store::usage_ledger(&db, "w", Some("parent")).unwrap();
         assert_eq!(rows[0].harness.as_deref(), Some("codex"));
-        // Only the session's own dimensions are filled in; the rest still
-        // belong to a compilation.
         assert_eq!(rows[0].stable_prefix_id, None);
         assert_eq!(rows[0].role, None);
         assert_eq!(rows[0].restoration_mode, None);
         assert_eq!(rows[0].cross_harness_reuse, None);
-        // input includes both cache figures for Codex, so uncached nets out.
         assert_eq!(rows[0].uncached_input_tokens, Some(5));
 
-        // A matching compilation still wins over the session row.
         let compilation = crate::model::PromptCompilationRecord {
             id: 0,
             session_id: "parent".into(),
@@ -2067,8 +1986,6 @@ mod tests {
             let db = database();
             db.execute("UPDATE sessions SET model='gpt-5' WHERE id='parent'", [])
                 .unwrap();
-            // Distinct deterministic rates prove that attribution and pricing
-            // both follow the serving model, including the cache discount.
             usage_pricing::set_price_override(
                 &db, "gpt-5", 10_000_000, 20_000_000, Some(1_000_000), None,
             )
@@ -2138,7 +2055,6 @@ mod tests {
                 assert_eq!(prompt.model.as_deref(), Some("gpt-5"));
             }
 
-            // The same persisted rows feed usage/cache totals grouped by model.
             db.execute("UPDATE usage_ledger SET created_at='2026-01-01T12:00:00Z'", [])
                 .unwrap();
             let summary = crate::usage_summary::summarize(&db, &crate::usage_summary::UsageSummaryRequest {

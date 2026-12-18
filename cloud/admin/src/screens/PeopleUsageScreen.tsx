@@ -12,13 +12,6 @@ import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatPercent, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { PersonUsageScreen } from "./PersonUsageScreen";
 
-/**
- * The People list (#1430): everyone the organization records, or everyone in
- * the caller's teams, with a column group per agent harness. It is for
- * spotting who needs help or a different plan, so it sorts by active days and
- * never by tokens unless someone asks. `/{org_id}/people/{person_id}` opens
- * one person's page.
- */
 export function PeopleUsageScreen(props: ScreenProps) {
   const raw = usePath().split("/")[3];
   let personId: string | null = null;
@@ -59,13 +52,10 @@ const EXPORT_PAGE = 200;
 
 type Harnesses = PeopleList["harnesses"];
 
-/** One column of the list: what it says on screen, in the CSV, and what it sorts by. */
 export interface PeopleColumn {
   id: string;
-  /** The harness group it sits under, or null for the person columns. */
   group: string | null;
   header: string;
-  /** A short line under the header. */
   note?: string;
   sort: string | null;
   numeric: boolean;
@@ -113,7 +103,6 @@ function harnessColumns(item: Harnesses[number]): PeopleColumn[] {
 
 const personLabel = (row: PeopleRow) => row.name || row.email || row.person_id;
 
-/** Every column the list shows, in order: the person, then a group per harness. */
 export function peopleColumns(harnesses: Harnesses, orgId: string): PeopleColumn[] {
   return [
     {
@@ -161,14 +150,8 @@ export function peopleColumns(harnesses: Harnesses, orgId: string): PeopleColumn
   ];
 }
 
-/** "Not billed" reads "not billed" inside a header; "API keys" keeps its capitals. */
 const inHeader = (note: string) => (note.slice(1, 2) === note.slice(1, 2).toLowerCase() ? note.charAt(0).toLowerCase() + note.slice(1) : note);
 
-/**
- * The list as CSV: the columns on screen, in their order, a harness column
- * named with its harness. The Person cell shows a name over an email, so the
- * CSV gives the email its own column.
- */
 export function peopleCsv(columns: PeopleColumn[], rows: PeopleRow[]): string {
   const header = columns.flatMap((column) => {
     if (column.id === "person") return [column.header, "Email"];
@@ -490,4 +473,3 @@ function PeopleUsageList({ api, org }: ScreenProps) {
     </section>
   );
 }
-

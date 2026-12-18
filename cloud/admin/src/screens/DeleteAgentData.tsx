@@ -4,12 +4,6 @@ import type { Api } from "../api";
 import { ConfirmDialog, Notice } from "../ui";
 import { formatCount } from "../usage";
 
-/**
- * Delete one person's recorded agent work (#1436): an org owner's button on
- * the person page, everything; or the person's own on My usage when the
- * policy allows, their content, keeping the daily totals budgets and seats
- * rest on. An org owner's own is everything too.
- */
 export function DeleteAgentData({
   api,
   orgId,
@@ -22,11 +16,8 @@ export function DeleteAgentData({
   api: Api;
   orgId: string;
   personId: string;
-  /** The signed-in person's own data. */
   own: boolean;
-  /** The caller is an org owner: everything is deleted, not only content. */
   owner: boolean;
-  /** Who it is, for the dialog, when it is someone else. */
   name: string;
   onDeleted: () => void;
 }) {

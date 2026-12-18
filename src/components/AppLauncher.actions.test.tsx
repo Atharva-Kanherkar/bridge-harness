@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// Contract: testing/feat-t3-inspired-chat-ui.md §G. Typing in the launcher
-// finds the keymap's commands, each with its real chord, and runs them through
-// the dispatcher the chord uses.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act } from "react";
@@ -34,7 +31,6 @@ const chats = [
   { id: "c2", title: "Polish the Deck shell", detail: "bridge" },
 ];
 
-// Strip order, the way App hands it over: Work first, past the digit chords.
 const dockPanes: LauncherDockPane[] = [
   { id: "work", label: "Work", icon: ListChecks },
   { id: "changes", label: "Changes", icon: FileCode2 },
@@ -109,7 +105,6 @@ describe("launcher actions", () => {
     ]);
     expect(chordLabel("toggle-dock")).toBe("⌥⌘0");
     expect(chordLabel("open-dock-pane")).toBe("⌥⌘1-9");
-    // The sheet lists those chords too, and says where.
     expect(rows("help")).toEqual([`Keyboard shortcutsView › Toggle the dock${chordLabel("show-shortcuts")}`]);
     expect(sections().at(-1)).toBe("help");
   });
@@ -147,7 +142,6 @@ describe("launcher actions", () => {
       .find(item => item.id === "commands")?.items.map(item => (item.kind === "command" ? item.action.id : ""));
     expect(find("stop")).toEqual(["interrupt-turn"]);
     expect(find("the dock")).toEqual(["toggle-dock", "expand-dock"]);
-    // Inside a word is not a start of one.
     expect(find("ock")).toBeUndefined();
   });
 
@@ -177,11 +171,9 @@ describe("launcher actions", () => {
   it("teaches the keys for the active row in the footer", async () => {
     await mount();
     const footer = () => document.querySelector('[role="status"]')!.parentElement!.textContent;
-    // An app teaches Open and the pin chord, and the pin follows its state.
     await moveTo("Notes");
     expect(footer()).toBe("↑↓Move⌘PPin↵Open Notes");
     await type("dock");
-    // A command with a submenu teaches → before Enter.
     await moveTo("Open dock pane");
     expect(footer()).toContain("→Open");
     expect(footer()).toContain("↵Show dock panes");
@@ -213,8 +205,6 @@ describe("launcher submenus", () => {
     expect(sections()).toEqual(["submenu"]);
     expect(input().value).toBe("");
     expect(input().getAttribute("aria-label")).toBe("Search Open dock pane");
-    // Strip order; the chord is the pane's place in DOCK_PANES, and Work,
-    // past the ninth, has none.
     expect(rows("submenu")).toEqual(["Work", "Changes⌥⌘1", "Code⌥⌘2", "Terminal⌥⌘3", "Browser⌥⌘4"]);
     await type("term");
     await press("Enter");
@@ -312,9 +302,6 @@ describe("launcher submenus", () => {
   });
 });
 
-// The launcher lists commands; the keymap declares them and App's dispatcher
-// runs them. A command added to one and not the others is the drift this
-// guards: a row that runs nothing, or a command the launcher silently forgot.
 describe("launcher actions against the keymap and the dispatcher", () => {
   const listed = LAUNCHER_COMMANDS.map(command => command.id as string);
   const skipped = Object.keys(LAUNCHER_SKIPPED);
@@ -338,8 +325,6 @@ describe("launcher actions against the keymap and the dispatcher", () => {
   });
 
   it("claims no key a keymap chord answers to", () => {
-    // ↑↓ ← → ↵ ⌫ are the launcher's own, local to its box. None may also be a
-    // command, or the window dispatcher would answer it first.
     const stroke = (key: string): KeyStroke => ({ key, code: key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false });
     for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Backspace"]) {
       expect(matchShortcut(stroke(key)), key).toBeUndefined();

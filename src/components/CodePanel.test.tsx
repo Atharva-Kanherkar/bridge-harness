@@ -6,9 +6,6 @@ import { bridgeApi } from "../api";
 import { CodePanel, OPEN_FILE_PROBE_MS } from "./CodePanel";
 import { STATS_REFRESH_DEBOUNCE_MS } from "./ChangesPanel";
 
-// CodeMirror owns a real DOM and its own measurement loop, neither of which
-// jsdom provides usefully. The document itself is covered by `fileBuffer`
-// tests; what this file checks is the panel's wiring around it.
 vi.mock("./editor/CodeEditor", async () => {
   const { useEffect, useRef } = await vi.importActual<typeof import("react")>("react");
   return {
@@ -18,7 +15,6 @@ vi.mock("./editor/CodeEditor", async () => {
     }) {
       const node = useRef<HTMLTextAreaElement>(null);
       const seen = useRef(syncDoc?.version ?? 0);
-      // The real editor applies `syncDoc` in place and reports the change.
       useEffect(() => {
         if (!syncDoc || syncDoc.version === seen.current || !node.current) return;
         seen.current = syncDoc.version;
@@ -64,8 +60,6 @@ const click = async (element: Element | null | undefined) => {
   await act(async () => { (element as HTMLElement).click(); });
 };
 
-/** React listens for `input` via its own value tracker, so a bare
- *  `element.value = x` is invisible to it. */
 const typeInto = async (element: HTMLTextAreaElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
@@ -95,7 +89,6 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-
 const settleDrift = async () => {
   await act(async () => {
     await new Promise(resolve => setTimeout(resolve, STATS_REFRESH_DEBOUNCE_MS + 40));
@@ -104,8 +97,6 @@ const settleDrift = async () => {
 
 describe("CodePanel", () => {
   it("draws depth as indent guides rather than computed padding", async () => {
-    // C15. Guides *are* the indent, so a row at depth n has exactly n of
-    // them; padding alone gave a deep tree no visible trunk to hang off.
     await render();
     const guides = (name: string) =>
       rowNamed(name)!.querySelectorAll("span[aria-hidden].border-r").length;
@@ -116,29 +107,23 @@ describe("CodePanel", () => {
     expect(guides("components/ui")).toBe(1);
     await click(rowNamed("components/ui"));
     expect(guides("button.tsx")).toBe(2);
-    // And no row falls back to an inline padding offset.
     for (const row of rows()) expect((row as HTMLElement).style.paddingLeft).toBe("");
   });
 
   it("gives a directory a folder glyph that follows its expanded state", async () => {
-    // C13/C16. The glyph is the only cue that distinguishes a directory from
-    // a file at the same depth, so it has to actually change on toggle.
     await render();
     const glyph = (name: string) => rowNamed(name)!.querySelector("svg:not(.lucide-chevron-right)")?.getAttribute("class") ?? "";
     const collapsed = glyph("src");
     await click(rowNamed("src"));
     expect(glyph("src")).not.toBe(collapsed);
-    // A file's glyph is tinted from the syntax ramp; a directory's is not.
     expect(glyph("App.tsx")).toMatch(/text-syn-/);
     expect(glyph("src")).not.toMatch(/text-syn-/);
-    // Every glyph is decorative — the row's text is the accessible name.
     for (const svg of rowNamed("App.tsx")!.querySelectorAll("svg")) {
       expect(svg.getAttribute("aria-hidden")).toBe("true");
     }
   });
 
   it("marks only directories as expandable", async () => {
-    // C17, restated: the glyph work must not put aria-expanded on files.
     await render();
     expect(rowNamed("src")!.getAttribute("aria-expanded")).toBe("false");
     expect(rowNamed("README.md")!.hasAttribute("aria-expanded")).toBe(false);
@@ -171,7 +156,6 @@ describe("CodePanel", () => {
     await settleDrift();
     const editor = container.querySelector<HTMLTextAreaElement>('[data-testid="editor"]')!;
     expect(editor.value).toBe("const a = 2;");
-    // In place: the same editor instance, so caret, scroll and undo survive.
     expect(editor.getAttribute("data-dockey")).toBe(keyBefore);
     expect(text()).toContain("Saved");
     expect(text()).not.toContain("Changed on disk");
@@ -303,8 +287,6 @@ describe("CodePanel", () => {
   });
 
   it("does not let a second open of one path reset what you already typed", async () => {
-    // Two opens in flight for the same path: tree click, then ⌘P. The slower
-    // load must not put the on-disk text back over the live buffer.
     let release: (value: unknown) => void = () => undefined;
     const slow = new Promise(resolve => { release = resolve; });
     read.mockImplementation(async () => {
@@ -324,8 +306,6 @@ describe("CodePanel", () => {
   });
 
   it("drops a reload that finishes after its tab was closed", async () => {
-    // The reachable version of the stale-load race: the tab exists, a conflict
-    // reload is in flight, and the tab is closed before it lands.
     write.mockRejectedValue(new Error("src/App.tsx changed on disk since it was opened"));
     await render();
     await click(rowNamed("src"));
@@ -360,8 +340,6 @@ describe("CodePanel", () => {
   const readFor = () => read.mockImplementation(async (_workspace, path) => ({ path, content: `disk ${path}`, sha256: `sha-${path}`, tooLarge: false, binary: false, sizeBytes: 9 }));
 
   it("keeps unsaved text on screen across a tab switch", async () => {
-    // One editor re-seeded per switch showed the last *saved* text, while ⌘S
-    // still wrote the hidden edit.
     readFor();
     await render({ reveal: { path: "src/App.tsx", nonce: 1 } });
     await typeInto(editorFor("src/App.tsx"), "unsaved work");
@@ -439,8 +417,6 @@ describe("CodePanel", () => {
   });
 
   it("still probes when a tab changes inside the drift debounce", async () => {
-    // The probe effect used to depend on the tab list: any tab update in the
-    // debounce window cancelled the timer, and the signal was already spent.
     await render({ reveal: { path: "src/App.tsx", nonce: 1 }, driftSignal: "a" });
     read.mockResolvedValue({ path: "src/App.tsx", content: "agent wrote", sha256: "sha-agent", tooLarge: false, binary: false, sizeBytes: 11 });
     await render({ reveal: { path: "src/App.tsx", nonce: 1 }, driftSignal: "b" });
@@ -458,7 +434,6 @@ describe("CodePanel", () => {
   });
 
   it("re-reads open files on a slow clock while on screen, even with no drift", async () => {
-    // "+1 −1" stays "+1 −1" when an agent rewrites an already-changed line.
     vi.useFakeTimers();
     await render({ reveal: { path: "src/App.tsx", nonce: 1 } });
     read.mockResolvedValue({ path: "src/App.tsx", content: "rewritten", sha256: "sha-new", tooLarge: false, binary: false, sizeBytes: 9 });

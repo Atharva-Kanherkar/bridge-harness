@@ -64,7 +64,6 @@ describe("App review attention", () => {
     for (const status of ["queued", "preparing", "reviewing", "drafted"] as const) await emit(job({ status }));
     expect(toast("Review ready on PR #7")).not.toBeNull();
     expect(notifyAttention).toHaveBeenCalledWith("Review ready on PR #7", "2 findings to triage from Claude");
-    // A decision republishes the draft: not news.
     await emit(job({ status: "drafted" }));
     expect(notifyAttention).toHaveBeenCalledTimes(1);
 

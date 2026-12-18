@@ -8,7 +8,6 @@
           "type": "string"
         },
         "kind": {
-          "description": "`\"org\"` or `\"team\"`.",
           "type": "string"
         },
         "name": {
@@ -27,7 +26,6 @@
           ]
         },
         "role": {
-          "description": "`\"org_owner\"`, `\"org_admin\"`, `\"team_admin\"`, or `\"member\"`.",
           "type": "string"
         }
       },
@@ -40,7 +38,6 @@
       "type": "object"
     }
   },
-  "description": "The organizations and teams the signed-in person belongs to. Personal owners are left out; no tokens or provider ids cross this boundary.",
   "properties": {
     "owners": {
       "items": {

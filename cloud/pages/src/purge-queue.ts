@@ -1,27 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
 import type { PagesEnv } from "./env";
 
-/**
- * Revocation cache tags waiting to be purged (`docs/artifacts.md`, D9). One
- * instance (`idFromName("global")`) for the account: Workers Cache purges run
- * under a 5-a-minute limit whatever the plan, so tags are pooled and sent at
- * most 100 at a time, at least 12 s apart. A tag that cannot be purged for 60 s
- * is dropped: by then `s-maxage=30` has already expired what it named.
- */
-
 export const PURGE_LIMITS = {
   batch: 100,
   spacingMs: 12_000,
   retryMs: 15_000,
   giveUpMs: 60_000,
   tagBytes: 1_024,
-  /** The `Cache-Tag` budget a purge accepts, with room to spare. */
   batchBytes: 15_000,
 } as const;
 
 export type PurgeResult = { success: boolean; errors: { code: number; message: string }[] };
 
-/** A tag the cache accepts: printable ASCII with no spaces or commas, at most 1,024 bytes. */
 export function validTag(tag: string): boolean {
   return tag.length > 0 && tag.length <= PURGE_LIMITS.tagBytes && /^[\x21-\x7e]+$/.test(tag) && !tag.includes(",");
 }
@@ -32,22 +22,17 @@ export class PurgeQueue extends DurableObject<PagesEnv> {
   constructor(ctx: DurableObjectState, env: PagesEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    // `gen` counts enqueues of a waiting tag, so a flush deletes only what it
-    // sent; `last_at` is the latest enqueue, which the give-up counts from.
     this.sql.exec(`CREATE TABLE IF NOT EXISTS pending_tags (tag TEXT PRIMARY KEY, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL DEFAULT 0, gen INTEGER NOT NULL DEFAULT 0)`);
-    // A queue made before generations: add the columns once.
     for (const column of ["last_at", "gen"]) {
       try {
         this.sql.exec(`ALTER TABLE pending_tags ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
         if (column === "last_at") this.sql.exec("UPDATE pending_tags SET last_at = first_at");
       } catch {
-        // Already there.
       }
     }
     this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)`);
   }
 
-  /** The purge itself, through `PublicPages`. Tests replace it. */
   purger: (tags: string[]) => Promise<PurgeResult> = async (tags) => {
     if (!this.env.SELF) {
       console.log(JSON.stringify({ event: "purge_skipped", reason: "no_self_binding", tags: tags.length }));
@@ -64,11 +49,6 @@ export class PurgeQueue extends DurableObject<PagesEnv> {
     return this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM pending_tags").one().n;
   }
 
-  /**
-   * Add tags. A tag already waiting is not added twice, but its generation
-   * moves on, so a purge already in flight for it does not take this one with
-   * it. Invalid tags are refused.
-   */
   async enqueue(tags: string[], now = Date.now()): Promise<number> {
     const before = this.pending();
     for (const tag of new Set(tags)) {
@@ -91,7 +71,6 @@ export class PurgeQueue extends DurableObject<PagesEnv> {
     await this.flush();
   }
 
-  /** Purge one batch, then arm the next alarm, or none once the queue is empty. */
   async flush(now = Date.now()): Promise<{ sent: string[]; dropped: number }> {
     const before = this.pending();
     this.sql.exec("DELETE FROM pending_tags WHERE last_at <= ?", now - PURGE_LIMITS.giveUpMs);
@@ -115,7 +94,6 @@ export class PurgeQueue extends DurableObject<PagesEnv> {
         result = { success: false, errors: [{ code: 0, message: String(error) }] };
       }
       if (result.success) {
-        // Only the generation sent: one enqueued while the purge ran waits for the next.
         for (const tag of batch) this.sql.exec("DELETE FROM pending_tags WHERE tag = ? AND gen = ?", tag, generations.get(tag) ?? 0);
         this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_flush', ?)", now);
       } else {

@@ -132,147 +132,50 @@
       "type": "string"
     },
     "OpenPullRequestRefusalReason": {
-      "description": "Why a pull request was not prepared or not opened.",
-      "oneOf": [
-        {
-          "enum": [
-            "no_checkout",
-            "detached_head",
-            "empty_title",
-            "title_too_long",
-            "body_too_long",
-            "no_remote",
-            "ambiguous_remote",
-            "auth_failed",
-            "remote_unreachable",
-            "timed_out",
-            "default_branch_unknown",
-            "base_missing",
-            "head_is_base",
-            "approval_unknown",
-            "approval_expired",
-            "approval_wrong_session",
-            "title_changed",
-            "body_changed",
-            "base_changed",
-            "draft_changed",
-            "branch_changed",
-            "head_moved"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The session is a worker; its branch is not opened from here.",
-          "enum": [
-            "worker_checkout"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The title has a line break or another control character.",
-          "enum": [
-            "invalid_title"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The base is not a valid branch name, or it holds a Unicode format character (a bidirectional override, a zero-width space) that could make it read as another name. A default branch GitHub names is checked the same way.",
-          "enum": [
-            "invalid_base"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The chat's branch name holds a Unicode format character that could make it read as another name.",
-          "enum": [
-            "invalid_head"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "`gh` is not installed or not signed in; see `availability`.",
-          "enum": [
-            "github_unavailable"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The remote a push goes to has several push URLs or is a mirror.",
-          "enum": [
-            "unsupported_remote"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The remote's push URL does not name a GitHub repository (a local path, another host's alias). Bridge does not guess a repository for it.",
-          "enum": [
-            "remote_not_github"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The remote reads from one GitHub repository and pushes to another.",
-          "enum": [
-            "repository_mismatch"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The remote has no branch of that name: push first.",
-          "enum": [
-            "branch_not_on_remote"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The remote branch is not at the local head: push first.",
-          "enum": [
-            "remote_branch_not_at_head"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The head has no commit the base lacks.",
-          "enum": [
-            "nothing_to_open"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The branch now pushes to another remote or another address of the same repository.",
-          "enum": [
-            "remote_changed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The branch now pushes to another GitHub repository.",
-          "enum": [
-            "repository_changed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An open pull request for the branch merges into another base; `detail` carries its address. Nothing was linked or opened.",
-          "enum": [
-            "already_open_into_another_base"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "`gh pr create` failed for another reason; see `detail`.",
-          "enum": [
-            "github_refused"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "no_checkout",
+        "worker_checkout",
+        "detached_head",
+        "empty_title",
+        "title_too_long",
+        "invalid_title",
+        "body_too_long",
+        "invalid_base",
+        "invalid_head",
+        "github_unavailable",
+        "no_remote",
+        "ambiguous_remote",
+        "unsupported_remote",
+        "remote_not_github",
+        "repository_mismatch",
+        "auth_failed",
+        "remote_unreachable",
+        "timed_out",
+        "branch_not_on_remote",
+        "remote_branch_not_at_head",
+        "default_branch_unknown",
+        "base_missing",
+        "head_is_base",
+        "nothing_to_open",
+        "approval_unknown",
+        "approval_expired",
+        "approval_wrong_session",
+        "title_changed",
+        "body_changed",
+        "base_changed",
+        "draft_changed",
+        "branch_changed",
+        "head_moved",
+        "remote_changed",
+        "repository_changed",
+        "already_open_into_another_base",
+        "github_refused"
+      ],
+      "type": "string"
     },
     "OpenedPullRequestReadBack": {
-      "description": "What GitHub says the pull request it just opened is, read back after the create, against what was approved. A read-back that names another commit or base is not a read-back state: the answer is `openedDiffers`.",
       "oneOf": [
         {
-          "description": "GitHub's head commit and base are the approved ones.",
           "properties": {
             "base": {
               "type": "string"
@@ -295,7 +198,6 @@
           "type": "object"
         },
         {
-          "description": "The read-back failed, so the head commit is not confirmed and none was recorded.",
           "properties": {
             "approvedHeadSha": {
               "type": "string"
@@ -357,13 +259,11 @@
       "type": "string"
     },
     "SessionPullRequest": {
-      "description": "One chat-attached pull request with live state. `stale` marks a last-known snapshot kept through a transient `gh` failure; `checkDetails` feeds the card's collapsible check list, including failure log links.",
       "properties": {
         "attachedAt": {
           "type": "string"
         },
         "attribution": {
-          "description": "`toolCompletion` (verified `gh pr create`), `manual` (Attach PR) or `bridgeOpened` (Bridge opened it at a person's request).",
           "type": "string"
         },
         "checkDetails": {
@@ -402,8 +302,7 @@
               "$ref": "#/definitions/Mergeability"
             }
           ],
-          "default": "unknown",
-          "description": "`conflicting` when the PR cannot merge cleanly. GitHub computes it lazily, so `unknown` is normal right after a push and never a conflict."
+          "default": "unknown"
         },
         "number": {
           "format": "uint64",
@@ -442,10 +341,8 @@
   },
   "oneOf": [
     {
-      "description": "GitHub opened the pull request. It is linked to the chat unless `recorded` is false.",
       "properties": {
         "notice": {
-          "description": "What the person should know when the read-back did not confirm the approval or the link was not recorded.",
           "type": [
             "string",
             "null"
@@ -455,15 +352,9 @@
           "$ref": "#/definitions/SessionPullRequest"
         },
         "readBack": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/OpenedPullRequestReadBack"
-            }
-          ],
-          "description": "GitHub's head commit and base, read back after the create."
+          "$ref": "#/definitions/OpenedPullRequestReadBack"
         },
         "recorded": {
-          "description": "False: the pull request exists but Bridge could not record the link on this chat.",
           "type": "boolean"
         },
         "status": {
@@ -482,7 +373,6 @@
       "type": "object"
     },
     {
-      "description": "An open pull request for the branch into the same base already existed; it was linked with GitHub's head commit and nothing was created.",
       "properties": {
         "pullRequest": {
           "$ref": "#/definitions/SessionPullRequest"
@@ -501,13 +391,11 @@
       "type": "object"
     },
     {
-      "description": "`gh pr create` succeeded but named no pull request, and none into the approved base could be found afterwards. A pull request very likely exists; nothing was linked. The person checks GitHub before preparing again.",
       "properties": {
         "base": {
           "type": "string"
         },
         "detail": {
-          "description": "What `gh` printed.",
           "type": [
             "string",
             "null"
@@ -520,19 +408,12 @@
           "type": "string"
         },
         "readBack": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/OpenedPullRequestReadBack"
-            }
-          ],
-          "description": "Always `unconfirmed`: GitHub's head commit could not be read."
+          "$ref": "#/definitions/OpenedPullRequestReadBack"
         },
         "recorded": {
-          "description": "Always false: there was no pull request to link.",
           "type": "boolean"
         },
         "repository": {
-          "description": "The repository the create was sent to, host-qualified.",
           "type": "string"
         },
         "status": {
@@ -554,17 +435,14 @@
       "type": "object"
     },
     {
-      "description": "`gh pr create` succeeded and named a pull request in a repository other than the approved one. It is never linked.",
       "properties": {
         "approvedRepository": {
-          "description": "The approved repository, host-qualified.",
           "type": "string"
         },
         "notice": {
           "type": "string"
         },
         "repository": {
-          "description": "The repository that address names, host-qualified.",
           "type": "string"
         },
         "status": {
@@ -574,7 +452,6 @@
           "type": "string"
         },
         "url": {
-          "description": "The address `gh` printed.",
           "type": "string"
         }
       },
@@ -588,7 +465,6 @@
       "type": "object"
     },
     {
-      "description": "GitHub opened the pull request, but reading it back shows a head commit or base other than the approved one: the branch moved between Bridge's check and the create. It is not linked as opened by Bridge; the person reviews it on GitHub. It is not turned into a draft.",
       "properties": {
         "approvedBase": {
           "type": "string"
@@ -609,11 +485,9 @@
           "type": "string"
         },
         "recorded": {
-          "description": "Always false: Bridge does not link a pull request it cannot confirm it opened as approved.",
           "type": "boolean"
         },
         "repository": {
-          "description": "The approved repository, host-qualified.",
           "type": "string"
         },
         "status": {
@@ -623,7 +497,6 @@
           "type": "string"
         },
         "url": {
-          "description": "The pull request's address.",
           "type": "string"
         }
       },

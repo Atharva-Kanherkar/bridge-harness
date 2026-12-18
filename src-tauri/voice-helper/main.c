@@ -1,11 +1,3 @@
-// Bridge's isolated, persistent-warm native Metal speech helper.
-//
-// Loads the explicitly installed, checksum-pinned transcribe.cpp runtime
-// (libtranscribe.dylib + ggml-metal) at run time via dlopen/dlsym, keeps one
-// model warm across multiple dictation takes, and speaks a bounded binary
-// protocol over stdin/stdout. Never opens a microphone, network connection,
-// credential store, or log file. Killing the process releases all allocations.
-
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -73,14 +65,10 @@ enum {
   MAX_AUDIO_BYTES = 64 * 1024,
   MAX_TEXT_BYTES = 64 * 1024,
   MAX_LANG_BYTES = 32,
-  // 130 seconds at 16 kHz mono float32 (just above the 120s session cap).
   MAX_OFFLINE_SAMPLES = 16000 * 130,
-  // Trigger live partial decodes on offline models starting at 500 ms of audio,
-  // backing off up to 2000 ms (4000 ms on heavy models) instead of stopping.
   OFFLINE_PARTIAL_STRIDE_SAMPLES = 8000,
   OFFLINE_PARTIAL_MAX_STRIDE_SAMPLES = 32000,
   OFFLINE_PARTIAL_SLOW_STRIDE_SAMPLES = 64000,
-  // Back off partial stride when an offline decode exceeds 220 ms.
   OFFLINE_PARTIAL_MAX_MS = 220,
 };
 
@@ -202,7 +190,6 @@ static int load_api(void *library, TranscribeApi *api) {
       LOAD(*api, library, stream_finalize, "transcribe_stream_finalize") &&
       LOAD(*api, library, stream_reset, "transcribe_stream_reset") &&
       LOAD(*api, library, stream_get_text, "transcribe_stream_get_text");
-  // Optional family extension initializer (present in 0.6.0+).
   (void)LOAD(*api, library, parakeet_buffered_stream_ext_init,
              "transcribe_parakeet_buffered_stream_ext_init");
   return ok;
@@ -283,7 +270,6 @@ int main(int argc, char **argv) {
     return fail("session_init_failed");
   }
 
-  // Preallocated scratch buffers: zero malloc/free per audio chunk.
   unsigned char *raw_buf = malloc(MAX_AUDIO_BYTES);
   float *float_buf = malloc((MAX_AUDIO_BYTES / 2) * sizeof(float));
   float *offline_pcm = NULL;
@@ -303,8 +289,6 @@ int main(int argc, char **argv) {
     return fail("oom");
   }
 
-  // Pre-compile Metal compute pipelines on a tiny 160 ms silent buffer so the
-  // user's very first dictation take has zero shader-compilation stall.
   {
     static const float warmup_pcm[2560] = {0};
     struct transcribe_run_params wrp;
@@ -338,7 +322,6 @@ int main(int argc, char **argv) {
   for (;;) {
     unsigned char header[5];
     if (!read_all(header, sizeof header)) {
-      // Clean EOF when parent closes stdin on shutdown.
       break;
     }
     uint8_t cmd = header[0];
@@ -385,7 +368,6 @@ int main(int argc, char **argv) {
             api.model_accepts_ext_kind(
                 model, TRANSCRIBE_EXT_SLOT_STREAM,
                 TRANSCRIBE_EXT_KIND_PARAKEET_BUFFERED_STREAM)) {
-          // Low-latency buffered streaming (560ms total vs 2080ms default).
           api.parakeet_buffered_stream_ext_init(&pk_buf);
           pk_buf.left_ms = 2400;
           pk_buf.chunk_ms = 320;
@@ -394,7 +376,6 @@ int main(int argc, char **argv) {
         }
         transcribe_status st = api.stream_begin(session, &rp, &stp);
         if (st != TRANSCRIBE_OK) {
-          // Retry without language hint in case model rejects regional alias.
           rp.language = NULL;
           st = api.stream_begin(session, &rp, &stp);
         }
@@ -459,8 +440,6 @@ int main(int argc, char **argv) {
         memcpy(offline_pcm + offline_len, float_buf, n_samples * sizeof(float));
         offline_len += n_samples;
 
-        // Live streaming partials for offline models (SenseVoice, Parakeet TDT,
-        // Whisper). Back off stride when decode exceeds 220 ms instead of stopping.
         bool emitted = false;
         if (offline_len - last_partial_samples >= offline_partial_stride) {
           last_partial_samples = offline_len;

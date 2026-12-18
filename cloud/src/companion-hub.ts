@@ -2,19 +2,6 @@ import { DurableObject } from "cloudflare:workers";
 import type { ApnsEnvironment } from "./apns";
 import type { Env } from "./env";
 
-/**
- * One person's paired phones: one SQLite-backed Durable Object per person,
- * addressed by `idFromName(personId)`. A Mac reaches it through the person's
- * WorkOS token; a phone reaches it by the hub id it was given when it paired,
- * and proves which phone it is with its credential. The hub id is opaque: it
- * does not carry the person id.
- *
- * It trusts its caller. The Worker verifies the WorkOS token or hashes the
- * phone's secret before it calls in; only hashes reach storage. Notification
- * bodies never do: the last status keeps a headline's title, for the phone to
- * draw on open, and nothing else from a notification.
- */
-
 export const HUB_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS pairing_codes (
     code_hash TEXT PRIMARY KEY,
@@ -44,7 +31,6 @@ export const HUB_LIMITS = {
   liveCodes: 5,
   companions: 10,
   codeTtlMs: 10 * 60 * 1000,
-  /** A phone that never reports its activity token is not started in a loop. */
   restartAfterMs: 10 * 60 * 1000,
   lastSeenIntervalMs: 5 * 60 * 1000,
 } as const;
@@ -66,7 +52,6 @@ export interface TokenInput {
   activity_token?: string | null;
 }
 
-/** A phone as the API shows it: no hash, no token. */
 export interface CompanionView {
   id: string;
   name: string;
@@ -79,7 +64,6 @@ export interface CompanionView {
   live_activity: boolean;
 }
 
-/** What delivery needs about one phone. Never leaves the Worker. */
 export interface Target {
   id: string;
   apns_token: string | null;
@@ -93,7 +77,6 @@ export type TokenField = "apns_token" | "activity_start_token" | "activity_token
 
 export interface Settlement {
   id: string;
-  /** Tokens Apple called dead; each is cleared only if it is still the one that failed. */
   dead: { field: TokenField; token: string }[];
   started: boolean;
 }
@@ -154,7 +137,6 @@ export class CompanionHub extends DurableObject<Env> {
     return this.sql().exec<CompanionRow>("SELECT * FROM companions WHERE id = ?", id).toArray()[0] ?? null;
   }
 
-  /** Store a fresh code's hash. `too_many` while 5 unexpired codes wait. */
   async createPairing(codeHash: string, deviceId: string, now: number): Promise<{ expires_at: string } | "too_many"> {
     const sql = this.sql();
     sql.exec("DELETE FROM pairing_codes WHERE expires_at <= ?", iso(now));
@@ -171,10 +153,6 @@ export class CompanionHub extends DurableObject<Env> {
     return { expires_at: expires };
   }
 
-  /**
-   * Spend a code and pair a phone, in one transaction: a code pairs exactly
-   * one phone. `not_found` for a code that is unknown, used or expired.
-   */
   async redeem(
     codeHash: string,
     input: PairInput,
@@ -214,7 +192,6 @@ export class CompanionHub extends DurableObject<Env> {
     });
   }
 
-  /** The phone, if the secret's hash matches. Refreshes `last_seen_at` at most every 5 minutes. */
   async authenticate(companionId: string, secretHash: string, now: number): Promise<CompanionView | null> {
     const row = this.row(companionId);
     if (!row || !sameBytes(row.secret_hash, secretHash)) return null;
@@ -225,7 +202,6 @@ export class CompanionHub extends DurableObject<Env> {
     return view(row);
   }
 
-  /** Set the tokens present in `input`; null clears one. A new activity token allows the next start. */
   async setTokens(companionId: string, input: TokenInput): Promise<CompanionView | null> {
     const row = this.row(companionId);
     if (!row) return null;
@@ -271,7 +247,6 @@ export class CompanionHub extends DurableObject<Env> {
       }));
   }
 
-  /** Forget tokens Apple called dead, and stamp the phones an activity was started on. */
   async settle(settlements: Settlement[], now: number): Promise<void> {
     this.ctx.storage.transactionSync(() => {
       for (const settlement of settlements) {
@@ -293,7 +268,6 @@ export class CompanionHub extends DurableObject<Env> {
     return this.ctx.storage.kv.get(STATUS_KEY) ?? null;
   }
 
-  /** Delete my cloud data: every phone, code and status. */
   async wipe(): Promise<void> {
     this.ctx.storage.transactionSync(() => {
       this.sql().exec("DELETE FROM pairing_codes");

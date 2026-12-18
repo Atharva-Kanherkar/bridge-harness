@@ -1,14 +1,3 @@
-//! Handing a finished review to the chat that wrote the pull request, which
-//! then works on the findings (opt-in: `ReviewJobSettings::handoff`).
-//!
-//! The chat is the newest top-level, unarchived chat in a workspace of the
-//! job's project whose branch is the PR's head branch. The message goes in as
-//! if the person wrote it (`ReviewSteps::hand_off`), so the chat starts a turn
-//! or queues behind the one running. A job hands off once, and at most
-//! [`MAX_HANDOFFS_PER_DAY`] reviews of one PR go to its chat in a day: with
-//! auto-review on push, review, fix, push and review again could otherwise
-//! chain without a person.
-
 use std::sync::Arc;
 
 use bridge_protocol::messages::{self as wire, ReviewFindingDecision as Decision, ReviewHandoff};
@@ -19,20 +8,15 @@ use super::store::{self, JobRow};
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
-/// Reviews of one PR sent to its chat in 24 hours, at most.
 pub const MAX_HANDOFFS_PER_DAY: u32 = 3;
-/// Longest finding body a handoff carries, in characters.
 const MAX_BODY_CHARS: usize = 1_500;
 
-/// When the runner offers a job for handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
     Drafted,
     Posted,
 }
 
-/// Hand the job off in the background if the settings ask for it at this
-/// moment. Never fails the review: a failure is noted on the job.
 pub fn after(core: &Arc<BridgeCore>, job_id: &str, moment: Moment) {
     let wanted = {
         let db = super::lock_db(core);
@@ -57,22 +41,15 @@ fn matches(setting: ReviewHandoff, moment: Moment) -> bool {
     matches!((setting, moment), (ReviewHandoff::Drafted, Moment::Drafted) | (ReviewHandoff::Posted, Moment::Posted))
 }
 
-/// What happened to one offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Settings do not ask for a handoff now, or the job already handed off.
     Skipped,
-    /// Nothing to send.
     Empty,
-    /// Not sent; the note says why (also on the job).
     Held(String),
-    /// Sent to this chat.
     Sent { session_id: String, chat: String },
 }
 
-/// Offer `job_id` for handoff at `moment`. Synchronous: what [`after`] runs.
 pub fn hand_off(core: &Arc<BridgeCore>, job_id: &str, moment: Moment, now: DateTime<Utc>) -> Result<Outcome, BridgeError> {
-    // Decided under the store lock: sent nowhere yet.
     enum Plan {
         Done(Outcome),
         Note(String),
@@ -112,7 +89,6 @@ pub fn hand_off(core: &Arc<BridgeCore>, job_id: &str, moment: Moment, now: DateT
         }
         Plan::Send(session_id, chat, text) => (session_id, chat, text),
     };
-    // Outside the store lock: starting a turn takes it.
     if let Err(error) = core.reviews.steps().hand_off(&session_id, &text) {
         let note = format!("Not sent to {chat}: {error}");
         store::note_handoff(&super::lock_db(core), job_id, &note)?;
@@ -124,8 +100,6 @@ pub fn hand_off(core: &Arc<BridgeCore>, job_id: &str, moment: Moment, now: DateT
     Ok(if recorded { Outcome::Sent { session_id, chat } } else { Outcome::Skipped })
 }
 
-/// Drafted: everything not dropped (nobody has triaged yet). Posted: what
-/// went to GitHub.
 fn to_send(finding: &wire::ReviewFinding, moment: Moment) -> bool {
     match moment {
         Moment::Drafted => finding.decision != Decision::Dropped,
@@ -133,8 +107,6 @@ fn to_send(finding: &wire::ReviewFinding, moment: Moment) -> bool {
     }
 }
 
-/// The newest top-level, unarchived chat in a workspace of the job's project
-/// on `branch` (latest started, then latest created): id and name.
 fn author_chat(db: &Connection, job: &JobRow, branch: &str) -> Result<Option<(String, String)>, BridgeError> {
     Ok(db
         .query_row(
@@ -165,7 +137,6 @@ fn cut(text: &str) -> String {
     }
 }
 
-/// The message the chat gets.
 pub fn message(job: &JobRow, findings: &[&wire::ReviewFinding], harnesses: &[String], moment: Moment) -> String {
     let title = job.pr_title.as_deref().map(|title| format!(" ({title})")).unwrap_or_default();
     let by = if harnesses.is_empty() { String::new() } else { format!(" with {}", harnesses.iter().map(|h| harness_name(h)).collect::<Vec<_>>().join(" and ")) };

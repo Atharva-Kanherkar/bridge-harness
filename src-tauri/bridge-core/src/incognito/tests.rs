@@ -31,7 +31,6 @@ impl adapters::HarnessAdapter for Stub {
     }
 }
 
-/// A core over a store file, so the file itself can be read.
 fn fixture() -> (tempfile::TempDir, Arc<BridgeCore>) {
     let dir = tempfile::tempdir().unwrap();
     let mut core = BridgeCore::for_tests_on_disk(dir.path(), false);
@@ -68,8 +67,6 @@ fn create(core: &Arc<BridgeCore>, incognito: bool) -> String {
     made.session.id
 }
 
-/// A conversation with `marker` in it, plus the rows a chat collects as it
-/// runs: a turn's usage, queued input, an audit event, a title job.
 fn converse(core: &Arc<BridgeCore>, session_id: &str, marker: &str) {
     let db = core.db.lock().unwrap();
     for (kind, text) in [("user.message", format!("tell me about {marker}")), ("assistant.message", format!("{marker} is a secret"))] {
@@ -89,7 +86,6 @@ fn converse(core: &Arc<BridgeCore>, session_id: &str, marker: &str) {
     .unwrap();
 }
 
-/// How many rows, in every table, name `session_id`.
 fn rows_naming(db: &Connection, session_id: &str) -> usize {
     let mut total = 0;
     for table in tables(db).unwrap() {
@@ -151,7 +147,6 @@ fn ending_an_incognito_chat_erases_every_row_and_leaves_ordinary_chats_alone() {
     let ordinary = create(&core, false);
     converse(&core, &secret, "zanzibar");
     converse(&core, &ordinary, "quokka");
-    // A harness subagent under the incognito chat goes with it.
     {
         let db = core.db.lock().unwrap();
         db.execute(
@@ -196,7 +191,6 @@ fn an_erased_chat_leaves_no_text_in_the_database_or_its_wal() {
     for file in store_files(&core) {
         assert!(!file_contains(&file, &marker), "{} still holds the chat", file.display());
     }
-    // The connection's own settings come back as they were.
     let db = core.db.lock().unwrap();
     let secure: i64 = db.query_row("PRAGMA secure_delete", [], |row| row.get(0)).unwrap();
     let keys: i64 = db.query_row("PRAGMA foreign_keys", [], |row| row.get(0)).unwrap();
@@ -254,7 +248,6 @@ fn a_history_snapshot_taken_while_an_incognito_chat_is_open_does_not_hold_it() {
     let copy = Connection::open(&snapshot).unwrap();
     assert_eq!(rows_naming(&copy, &secret), 0);
     assert!(rows_naming(&copy, &ordinary) > 0);
-    // The live chat is untouched.
     assert!(rows_naming(&core.db.lock().unwrap(), &secret) > 0);
 }
 
@@ -329,7 +322,6 @@ fn install_guards_triggers_a_migration_put_back_without_the_guard() {
     for name in ["session_entries_ai_fts", "session_entries_au_fts", "chat_digest_entries_ai", "chat_digest_sessions_ai"] {
         assert!(trigger_sql(&db, name).unwrap().unwrap().contains("incognito"), "{name}");
     }
-    // Idempotent: a second open changes nothing.
     let before = trigger_sql(&db, "session_entries_ai_fts").unwrap();
     install(&mut db).unwrap();
     assert_eq!(trigger_sql(&db, "session_entries_ai_fts").unwrap(), before);

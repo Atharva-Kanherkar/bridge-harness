@@ -1,9 +1,3 @@
-//! A fixture T3 Code database for tests, built from one of the real schemas
-//! rebuilt with T3 Code's own migrations (`testing/fixtures/import/t3code/`).
-//! Rows go into the columns that version has, shaped as T3 Code writes them
-//! (v1 rows before migration 55, v2 rows from it). Its auth, scheduled-task
-//! and peer-link tables hold canaries no output may contain.
-
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection};
 use serde_json::json;
@@ -12,10 +6,8 @@ use std::path::{Path, PathBuf};
 
 pub const CANARY: &str = "CANARY-t3code-secret";
 
-/// The real schema heads there are fixtures for, oldest first.
 pub const VERSIONS: &[i64] = &[5, 17, 23, 36, 43, 48, 54, 55, 63, 76, 87, 95, 102, 119, 120, 121];
 
-/// A text value.
 pub fn t(value: impl Into<String>) -> Value {
     Value::Text(value.into())
 }
@@ -43,7 +35,6 @@ pub struct Fixture {
     pub version: i64,
 }
 
-/// A thread as a test describes it; `None` leaves a field empty.
 #[derive(Debug, Clone, Default)]
 pub struct ThreadRow<'a> {
     pub id: &'a str,
@@ -54,20 +45,15 @@ pub struct ThreadRow<'a> {
     pub archived: bool,
     pub deleted: bool,
     pub pinned: bool,
-    /// The parent thread, for a subagent's thread (v2 only).
     pub parent: Option<&'a str>,
-    /// T3 Code's driver id, e.g. `claudeAgent`.
     pub driver: &'a str,
-    /// The agent's own id for the session.
     pub native: Option<&'a str>,
     pub updated_at: &'a str,
 }
 
-/// Column name, declared type, NOT NULL, has a default.
 type Columns = Vec<(String, String, bool, bool)>;
 
 impl Fixture {
-    /// `<dir>/userdata/statev2.sqlite` (v2) or `state.sqlite` (v1).
     pub fn in_base(base: &Path, version: i64) -> Self {
         let file = if version >= super::store::FIRST_V2_MIGRATION { "statev2.sqlite" } else { "state.sqlite" };
         Self::at(&base.join("userdata").join(file), version)
@@ -85,7 +71,6 @@ impl Fixture {
         for table in ["auth_sessions", "auth_pairing_links", "scheduled_tasks", "peer_environment_links"] {
             fixture.fill(table, &[], CANARY);
         }
-        // Workflow tokens and payloads (110 on): every column a canary.
         for table in ["workflow_hooks", "workflow_waits", "workflow_mail", "workflow_store", "issue_tracker_accounts"] {
             let columns = fixture.columns(table);
             let values: Vec<(&str, Value)> = columns
@@ -121,8 +106,6 @@ impl Fixture {
         self.columns(table).iter().any(|(name, ..)| name == column)
     }
 
-    /// Insert into the columns this version has; others are dropped, and a
-    /// required column with no value gets `filler` (or 0 for a number).
     pub fn fill(&self, table: &str, values: &[(&str, Value)], filler: &str) {
         self.try_fill(table, values, filler).unwrap();
     }
@@ -171,7 +154,6 @@ impl Fixture {
         self.conn.execute("UPDATE projection_projects SET deleted_at='2026-11-02T00:00:00.000Z' WHERE project_id=?1", [id]).unwrap();
     }
 
-    /// A thread as this version's T3 Code writes it, with its native session.
     pub fn thread(&self, row: &ThreadRow<'_>) {
         if self.v2() {
             self.v2_thread(row);
@@ -205,8 +187,6 @@ impl Fixture {
         ]);
     }
 
-    /// A v1 resume cursor in `provider_session_runtime`, as each driver
-    /// writes it.
     pub fn cursor(&self, thread: &str, driver: &str, native: &str) {
         let cursor = if super::store::harness_of(driver) == Some("claude") {
             json!({"threadId": thread, "resume": native, "resumeSessionAt": "m-1", "turnCount": 1})
@@ -267,7 +247,6 @@ impl Fixture {
         }
     }
 
-    /// A v2 provider thread pointing at a native session.
     pub fn provider_thread(&self, id: &str, thread: &str, driver: &str, native: &str, updated_at: &str) {
         let payload = json!({
             "id": id,
@@ -288,7 +267,6 @@ impl Fixture {
         ]);
     }
 
-    /// A message in this version's message table.
     pub fn message(&self, thread: &str, id: &str, role: &str, text: &str, at: &str, streaming: bool) {
         if self.v2() {
             self.insert("orchestration_v2_projection_messages", &[
@@ -305,7 +283,6 @@ impl Fixture {
         }
     }
 
-    /// A message in the v1 table (in a v2 file: left behind by the upgrade).
     pub fn legacy_message(&self, thread: &str, id: &str, role: &str, text: &str, at: &str, streaming: bool) {
         self.insert("projection_thread_messages", &[
             ("message_id", t(id)),
@@ -318,9 +295,6 @@ impl Fixture {
         ]);
     }
 
-    /// A thread T3 Code upgraded from v1: a v2 shell without a provider
-    /// thread, its cursor left in `provider_session_runtime`, and its
-    /// transcript copied over or not.
     pub fn upgraded_thread(&self, row: &ThreadRow<'_>, transcribed: bool) {
         self.v2_thread(&ThreadRow { native: None, ..row.clone() });
         if let Some(native) = row.native {

@@ -1,16 +1,3 @@
-//! The part of a handoff Bridge writes itself, from stored history, with no
-//! model involved.
-//!
-//! A cold start used to be headed by the outgoing model's summary, when there
-//! was one. Most switches have none: the old process has been reaped, or the
-//! provider is out of quota and cannot answer a summary prompt at all, which is
-//! exactly when a person switches. These facts are there either way: what the
-//! person last asked, the first ask when the tail no longer reaches it, which
-//! files the chat wrote, and which pull requests and issues it touched. A model
-//! summary, when one lands, still heads the handoff; these follow it.
-//!
-//! Deterministic: the same branch gives the same facts, in the same order.
-
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -21,24 +8,14 @@ use serde_json::Value;
 use crate::model::SessionEntry;
 use crate::tool_facts::{self, StartedIndex};
 
-/// The most of the latest (or first) user message a facts line keeps.
 pub const GOAL_BYTES: usize = 400;
-/// The most files a handoff names.
 pub const MAX_FILES: usize = 15;
-/// The most pull request and issue links a handoff names.
 pub const MAX_LINKS: usize = 8;
-/// The most the whole facts block may take.
 pub const MAX_FACTS_BYTES: usize = 4096;
-/// The most text a link scan reads across the branch, newest first. A chat of
-/// a hundred thousand command outputs is not read end to end at a switch.
 const LINK_SCAN_BYTES: usize = 2 * 1024 * 1024;
-/// The most of one entry's text a link scan reads, from each end.
 const LINK_SCAN_ENTRY_BYTES: usize = 32 * 1024;
-/// The most of one path a facts line keeps.
 const PATH_BYTES: usize = 200;
 
-/// GitHub pull requests and issues, GitLab merge requests and issues. The
-/// match ends at the number, so a query string or fragment is never part of it.
 static LINK: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r"https://(?:github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:pull|issues)/[0-9]+|gitlab\.com/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/-/(?:merge_requests|issues)/[0-9]+)",
@@ -48,29 +25,19 @@ static LINK: LazyLock<Option<Regex>> = LazyLock::new(|| {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HandoffFacts {
-    /// The latest user message, clipped.
     pub goal: Option<String>,
-    /// The first user message and its sequence, when it is not the latest.
     pub first_ask: Option<(i64, String)>,
-    /// Files the chat wrote, newest first.
     pub files: Vec<String>,
-    /// Files past [`MAX_FILES`].
     pub more_files: usize,
-    /// Pull request and issue links, newest first.
     pub links: Vec<String>,
-    /// Whether the branch has tool calls, whose output no handoff carries.
     pub has_tool_calls: bool,
 }
 
 impl HandoffFacts {
-    /// Files named or counted.
     pub fn file_count(&self) -> usize {
         self.files.len() + self.more_files
     }
 
-    /// The facts as handoff lines. `first_ask_carried` drops the first ask when
-    /// the tail already holds it; `earlier` is the pointer line, when the tail
-    /// left messages out and the chat can read them.
     pub fn lines(&self, first_ask_carried: bool, earlier: Option<String>) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(goal) = &self.goal {
@@ -91,7 +58,6 @@ impl HandoffFacts {
     }
 }
 
-/// The pointer a handoff gives a chat that can read what it left out.
 pub fn earlier_line(older_messages: usize, before: i64) -> String {
     format!(
         "earlier: {older_messages} older message{} not in this handoff; call {} with before={before} to read them, tool output included.",
@@ -100,14 +66,10 @@ pub fn earlier_line(older_messages: usize, before: i64) -> String {
     )
 }
 
-/// The pointer a handoff gives when it carried every message but the branch
-/// ran tools: their output is the one thing it left out.
 pub fn tool_output_line() -> String {
     format!("tool output: not in this handoff; call {} to read it.", crate::history_tools::HISTORY)
 }
 
-/// The facts of a branch, oldest entry first. Only entries the projector
-/// would admit count, so imported history never leaks into a handoff.
 pub fn collect(branch: &[SessionEntry]) -> HandoffFacts {
     let branch = branch
         .iter()
@@ -133,8 +95,6 @@ pub fn collect(branch: &[SessionEntry]) -> HandoffFacts {
             files.push(path.to_owned());
         }
     };
-    // The newest checkpoint's list stands for everything up to it, so the
-    // walk stops there after taking it.
     for entry in branch.iter().rev() {
         match entry.kind.as_str() {
             "worker.result" => strings(&entry.payload, "filesChanged").for_each(&mut add),
@@ -171,9 +131,6 @@ pub fn collect(branch: &[SessionEntry]) -> HandoffFacts {
     HandoffFacts { goal, first_ask, files, more_files, links: links(&branch), has_tool_calls }
 }
 
-/// The newest [`MAX_LINKS`] distinct pull request and issue links, reading
-/// messages, worker results and tool calls newest first, within
-/// [`LINK_SCAN_BYTES`].
 fn links(branch: &[&SessionEntry]) -> Vec<String> {
     let Some(pattern) = LINK.as_ref() else {
         return Vec::new();
@@ -194,7 +151,6 @@ fn links(branch: &[&SessionEntry]) -> Vec<String> {
         } else {
             continue;
         };
-        // Newest first within the entry too, so the cut keeps the newest links.
         let mut in_entry = Vec::new();
         'texts: for text in texts {
             for window in scan_windows(&text) {
@@ -223,8 +179,6 @@ fn links(branch: &[&SessionEntry]) -> Vec<String> {
     found
 }
 
-/// The parts of `text` a link scan reads: all of it when short, else its
-/// first and last [`LINK_SCAN_ENTRY_BYTES`].
 fn scan_windows(text: &str) -> Vec<&str> {
     if text.len() <= 2 * LINK_SCAN_ENTRY_BYTES {
         return vec![text];
@@ -254,8 +208,6 @@ fn strings<'a>(payload: &'a Value, field: &str) -> impl Iterator<Item = &'a str>
         .filter_map(Value::as_str)
 }
 
-/// `text` on one line (runs of whitespace become one space), scrubbed, and
-/// clipped to `max_bytes` on a char boundary.
 fn one_line(text: &str, max_bytes: usize) -> String {
     let window = &text[..floor_boundary(text, max_bytes.saturating_mul(4).max(4096))];
     let flat = window.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -267,9 +219,6 @@ fn one_line(text: &str, max_bytes: usize) -> String {
     format!("{}…", &scrubbed[..end])
 }
 
-/// Bound a facts block to `max_bytes`: whole lines in order, the line that
-/// overflows dropped with everything after it. The goal line is first, so it
-/// is the last to go.
 pub fn bound(lines: Vec<String>, max_bytes: usize) -> Vec<String> {
     let mut used = 0usize;
     lines

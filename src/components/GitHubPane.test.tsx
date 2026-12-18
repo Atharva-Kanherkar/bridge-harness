@@ -68,15 +68,12 @@ async function mount(props: Partial<Parameters<typeof GitHubPane>[0]> = {}) {
 }
 
 const click = async (button: HTMLButtonElement) => { await act(async () => { button.click(); await flush(); }); };
-/** React tracks a controlled field's value on the DOM node, so a plain
- * assignment is invisible to it; go through the prototype setter. */
 const type = async (field: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(field, value);
   await act(async () => { field.dispatchEvent(new Event("input", { bubbles: true })); await flush(); });
 };
 const exactButton = (text: string) => [...document.body.querySelectorAll("button")].find(candidate => candidate.textContent?.trim() === text) as HTMLButtonElement;
-/** The sheet's verb button (the one write the sheet gates). */
 const confirmButton = () => document.querySelector<HTMLButtonElement>("button[data-confirm]")!;
 const buttonByText = (text: string) => [...document.body.querySelectorAll("button")].find(candidate => candidate.textContent?.includes(text)) as HTMLButtonElement;
 
@@ -117,7 +114,6 @@ describe("GitHubPane", () => {
     await act(async () => { tabs[2].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
-    // Back returns to the list.
     await click(buttonByText("All pull requests"));
     expect(host!.textContent).toContain("Safe GitHub surface");
     expect(host!.textContent).not.toContain("REVIEW THREADS");
@@ -133,7 +129,6 @@ describe("GitHubPane", () => {
 
     sized(1200);
     await mount({ layout: "page" });
-    // Roomy: labelled tabs and the four-column table with its header row.
     expect(tabs().textContent).toContain("Pull requests");
     expect(host!.textContent).toContain("Checks");
 
@@ -141,7 +136,6 @@ describe("GitHubPane", () => {
     host?.remove();
     sized(560);
     await mount({ layout: "page" });
-    // Narrow: icon tabs, no table header, and the pull request is still listed.
     expect(tabs().textContent).not.toContain("Pull requests");
     expect(tabs().querySelector('[aria-label="Pull requests"]')).not.toBeNull();
     expect(host!.textContent).not.toContain("Checks");
@@ -230,8 +224,6 @@ describe("GitHubPane", () => {
     expect(checks.mock.calls.length).toBe(before + 1);
     await act(async () => { await vi.advanceTimersByTimeAsync(16_000); await flush(); });
     expect(checks.mock.calls.length).toBe(before + 1);
-    // The timer reads one PR's checks only; the expensive list refetch is
-    // reserved for checks-changed/ci-finished events.
     expect(list.mock.calls.length).toBe(listBefore);
   });
 
@@ -332,7 +324,6 @@ describe("GitHubPane", () => {
     await mount();
     const state = host!.querySelector('[role="status"][aria-label="Connecting to GitHub"]');
     expect(state).not.toBeNull();
-    // One loading state: the rows alone, never a spinner or copy stacked above.
     expect(state!.textContent).not.toContain("Resolving the CLI");
     expect(state!.querySelector(".animate-spin")).toBeNull();
     expect(state!.querySelectorAll("[data-skeleton-row]").length).toBeGreaterThan(0);
@@ -347,7 +338,6 @@ describe("GitHubPane", () => {
 
   it("paints remembered content immediately and revalidates in the background", async () => {
     rememberSurface("w", { status, prs: [summary] });
-    // Neither read resolves: the first paint must come from the snapshot.
     vi.spyOn(bridgeApi, "githubStatus").mockReturnValue(new Promise(() => undefined));
     vi.spyOn(bridgeApi, "githubPullRequests").mockReturnValue(new Promise(() => undefined));
     await mount();
@@ -373,7 +363,6 @@ describe("GitHubPane", () => {
     vi.spyOn(bridgeApi, "githubIssues").mockReturnValue(new Promise(resolve => { finishIssues = resolve; }));
     vi.spyOn(bridgeApi, "githubRepository").mockResolvedValue(overview);
     await mount();
-    // One pending tab must not prevent the completed tabs from being cached.
     expect(surfaceSnapshot("w")?.prs).toEqual([summary]);
     expect(surfaceSnapshot("w")?.repositoryOverview).toEqual(overview);
     await act(async () => { finishIssues({ issues: [issue] }); await flush(); });
@@ -487,7 +476,6 @@ describe("GitHubPane", () => {
     await mount();
     await click(buttonByText("Safe GitHub surface"));
 
-    // Check out rides the box's overflow menu now.
     await click(host!.querySelector('button[aria-label="More pull request actions"]') as HTMLButtonElement);
     await click(buttonByText("Check out"));
     expect(document.body.textContent).toContain("Check out #1 (feat/safe)");
@@ -520,11 +508,9 @@ describe("GitHubPane", () => {
     await mount({ sessionId: "sess-1" });
     await click(buttonByText("Safe GitHub surface"));
 
-    // The button is present for an open PR; opening it reveals the harness picker.
     await click(buttonByText("Review"));
     expect(host!.textContent).toContain("RUN REVIEW WITH");
     expect(start).not.toHaveBeenCalled();
-    // No harness needs an approval or a worktree of its own any more.
     expect(host!.textContent).not.toContain("isolated worktree");
 
     await click(buttonByText("Codex"));
@@ -545,7 +531,6 @@ describe("GitHubPane", () => {
     } });
     await mount({ sessionId: "sess-1" });
     await click(buttonByText("Safe GitHub surface"));
-    // Away from Conversation, where the Reviews section lives.
     const tabs = () => [...host!.querySelectorAll<HTMLButtonElement>('[aria-label="Pull request detail"] [role="tab"]')];
     await click(tabs().find(tab => tab.textContent?.toLowerCase().startsWith("changes"))!);
     expect(host!.querySelector('section[aria-label="Reviews"]')).toBeNull();
@@ -622,7 +607,6 @@ describe("GitHubPane", () => {
     await mount();
     await click(buttonByText("Safe GitHub surface"));
     await click(buttonByText("Review"));
-    // Beside the one-click harnesses, not instead of them.
     const picker = host!.querySelector<HTMLElement>('[role="group"][aria-label="Review harness"]')!;
     expect(picker.querySelector('[role="checkbox"]'), "no pair picker until Second opinion is opened").toBeNull();
     const row = buttonByText("Second opinion");
@@ -763,8 +747,6 @@ describe("GitHubPane", () => {
     expect(commits.textContent).toContain("Keep remote HTML inert");
     expect(commits.textContent).toContain("8f2a1c9");
     expect(commits.textContent).toContain("The renderer only emits text nodes.");
-    // A junk commit date is omitted rather than printed raw, like every other
-    // timestamp on this surface.
     expect(commits.querySelectorAll("time")).toHaveLength(1);
 
     const copy = vi.fn().mockResolvedValue(undefined);
@@ -779,7 +761,6 @@ describe("GitHubPane", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText: copy }, configurable: true });
     await mount();
 
-    // From the list row, without opening the pull request.
     await click(host!.querySelector('button[aria-label="Copy the link to #1"]') as HTMLButtonElement);
     expect(copy).toHaveBeenLastCalledWith("https://example.test/pr/1");
 
@@ -841,20 +822,14 @@ describe("GitHubPane", () => {
     await click(buttonByText("Safe GitHub surface"));
     const description = host!.querySelector('[aria-label="Description"]')!;
 
-    // Template comments are invisible on GitHub, so they are invisible here.
     expect(description.textContent).not.toContain("template instructions");
-    // A cross-reference and a handle become real links — both on the
-    // repository's own host, so an Enterprise mention does not land on a
-    // stranger's github.com account.
     const links = [...description.querySelectorAll("a")].map(link => link.getAttribute("href"));
     expect(links).toContain("https://example.test/repo/issues/412");
     expect(links).toContain("https://example.test/atharva");
     expect(links.join(" ")).not.toContain("github.com");
-    // Task lists read as statuses, not as literal brackets.
     expect(description.textContent).toContain("☑ done");
     expect(description.textContent).toContain("☐ pending");
     expect(description.textContent).not.toContain("[x]");
-    // A <details> section is a real disclosure, not printed markup.
     const disclosure = description.querySelector("details");
     expect(disclosure?.querySelector("summary")?.textContent).toContain("CI log");
     expect(disclosure?.textContent).toContain("the collapsed log");
@@ -882,13 +857,10 @@ describe("GitHubPane", () => {
     await click(buttonByText("Safe GitHub surface"));
     const description = host!.querySelector('[aria-label="Description"]')!;
 
-    // Only the http(s) target — the one `externalLinks` would hand to the OS
-    // browser — is an anchor at all.
     const hrefs = [...description.querySelectorAll("a")].map(link => link.getAttribute("href"));
     expect(hrefs).toEqual(["https://example.test/ok"]);
     expect(description.innerHTML).not.toContain("javascript:");
     expect(description.innerHTML).not.toContain("data:text/html");
-    // The labels survive as text, so nothing silently disappears.
     expect(description.textContent).toContain("totally safe");
     expect(description.textContent).toContain("or this one");
   });
@@ -907,8 +879,6 @@ describe("GitHubPane", () => {
     expect(checks.textContent).toContain("CI");
     expect(checks.textContent).toContain("Size");
     expect(checks.textContent).toContain("1/2 passed");
-    // The old surface spun a loader on every unfinished row; the live hint is
-    // now a breathe, and rotation is reserved for the explicit refresh.
     expect(checks.querySelector(".animate-spin")).toBeNull();
     expect(checks.querySelector(".github-check-live")).not.toBeNull();
   });
@@ -923,15 +893,12 @@ describe("GitHubPane", () => {
     await mount();
     await click(buttonByText("Safe GitHub surface"));
 
-    // The split button reads the repo default from the config read.
     expect(buttonByText("Squash and merge")).toBeTruthy();
-    // Confirm expands in place — no dialog anywhere in the DOM.
     await click(buttonByText("Squash and merge"));
     expect(document.body.querySelector("[data-merge-go]")).toBeTruthy();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.textContent).toContain("Squashes 2 commits into one commit on main");
 
-    // The commit subject is editable; the branch cleanup defaults to off.
     const subject = document.querySelector<HTMLInputElement>('input[aria-label="Commit message"]')!;
     expect(subject.value).toBe("Safe GitHub surface (#1)");
 
@@ -940,7 +907,6 @@ describe("GitHubPane", () => {
     expect(action).toHaveBeenCalledWith("w", {
       kind: "merge", number: 1, strategy: "squash", subject: "Safe GitHub surface (#1)", body: undefined, deleteBranch: undefined,
     });
-    // A second click during the flight cannot submit again.
     await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
     expect(action).toHaveBeenCalledTimes(1);
   });
@@ -996,7 +962,6 @@ describe("GitHubPane", () => {
     expect(document.body.textContent).toContain('Required status check "build" is expected.');
     expect(document.body.textContent).toContain("Try again");
     expect((document.querySelector<HTMLInputElement>('input[aria-label="Commit message"]')!).value).toBe("Safe GitHub surface (#1)");
-    // The refusal tints the box and shows the reason inline, not a dialog.
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -1086,7 +1051,6 @@ describe("GitHubPane", () => {
         .mockRejectedValueOnce(new Error("GraphQL: Branch protections: at least 1 approving review is required (mergePullRequest)"))
         .mockResolvedValue({ executed: true, message: "Merged." });
       await openConfirm();
-      // A clean pull request offers no bypass until GitHub refuses it.
       expect(bypassBox()).toBeNull();
       await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
       expect(action).toHaveBeenCalledTimes(1);
@@ -1096,7 +1060,6 @@ describe("GitHubPane", () => {
       const retry = buttonByText("Merge with admin rights");
       expect(retry).toBeTruthy();
       await click(retry);
-      // The retry only checks the box: merging still takes the confirm click.
       expect(action).toHaveBeenCalledTimes(1);
       expect(bypassBox()!.getAttribute("aria-checked")).toBe("true");
       expect(buttonByText("Merge with admin rights")).toBeUndefined();
@@ -1169,7 +1132,6 @@ describe("GitHubPane", () => {
       await click(buttonByText("Safe GitHub surface"));
       await click(buttonByText("Squash and merge"));
       await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
-      // Reduced motion: no choreography, the settled frame right away.
       expect(document.querySelector(".merge-graph-final")).toBeTruthy();
       expect(document.querySelector(".merge-graph-play")).toBeNull();
       expect(host!.textContent).toContain("Merged into main");
@@ -1191,7 +1153,6 @@ describe("GitHubPane", () => {
     await click(buttonByText("Safe GitHub surface"));
     await click(buttonByText("Squash and merge"));
     await click(document.querySelector("button[data-merge-go]") as HTMLButtonElement);
-    // The receipt rises in; Restore branch rides the sheet like every write.
     expect(host!.textContent).toContain("Merged into main");
     await click(buttonByText("Restore branch"));
     expect(document.body.textContent).toContain("Recreates the deleted head branch");
@@ -1208,10 +1169,8 @@ describe("GitHubPane", () => {
     const composer = () => host!.querySelector('textarea[aria-label="New comment"]') as HTMLTextAreaElement;
     await type(composer(), "This reads well now.");
     await click(exactButton("Comment"));
-    // One press, one typed write, no second sheet.
     expect(action).toHaveBeenCalledWith("w", { kind: "comment", target: "pullRequest", number: 1, body: "This reads well now." });
     expect(document.querySelector("button[data-confirm]")).toBeNull();
-    // A refusal is shown where it was asked, and the words are still there.
     expect(host!.querySelector('[role="alert"]')?.textContent).toBe("GitHub said no.");
     expect(composer().value).toBe("This reads well now.");
 
@@ -1231,7 +1190,6 @@ describe("GitHubPane", () => {
 
     await click(exactButton("Resolve"));
     expect(action).toHaveBeenCalledWith("w", { kind: "resolveThread", number: 1, threadId: "t", resolved: true });
-    // Refused: the card is back to open and says why.
     expect(card().hasAttribute("data-resolved")).toBe(false);
     expect(card().textContent).toContain("Resource not accessible.");
 
@@ -1240,7 +1198,6 @@ describe("GitHubPane", () => {
     await click(exactButton("Resolve"));
     expect(card().hasAttribute("data-resolved")).toBe(true);
     expect(card().textContent).toContain("Resolved");
-    // A resolved conversation folds to one line that still names its author.
     expect(card().querySelector('[aria-expanded="false"]')).not.toBeNull();
     expect(card().textContent).toContain("reviewer");
 
@@ -1267,7 +1224,6 @@ describe("GitHubPane", () => {
     await type(host!.querySelector('textarea[aria-label="Reply"]') as HTMLTextAreaElement, "Fixed in the next push.");
     await click(exactButton("Reply"));
     expect(action).toHaveBeenCalledWith("w", { kind: "reply", number: 1, commentId: 9, body: "Fixed in the next push." });
-    // The box folds back to one line once the reply is in.
     expect(host!.querySelector('textarea[aria-label="Reply"]')).toBeNull();
   });
 
@@ -1309,11 +1265,9 @@ describe("GitHubPane", () => {
     await click(buttonByText("Safe GitHub surface"));
     await click(host!.querySelector('button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
 
-    // A hunk header is not a line, so it offers nothing.
     expect(host!.querySelector('button[aria-label="Comment on line 10"]')).not.toBeNull();
     expect(host!.querySelectorAll('button[aria-label^="Comment on line"]').length).toBe(4);
 
-    // The added line is line 11 of the new file.
     const added = [...host!.querySelectorAll<HTMLButtonElement>('button[aria-label="Comment on line 11"]')];
     await click(added[1]);
     await type(host!.querySelector('textarea[aria-label="Comment on line 11"]') as HTMLTextAreaElement, "Why this?");
@@ -1321,7 +1275,6 @@ describe("GitHubPane", () => {
     expect(action).toHaveBeenCalledWith("w", { kind: "reviewComment", number: 1, path: "src/api.ts", line: 11, side: "right", body: "Why this?" });
     expect(host!.querySelector('textarea[aria-label="Comment on line 11"]')).toBeNull();
 
-    // The deleted line is line 11 of the old file.
     await click(added[0]);
     await type(host!.querySelector('textarea[aria-label="Comment on line 11"]') as HTMLTextAreaElement, "Keep it?");
     await click(exactButton("Add comment"));
@@ -1372,15 +1325,11 @@ describe("GitHubPane", () => {
     ]);
     expect(images[0].getAttribute("alt")).toBe("dark shot");
     expect(images.every(image => image.getAttribute("referrerpolicy") === "no-referrer")).toBe(true);
-    // The table's headings caption the pair.
     expect([...description.querySelectorAll("figcaption")].map(caption => caption.textContent)).toEqual(["Dark", "Light"]);
-    // An uploaded recording is a player, not a bare address.
     expect(description.querySelector("video")?.getAttribute("src")).toBe("https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555");
-    // Someone else's server is not contacted until the reader asks.
     expect(description.innerHTML).not.toContain('src="https://tracker.example.test');
     await click(buttonByText("Load from tracker.example.test"));
     expect(description.querySelector('img[alt="tracker"]')?.getAttribute("src")).toBe("https://tracker.example.test/pixel.png");
-    // Code stays code.
     expect(description.textContent).toContain('<img src="https://github.com/in-a-fence.png">');
   });
 
@@ -1400,7 +1349,6 @@ describe("GitHubPane", () => {
     expect(media).toHaveBeenCalledWith("w", "https://github.com/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     expect(image().getAttribute("src")).toBe("blob:bridge/1");
 
-    // The backend's copy failing too is the end of the road: say so, offer the original.
     await act(async () => { image().dispatchEvent(new Event("error")); await flush(); });
     expect(host!.textContent).toContain("Couldn’t load private shot");
     expect(media).toHaveBeenCalledTimes(1);
@@ -1417,7 +1365,6 @@ describe("GitHubPane", () => {
     await click(confirmButton());
     expect(action).toHaveBeenCalledWith("w", { kind: "setState", target: "pullRequest", number: 1, operation: "close" });
 
-    // A draft offers the undraft transition instead.
     await act(async () => { root?.unmount(); }); host?.remove();
     vi.spyOn(bridgeApi, "githubPullRequest").mockResolvedValue({
       ...detail,
@@ -1456,18 +1403,14 @@ describe("GitHubPane", () => {
     const composer = host!.querySelector('textarea[aria-label="New comment"]') as HTMLTextAreaElement;
     await type(composer, "On it.");
     await click(exactButton("Comment"));
-    // A comment posts on its own button, exactly as on a PR.
     expect(action).toHaveBeenLastCalledWith("w", { kind: "comment", target: "issue", number: 17, body: "On it." });
 
-    // A closed issue offers Reopen rather than Close.
     issueRead.mockResolvedValue({ issue: { summary: { ...issueSummary, state: "closed" }, body: "Body", comments: [] } });
     await click(buttonByText("All issues"));
     await click(buttonByText("Stay inside Bridge"));
     expect(buttonByText("Reopen")).toBeDefined();
   });
 
-  // The bug this replaces: a folder with no GitHub remote failed all three
-  // reads and the pane printed the raw resolution error three ways.
   it("offers Connect instead of a raw resolution error when no repository resolves", async () => {
     vi.spyOn(bridgeApi, "githubStatus").mockResolvedValue({ availability: { status: "available" }, repository: null });
     const list = vi.spyOn(bridgeApi, "githubPullRequests").mockRejectedValue(new Error("could not resolve a GitHub repository for /Users/a/animevocab: fatal: not a git repository"));
@@ -1477,13 +1420,10 @@ describe("GitHubPane", () => {
     expect(host!.textContent).toContain("No GitHub repository connected");
     expect(host!.textContent).not.toContain("fatal: not a git repository");
     expect(host!.textContent).not.toContain("could not resolve");
-    // The reads that can only fail are never made.
     expect(list).not.toHaveBeenCalled();
     expect(issues).not.toHaveBeenCalled();
   });
 
-  // Daemon-host mode throws the JSON envelope, not an Error. The pane used to
-  // print it verbatim — `{"code":1000,"kind":"invalid","message":"…"}`.
   it("shows the human message from a daemon-host error envelope, not the envelope", async () => {
     vi.spyOn(bridgeApi, "githubStatus").mockRejectedValue(
       '{"code":1000,"kind":"invalid","message":"GitHub CLI is unavailable"}',
@@ -1573,7 +1513,6 @@ describe("GitHubPane", () => {
 
     expect(search).toHaveBeenCalledWith("harness");
     expect(document.body.textContent).toContain("Couldn't search your repositories. GitHub CLI unavailable.");
-    // "No repository matches that" would send the user hunting for a repo that exists.
     expect(document.body.textContent).not.toContain("No repository matches that");
   });
 
@@ -1665,8 +1604,6 @@ describe("GitHubPane deep links", () => {
 
     await render({ kind: "pulls" }, 4);
     expect(host!.querySelector('button[aria-label="Pull requests"]')?.getAttribute("aria-pressed")).toBe("true");
-    // The pushed-out detail is still mid-exit when the flush resolves; let
-    // the transition's frames run out under act before asserting it's gone.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)); await flush(); });
     expect(host!.textContent).not.toContain("Main conversation comment");
   });
@@ -1689,8 +1626,6 @@ describe("GitHubPane deep links", () => {
 
   it("marks the affordances whose whole point is to leave the app", async () => {
     mockReads();
-    // A patch past the pane's line cap is what puts the full-diff escape on
-    // screen; the diff it points at is the one the pane just refused to show.
     vi.spyOn(bridgeApi, "githubPullRequest").mockResolvedValue({
       ...detail,
       files: [{ path: "src/api.ts", previousPath: null, status: "modified", additions: 700, deletions: 0, patch: ["@@ -1 +1 @@", ...Array.from({ length: 700 }, (_, line) => `+line ${line}`)].join("\n") }],
@@ -1699,8 +1634,6 @@ describe("GitHubPane deep links", () => {
     await click(buttonByText("Safe GitHub surface"));
 
     const marked = (selector: string) => host!.querySelector(selector)?.hasAttribute("data-system-browser");
-    // Every "open on GitHub" affordance goes through one component, so the
-    // rule is asserted over all of them rather than anchor by anchor.
     const allOpenOnGithubMarked = () => {
       const anchors = [...host!.querySelectorAll('a[aria-label$="on GitHub"]')];
       expect(anchors.length, "no open-on-GitHub affordance rendered").toBeGreaterThan(0);
@@ -1714,8 +1647,6 @@ describe("GitHubPane deep links", () => {
     expect(marked('a[href="https://example.test/pr/1/files"]')).toBe(true);
 
     await click(detailTab("checks"));
-    // A log URL is often shaped `/pull/<n>/checks`, which the pane would
-    // otherwise swallow into a checks list holding no logs.
     expect(marked('a[aria-label="Open logs for build on GitHub"]')).toBe(true);
     expect(allOpenOnGithubMarked()).toBe(true);
   });

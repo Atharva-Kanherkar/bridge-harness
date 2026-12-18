@@ -41,24 +41,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
-// The connector inbox: a dock pane that renders one notification at a time and
-// lets you answer it without leaving Bridge.
-//
-// Two rules shape the whole component:
-//
-// 1. **A card is drawn, never injected.** `card.blocks` is a closed set of typed
-//    blocks, so a Slack message reaches the DOM as text in a `<p>` and can never
-//    be markup. There is no iframe and no `dangerouslySetInnerHTML` here, which
-//    is why there is also no sandbox to get wrong.
-// 2. **Approval is Bridge's own chrome.** Sending asks the host, which refuses
-//    the first call and hands back the literal effect; the sheet below renders
-//    that sentence. The card cannot draw its own approve button, because the
-//    card cannot draw anything.
-
 export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadChange }: {
-  /** False while another dock pane is showing; the pane stays mounted. */
   visible?: boolean;
-  /** Deep-link target from a toast. */
   focusItemKey?: string;
   onClose?: () => void;
   onUnreadChange?: (count: number) => void;
@@ -71,7 +55,6 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
-  // Only a read while the pane shows counts as someone viewing the Inbox.
   const visibleRef = useLatest(visible);
   const refresh = useCallback(async () => {
     const [next, list] = await Promise.all([bridgeApi.connectorInbox(undefined, visibleRef.current), bridgeApi.connectorList()]);
@@ -114,8 +97,6 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
     try {
       const result = await bridgeApi.connectorAct(selected.itemKey, action, approved);
       if (result.status === "approvalRequired") {
-        // The host refused and told us exactly what would happen. That sentence
-        // is the approval — we never compose our own.
         setPendingApproval({ effect: result.effect, action });
         return;
       }
@@ -157,8 +138,6 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
           setBusy(true);
           try {
             await bridgeApi.connectorSetSettings(!includeReadMentions);
-            // Refresh rather than waiting up to a cadence for the next cycle:
-            // the point of the toggle is to check the connector right now.
             await Promise.all(inboxFamilies(connectors).map(family => bridgeApi.connectorRefresh(family)));
             await refresh();
           }
@@ -175,7 +154,6 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
         onClick={() => void (async () => {
           setBusy(true);
           try {
-            // Refresh every family this build has an inbox for, not a named one.
             await Promise.all(inboxFamilies(connectors).map(family => bridgeApi.connectorRefresh(family)));
             await refresh();
           }
@@ -234,7 +212,6 @@ function ConnectorHint({ connector }: { connector: ConnectorDescriptor }) {
 }
 
 function EmptyState({ state }: { state: NonNullable<ReturnType<typeof emptyStateFor>> }) {
-  // Not checked yet is a first load: draw the rows it is about to show.
   if (state.tone === "waiting") return <SkeletonRows label={state.title} rows={5} lead="icon" framed={false} className="flex-1" />;
   const Icon = state.tone === "degraded" ? TriangleAlert : Inbox;
   return <div className="grid flex-1 place-items-center p-6 text-center">
@@ -286,14 +263,6 @@ function ItemRow({ item, index, active, onSelect }: {
   </span></RowButton></div>;
 }
 
-/**
- * Draw one card.
- *
- * Every branch below renders into a text node. `card.blocks` is a closed union
- * contracted in `bridge-protocol`, so there is no case where connector content
- * becomes markup — which is what lets this be a plain component instead of a
- * sandboxed frame.
- */
 function CardView({ item }: { item: ConnectorInboxItem }) {
   const card = item.card;
   if (!card) return <PendingCard item={item} />;
@@ -327,9 +296,6 @@ function CardView({ item }: { item: ConnectorInboxItem }) {
   </article>;
 }
 
-/** A message's own clock time. The harness echoes back whatever timestamp the
- *  provider gave it, which is an ISO string — readable to a parser, not to a
- *  person glancing at a notification. */
 function messageTime(value: string): string {
   const parsed = Date.parse(value);
   if (Number.isNaN(parsed)) return value;
@@ -344,7 +310,6 @@ function Block({ block }: { block: ConnectorCardBlock }) {
           <b className="text-meta font-semibold text-foreground">{block.author}</b>
           {block.timestamp && <span className="text-micro text-muted-foreground">{messageTime(block.timestamp)}</span>}
         </div>
-        {/* Untrusted third-party text, rendered as text. */}
         <p className="mt-1 whitespace-pre-wrap break-words text-meta leading-relaxed text-foreground">{block.text}</p>
       </div>;
     case "summary":
@@ -360,16 +325,10 @@ function Block({ block }: { block: ConnectorCardBlock }) {
         <span className="min-w-0 flex-1 truncate text-foreground">{block.value}</span>
       </div>;
     default:
-      // A block kind this build does not know, from a newer host. Unreachable
-      // through the type system and entirely reachable at runtime, which is the
-      // only kind of unreachable that matters for data off a wire. Rendering the
-      // block's own text keeps the card useful instead of silently dropping a
-      // paragraph of it; the fields are still bounded by the host's validator.
       return <UnknownBlock block={block} />;
   }
 }
 
-/** Best-effort rendering of a block kind added after this build shipped. */
 function UnknownBlock({ block }: { block: ConnectorCardBlock }) {
   const record = block as unknown as Record<string, unknown>;
   const text = ["text", "value", "label", "author"]
@@ -380,13 +339,6 @@ function UnknownBlock({ block }: { block: ConnectorCardBlock }) {
   return <p className="text-meta leading-relaxed text-muted-foreground">{text}</p>;
 }
 
-/**
- * What an item looks like between arriving and being rendered.
- *
- * The message is shown, not hidden: it already arrived, and a spinner where the
- * text should be would trade a real notification for a prettier one. Only the
- * headline shimmers, because only the headline is still coming.
- */
 function PendingCard({ item }: { item: ConnectorInboxItem }) {
   return <article className="space-y-3 p-3.5">
     <header className="space-y-1">

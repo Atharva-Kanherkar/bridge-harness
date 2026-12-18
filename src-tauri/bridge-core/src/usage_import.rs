@@ -1,15 +1,3 @@
-//! History importers for usage the machine's agent CLIs already recorded.
-//!
-//! Claude Code and Codex keep append-only JSONL transcripts, OpenCode keeps a
-//! SQLite database, Antigravity keeps one SQLite database per conversation,
-//! and Cursor keeps stores that hold no token counts at all.
-//! Each importer reads exact, provider-reported numbers out of those files and
-//! nothing else: no prompt, no completion, no tool output ever crosses into
-//! `agent_usage_*`. Scans are incremental — a per-file byte offset with a
-//! guard hash over the bytes just before it, or a high-water mark for the
-//! database source — so a warm scan over a gigabyte of history costs only the
-//! bytes appended since the last one.
-
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -28,25 +16,17 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Bumped whenever a parser's interpretation of a source changes; stored on
-/// every observation so a later rescan can tell which rows predate a fix.
 pub const IMPORTER_VERSION: &str = "usage-import/1";
 
-/// Where the importers look. Carried explicitly so tests point every source at
-/// a temporary directory instead of the developer's real history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceEnv {
     pub home: PathBuf,
-    /// `CLAUDE_CONFIG_DIR`; transcripts live under `<dir>/projects`.
     pub claude_config_dir: Option<PathBuf>,
-    /// `CODEX_HOME`; rollouts live under `<dir>/sessions`.
     pub codex_home: Option<PathBuf>,
-    /// `XDG_DATA_HOME`; OpenCode's database is `<dir>/opencode/opencode.db`.
     pub xdg_data_home: Option<PathBuf>,
 }
 
 impl SourceEnv {
-    /// Reads the process environment the way each CLI does.
     pub fn from_process() -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -59,7 +39,6 @@ impl SourceEnv {
         }
     }
 
-    /// Every source resolved beneath one directory, with no overrides.
     pub fn for_home(home: impl Into<PathBuf>) -> Self {
         Self {
             home: home.into(),
@@ -95,7 +74,6 @@ impl SourceEnv {
         self.home.join(".cursor")
     }
 
-    /// Antigravity keeps every surface's conversations under `~/.gemini`.
     pub fn gemini_dir(&self) -> PathBuf {
         self.home.join(".gemini")
     }
@@ -111,10 +89,6 @@ fn non_empty_path(name: &str) -> Option<PathBuf> {
     }
 }
 
-/// Lists every history source this machine could hold, whether or not it is
-/// present. An absent directory is reported as `empty` with a reason so a
-/// caller can show "no Codex history here" instead of silently listing three
-/// sources on one machine and four on another.
 pub fn discover_sources(env: &SourceEnv) -> Vec<DiscoveredAnalyticsSource> {
     vec![
         claude::discover(env),
@@ -125,15 +99,6 @@ pub fn discover_sources(env: &SourceEnv) -> Vec<DiscoveredAnalyticsSource> {
     ]
 }
 
-/// Runs one bounded, incremental batch against a source and persists it.
-///
-/// For the database source, `request.cursor` overrides the cursor stored on
-/// the source row; when it is `None` the stored cursor is used, which is what
-/// a caller wants for "scan whatever is new". JSONL sources keep one cursor
-/// per file in their own table and always resume from it; their
-/// `next_cursor` is a short progress token, not a position. `coverage` is
-/// `partial` when `max_records` stopped the batch before the source was
-/// exhausted.
 pub fn scan(
     db: &Connection,
     request: &AnalyticsScanRequest,
@@ -142,8 +107,6 @@ pub fn scan(
     scan_listed(db, request, env, None)
 }
 
-/// [`scan`] with the files from [`list_source_files`], taken before the
-/// caller locked `db`.
 pub(crate) fn scan_listed(
     db: &Connection,
     request: &AnalyticsScanRequest,
@@ -154,10 +117,6 @@ pub(crate) fn scan_listed(
     scan::run_listed(db, request, env, listing)
 }
 
-/// The slow half of a Claude or Codex scan, done before the caller takes the
-/// writer: read the stored cursors on `read` (a read connection) and parse
-/// every changed transcript in `listing`. `None` for other sources, or when
-/// the plan could not be made; [`scan_planned`] then parses for itself.
 pub(crate) fn plan_listed(
     read: &Connection,
     request: &AnalyticsScanRequest,
@@ -167,10 +126,6 @@ pub(crate) fn plan_listed(
     scan::plan_jsonl(read, request, listing?).ok().flatten()
 }
 
-/// [`scan_listed`] with a plan from [`plan_listed`] over the same listing.
-/// The batch is saved as planned when the stored cursors are still what the
-/// plan read, inside this scan's transaction; otherwise it is parsed again
-/// here, exactly as [`scan_listed`] would.
 pub(crate) fn scan_planned(
     db: &Connection,
     request: &AnalyticsScanRequest,
@@ -182,14 +137,10 @@ pub(crate) fn scan_planned(
     scan::run_planned(db, request, env, listing, plan)
 }
 
-/// Walks a JSONL source's transcript tree. Needs no database, so a caller
-/// holding a shared connection can do it before taking the lock; other
-/// sources have nothing to list.
 pub(crate) fn list_source_files(source: &DiscoveredAnalyticsSource) -> Option<Vec<scan::ListedFile>> {
     matches!(source.agent.as_str(), "claude" | "codex").then(|| scan::list_jsonl_files(&source.location))
 }
 
-/// Plain-data summary of one `scan_all` pass, mirrored on the wire later.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanReport {
@@ -214,10 +165,6 @@ pub struct SourceScanOutcome {
     pub warning: Option<String>,
 }
 
-/// Discovers every source and runs one bounded batch against each supported
-/// one. Unsupported sources are reported, never scanned. A source that fails
-/// mid-scan is reported as `unreadable` with the error and does not stop the
-/// others.
 pub fn scan_all(
     db: &Connection,
     env: &SourceEnv,
@@ -275,8 +222,6 @@ pub fn scan_all(
     Ok(report)
 }
 
-/// Stable row id for a source: the agent name plus a prefix of its location
-/// fingerprint, so the same directory maps to the same row across runs.
 pub fn source_id_for(source: &DiscoveredAnalyticsSource) -> String {
     let digest = source
         .location_fingerprint
@@ -285,8 +230,6 @@ pub fn source_id_for(source: &DiscoveredAnalyticsSource) -> String {
     format!("{}-{}", source.agent, &digest[..digest.len().min(16)])
 }
 
-/// `sha256:` over the agent name and the absolute location; the path itself
-/// never leaves the machine through this value.
 pub(crate) fn location_fingerprint(agent: &str, location: &Path) -> String {
     let mut digest = Sha256::new();
     digest.update(agent.as_bytes());
@@ -301,8 +244,6 @@ pub(crate) fn sha256_hex(input: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
-/// Integer micro-USD, rounded half up. Provider costs arrive as floats; the
-/// store keeps integers so sums stay exact.
 pub(crate) fn microusd_from_usd(cost: f64) -> Option<i64> {
     if !cost.is_finite() || cost < 0.0 {
         return None;
@@ -314,8 +255,6 @@ pub(crate) fn microusd_from_usd(cost: f64) -> Option<i64> {
     Some(scaled as i64)
 }
 
-/// A non-negative integer read out of provider JSON; anything else is "not
-/// reported". Floats are truncated, negatives dropped.
 pub(crate) fn json_count(value: Option<&serde_json::Value>) -> Option<i64> {
     let value = value?;
     if let Some(number) = value.as_i64() {
@@ -332,7 +271,6 @@ pub(crate) fn json_count(value: Option<&serde_json::Value>) -> Option<i64> {
     }
 }
 
-/// One provider-reported usage event, normalized but not yet persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedUsage {
     pub native_record_id: String,
@@ -341,15 +279,12 @@ pub(crate) struct ParsedUsage {
     pub session_type: Option<String>,
     pub occurred_at: String,
     pub model: Option<String>,
-    /// Provider on the record; OpenCode routes to many, the others to one.
     pub provider: String,
     pub input_semantics: &'static str,
     pub output_semantics: &'static str,
     pub usage: TokenUsage,
     pub numeric_usage: NumericUsagePayload,
     pub reported_cost_microusd: Option<i64>,
-    /// Working directory the session ran in; stored only as a fingerprint
-    /// plus its final path component.
     pub project_path: Option<String>,
 }
 
@@ -494,8 +429,6 @@ mod tests {
     }
 
     fn bump_mtime(path: &Path) {
-        // Same-second appends would otherwise look unchanged to a coarse
-        // filesystem clock; the prefilter must see a different mtime.
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
         fs::File::options()
             .write(true)
@@ -528,7 +461,6 @@ mod tests {
             .collect()
     }
 
-    /// Everything a scan leaves in the store, without the clock columns.
     fn imported(db: &Connection) -> Vec<String> {
         let mut rows = Vec::new();
         for sql in [
@@ -550,9 +482,6 @@ mod tests {
         rows
     }
 
-    /// The same Claude and Codex homes scanned into two stores: `locked`
-    /// parses under its connection as before, `planned` plans on a second
-    /// (read-only) connection and then saves.
     struct Twin {
         locked: Harness,
         planned: Harness,
@@ -565,7 +494,6 @@ mod tests {
         let path = dir.path().join("bridge.db");
         let db = crate::store::open(&path).unwrap();
         let reader = crate::read_pool::open_reader(&path).unwrap();
-        // Both stores read one home, so source ids and fingerprints match.
         let planned = Harness { _dir: dir, db, env: locked.env.clone() };
         Twin { locked, planned, reader }
     }
@@ -574,7 +502,6 @@ mod tests {
         AnalyticsScanRequest { source: source_for(env, agent), cursor: None, max_records }
     }
 
-    /// One pass on each store; the results and the stores must agree.
     fn scan_both(t: &Twin, agent: &str, max_records: usize) -> AnalyticsScanResult {
         let request = request_for(&t.locked.env, agent, max_records);
         let listing = list_source_files(&request.source);
@@ -609,13 +536,10 @@ mod tests {
         write_lines(&b, &claude_lines("b", 4, 100));
         let rollout = codex_rollout(&t.locked.env, "rollout-2026-05-27T12-39-05-sess.jsonl", "sess", &[(100, 10), (250, 30)]);
 
-        // A budget that stops mid-file, then the rest.
         assert_eq!(scan_both(&t, "claude", 4).coverage, CoverageState::Partial);
         assert_eq!(scan_both(&t, "claude", 100).coverage, CoverageState::Complete);
         assert_eq!(scan_both(&t, "codex", 100).records_imported, 2);
-        // Nothing changed: nothing parsed, nothing saved.
         assert_eq!(scan_both(&t, "claude", 100).records_imported, 0);
-        // Appends resume from the stored cursor.
         append_lines(&a, &claude_lines("a", 3, 6));
         bump_mtime(&a);
         let token = |input: i64, output: i64| token_count("2026-05-27T12:09:00.000Z", input, 0, output, 0);
@@ -623,8 +547,6 @@ mod tests {
         bump_mtime(&rollout);
         assert_eq!(scan_both(&t, "claude", 100).records_imported, 3);
         assert_eq!(scan_both(&t, "codex", 100).records_imported, 1);
-        // A rewritten file fails its guard and is read again; a removed one
-        // loses its cursor.
         write_lines(&a, &claude_lines("a", 2, 50));
         bump_mtime(&a);
         fs::remove_file(&b).unwrap();
@@ -641,16 +563,12 @@ mod tests {
         append_lines(&a, &claude_lines("a", 2, 5));
         bump_mtime(&a);
 
-        // Plan, then let another scan save the same lines before this one
-        // takes the writer.
         let request = request_for(&t.planned.env, "claude", 100);
         let listing = list_source_files(&request.source);
         let stale = plan_listed(&t.reader, &request, listing.as_deref());
         let first = scan_listed(&t.planned.db, &request, &t.planned.env, listing.clone()).unwrap();
         assert_eq!(first.records_imported, 2);
         let second = scan_planned(&t.planned.db, &request, &t.planned.env, listing, stale).unwrap();
-        // The stale batch is not saved again: the scan parses what is
-        // stored now, exactly as a locked second scan would.
         let control_first = scan_listed(&t.locked.db, &request, &t.locked.env, list_source_files(&request.source)).unwrap();
         let control_second = scan_listed(&t.locked.db, &request, &t.locked.env, list_source_files(&request.source)).unwrap();
         assert_eq!((first, second), (control_first, control_second));
@@ -660,9 +578,6 @@ mod tests {
 
     #[test]
     fn a_stale_plan_of_a_partly_read_file_is_redone_under_the_lock() {
-        // A file read in budget-sized steps keeps its size, mtime and
-        // `complete = false` between steps; only its cursor moves. A plan
-        // must be checked against the cursor too, not the stat alone.
         let t = twin();
         let a = t.locked.env.claude_projects_dir().join("-Users-x-proj/a.jsonl");
         write_lines(&a, &claude_lines("a", 10, 0));
@@ -692,8 +607,6 @@ mod tests {
         let request = request_for(&t.planned.env, "claude", 100);
         let listing = list_source_files(&request.source);
         let stale = plan_listed(&t.reader, &request, listing.as_deref());
-        // An older importer wrote this source: the scan wipes it and reads
-        // every file from the start, whatever the plan read.
         for h in [&t.planned, &t.locked] {
             h.db.execute("UPDATE agent_usage_sources SET importer_version='0'", []).unwrap();
         }
@@ -726,7 +639,6 @@ mod tests {
             .claude_projects_dir()
             .join("-Users-x-proj/sess-1.jsonl");
         let mut lines = claude_lines("sess-1", 3, 0);
-        // The same message repeated for a second content block.
         lines.push(lines[0].clone());
         lines.push(assistant_line(
             "sess-1",
@@ -832,8 +744,6 @@ mod tests {
         write_lines(&file, &claude_lines("sess", 4, 0));
         assert_eq!(scan_agent(&h, "claude", 100).records_imported, 4);
 
-        // Truncate to two lines, then append a new one: the old offset is
-        // past the end so the guard cannot match.
         write_lines(&file, &claude_lines("sess", 2, 0));
         append_lines(&file, &claude_lines("sess", 1, 10));
         bump_mtime(&file);
@@ -844,8 +754,6 @@ mod tests {
             "the two surviving lines were re-read and ignored"
         );
 
-        // Rewrite in place to a longer file with different bytes at the old
-        // offset: same length class as an append, but the guard differs.
         let mut rewritten = claude_lines("other-session", 3, 20);
         rewritten.extend(claude_lines("sess", 1, 30));
         write_lines(&file, &rewritten);
@@ -946,8 +854,6 @@ mod tests {
             .unwrap();
         assert_eq!(formula, "input_includes_cache_plus_output");
 
-        // Appending a turn without a fresh turn_context still attributes to
-        // the carried model, and the cursor's signature drops a re-emit.
         append_lines(
             &main,
             &[
@@ -1137,8 +1043,6 @@ mod tests {
         assert_eq!(again.records_imported, 0);
     }
 
-    /// Scans this machine's real history into a throwaway database. Gated:
-    /// it reads gigabytes and depends on what the developer has installed.
     #[test]
     fn smoke_real_sources_import_once() {
         if std::env::var_os("BRIDGE_USAGE_IMPORT_SMOKE").is_none() {
@@ -1180,9 +1084,6 @@ mod tests {
             "smoke second pass: imported={} skipped={} in {} ms",
             second.records_imported, second.records_skipped, second.duration_ms
         );
-        // A live agent session (often the one running this test) may append
-        // a record between passes. That is new usage, not a re-import: every
-        // second-pass record must post-date the first pass.
         for source in &second.sources {
             if source.records_imported > 0 {
                 eprintln!(

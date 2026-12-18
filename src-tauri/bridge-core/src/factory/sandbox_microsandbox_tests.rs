@@ -9,58 +9,37 @@ use crate::factory::test_git::seed_repo;
 
 const SECRET: &str = "sk-ant-oat01-not-a-real-token-123456";
 
-/// One recorded `msb` call.
 #[derive(Debug, Clone)]
 struct Call {
     args: Vec<String>,
     env: Vec<(String, String)>,
 }
 
-/// A pretend `msb`: each VM is a host directory, guest paths under
-/// `/workspace` and `/var/lib/bridge-factory` are rewritten into it, and
-/// commands run on the host. Enough to run the real git commands the provider
-/// sends, so the bundle round trip is tested for real.
 struct FakeMsb {
     root: PathBuf,
     calls: Mutex<Vec<Call>>,
     removed: Mutex<Vec<String>>,
-    /// Fail the first `exec` whose argv contains this.
     fail_on: Option<&'static str>,
     doctor_ok: bool,
-    /// Hold any `exec` whose argv contains `block-here` until released.
     blocker: Arc<Blocker>,
-    /// `stat` fails as if the VM's agent were gone.
     stat_broken: bool,
-    /// What a copy out of the VM leaves on the host instead of the file, as
-    /// if the VM changed it after `stat`.
     copy_as: Mutex<Option<CopyAs>>,
-    /// The stderr a `fail_on` failure prints (default: one naming SECRET).
     fail_with: Option<String>,
-    /// `msb create` runs past its timeout.
     create_times_out: bool,
-    /// `msb remove` fails with this stderr.
     remove_fails_with: Option<String>,
-    /// The `MSB_HOME` this msb reports.
     home: Option<PathBuf>,
-    /// What `msb image inspect` prints (`Ok`) or fails with (`Err`).
-    /// Default: a manifest with `IMAGE_DIGEST`.
     image_inspect: Option<Result<String, String>>,
-    /// What `git rev-parse` prints, as a root agent could make it.
     rev_parse_prints: Option<String>,
 }
 
-/// The manifest digest the fake msb reports by default.
 const IMAGE_DIGEST: &str = "sha256:abababababababababababababababababababababababababababababababab";
 
 #[derive(Clone, Copy)]
 enum CopyAs {
-    /// A sparse file of this many bytes.
     Bytes(u64),
-    /// A directory.
     Dir,
 }
 
-/// A gate an `exec` waits at, to keep one VM's command running.
 #[derive(Default)]
 struct Blocker {
     state: Mutex<(bool, bool)>,
@@ -108,7 +87,6 @@ impl FakeMsb {
         }
     }
 
-    /// `NAME:/abs` to a host path; a host path as is.
     fn endpoint(&self, spec: &str) -> PathBuf {
         match spec.split_once(':') {
             Some((name, path)) if path.starts_with('/') && !name.contains('/') => PathBuf::from(self.guest(name, path)),
@@ -162,7 +140,6 @@ impl FakeMsb {
             }
         }
         if argv[0] == "flood" {
-            // Enough stderr to bury msb's own timeout line past the cap.
             if argv.get(1).map(String::as_str) == Some("slow") {
                 let secs: u64 = timeout.trim_end_matches('s').parse().unwrap();
                 std::thread::sleep(Duration::from_secs(secs) + Duration::from_millis(50));
@@ -170,7 +147,6 @@ impl FakeMsb {
             return ProcessOutput { status: Some(1), stderr: vec![b'x'; 4096], truncated: true, ..ProcessOutput::default() };
         }
         if argv[0] == "readlink" {
-            // GNU `readlink -f -- path`, mapped back to guest paths.
             let host = PathBuf::from(self.guest(&name, argv.last().unwrap()));
             let root = std::fs::canonicalize(self.vm_dir(&name)).unwrap();
             return match std::fs::canonicalize(&host) {
@@ -185,7 +161,6 @@ impl FakeMsb {
             return Self::fail(&format!("error: agent connection lost ({SECRET})"));
         }
         if argv[0] == "stat" {
-            // GNU `stat -c '%F|%s' -- path`, which the host's BSD stat lacks.
             let path = self.guest(&name, argv.last().unwrap());
             return match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() => Self::ok(format!("{}|{}\n", if meta.len() == 0 { "regular empty file" } else { "regular file" }, meta.len())),
@@ -315,8 +290,6 @@ fn strings(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_string()).collect()
 }
 
-/// What every policy refuses before any allow: gateway DNS stays open
-/// (msb's `host` group also matches DNS), then metadata and the host.
 const REFUSALS: [&str; 12] = [
     "--net-rule",
     "allow@dns",
@@ -342,8 +315,6 @@ fn net(profile: &str, rest: &[&str]) -> Vec<String> {
 #[test]
 fn guardrail_keeps_the_internet_and_refuses_metadata_and_the_host_first() {
     assert_eq!(msb_network_args(&EgressPolicy::guardrail()), net("public", &[]));
-    // A private network that covers the gateway (msb's pool is 172.16/12) or
-    // the host's LAN comes after the refusals, so the host stays refused.
     let opened = EgressPolicy::guardrail_with_private(&["172.16.0.0/12".into(), "100.64.0.0/10".into()]).unwrap();
     assert_eq!(msb_network_args(&opened), net("public", &["--net-rule", "allow@172.16.0.0/12", "--net-rule", "allow@100.64.0.0/10"]));
 }
@@ -383,8 +354,6 @@ fn an_allowlist_opens_only_its_hosts_and_an_empty_one_has_no_network() {
         )
     );
     assert_eq!(msb_network_args(&EgressPolicy::deny_all()), strings(&["--no-net"]));
-    // Private networks alone still need a network, but no TLS interception:
-    // there is no host rule to inspect.
     let private_only = EgressPolicy::parse(&[], &["10.0.0.0/8".into()]).unwrap();
     assert_eq!(msb_network_args(&private_only), net("none", &["--net-rule", "allow@10.0.0.0/8"]));
 }
@@ -419,7 +388,6 @@ fn the_repo_goes_in_as_a_bundle_and_only_the_task_branch_comes_back() {
     assert_eq!(head.stdout, format!("{base}\nfactory/t1\n{}\n", FALLBACK_COMMITTER.1));
     assert!(!msb.vm_dir(&name).join("var/lib/bridge-factory/base.bundle").exists(), "the base bundle is removed once fetched");
 
-    // Nothing new yet: nothing to bring back, and no ref is written.
     let unchanged = provider.export_branch(&handle).unwrap();
     assert_eq!(unchanged.commits, 0);
     assert!(rev(&repo, &home, "refs/heads/factory/t1").is_none());
@@ -480,8 +448,6 @@ fn a_seed_failure_removes_the_vm_and_scrubs_the_error() {
     assert!(std::fs::read_dir(msb.root.clone()).unwrap().next().is_none());
 }
 
-/// A secret no generic token detector recognizes, so only the redactor
-/// stands between it and an error message.
 const PLAIN_SECRET: &str = "harmless-looking-value-0042-zz";
 
 fn plain_secret() -> ScopedSecretGrant {
@@ -495,7 +461,6 @@ fn plain_secret() -> ScopedSecretGrant {
 fn errors_are_scrubbed_before_they_are_shortened() {
     let dir = tempfile::tempdir().unwrap();
     let (_, _, repo) = seed_repo(dir.path());
-    // The secret straddles the 600th character of stderr.
     let mut msb = FakeMsb::new(dir.path().join("vms"));
     msb.fail_on = Some("checkout");
     msb.fail_with = Some(format!("{}{PLAIN_SECRET}", "x".repeat(590)));
@@ -524,7 +489,6 @@ fn provider_of(msb: FakeMsb) -> MicrosandboxProvider {
 fn export_survives_what_a_root_agent_can_do_to_the_branch_and_the_bundle_directory() {
     let dir = tempfile::tempdir().unwrap();
     let (_, home, repo) = seed_repo(dir.path());
-    // A second commit on main, so the base has a parent to reset to.
     let seed = dir.path().join("seed");
     std::fs::write(seed.join("two.txt"), "two\n").unwrap();
     for args in [&["add", "."][..], &["commit", "-qm", "two"], &["push", "-q", repo.to_str().unwrap(), "HEAD:main"]] {
@@ -537,14 +501,11 @@ fn export_survives_what_a_root_agent_can_do_to_the_branch_and_the_bundle_directo
     let staging = std::env::temp_dir().join(format!("bridge-msb-{}", handle.id));
     let bundles = msb.vm_dir(&name).join("var/lib/bridge-factory");
 
-    // Reset back past the base: nothing new, no bundle, no ref.
     assert_eq!(sh(&provider, &handle, "git reset -q --hard HEAD~1").exit_code, Some(0));
     let reset = provider.export_branch(&handle).unwrap();
     assert_eq!(reset.commits, 0);
     assert!(rev(&repo, &home, "refs/heads/factory/t1").is_none());
 
-    // The bundle directory removed by the agent is made again, and both
-    // bundles are gone afterwards.
     let out = sh(&provider, &handle, &format!("echo x > x.txt && git add x.txt && git commit -qm x && rm -rf {}", bundles.display()));
     assert_eq!(out.exit_code, Some(0), "{out:?}");
     assert_eq!(provider.export_branch(&handle).unwrap().commits, 1);
@@ -552,18 +513,15 @@ fn export_survives_what_a_root_agent_can_do_to_the_branch_and_the_bundle_directo
     assert!(!bundles.join("out.bundle").exists(), "the VM's bundle is removed");
     assert!(!staging.join("out.bundle").exists(), "the staged bundle is removed");
 
-    // A copy that fails leaves nothing behind either.
     *msb.copy_as.lock().unwrap() = Some(CopyAs::Dir);
     assert!(provider.export_branch(&handle).is_err());
     *msb.copy_as.lock().unwrap() = None;
     assert!(!bundles.join("out.bundle").exists() && !staging.join("out.bundle").exists());
 
-    // A deleted branch is `branch_missing`, not a runtime failure.
     assert_eq!(sh(&provider, &handle, "git checkout -q --detach && git branch -D -q factory/t1").exit_code, Some(0));
     assert_eq!(provider.export_branch(&handle).unwrap_err().code(), "branch_missing");
     provider.teardown(&handle).unwrap();
 
-    // Whatever git is made to print must be a full lowercase commit id.
     for printed in ["AB".repeat(20), "ab".repeat(21), "ab".repeat(33), "zz".repeat(20)] {
         let mut msb = FakeMsb::new(dir.path().join(format!("vms-{}", printed.len())));
         msb.rev_parse_prints = Some(printed.clone());
@@ -651,12 +609,10 @@ fn exec_runs_in_the_workspace_with_env_and_reports_exit_codes_and_timeouts() {
     let slept = provider.exec(&handle, &ExecSpec { argv: strings(&["sleep", "600"]), timeout: Duration::from_secs(1), ..Default::default() }).unwrap();
     assert!(slept.timed_out);
     assert_eq!(slept.exit_code, None);
-    // A command that fails on its own is not a timeout.
     let failed = sh(&provider, &handle, "echo 'exec timed out after' >&2; exit 2");
     assert!(!failed.timed_out);
     assert_eq!(failed.exit_code, Some(2));
 
-    // msb's timeout line buried under a flood of stderr: the clock decides.
     let flood = |rest: &[&str]| {
         let argv: Vec<String> = std::iter::once("flood").chain(rest.iter().copied()).map(String::from).collect();
         provider.exec(&handle, &ExecSpec { argv, timeout: Duration::from_secs(1), ..Default::default() }).unwrap()
@@ -664,7 +620,6 @@ fn exec_runs_in_the_workspace_with_env_and_reports_exit_codes_and_timeouts() {
     assert!(flood(&["slow"]).timed_out);
     let fast = flood(&[]);
     assert!(!fast.timed_out && fast.exit_code == Some(1));
-    // A timeout too large to add the grace to does not panic.
     let huge = provider.exec(&handle, &ExecSpec { argv: strings(&["true"]), timeout: Duration::MAX, ..Default::default() }).unwrap();
     assert_eq!(huge.exit_code, Some(0));
 
@@ -685,7 +640,6 @@ fn artifacts_must_be_files_inside_the_workspace() {
     let got = provider.collect_artifacts(&handle, &["out/a.txt".into(), "empty.txt".into()]).unwrap();
     assert_eq!(got[0].bytes, b"ok");
     assert!(got[1].bytes.is_empty());
-    // A link anywhere in the path is refused, a parent directory included.
     for bad in ["out", "link", "missing.txt", "etc/passwd", "alias/a.txt", "out/missing/x"] {
         assert_eq!(provider.collect_artifacts(&handle, &[bad.into()]).unwrap_err().code(), "invalid_artifact_path", "{bad}");
     }
@@ -704,16 +658,13 @@ fn caps_count_what_was_copied_and_nothing_is_left_in_staging() {
     let staging = std::env::temp_dir().join(format!("bridge-msb-{}", handle.id));
     let leftovers = || std::fs::read_dir(&staging).unwrap().filter_map(Result::ok).filter(|entry| entry.file_name().to_string_lossy().starts_with("artifact-")).count();
 
-    // Each file grew past the per-file cap after `stat` said one byte.
     *msb.copy_as.lock().unwrap() = Some(CopyAs::Bytes(MAX_ARTIFACT_FILE_BYTES + 1));
     assert_eq!(provider.collect_artifacts(&handle, &["f1.txt".into()]).unwrap_err().code(), "artifact_too_large");
-    // Five files of 41 MiB each, one byte each at `stat`: over the call cap.
     *msb.copy_as.lock().unwrap() = Some(CopyAs::Bytes(41 * 1024 * 1024));
     let five: Vec<String> = (1..=5).map(|n| format!("f{n}.txt")).collect();
     let error = provider.collect_artifacts(&handle, &five).unwrap_err();
     assert_eq!(error.code(), "artifact_too_large");
     assert!(error.to_string().contains("together"), "{error}");
-    // Swapped for a directory between `stat` and the copy.
     *msb.copy_as.lock().unwrap() = Some(CopyAs::Dir);
     assert_eq!(provider.collect_artifacts(&handle, &["f1.txt".into()]).unwrap_err().code(), "invalid_artifact_path");
     assert_eq!(leftovers(), 0, "no copied file or directory stays in staging");
@@ -776,7 +727,6 @@ fn teardown_of_an_unknown_or_vanished_vm_succeeds() {
     let msb = Arc::new(FakeMsb::new(dir.path().join("vms")));
     let provider = provider(&msb);
     let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
-    // msb already removed it (crash, `--max-duration`, or by hand).
     std::fs::remove_dir_all(msb.vm_dir(&format!("bridge-{}", handle.id))).unwrap();
     provider.teardown(&handle).unwrap();
     assert!(provider.live_ids().is_empty());
@@ -843,8 +793,6 @@ fn preflight_reports_each_state() {
     let doctor = report.checks.iter().find(|check| check.name == "msb_doctor").unwrap();
     assert!(!doctor.ok && doctor.detail.contains("/dev/kvm"), "{doctor:?}");
 
-    // A state directory too long for msb's sockets fails here, not at
-    // `msb create`.
     let max = if cfg!(target_os = "macos") { 103 } else { 107 };
     let mut deep = FakeMsb::new(dir.path().join("vms3"));
     deep.home = Some(PathBuf::from(format!("/{}", "a".repeat(max - 52))));
@@ -890,9 +838,6 @@ fn the_state_dir_is_short_and_overridable() {
     assert_eq!(MicrosandboxConfig::from_env(env(&[(MSB_IMAGE_ENV, " python:3.12 ")])).image, "python:3.12");
 }
 
-/// The real `ProcessMsb` against a script standing in for `msb`: the
-/// environment is cleared, `MSB_HOME` and an empty `DOCKER_CONFIG` are
-/// Bridge's, and a secret travels only in the call's environment.
 #[cfg(unix)]
 #[test]
 fn process_msb_runs_with_an_isolated_environment() {
@@ -924,16 +869,12 @@ fn process_msb_runs_with_an_isolated_environment() {
     for private in [state.clone(), state.join("m"), state.join("d")] {
         assert_eq!(mode(&private), 0o700, "{} is private", private.display());
     }
-    // A directory left 0755 by an older Bridge is tightened; the Docker
-    // config already there is kept as it is.
     std::fs::set_permissions(state.join("m"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(state.join("d/config.json"), "{\"kept\":true}\n").unwrap();
     assert!(msb.run(MsbCall { args: strings(&["ls"]), env: Vec::new(), timeout: Duration::from_secs(10), max_output: 4096 }).unwrap().success());
     assert_eq!(mode(&state.join("m")), 0o700);
     assert!(std::fs::read_to_string(dump.with_extension("docker")).unwrap().contains("kept"));
-    // Nothing staged is left beside the config.
     assert_eq!(std::fs::read_dir(state.join("d")).unwrap().count(), 1);
-    // Many msb calls at once all read a whole config.
     let fresh = dir.path().join("fresh");
     let msb = ProcessMsb::detect(|key| (key == MSB_BIN_ENV).then(|| bin.clone()), fresh.clone()).unwrap();
     std::thread::scope(|scope| {
@@ -1005,14 +946,12 @@ fn export_file_scrubs_hashes_and_cleans_up_staging() {
     assert_eq!(exported.sha256, crate::factory::canonical::sha256_hex(body.as_bytes()));
     assert!(std::fs::read_dir(&staging).unwrap().next().is_none(), "staging file removed after export");
 
-    // Exceeding max_bytes fails before writing dest.
     let small_dest = dir.path().join("out/small.txt");
     let err = provider.export_file(&handle, "artifacts/report.txt", &small_dest, 4).unwrap_err();
     assert_eq!(err.code(), "artifact_too_large");
     assert!(!small_dest.exists());
     assert!(std::fs::read_dir(&staging).unwrap().next().is_none(), "staging clean after rejection");
 
-    // Path escapes rejected.
     assert_eq!(provider.export_file(&handle, "../etc/passwd", &small_dest, 1024).unwrap_err().code(), "invalid_artifact_path");
 
     provider.teardown(&handle).unwrap();
@@ -1048,7 +987,6 @@ fn custom_placeholder_uses_secret_conf_and_validates() {
     assert!(!conf_path.exists(), "secrets.json removed right after msb create");
     provider.teardown(&handle).unwrap();
 
-    // Validation: too short, overlapping, or duplicate placeholders rejected.
     let short = ScopedSecretGrant {
         injected: vec![InjectedSecret {
             env: "TOK".into(),

@@ -1,6 +1,3 @@
-//! A trail's timeline, state, stage and open items, derived on every read from
-//! the records its members point at. Nothing here is stored.
-
 use std::collections::BTreeMap;
 
 use bridge_protocol::messages::{
@@ -14,36 +11,26 @@ use crate::github_surface::{CheckConclusion, CheckStatus, PullRequestState};
 use crate::session_prs::SessionPrView;
 use crate::BridgeError;
 
-/// The longest message excerpt a timeline row quotes, in characters.
 pub const EXCERPT_CHARS: usize = 280;
 
-/// What the trail needs to know about one notes page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteFacts {
     pub id: String,
     pub title: Option<String>,
     pub created_at: String,
     pub last_actor: String,
-    /// Who made the page: `person`, or `agent:<harness>:<sessionId>` when a
-    /// chat wrote it with the notes tools.
     pub created_by: String,
     pub session_ids: Vec<String>,
 }
 
 impl NoteFacts {
-    /// The chats tied to this page: those linked to it, and the chat that
-    /// wrote it. The notes tools record their chat only as the author, so a
-    /// plan or PR note an agent writes is tied to its chat this way.
     pub fn chats(&self) -> impl Iterator<Item = &str> {
         self.session_ids.iter().map(String::as_str).chain(crate::notes::service::agent_session(&self.created_by))
     }
 }
 
-/// Notes live in their own database behind `NotesService`; the trail reads
-/// them through this seam so tests need no notes store.
 pub trait NoteSource {
     fn note(&self, id: &str) -> Option<NoteFacts>;
-    /// Every live page, for the "linked to a member chat" rule.
     fn all_notes(&self) -> Vec<NoteFacts>;
     fn markdown(&self, id: &str) -> Option<String>;
 }
@@ -63,20 +50,16 @@ impl NoteSource for crate::notes::service::NotesService {
     }
 }
 
-/// Notes read up front, so no caller holds the core database lock while the
-/// notes store takes its own.
 #[derive(Debug, Default, Clone)]
 pub struct NoteSnapshot {
     notes: std::collections::HashMap<String, (NoteFacts, Option<String>)>,
 }
 
 impl NoteSnapshot {
-    /// Every live page's facts, without bodies.
     pub fn all(source: &dyn NoteSource) -> Self {
         Self { notes: source.all_notes().into_iter().map(|facts| (facts.id.clone(), (facts, None))).collect() }
     }
 
-    /// Add the bodies of `ids` (and their facts, archived or not).
     pub fn with_markdown(mut self, source: &dyn NoteSource, ids: &[String]) -> Self {
         for id in ids {
             if let (Some(facts), Some(markdown)) = (source.note(id), source.markdown(id)) {
@@ -114,7 +97,6 @@ fn facts(note: bridge_protocol::messages::Note) -> NoteFacts {
     }
 }
 
-/// A session row as the trail shows it.
 #[derive(Debug, Clone)]
 pub struct SessionFacts {
     pub id: String,
@@ -122,7 +104,6 @@ pub struct SessionFacts {
     pub harness: String,
     pub model: Option<String>,
     pub workspace_id: Option<String>,
-    /// `started_at`, else the first forest entry.
     pub at: Option<String>,
 }
 
@@ -147,7 +128,6 @@ pub fn session_facts(db: &Connection, id: &str) -> Result<Option<SessionFacts>, 
         .optional()?)
 }
 
-/// A pull request on the trail: its newest-snapshot link row across chats.
 #[derive(Debug, Clone)]
 pub struct PullFacts {
     pub url: String,
@@ -157,7 +137,6 @@ pub struct PullFacts {
     pub attached_at: String,
     pub fetched_at: Option<String>,
     pub view: Option<SessionPrView>,
-    /// The newest chat holding this pull request.
     pub session_id: Option<String>,
 }
 
@@ -208,7 +187,6 @@ pub fn harness_name(harness: &str) -> String {
     }
 }
 
-/// Who last edited a page, as a person reads it.
 pub(crate) fn actor(last_actor: &str) -> String {
     match last_actor.split(':').collect::<Vec<_>>().as_slice() {
         ["person"] => "you".into(),
@@ -238,8 +216,6 @@ fn kind_rank(kind: TrailMemberKind) -> u8 {
     }
 }
 
-/// RFC 3339 times compared as instants; anything unparseable sorts by text
-/// after every parseable time.
 fn instant(at: &str) -> (i64, String) {
     chrono::DateTime::parse_from_rfc3339(at)
         .map(|time| (time.timestamp_nanos_opt().unwrap_or(i64::MAX), String::new()))
@@ -274,7 +250,6 @@ fn event(
     }
 }
 
-/// Everything a trail page shows.
 pub fn detail(db: &Connection, notes: &dyn NoteSource, trail: &TrailRow) -> Result<TrailDetail, BridgeError> {
     let members = store::members(db, &trail.id)?;
     let mut events = Vec::new();
@@ -287,8 +262,6 @@ pub fn detail(db: &Connection, notes: &dyn NoteSource, trail: &TrailRow) -> Resu
     for member in &members {
         match member.kind {
             TrailMemberKind::Issue => {
-                // An issue is where work starts: it counts as the plan, read
-                // or not. It never needs the person and opens nothing.
                 has_plan = true;
                 let row = match super::issues::get(db, &member.reference)? {
                     Some(issue) => {
@@ -478,7 +451,6 @@ pub fn detail(db: &Connection, notes: &dyn NoteSource, trail: &TrailRow) -> Resu
                 row.detail = Some(detail);
                 row.excerpt = Some(excerpt(&message.body));
                 row.session_id = Some(message.session_id.clone());
-                // A sent message opens where it was posted.
                 row.url = message.permalink.clone().filter(|_| message.state == OutgoingState::Sent);
                 events.push(row);
                 match message.state {
@@ -567,7 +539,6 @@ pub fn summary(db: &Connection, notes: &dyn NoteSource, trail: &TrailRow) -> Res
     Ok(detail(db, notes, trail)?.summary)
 }
 
-/// Needs you, then in progress, then shipped; newest change first in each.
 pub fn sort_summaries(summaries: &mut [TrailSummary]) {
     let rank = |state: TrailState| match state {
         TrailState::NeedsYou => 0,
@@ -612,7 +583,6 @@ pub(crate) mod tests {
             self
         }
 
-        /// The page `id` was written by `actor` (`agent:<harness>:<sessionId>`).
         pub fn written_by(mut self, id: &str, actor: &str) -> Self {
             if let Some((facts, _)) = self.0.get_mut(id) {
                 facts.created_by = actor.into();
@@ -775,7 +745,6 @@ pub(crate) mod tests {
         assert_eq!(detail.summary.stage, 4);
         assert!(detail.open.is_empty());
 
-        // A chat waiting on the person outranks nothing but still needs you.
         db.execute(
             "INSERT INTO attention_events(id,kind,severity,session_id,title,created_at) VALUES('a1','needs_you','info','s1','Bridge needs you','t')",
             [],
@@ -821,7 +790,6 @@ pub(crate) mod tests {
         dropped.comment_count = 0;
         dropped.created_at = "2026-11-09T09:20:00Z".into();
         issues::save(&db, &dropped).unwrap();
-        // A note at the same instant as issue 43: the issue sorts first.
         let notes = FakeNotes::default().with("n1", "Plan", "2026-11-09T09:20:00Z", &[], "");
         for member in [note("n1"), issue("https://github.com/o/r/issues/43"), issue("https://github.com/o/r/issues/41"), issue("https://github.com/o/r/issues/42"), issue("https://github.com/o/r/issues/44")] {
             store::add_member(&db, &trail.id, &member, TrailAddedBy::Person, "2026-11-12T00:00:00Z").unwrap();

@@ -1,24 +1,3 @@
-//! API keys an agent can use but never read.
-//!
-//! A key reaches Bridge two ways: pasted into a chat, where
-//! `secret_interception` swaps it for a `[secret:sec_…]` placeholder and the
-//! value stays in memory for that chat, or saved in Settings, where the value
-//! goes to the Keychain (`api_keys`) and the placeholder is the key's name,
-//! `[secret:OPENAI_API_KEY]`. The agent only ever holds the placeholder.
-//!
-//! To use a key the agent calls `/credential-proxy/<session>/<host>/<path>` on
-//! Bridge's loopback port. Bridge forwards the call to `https://<host>/<path>`
-//! and swaps each placeholder in a request header for the real key, but only
-//! when that key is allowed on that host, and scrubs the key from the response
-//! before the agent sees it. Headers only: a request body is assembled from
-//! whatever the agent is working with, so it is the easiest way to get a key
-//! echoed back.
-//!
-//! The call also has to carry the proxy pass, a per-launch value Bridge puts
-//! in every harness's environment as `$BRIDGE_PROXY_PASS`. The agent writes
-//! the variable, never the value, so a command saved to history holds nothing
-//! a reader could replay.
-
 use crate::{agent::NormalizedEvent, api_keys, secret_interception::CapturedSecret, BridgeError};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::{blocking::Client, Method};
@@ -38,22 +17,13 @@ use zeroize::Zeroizing;
 
 pub const PROXY_PREFIX: &str = "/credential-proxy/";
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
-/// Header that carries the proxy pass.
 pub const PROXY_AUTH_HEADER: &str = "x-bridge-proxy-auth";
-/// The environment variable every harness process gets the pass in. Its name
-/// avoids KEY, SECRET and TOKEN so Codex's default shell filter keeps it.
 pub const PROXY_PASS_ENV: &str = "BRIDGE_PROXY_PASS";
-/// Where the proxy listens when the port is free. A taken port falls back to
-/// an ephemeral one, and the instructions name whichever was bound.
 pub const DEFAULT_PROXY_ADDR: &str = "127.0.0.1:4317";
 const PLACEHOLDER_OPEN: &str = "[secret:";
-/// Response header naming the placeholders whose keys Bridge removed from it.
 pub const REDACTED_HEADER: &str = "x-bridge-redacted";
-/// The route pasted OpenAI keys used before keys had sites:
-/// `/credential-proxy/<session>/sec_…/v1/…`. Still served, for OpenAI only.
 const LEGACY_OPENAI_HOST: &str = "api.openai.com";
 
-/// 256 bits of per-launch entropy. Never persisted, never in a prompt.
 static PROXY_PASS: LazyLock<String> =
     LazyLock::new(|| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
 
@@ -61,7 +31,6 @@ pub fn proxy_pass() -> &'static str {
     PROXY_PASS.as_str()
 }
 
-/// Give a harness process the pass. Its shell commands inherit it.
 pub fn apply_proxy_pass(command: &mut std::process::Command) {
     command.env(PROXY_PASS_ENV, proxy_pass());
 }
@@ -79,9 +48,6 @@ fn pass_matches(provided: &str) -> bool {
         == 0
 }
 
-/// The same event with the pass replaced by its variable name, or `None` when
-/// the pass is not in it. History and exports go through this, so an agent
-/// that printed its environment still leaves nothing replayable behind.
 pub fn scrub_event(event: &NormalizedEvent) -> Option<NormalizedEvent> {
     let pass = proxy_pass();
     let in_text = |text: &Option<String>| text.as_deref().is_some_and(|text| text.contains(pass));
@@ -115,8 +81,6 @@ fn replace_in_value(value: &mut Value, needle: &str, replacement: &str) {
     }
 }
 
-/// The sites a pasted key may be sent to before the person changes anything.
-/// A kind with no well-known API starts with none.
 pub fn default_hosts(kind: &str) -> &'static [&'static str] {
     match kind {
         "openai" => &["api.openai.com"],
@@ -128,7 +92,6 @@ pub fn default_hosts(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// How the agent's instructions name a kind of key.
 pub fn kind_label(kind: &str) -> &'static str {
     match kind {
         "openai" => "OpenAI key",
@@ -143,8 +106,6 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
-/// Kinds a header can carry. A private key or a lone AWS access key id is
-/// redacted from the chat but cannot be used this way.
 fn usable_kind(kind: &str) -> bool {
     !matches!(kind, "private_key" | "aws_access_key")
 }
@@ -158,7 +119,6 @@ fn host_allowed(allowed: &[String], host: &str) -> bool {
     })
 }
 
-/// Every `[secret:…]` reference in a text, in order.
 fn placeholder_references(text: &str) -> Vec<&str> {
     text.split(PLACEHOLDER_OPEN)
         .skip(1)
@@ -176,18 +136,14 @@ struct ChatKey {
     kind: String,
     hosts: Vec<String>,
     value: Zeroizing<String>,
-    /// Set once the person saved this key for every chat; from then on the
-    /// saved key's sites apply.
     saved_as: Option<String>,
 }
 
 struct SavedKey {
     metadata: api_keys::Metadata,
-    /// Read from the Keychain on first use, then kept for this launch.
     value: Option<Zeroizing<String>>,
 }
 
-/// A key as the settings page sees it. Never carries the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySummary {
     pub reference: String,
@@ -198,7 +154,6 @@ pub struct KeySummary {
 }
 
 pub struct ProxyRequest {
-    /// The route after [`PROXY_PREFIX`]: `<session>/<host>/<path and query>`.
     pub route: String,
     pub method: String,
     pub headers: Vec<(String, String)>,
@@ -212,7 +167,6 @@ pub struct ProxyResponse {
     pub body: Vec<u8>,
 }
 
-/// Why Bridge would not forward a call, worded for the agent that made it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProxyRefusal {
     pub status: u16,
@@ -225,29 +179,21 @@ impl ProxyRefusal {
     }
 }
 
-/// A call that passed every check, ready to send.
 struct Prepared {
     url: reqwest::Url,
     host: String,
     method: Method,
     headers: Vec<(String, Zeroizing<String>)>,
     body: Vec<u8>,
-    /// What to turn back into a placeholder in the response.
     used: Vec<Scrub>,
 }
 
-/// A value the response must not carry, and what replaces it.
 struct Scrub {
-    /// What the agent wrote: the placeholder, or for Basic credentials the
-    /// base64 token with placeholders inside.
     shown: String,
     value: Zeroizing<String>,
-    /// The placeholders the `x-bridge-redacted` header names.
     label: String,
 }
 
-/// The base64 token and its decoded `user:password` text of a Basic
-/// `Authorization` header that carries a placeholder.
 fn basic_credentials<'a>(lower_name: &str, value: &'a str) -> Option<(&'a str, Zeroizing<String>)> {
     if lower_name != "authorization" {
         return None;
@@ -261,14 +207,12 @@ fn basic_credentials<'a>(lower_name: &str, value: &'a str) -> Option<(&'a str, Z
     decoded.contains(PLACEHOLDER_OPEN).then_some((token, decoded))
 }
 
-/// A placeholder resolved for one call.
 struct ResolvedKey {
     label: String,
     hosts: Vec<String>,
     value: Zeroizing<String>,
 }
 
-/// Headers that describe one connection, not the request. Bridge sets its own.
 const DROPPED_REQUEST_HEADERS: &[&str] = &[
     "host", "connection", "keep-alive", "proxy-connection", "proxy-authorization", "te",
     "trailer", "transfer-encoding", "upgrade", "content-length", "accept-encoding",
@@ -282,8 +226,6 @@ const DROPPED_RESPONSE_HEADERS: &[&str] = &[
 pub struct CredentialBroker {
     chat_keys: Mutex<HashMap<String, ChatKey>>,
     saved: Mutex<HashMap<String, SavedKey>>,
-    /// Bumped whenever the saved keys change, so a running chat is told about
-    /// a key added after it started.
     generation: AtomicU64,
     briefed: Mutex<HashMap<String, u64>>,
     endpoint: Mutex<Option<SocketAddr>>,
@@ -299,7 +241,6 @@ impl CredentialBroker {
     fn with_scheme(scheme: &'static str) -> Result<Self, BridgeError> {
         let client = Client::builder()
             .timeout(Duration::from_secs(60))
-            // A redirect would carry the key's header to a host nobody allowed.
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| {
@@ -316,8 +257,6 @@ impl CredentialBroker {
         })
     }
 
-    /// Load the saved keys' names and sites. Values stay in the Keychain until
-    /// a call needs one.
     pub fn load_saved(&self, db: &rusqlite::Connection) -> Result<(), BridgeError> {
         let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         saved.clear();
@@ -328,7 +267,6 @@ impl CredentialBroker {
         Ok(())
     }
 
-    /// Record a saved key's sites, and its value when the caller just wrote it.
     pub fn put_saved(&self, name: &str, metadata: api_keys::Metadata, value: Option<Zeroizing<String>>) {
         let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
         let value = value.or_else(|| saved.remove(name).and_then(|existing| existing.value));
@@ -346,10 +284,6 @@ impl CredentialBroker {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Whether a saved key's value can be read. The Keychain ties an item to
-    /// the build that wrote it unless the build is signed with a team id, so a
-    /// local rebuild of Bridge cannot read keys an earlier build saved. A key
-    /// read here stays in memory for the rest of the launch.
     pub fn saved_readable(&self, name: &str) -> bool {
         if self.saved.lock().unwrap_or_else(PoisonError::into_inner).get(name).is_some_and(|key| key.value.is_some()) {
             return true;
@@ -365,8 +299,6 @@ impl CredentialBroker {
         self.saved.lock().unwrap_or_else(PoisonError::into_inner).get(name).map(|key| key.metadata.clone())
     }
 
-    /// Keep a chat's pasted keys for that chat. Each starts on its kind's
-    /// well-known API, if it has one.
     pub fn register(&self, session_id: &str, captures: Vec<CapturedSecret>) {
         let mut keys = self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner);
         for capture in captures {
@@ -398,7 +330,6 @@ impl CredentialBroker {
         self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner).remove(reference).is_some()
     }
 
-    /// A pasted key's kind and value, for saving it under a name.
     pub fn chat_key_for_saving(&self, reference: &str) -> Option<(String, Zeroizing<String>)> {
         self.chat_keys
             .lock()
@@ -454,8 +385,6 @@ impl CredentialBroker {
         *self.endpoint.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The calling contract every session is launched with. Marks the session
-    /// as told about the current saved keys.
     pub fn instructions(&self, session_id: &str) -> String {
         let generation = self.generation.load(Ordering::SeqCst);
         self.briefed.lock().unwrap_or_else(PoisonError::into_inner).insert(session_id.to_owned(), generation);
@@ -487,9 +416,6 @@ impl CredentialBroker {
         )
     }
 
-    /// Trusted per-turn context: the calling contract again, when the turn
-    /// names a key this chat can use or the saved keys changed since the chat
-    /// was last told. Never carries a value.
     pub fn turn_context(&self, session_id: &str, text: &str) -> Option<String> {
         let mentioned: Vec<String> = {
             let chat_keys = self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner);
@@ -582,7 +508,6 @@ impl CredentialBroker {
         let value = match cached {
             Some(value) => value,
             None => {
-                // Read outside every lock: a Keychain read can take a while.
                 let value = api_keys::read_value(&saved_name)
                     .ok()
                     .flatten()
@@ -601,8 +526,6 @@ impl CredentialBroker {
         self.send(prepared)
     }
 
-    /// Everything short of the network: the pass, the route, the method and
-    /// every placeholder resolved against the host.
     fn prepare(&self, request: ProxyRequest) -> Result<Prepared, ProxyRefusal> {
         let provided = request
             .headers
@@ -628,8 +551,6 @@ impl CredentialBroker {
         }
         let mut headers = request.headers;
         let host = if first.starts_with("sec_") {
-            // The route before keys had sites: the reference names the key and
-            // the upstream is OpenAI's.
             if !path_and_query.starts_with("/v1/") {
                 return Err(ProxyRefusal::new(400, "This route only reaches OpenAI's /v1/ API"));
             }
@@ -667,8 +588,6 @@ impl CredentialBroker {
             return Err(ProxyRefusal::new(400, "That is not a URL Bridge can call"));
         }
 
-        // Swap placeholders for values, header by header. Every key named must
-        // be allowed on this host, or nothing is sent.
         let mut used: Vec<Scrub> = Vec::new();
         let mut outbound: Vec<(String, Zeroizing<String>)> = Vec::new();
         for (name, value) in headers {
@@ -677,8 +596,6 @@ impl CredentialBroker {
                 continue;
             }
             let filled = match basic_credentials(&lower, &value) {
-                // `curl -u "user:[secret:KEY]"` sends the placeholder base64
-                // encoded, so it is decoded, filled and encoded again.
                 Some((token, decoded)) => {
                     let first = used.len();
                     let filled = self.fill(session_id, &host, &decoded, &mut used)?;
@@ -699,8 +616,6 @@ impl CredentialBroker {
         Ok(Prepared { url, host, method, headers: outbound, body: request.body, used })
     }
 
-    /// Replace every placeholder in one header value with its key, refusing
-    /// a key this chat cannot use or that is not allowed on `host`.
     fn fill(&self, session_id: &str, host: &str, text: &str, used: &mut Vec<Scrub>) -> Result<Zeroizing<String>, ProxyRefusal> {
         let mut filled = Zeroizing::new(text.to_owned());
         for reference in placeholder_references(text) {
@@ -752,8 +667,6 @@ impl CredentialBroker {
         }
         let mut headers: Vec<(String, String)> = headers;
         let scrubbed = scrub_bytes(body.clone(), &used);
-        // Say so when a key came back: an echo that shows the placeholder
-        // otherwise reads as a call that never used the key.
         let mut redacted: Vec<&str> = Vec::new();
         for scrub in &used {
             let came_back = contains_bytes(&body, scrub.value.as_bytes())
@@ -773,8 +686,6 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 }
 
-/// Replace every key value with its placeholder. A site that echoes the
-/// request back, or puts the key in an error, must not hand it to the agent.
 fn scrub_text(text: &str, used: &[Scrub]) -> String {
     used.iter().fold(text.to_owned(), |text, scrub| {
         if scrub.value.is_empty() { text } else { text.replace(scrub.value.as_str(), &scrub.shown) }
@@ -802,9 +713,6 @@ fn scrub_bytes(body: Vec<u8>, used: &[Scrub]) -> Vec<u8> {
     })
 }
 
-/// Bind the proxy's port: the default when it is free, an ephemeral one when
-/// it is not. The broker records what was bound, so the instructions name a
-/// port that answers.
 pub fn bind(broker: &CredentialBroker) -> Option<tiny_http::Server> {
     let server = tiny_http::Server::http(DEFAULT_PROXY_ADDR)
         .or_else(|_| tiny_http::Server::http("127.0.0.1:0"))
@@ -814,7 +722,6 @@ pub fn bind(broker: &CredentialBroker) -> Option<tiny_http::Server> {
     Some(server)
 }
 
-/// Serve the proxy alone. The daemon's host, which has no `/health` here.
 pub fn start(broker: Arc<CredentialBroker>) -> Option<SocketAddr> {
     let server = bind(&broker)?;
     let address = broker.endpoint();
@@ -829,14 +736,11 @@ pub fn start(broker: Arc<CredentialBroker>) -> Option<SocketAddr> {
     address
 }
 
-/// Answer one request: a proxy call, or 404. A host with other routes answers
-/// those first.
 pub fn handle(request: tiny_http::Request, broker: &Arc<CredentialBroker>) {
     let Some(route) = request.url().strip_prefix(PROXY_PREFIX).map(str::to_owned) else {
         respond_json(request, 404, serde_json::json!({"ok": false, "error": "not found"}));
         return;
     };
-    // Check the pass before reading a body or starting a thread.
     let provided = request
         .headers()
         .iter()
@@ -858,8 +762,6 @@ pub fn handle(request: tiny_http::Request, broker: &Arc<CredentialBroker>) {
         .map(|header| (header.field.to_string(), header.value.as_str().to_owned()))
         .collect();
     let broker = broker.clone();
-    // Each call on its own thread: a slow upstream must not hold up the
-    // accept loop, `/health`, or another agent's call.
     std::thread::spawn(move || {
         let mut request = request;
         let mut body = Vec::new();
@@ -910,8 +812,6 @@ mod tests {
 
     const GITHUB: &str = "ghp_canaryabcdefghijklmnopqrstuvwxyz0123";
 
-    /// A broker that calls plain HTTP, with one pasted GitHub token in
-    /// `session`. Returns the token's placeholder reference.
     fn broker_with_github(session: &str) -> (CredentialBroker, String) {
         let intercepted = secret_interception::intercept(&format!("use {GITHUB}"));
         let reference = intercepted.sanitized.interceptions[0].reference.clone();
@@ -920,7 +820,6 @@ mod tests {
         (broker, reference)
     }
 
-    /// Panic on another thread while holding `lock`, leaving it poisoned.
     fn poison<T: Send>(lock: &Mutex<T>) {
         thread::scope(|scope| {
             let holder = scope.spawn(|| {
@@ -955,7 +854,6 @@ mod tests {
         let (broker, _reference) = broker_with_github("session");
         poison(&broker.chat_keys);
         poison(&broker.saved);
-        // Before poison recovery this drop panicked instead of clearing.
         drop(broker);
     }
 
@@ -966,7 +864,6 @@ mod tests {
 
     type Seen = (String, String, Vec<(String, String)>, String);
 
-    /// One-shot upstream. Replies with `reply`, reports what it received.
     fn upstream(reply: &'static str) -> (String, mpsc::Receiver<Seen>) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let host = format!("127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
@@ -1160,7 +1057,6 @@ mod tests {
             .unwrap();
         let (_, _, headers, _) = seen.recv().unwrap();
         assert_eq!(header(&headers, "authorization"), Some(format!("Bearer {GITHUB}").as_str()));
-        // An old chat's placeholder that was saved under this name still resolves.
         let refusal = broker
             .proxy(call("other/elsewhere.example/x".into(), vec![("Authorization", "Bearer [secret:sec_oldchat]".into())]))
             .unwrap_err();
@@ -1178,7 +1074,6 @@ mod tests {
         let (host, seen) = upstream("{\"authorization\":\"Basic {BASIC}\"}");
         let (broker, reference) = broker_with_github("chat");
         allow(&broker, &reference, &[&host]);
-        // What `curl -u "me@example.com:[secret:…]"` sends.
         let token = BASE64.encode(format!("me@example.com:[secret:{reference}]"));
         let response = broker
             .proxy(call(format!("chat/{host}/rest/api/3/myself"), vec![("Authorization", format!("Basic {token}"))]))
@@ -1190,7 +1085,6 @@ mod tests {
         assert!(!returned.contains(sent), "the encoded key is scrubbed too: {returned}");
         assert!(returned.contains(&token));
         assert_eq!(header(&response.headers, REDACTED_HEADER), Some(format!("[secret:{reference}]").as_str()));
-        // Basic credentials with no placeholder are not a key Bridge fills.
         let plain = BASE64.encode("user:password");
         assert_eq!(
             broker.proxy(call(format!("chat/{host}/x"), vec![("Authorization", format!("Basic {plain}"))])).unwrap_err().status,

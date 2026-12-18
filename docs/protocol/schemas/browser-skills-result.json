@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "BrowserSkill": {
-      "description": "Mirrors `bridge_core::browser_bridge::BrowserSkill` — a bundled scripted flow; `steps` is the skill's own script format, not contract.",
       "properties": {
         "description": {
           "type": "string"

@@ -1,5 +1,3 @@
-//! The benchmark's wire types on raw JSON: whatever decodes encodes back to
-//! the same value, and a run never starts without a budget.
 #![no_main]
 
 use bridge_protocol::messages as wire;

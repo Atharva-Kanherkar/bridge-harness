@@ -2,8 +2,6 @@ import BridgeCompanionKit
 import Foundation
 import Security
 
-/// The pairing credential, in the Keychain, on this device only: it is not
-/// backed up or synced, so a restored phone pairs again.
 enum Keychain {
     private static let service = "dev.bridge.companion"
     private static let account = "credential"

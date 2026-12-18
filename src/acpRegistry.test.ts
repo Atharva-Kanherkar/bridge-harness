@@ -19,7 +19,6 @@ describe("registry agents", () => {
     rememberRegistryAgents(mockAcpRegistry);
     expect(registryAgentName("gemini")).toBe("Gemini CLI");
     expect(registryAgentIcon("gemini")).toMatch(/^data:image\/svg\+xml;base64,/);
-    // Claude keeps its own drawn mark and label.
     expect(registryAgentName("claude-acp")).toBeUndefined();
     expect(harnessLabel("gemini")).toBe("Gemini CLI");
     expect(harnessLabel("amp-acp")).toBe("Amp");
@@ -41,11 +40,9 @@ describe("registry agents", () => {
     expect(registryRowState(entry({ installMethod: null }))).toBe("unsupported");
     const installed = { version: "1.0.0", distribution: "binary", installedAt: "", updateAvailable: false, signInMethods: [] };
     expect(registryRowState(entry({ installed }))).toBe("installed");
-    // Bridge updates an added agent itself, so a listed newer version adds no row state.
     expect(registryRowState(entry({ installed: { ...installed, updateAvailable: true } }))).toBe("installed");
     expect(registryRowState(entry({ installed, operation: { kind: "sign_in", running: true } }))).toBe("working");
     expect(registryRowState(entry({ installed: { ...installed, problem: "Agent did not answer" } }))).toBe("broken");
-    // An available update fixes a broken install too, so it is what is offered.
     expect(registryRowState(entry({ installed: { ...installed, problem: "x", updateAvailable: true } }))).toBe("broken");
   });
 

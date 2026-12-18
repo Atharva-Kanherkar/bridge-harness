@@ -1,6 +1,3 @@
-//! The trail maintenance loop: follow new hard links shortly after the records
-//! that carry them move, and tell clients once.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,28 +9,18 @@ use super::timeline::NoteSnapshot;
 use crate::events::{CoreEvent, ReceiveError};
 use crate::BridgeCore;
 
-/// Events arriving within this window share one sweep.
 pub const DEBOUNCE: Duration = Duration::from_millis(1500);
 
-/// What an event means for trails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Relevance {
     None,
-    /// A new link may exist (a chat was created or forked); sweep, and say
-    /// something only if the sweep found one.
     Links,
-    /// A member's own state may have moved (checks, a draft, attention):
-    /// sweep and always send a refetch hint.
     State,
 }
 
 pub fn relevance(event: &CoreEvent) -> Relevance {
     match event {
         CoreEvent::StateChanged => Relevance::Links,
-        // A person changed a trail (added an issue, created one from a chat):
-        // its new members may need reading from GitHub and watching. The
-        // loop's own announcements carry additions or no trail, so it never
-        // wakes itself.
         CoreEvent::TrailsChanged(changed) if changed.trail_id.is_some() && changed.added.is_empty() => Relevance::Links,
         CoreEvent::GithubSessionPrsChanged { .. }
         | CoreEvent::GithubChecksChanged { .. }
@@ -45,9 +32,6 @@ pub fn relevance(event: &CoreEvent) -> Relevance {
     }
 }
 
-/// Sweep every open trail and publish what joined, one notification per
-/// trail. With `hint`, also publish a plain refetch hint when there are
-/// trails, whether or not anything was added.
 pub fn sweep_and_publish(core: &Arc<BridgeCore>, hint: bool) -> Vec<TrailMemberAdded> {
     let any = core.with_read(|db| super::store::list(db, false)).map(|trails| !trails.is_empty()).unwrap_or(false);
     if !any {
@@ -55,10 +39,6 @@ pub fn sweep_and_publish(core: &Arc<BridgeCore>, hint: bool) -> Vec<TrailMemberA
     }
     let notes = NoteSnapshot::all(core.notes.as_ref());
     let now = chrono::Utc::now().to_rfc3339();
-    // Look for something to add on a read connection first: the walk over
-    // every trail's chats, drafts and notes used to run under the store
-    // mutex on every state change, for seconds on a large history, and
-    // almost always found nothing.
     let pending = core.with_read(|db| auto::has_pending(db, &notes)).unwrap_or(true);
     let added = if !pending {
         Vec::new()
@@ -73,21 +53,13 @@ pub fn sweep_and_publish(core: &Arc<BridgeCore>, hint: bool) -> Vec<TrailMemberA
         }
     };
     publish_added(core, &added);
-    // Additions name only the trails that gained a member; a state event in
-    // the same batch may have moved any other trail, so it still refetches.
     if hint {
         core.events.publish(CoreEvent::TrailsChanged(TrailsChanged { trail_id: None, added: Vec::new() }));
     }
     added
 }
 
-/// Watch every open pull request on an open trail, so the poller carries its
-/// checks and state into the stored snapshot (and so the Trails list) with no
-/// chat or trail page open. Merged and closed ones are left alone; arming is
-/// idempotent and keeps each PR's cadence. Returns how many are watched.
 pub fn arm_trail_pulls(core: &Arc<BridgeCore>) -> usize {
-    // Every chat row of each trail PR, newest snapshot first: the same PR can
-    // be attached from several workspaces, and an archived one leaves its row.
     let rows: Vec<(String, String, i64, String, String, Option<String>)> = {
         let db = core.db.lock().unwrap();
         let statement = db.prepare(
@@ -110,8 +82,6 @@ pub fn arm_trail_pulls(core: &Arc<BridgeCore>) -> usize {
     let mut watched = 0;
     let mut current: Option<(String, bool)> = None;
     for (url, workspace_id, number, head_branch, title, state) in rows {
-        // The newest snapshot decides whether the PR is still open; then the
-        // first attachment whose workspace still resolves is armed.
         let open = match &current {
             Some((seen, open)) if *seen == url => *open,
             _ => {
@@ -126,20 +96,13 @@ pub fn arm_trail_pulls(core: &Arc<BridgeCore>) -> usize {
         let Ok(path) = core.workspace_path(&workspace_id) else { continue };
         core.github_poller.watch_attached(&workspace_id, std::path::PathBuf::from(path), number as u64, &head_branch, &title);
         watched += 1;
-        // Armed once; this PR's other rows are skipped.
         current = Some((url, false));
     }
     watched
 }
 
-/// The most read-then-sweep rounds one pass runs.
 const MAX_READ_ROUNDS: usize = 8;
 
-/// Read from GitHub what the trails still lack (issue snapshots, PRs'
-/// closing references), outside the database lock; if anything landed, the
-/// links may bring new members, so sweep again and tell clients. Members a
-/// sweep brings in are read in the same pass: the events it publishes never
-/// wake this loop, so nothing else would read them.
 pub fn read_github(core: &Arc<BridgeCore>) {
     for _ in 0..MAX_READ_ROUNDS {
         if !super::issues::read_missing(core).stored {
@@ -161,7 +124,6 @@ pub fn publish_added(core: &Arc<BridgeCore>, added: &[TrailMemberAdded]) {
     }
 }
 
-/// How often the loop looks for an event while a retry is pending.
 const RETRY_TICK: Duration = Duration::from_millis(250);
 
 enum Wake {
@@ -171,10 +133,6 @@ enum Wake {
     Closed,
 }
 
-/// The next event, or the moment the earliest failed GitHub read is due
-/// again, whichever comes first. With no retry pending it blocks on events
-/// alone; with one it looks for events every [`RETRY_TICK`] and re-reads the
-/// deadline each time, so a read that succeeds meanwhile clears it.
 fn next_wake(core: &BridgeCore, events: &mut crate::events::EventReceiver) -> Wake {
     loop {
         let Some(due) = core.trail_reads.next_retry() else {
@@ -198,7 +156,6 @@ fn next_wake(core: &BridgeCore, events: &mut crate::events::EventReceiver) -> Wa
     }
 }
 
-/// Started by both hosts with the other maintenance loops.
 pub fn start_trail_maintenance(core: Arc<BridgeCore>) {
     let mut events = core.events.subscribe();
     std::thread::Builder::new()
@@ -210,14 +167,11 @@ pub fn start_trail_maintenance(core: Arc<BridgeCore>) {
             loop {
                 let first = match next_wake(&core, &mut events) {
                     Wake::Event(event) => relevance(&event),
-                    // A failed GitHub read is due again; nothing else would
-                    // ask for it, so read now.
                     Wake::Retry => {
                         read_github(&core);
                         arm_trail_pulls(&core);
                         continue;
                     }
-                    // Missed events may have carried links: sweep anyway.
                     Wake::Lagged => Relevance::State,
                     Wake::Closed => break,
                 };
@@ -256,7 +210,6 @@ mod tests {
             label: "Issue #1".into(),
         };
         assert_eq!(relevance(&CoreEvent::TrailsChanged(TrailsChanged { trail_id: Some("t".into()), added: vec![announced] })), Relevance::None);
-        // A person's edit wakes the loop, so a new issue or PR is read and watched.
         assert_eq!(relevance(&CoreEvent::TrailsChanged(TrailsChanged { trail_id: Some("t".into()), added: Vec::new() })), Relevance::Links);
         assert_eq!(relevance(&CoreEvent::StateChanged), Relevance::Links);
         assert_eq!(relevance(&CoreEvent::OutgoingChanged { session_id: "s".into(), id: "o".into() }), Relevance::State);
@@ -354,7 +307,6 @@ mod tests {
         assert_eq!(arm_trail_pulls(&merged_core), 0);
         assert!(!merged_core.github_poller.is_watching("w", 12));
 
-        // An archived trail's PRs are not watched either.
         crate::trails::store::set_archived(&core.db.lock().unwrap(), &trail, true, "t1").unwrap();
         let (_scratch, archived_core, _repo) = crate::session_prs::tests::fixture();
         let archived = trail_with_pr(&archived_core, &crate::trails::timeline::tests::view(PullRequestState::Open, vec![]));
@@ -368,7 +320,6 @@ mod tests {
         let (scratch, core, _repo) = crate::session_prs::tests::fixture();
         trail_with_pr(&core, &crate::trails::timeline::tests::view(PullRequestState::Open, vec![("test", Some(CheckConclusion::Success))]));
         assert_eq!(state(&core), bridge_protocol::messages::TrailState::InProgress);
-        // CI goes red on GitHub. No chat, no trail page, no refresh.
         std::fs::write(
             scratch.path().join("checks.json"),
             r#"[{"name":"test","state":"FAILURE","bucket":"fail","link":"https://ci/test","workflow":"CI"}]"#,
@@ -379,7 +330,6 @@ mod tests {
         let listed = crate::api::list_trails(&core, false).unwrap().trails.remove(0);
         assert_eq!(listed.state, bridge_protocol::messages::TrailState::NeedsYou);
         assert_eq!(listed.needs_you_reason.as_deref(), Some("test is failing on #12"));
-        // Fixed and merged.
         std::fs::write(scratch.path().join("checks.json"), r#"[{"name":"test","state":"SUCCESS","bucket":"pass","link":"","workflow":"CI"}]"#).unwrap();
         let path = scratch.path().join("brief.json");
         let mut brief: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -390,8 +340,6 @@ mod tests {
         assert_eq!(state(&core), bridge_protocol::messages::TrailState::Shipped);
         assert_eq!(arm_trail_pulls(&core), 0, "a merged PR is no longer armed");
     }
-    /// The session PR fixture, with a `gh` that also answers closing
-    /// references and issue reads.
     fn fixture_with_issues() -> (tempfile::TempDir, Arc<BridgeCore>) {
         let (scratch, core, _repo) = crate::session_prs::tests::fixture();
         std::fs::write(scratch.path().join("closing.json"), r#"{"closingIssuesReferences":[{"url":"https://github.com/o/r/issues/41"}]}"#).unwrap();
@@ -425,8 +373,6 @@ esac
         use crate::github_surface::PullRequestState;
         let (_scratch, core) = fixture_with_issues();
         let trail = trail_with_pr(&core, &crate::trails::timeline::tests::view(PullRequestState::Merged, vec![]));
-        // One pass: the PR's closing reference is read, the sweep adds the
-        // issue, and the issue itself is read too, with no other event.
         read_github(&core);
         let db = core.db.lock().unwrap();
         let members = crate::trails::store::members(&db, &trail).unwrap();
@@ -437,7 +383,6 @@ esac
     }
     #[test]
     fn a_failed_read_wakes_the_loop_when_it_is_due() {
-        // `for_tests` has no `gh`: every GitHub read fails, as offline.
         let dir = tempfile::tempdir().unwrap();
         let core = Arc::new(BridgeCore::for_tests(dir.path()));
         let url = "https://github.com/o/r/issues/77";
@@ -458,15 +403,12 @@ esac
             false
         };
         assert!(until(&|| core.trail_reads.failed_at(url).is_some()), "the first read fails offline");
-        // The backoff runs out with nothing published at all.
         core.trail_reads.backdate(url, crate::trails::issues::RETRY_AFTER + std::time::Duration::from_secs(1));
         let backdated = core.trail_reads.failed_at(url).unwrap();
         assert!(until(&|| core.trail_reads.failed_at(url).is_some_and(|at| at > backdated)), "the due read must be tried again without an event");
     }
     #[test]
     fn arming_tries_every_attachment_of_a_trail_pr() {
-        // The same PR attached from two workspaces; archiving one leaves its
-        // link row behind. Whichever is archived, the live one is armed.
         for archived in ["w1", "w2"] {
             let dir = tempfile::tempdir().unwrap();
             let core = Arc::new(BridgeCore::for_tests(dir.path()));

@@ -5,7 +5,6 @@
     "ReviewFinding": {
       "properties": {
         "agreedBy": {
-          "description": "How many reviewers reported it (2 when a second opinion agreed).",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -14,7 +13,6 @@
           "type": "string"
         },
         "category": {
-          "description": "What the finding is about, as the reviewer tagged it: `security`, `correctness`, `error-handling`, `tests`, `performance`, `naming`, `docs`, `style` or `other`. Absent when it did not say.",
           "type": [
             "string",
             "null"
@@ -25,7 +23,6 @@
           "type": "number"
         },
         "decidedAt": {
-          "description": "When a person last decided. Absent while `pending`.",
           "type": [
             "string",
             "null"
@@ -44,7 +41,6 @@
           "type": "string"
         },
         "fixedInSha": {
-          "description": "The head of a later re-review that found this fixed.",
           "type": [
             "string",
             "null"
@@ -57,7 +53,6 @@
           ]
         },
         "hiddenReason": {
-          "description": "Set when the taste layer hid the finding because the person kept dropping ones like it, in their words (\"You dropped 4 like this, last on #212.\"). A hidden finding is still pending: it can be shown and decided like any other, and it is never posted without a decision.",
           "type": [
             "string",
             "null"
@@ -75,14 +70,12 @@
           "type": "integer"
         },
         "outsideDiff": {
-          "description": "True when its line falls outside the diff: it goes in the summary rather than inline.",
           "type": "boolean"
         },
         "passId": {
           "type": "string"
         },
         "passIds": {
-          "description": "The passes a merged finding came from, `pass_id`'s first. Empty unless two reviewers agreed on it.",
           "items": {
             "type": "string"
           },
@@ -98,7 +91,6 @@
           ]
         },
         "ruleIds": {
-          "description": "The person's taste rules the reviewer says shaped this finding.",
           "items": {
             "type": "string"
           },
@@ -141,7 +133,6 @@
       "type": "object"
     },
     "ReviewFindingCounts": {
-      "description": "Findings on a job, by severity.",
       "properties": {
         "critical": {
           "format": "uint32",
@@ -179,7 +170,6 @@
       "type": "object"
     },
     "ReviewFindingDecision": {
-      "description": "What a person decided about a finding. Every decision is kept.",
       "enum": [
         "pending",
         "kept",
@@ -221,21 +211,18 @@
           ]
         },
         "handoffNote": {
-          "description": "Why the review was not sent, when handoff is on.",
           "type": [
             "string",
             "null"
           ]
         },
         "handoffSessionId": {
-          "description": "The chat the review was sent to (see `ReviewJobSettings::handoff`).",
           "type": [
             "string",
             "null"
           ]
         },
         "harnesses": {
-          "description": "The harness of each pass: the one that actually ran when a fallback replaced the one asked for, else the one asked for. Two entries mean a second opinion.",
           "items": {
             "type": "string"
           },
@@ -248,7 +235,6 @@
           "type": "string"
         },
         "incrementalFromSha": {
-          "description": "A re-review: the head of the PR's last posted review. The reviewer looks at the commits since it, remembering earlier findings.",
           "type": [
             "string",
             "null"
@@ -275,7 +261,6 @@
           ]
         },
         "prTitle": {
-          "description": "The PR's title and author, once the job has prepared.",
           "type": [
             "string",
             "null"
@@ -288,14 +273,12 @@
           ]
         },
         "repoOwner": {
-          "description": "The repository, for views that list reviews across repositories.",
           "type": [
             "string",
             "null"
           ]
         },
         "retryOf": {
-          "description": "The job this one retried.",
           "type": [
             "string",
             "null"
@@ -332,35 +315,22 @@
       "type": "object"
     },
     "ReviewJobStatus": {
-      "description": "Where a review job is. `posted`, `failed`, `cancelled` and `interrupted` are terminal. `drafted` waits for a person to triage and post.",
-      "oneOf": [
-        {
-          "enum": [
-            "queued",
-            "preparing",
-            "reviewing",
-            "drafted",
-            "posting",
-            "posted",
-            "failed",
-            "cancelled"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge stopped while the job was in flight. Retry starts it again.",
-          "enum": [
-            "interrupted"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "queued",
+        "preparing",
+        "reviewing",
+        "drafted",
+        "posting",
+        "posted",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "type": "string"
     },
     "ReviewPass": {
-      "description": "One harness's run over a job. A fallback is a new pass in the same slot.",
       "properties": {
         "attempt": {
-          "description": "The claim of the job this pass ran under, from 1. A pass of an earlier attempt was abandoned when its runner lost the job.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -371,7 +341,6 @@
           "type": "integer"
         },
         "deniedRequests": {
-          "description": "Permission requests the hidden session denied.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -416,7 +385,6 @@
           ]
         },
         "slot": {
-          "description": "Which requested reviewer this pass stands for (0, or 1 for a second opinion).",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -431,7 +399,6 @@
           "$ref": "#/definitions/ReviewPassStatus"
         },
         "tasteRuleIds": {
-          "description": "The person's taste rules this pass was given.",
           "items": {
             "type": "string"
           },
@@ -472,23 +439,11 @@
       "type": "string"
     },
     "ReviewPostMode": {
-      "description": "Whether findings wait for triage or post as soon as they are drafted.",
-      "oneOf": [
-        {
-          "description": "Findings land in the pane; nothing reaches GitHub until a person posts.",
-          "enum": [
-            "draft"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge posts the review as soon as it is drafted.",
-          "enum": [
-            "auto"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "draft",
+        "auto"
+      ],
+      "type": "string"
     },
     "ReviewSeverity": {
       "enum": [
@@ -507,22 +462,11 @@
       "type": "string"
     },
     "ReviewTrigger": {
-      "description": "What started a review.",
-      "oneOf": [
-        {
-          "enum": [
-            "manual"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A new head commit on a watched PR (opt-in auto-review).",
-          "enum": [
-            "push"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "manual",
+        "push"
+      ],
+      "type": "string"
     }
   },
   "properties": {
@@ -542,7 +486,6 @@
       "type": "array"
     },
     "summary": {
-      "description": "What the reviewers said overall, reviewers named. Absent until the review drafted.",
       "type": [
         "string",
         "null"

@@ -1,7 +1,3 @@
-// Mock-mode apps: the same thirteen built-ins core lists, with their on/off
-// state and pins kept in localStorage so `bun run dev` behaves like a daemon
-// across reloads. The refusals use core's exact words.
-
 import type { AppBadge, AppManifest, AppSlot, AppSummary, ListAppsResult, ListPersonalAppsResult, PersonalAppSummary } from "./protocol/generated/protocol";
 
 const STATE_KEY = "bridge.apps.mock.v1";
@@ -9,8 +5,6 @@ const MAX_PINS = 3;
 
 type Spec = { id: string; name: string; description: string; slots: AppSlot[]; tools?: [string, boolean][]; events?: string[]; memory?: string[]; canDisable?: boolean };
 
-// Mirrors `bridge-core/src/apps/builtin.rs`. `appsMock.test.ts` keeps the ids
-// in step with the frontend registry.
 const SPECS: Spec[] = [
   { id: "notes", name: "Notes", description: "Pages, tasks and quick captures", slots: ["screen"], tools: [["notes_search", false], ["notes_read", false], ["notes_create", true], ["notes_edit", true], ["notes_append", true], ["notes_set", true], ["notes_draw", true], ["notes_publish", true], ["notes_share", true], ["artifacts_list", false], ["artifacts_open", false], ["notes_comments_read", false], ["notes_comment_reply", true]] },
   { id: "trails", name: "Trails", description: "One page per piece of work: its chats, notes, PRs and drafts", slots: ["screen"] },
@@ -29,7 +23,6 @@ const SPECS: Spec[] = [
 
 export const MOCK_APP_IDS: readonly string[] = SPECS.map(spec => spec.id);
 
-/** The demo's one locked personal app ("My apps"), until it is deleted. */
 export const MOCK_PERSONAL_APP: PersonalAppSummary = {
   id: "slack-dm", version: 1, name: "Slack DM", intent: "Find and message a teammate without leaving the chat",
   harness: "claude", server: "claude.ai Slack", reads: ["slack_search_users"], writes: ["slack_send_message"],
@@ -61,7 +54,6 @@ function read(): State {
     const parsed = JSON.parse(localStorage.getItem(STATE_KEY) ?? "null") as Partial<State> | null;
     if (parsed && Array.isArray(parsed.off) && Array.isArray(parsed.pins)) return { off: parsed.off, pins: parsed.pins, deleted: parsed.deleted === true };
   } catch {
-    // Storage blocked or corrupt: start fresh.
   }
   return { off: [], pins: [] };
 }
@@ -81,7 +73,6 @@ function emit() {
   for (const listener of [...listeners]) listener();
 }
 
-/** Badge counts the caller computes from the other mocks, by app id. */
 export type MockBadgeCounts = Partial<Record<"workflows" | "memory" | "trails", number>>;
 
 export function mockListApps(counts: MockBadgeCounts = {}): ListAppsResult {
@@ -155,12 +146,10 @@ export function onMockAppsChanged(handler: () => void): () => void {
   return () => { listeners.delete(handler); };
 }
 
-/** Tests only: fire the hint as core would after a badge source moved. */
 export function emitMockAppsChanged() {
   emit();
 }
 
-/** Tests only. */
 export function resetMockApps() {
   memory = null;
   if (typeof localStorage !== "undefined") localStorage.removeItem(STATE_KEY);

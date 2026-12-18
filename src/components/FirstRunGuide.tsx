@@ -8,12 +8,10 @@ import type { FirstRunProgress, FirstRunStep } from "../firstRun";
 
 const STEP_ORDER: readonly FirstRunStep[] = ["project", "task", "review", "done"];
 
-/** A folder or project name inside a sentence, set apart the way the headline sets it. */
 function Name({ children }: { children: string }) {
   return <span className="font-medium text-foreground">{children}</span>;
 }
 
-/** What a screen reader hears when a step ticks. */
 function announcement(from: FirstRunStep, to: FirstRunStep, progress: FirstRunProgress): string {
   const lines: string[] = [];
   const at = STEP_ORDER.indexOf(from);
@@ -24,20 +22,11 @@ function announcement(from: FirstRunStep, to: FirstRunStep, progress: FirstRunPr
   return lines.join(" ");
 }
 
-/**
- * The first-run guide on the new-chat screen: add a Git project, describe a
- * first task, review the changes. Every tick comes from `progress`, which is
- * read from what Bridge records; nothing here ticks a step.
- */
 export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject, canUseExample, onAddProject, onChooseAnotherFolder, onUseExample, onOpenChat, onDismiss, onClose }: {
   progress: FirstRunProgress;
-  /** The draft's folder, when it is not a Git repository. */
   plainFolder: string | null;
-  /** The draft's work mode; undefined while it resolves. */
   worktree: boolean | undefined;
-  /** This screen's one "Add project" lives here while there is no folder at all. */
   showAddProject: boolean;
-  /** The composer is empty, so the example cannot replace anything. */
   canUseExample: boolean;
   onAddProject: () => void;
   onChooseAnotherFolder: () => void;
@@ -49,10 +38,6 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
   const { step, project, chatInWorktree } = progress;
   const headingId = useId();
 
-  // One polite line per tick. A move forward speaks the tick; a move back
-  // clears it, or speaks the plain-folder notice that sent the guide back, so
-  // the region never holds a tick that is no longer true. The first render
-  // says nothing, since the card itself is what is new then.
   const [spoken, setSpoken] = useState("");
   const previous = useRef(step);
   useEffect(() => {
@@ -147,7 +132,6 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
   </>;
 }
 
-/** A thin bar under the card: one segment per step, filled as each ticks. */
 function Progress({ value }: { value: number }) {
   return <div className="flex gap-0.5 border-t border-border-card" aria-hidden="true">
     {[0, 1, 2].map(index => <span key={index} className={cn("h-0.5 flex-1 transition-colors duration-300", index < value ? "bg-success" : "bg-transparent")} />)}
@@ -155,8 +139,6 @@ function Progress({ value }: { value: number }) {
 }
 
 function GuideStep({ id, index, last, done, current, title, detail, action }: { id: string; index: number; last?: boolean; done: boolean; current: boolean; title: string; detail: ReactNode; action?: ReactNode }) {
-  // Upcoming steps show their title alone; the current step and the ticked
-  // ones carry their line of detail, so the card reads top to bottom.
   const showDetail = Boolean(detail) && (done || current);
   return <li data-first-run-step={id} data-done={done || undefined} aria-current={current ? "step" : undefined} className={cn("relative flex min-w-0 items-start gap-3 rounded-lg px-2 py-2 transition-colors", current && "bg-muted/60")}>
     {!last && <span aria-hidden="true" className={cn("absolute left-[19px] top-[30px] -bottom-2 w-px", done ? "bg-success/40" : "bg-border")} />}

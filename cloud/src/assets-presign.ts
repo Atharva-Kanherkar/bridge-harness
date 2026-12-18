@@ -7,14 +7,6 @@ import { parsePageId } from "./pages";
 import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
 
-/**
- * Images for synced pages (A1, D10). The Mac uploads straight to R2 through a
- * presigned PUT that signs the exact type, length and `If-None-Match: *`, then
- * calls `:commit`, which checks what actually landed before the image counts.
- * Images are deduplicated per owner by full SHA-256 and served with headers
- * that keep an SVG from running script.
- */
-
 export const ASSET_LIMITS = {
   maxBytes: 20 * 1024 * 1024,
   maxSvgBytes: 2 * 1024 * 1024,
@@ -31,7 +23,6 @@ const ASSET_PREFIX = /^[0-9a-f]{16}$/;
 export const assetKey = (ownerId: string, sha256: string) =>
   `owners/${encodeURIComponent(ownerId)}/assets/${encodeURIComponent(sha256)}`;
 
-/** Whether the first bytes are what `mime` promises. */
 export function magicMatches(mime: AssetMime, head: Uint8Array): boolean {
   const starts = (...bytes: number[]) => bytes.every((byte, i) => head[i] === byte);
   switch (mime) {
@@ -50,7 +41,6 @@ export function magicMatches(mime: AssetMime, head: Uint8Array): boolean {
   }
 }
 
-/** An SVG that could run script or load foreign content when opened directly. */
 export function hostileSvg(text: string): boolean {
   const decoded = text
     .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
@@ -100,7 +90,6 @@ function presigner(env: Env): AwsClient | null {
   });
 }
 
-/** POST /v1/pages/:page_id/assets:presign */
 export async function presignAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const input = parseAssetInput(await readJson(ctx.request));
@@ -140,7 +129,6 @@ export async function presignAssetHandler(ctx: Context): Promise<Response> {
   return json(200, { status: "upload", url: signed.url, method: "PUT", headers, expires_in: ASSET_LIMITS.presignSeconds });
 }
 
-/** POST /v1/pages/:page_id/assets:commit: check what landed in R2, then count it. */
 export async function commitAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const obj = strictObject(await readJson(ctx.request), ["sha256"], "body");
@@ -163,7 +151,6 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
       .prepare("DELETE FROM owner_assets WHERE owner_id = ?1 AND sha256 = ?2 AND status = 'pending' AND mime = ?3 AND size_bytes = ?4")
       .bind(ownerId, sha256, row.mime, row.size_bytes)
       .run();
-    // Only delete from R2 if this call actually retired the matching pending row.
     if ((deleted.meta.changes ?? 0) > 0) {
       await ctx.env.PAGES_BUCKET.delete(key);
     }
@@ -172,7 +159,6 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   if (!object) throw new HttpError(409, "asset_not_uploaded");
   if (object.size !== row.size_bytes) return refuse("asset_size_mismatch");
   if (!magicMatches(row.mime, new Uint8Array(await object.arrayBuffer()))) return refuse("asset_type_mismatch");
-  // The whole object is hashed before commit so the stored bytes always match the declared key.
   const whole = await ctx.env.PAGES_BUCKET.get(key);
   if (!whole) throw new HttpError(409, "asset_not_uploaded");
   const bytes = new Uint8Array(await whole.arrayBuffer());
@@ -203,17 +189,14 @@ export async function commitAssetHandler(ctx: Context): Promise<Response> {
   return json(200, { status: "committed" });
 }
 
-/** GET /v1/pages/:page_id/assets/:sha256 */
 export async function getAssetHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
-  // The full hash, or the 16 hex digits a page's `assets/<hash>.<ext>` names.
   const hash = ctx.params[1] ?? "";
   if (!SHA256.test(hash) && !ASSET_PREFIX.test(hash)) throw notFound();
   const access = await pageAccess(ctx.env, ctx.caller.personId, pageId, "viewer");
   const db = primary(ctx.env);
   await enforceNotesPolicy(db, access);
   const ownerId = access.page.owner_id;
-  // Readers without edit access may only fetch assets referenced by this page's live artifact.
   let results: { sha256: string; mime: string }[];
   if (atLeast(access.role, "editor")) {
     ({ results } = await db

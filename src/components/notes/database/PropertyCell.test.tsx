@@ -75,7 +75,6 @@ describe("PropertyCell", () => {
     type(input("Rating"), "4.5");
     key(input("Rating"), "Enter");
     expect(onCommit).toHaveBeenCalledWith(4.5);
-    // An unchanged value is never sent.
     onCommit.mockClear();
     open("Rating");
     key(input("Rating"), "Enter");
@@ -118,7 +117,6 @@ describe("PropertyCell", () => {
     rerender({ value: ["g", "s"] });
     act(() => option("Gift").click());
     expect(onCommit).toHaveBeenLastCalledWith(["s"]);
-    // The picker stays open for the next choice.
     expect(document.querySelector("[role=dialog][aria-label='Labels editor']")).not.toBeNull();
   });
 

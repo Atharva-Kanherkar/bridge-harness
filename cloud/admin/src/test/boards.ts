@@ -10,7 +10,6 @@ export const zeroTotals = (overrides: Partial<UsageTotals> = {}): UsageTotals =>
   ...overrides,
 });
 
-/** Cost ledgers with nothing priced, run in Bridge or not. */
 export const noLedgers = (overrides: Partial<CostLedgers> = {}): CostLedgers => ({
   bridge_microusd: null,
   all_microusd: null,
@@ -26,7 +25,6 @@ const byMetric = <Row>(rows: Row[]): Record<BoardMetric, Row[]> => ({
   api_equivalent: rows,
 });
 
-/** An Overview read with nothing in it, at `level`, as an admin sees it. */
 export function emptyBoard(level: Board["level"] = 1, overrides: Partial<Board> = {}): Board {
   return {
     from: "2026-11-11",
@@ -47,7 +45,6 @@ export function emptyBoard(level: Board["level"] = 1, overrides: Partial<Board> 
   };
 }
 
-/** Two people on two harnesses over two days, with a plan near its limit and one person never reporting. */
 export function fullBoard(overrides: Partial<Board> = {}): Board {
   return emptyBoard(1, {
     from: "2026-12-09",
@@ -132,7 +129,6 @@ export function fullBoard(overrides: Partial<Board> = {}): Board {
   });
 }
 
-/** A person read (#1430) with nothing in it; `overrides` fills sections. */
 export function personUsage(overrides: Partial<PersonUsage> = {}): PersonUsage {
   return {
     from: "2026-11-11",
@@ -163,7 +159,6 @@ export function personUsage(overrides: Partial<PersonUsage> = {}): PersonUsage {
   };
 }
 
-/** A People list read (#1430) holding `people`. */
 export function peopleList(people: PeopleRow[], overrides: Partial<PeopleList> = {}): PeopleList {
   return {
     from: "2026-11-11",

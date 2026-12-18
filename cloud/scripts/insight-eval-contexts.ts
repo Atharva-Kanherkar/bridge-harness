@@ -1,11 +1,3 @@
-/**
- * Writes testing/fixtures/org-insights/eval-contexts.json: the 12 contexts the
- * gated org insights eval (bridge-core `org_insights_eval`) hands a real
- * harness. Each digest is rendered by the cloud's own `renderDigest`, and
- * cloud/test/insights.test.ts fails when a stored digest drifts from it.
- *
- *   bun cloud/scripts/insight-eval-contexts.ts
- */
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { renderDigest, type HarnessFigures, type InsightFigures, type InsightPersonStatus, type PeriodFigures } from "../src/insights";
@@ -33,7 +25,6 @@ const usage = (sessions: number, tokens: number | null, billed: number | null, e
 
 type Person = [status: InsightPersonStatus, sessions: number, tokens: number | null, billed: number | null, equivalent: number | null, peak: number | null, hits: number | null];
 
-/** People in token order, labelled Person 1..n, with their hidden ids. */
 function people(rows: Person[], offset = 0) {
   return rows.map(([status, sessions, tokens, billed, equivalent, peak, hits], index) => ({
     id: `user_01JEVAL${String(offset + index + 1).padStart(4, "0")}`,
@@ -57,7 +48,6 @@ function statuses(rows: Person[], extra: Partial<Record<InsightPersonStatus, num
 
 interface Case {
   name: string;
-  /** What the case checks beyond validity. */
   note: string;
   quiet?: boolean;
   figures: Omit<InsightFigures, "people" | "statuses" | "period" | "previous"> & { people: Person[]; extraStatuses?: Partial<Record<InsightPersonStatus, number>> };

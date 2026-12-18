@@ -1,15 +1,8 @@
 import type { Session, SessionEntry, SessionForestSnapshot } from "./types";
 
-// Mock mode's delegation: the "Polish the Deck shell" orchestrator fanned out
-// to three workers, one per surface, so `bun run dev` draws the fan-out card
-// and the Agents pane lineage with a worker in each state that matters: one
-// working, one waiting on an approval, one done. Its first worker,
-// `session-2w`, is the demo's existing live worker; this adds the other two.
-
 const ago = (now: string, seconds: number) => new Date(Date.parse(now) - seconds * 1000).toISOString();
 const WORKTREES = "/Users/you/bridge/Lisbon/.worktrees";
 
-/** The two workers the demo orchestrator started beside `session-2w`. */
 export function mockDeckWorkers(now: string): Session[] {
   const worker = { workspaceId: "demo-2", contextPercent: 11, usagePercent: 4, metricSource: "reported", parentSessionId: "session-2", depth: 1, restorationMode: "native", continuationFidelity: "native", kind: "worker" } as const;
   return [
@@ -22,7 +15,6 @@ function entry(now: string, id: string, sequence: number, kind: string, payload:
   return { id, sessionId: "session-2", parentEntryId, sequence, semanticSchemaVersion: 2, kind, payload, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: ago(now, secondsAgo) };
 }
 
-/** The orchestrator's history: the ask, the plan, three spawns, one result and one blocked worker. */
 export function mockDeckForest(now: string): SessionForestSnapshot {
   const spawn = (child: string, label: string, objective: string, data: Record<string, unknown>) =>
     ({ itemId: `spawn-${child}`, role: "system", status: "working", title: `Delegated to ${label}`, text: objective, data: { childSessionId: child, depth: 1, ...data } });

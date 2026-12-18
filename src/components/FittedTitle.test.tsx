@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addedWords, FittedTitle, pickRung } from "./FittedTitle";
 
-// Seven pixels a character: easy to reason about, and what the fake canvas below returns.
 const byChars = (text: string) => text.length * 7;
 
 const LADDER = [
@@ -35,9 +34,7 @@ describe("pickRung", () => {
 describe("addedWords", () => {
   it("marks only the words the new rung brings", () => {
     expect(addedWords("SQLite WAL growth", "SQLite WAL growth in bridged")).toEqual([false, false, false, true, true]);
-    // shrinking keeps the shared words still and brings in the new phrasing.
     expect(addedWords("Why the SQLite WAL keeps growing", "WAL growth")).toEqual([false, true]);
-    // case and punctuation do not make a word new; a repeat does.
     expect(addedWords("Fix: the rail", "fix the rail, the rail")).toEqual([false, false, false, true, true]);
   });
 });
@@ -96,7 +93,6 @@ describe("FittedTitle", () => {
     resize(80);
     expect(container.textContent).toBe("WAL growth");
     expect([...container.querySelectorAll(".title-word-in")].map(word => word.textContent)).toEqual(["growth"]);
-    // the same width again changes nothing.
     resize(80);
     expect(container.textContent).toBe("WAL growth");
   });

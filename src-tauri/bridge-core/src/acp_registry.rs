@@ -1,18 +1,3 @@
-//! The ACP Registry catalog: the upstream index of installable coding agents.
-//!
-//! Bridge reads the vendor-neutral index published by the Agent Client Protocol
-//! project (Apache-2.0, public CDN, no auth) and models it as a catalog. This
-//! module owns the wire shapes and a deliberately tolerant parser. It does not
-//! install, launch, or authenticate anything — the registry is a catalog, not a
-//! license grant, and every agent in it carries its own terms.
-//!
-//! **The parser follows the data, not the published schema.** Measured against
-//! the captured index: `repository` and `website` are documented as required
-//! and are absent on 6 and 7 of 38 entries respectively; `sha256` is present on
-//! only 48 of 90 binary builds; and an entry may offer *several* install
-//! methods at once rather than exactly one. A parser written from the schema
-//! doc alone would drop real agents on the floor.
-
 use crate::BridgeError;
 use serde::{
     de::{IgnoredAny, SeqAccess, Visitor},
@@ -26,40 +11,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The upstream index. Republished hourly from npm, PyPI, and GitHub releases.
 pub const REGISTRY_INDEX_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 
-/// Maximum decompressed size of an upstream registry document.
-///
-/// The captured registry is about 48 KiB. Five MiB leaves ample room for
-/// growth while preventing a broken or compromised upstream from making the
-/// desktop process buffer an unbounded response.
 const MAX_REGISTRY_DOCUMENT_BYTES: u64 = 5 * 1024 * 1024;
 
-/// A cached document is JSON-escaped inside its envelope, so its on-disk form
-/// can be larger than the original document. Six bytes per input byte covers
-/// JSON's largest escape form, with room for envelope metadata.
 const MAX_CACHE_FILE_BYTES: u64 = MAX_REGISTRY_DOCUMENT_BYTES * 6 + 64 * 1024;
 
-/// Maximum number of entries accepted in one registry document. The live
-/// catalog has 38; this allows more than tenfold growth while bounding the
-/// allocation amplification of a compact array full of tiny invalid entries.
 const MAX_REGISTRY_AGENTS: usize = 512;
 
-/// Refresh spans the conditional read, network fetch, and atomic replacement.
-/// Serializing that whole sequence prevents a slower request that started
-/// earlier from overwriting the result of a newer completed refresh.
 static REFRESH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// One of the six platform targets the registry names for binary builds.
-///
-/// Coverage is uneven — `windows-aarch64` appears on 8 of the 17
-/// binary-distributed agents — so "no build for this platform" is an ordinary
-/// state a caller must handle, not an edge case.
-// Every variant is renamed explicitly: `x86_64` does not survive any of serde's
-// automatic casings intact, so a container-level `rename_all` here would be both
-// dead and misleading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PlatformTarget {
     #[serde(rename = "darwin-aarch64")]
@@ -77,7 +39,6 @@ pub enum PlatformTarget {
 }
 
 impl PlatformTarget {
-    /// The registry's key for this target.
     pub fn as_key(self) -> &'static str {
         match self {
             Self::DarwinAarch64 => "darwin-aarch64",
@@ -101,8 +62,6 @@ impl PlatformTarget {
         }
     }
 
-    /// The target the running host needs, or `None` on a platform the registry
-    /// does not name. Never guesses a neighbouring architecture.
     pub fn current() -> Option<Self> {
         match (std::env::consts::OS, std::env::consts::ARCH) {
             ("macos", "aarch64") => Some(Self::DarwinAarch64),
@@ -116,18 +75,12 @@ impl PlatformTarget {
     }
 }
 
-/// A downloadable build for one platform.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BinaryBuild {
-    /// Archive URL: `.zip`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, or a raw binary.
     pub archive: String,
-    /// Integrity hash when the publisher supplies one. Absent on roughly half of
-    /// the builds upstream, so an installer must treat verification as
-    /// best-effort-when-present rather than guaranteed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-    /// Executable path *inside* the extracted archive.
     pub cmd: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
@@ -135,11 +88,9 @@ pub struct BinaryBuild {
     pub env: BTreeMap<String, String>,
 }
 
-/// A distribution launched through a package runner (`npx` or `uvx`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageDistribution {
-    /// Already version-pinned upstream, e.g. `minion-code@0.1.44`.
     pub package: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
@@ -147,11 +98,6 @@ pub struct PackageDistribution {
     pub env: BTreeMap<String, String>,
 }
 
-/// Every install method an entry offers.
-///
-/// Modelled as a set rather than a choice because the registry permits several:
-/// `kilo` and `sigit` each ship both a binary and an npm package. Picking one is
-/// the installer's job, not the catalog's.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Distribution {
@@ -164,24 +110,19 @@ pub struct Distribution {
 }
 
 impl Distribution {
-    /// True when nothing here is installable by any method Bridge understands.
     pub fn is_empty(&self) -> bool {
         self.npx.is_none() && self.uvx.is_none() && self.binary.is_empty()
     }
 
-    /// The binary build for the running host, if this entry ships one.
     pub fn binary_for_current_platform(&self) -> Option<&BinaryBuild> {
         self.binary.get(&PlatformTarget::current()?)
     }
 
-    /// Whether this entry can be installed on the running host at all — a
-    /// package runner works anywhere, a binary only where a build exists.
     pub fn installable_on_current_platform(&self) -> bool {
         self.npx.is_some() || self.uvx.is_some() || self.binary_for_current_platform().is_some()
     }
 }
 
-/// One agent in the catalog.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegistryAgent {
@@ -189,49 +130,36 @@ pub struct RegistryAgent {
     pub name: String,
     pub version: String,
     pub description: String,
-    /// Present on 32 of 38 entries despite being documented as required.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
-    /// Present on 31 of 38 entries despite being documented as required.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub website: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
-    /// The agent's own licence, surfaced so a user sees it before installing.
-    /// Frequently `proprietary` — the registry is a catalog, not a grant.
     pub license: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     pub distribution: Distribution,
 }
 
-/// An entry the parser refused, kept so the count is visible rather than silent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkippedEntry {
-    /// Position in the upstream `agents` array, for reporting an entry that has
-    /// no usable id.
     pub index: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub reason: String,
 }
 
-/// A parsed catalog: what was understood, and what was not.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegistryIndex {
-    /// The index format version, e.g. `1.0.0`.
     pub version: String,
     pub agents: Vec<RegistryAgent>,
-    /// Entries skipped by this parse. Never silently dropped: a client that
-    /// shows a catalog needs to be able to say it is incomplete.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedEntry>,
 }
 
-/// The envelope. `extensions` is present upstream and deliberately ignored —
-/// it is a separate ACP concept from agents.
 #[derive(Deserialize)]
 struct RawIndex {
     #[serde(default)]
@@ -239,9 +167,6 @@ struct RawIndex {
     agents: Vec<Value>,
 }
 
-/// First-pass shape used to reject an oversized `agents` sequence before
-/// materializing it as `Vec<Value>`. `IgnoredAny` streams over each entry
-/// without allocating its object graph.
 #[derive(Deserialize)]
 struct IndexSizeProbe {
     #[serde(rename = "agents")]
@@ -288,8 +213,6 @@ impl<'de> Deserialize<'de> for CappedAgentSequence {
     }
 }
 
-/// The per-entry shape, kept separate from [`RegistryAgent`] so a distribution
-/// with unrecognized keys can be repaired rather than rejected.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawAgent {
@@ -306,10 +229,6 @@ struct RawAgent {
     distribution: BTreeMap<String, Value>,
 }
 
-/// Parse the upstream index.
-///
-/// Fails only when the *document* is unusable. A single bad entry is skipped and
-/// counted. One malformed row must not deny a client the remaining catalog.
 pub fn parse_index(raw: &str) -> Result<RegistryIndex, BridgeError> {
     let _probe: IndexSizeProbe = serde_json::from_str(raw).map_err(|error| {
         BridgeError::Invalid(format!("ACP registry index is not valid: {error}"))
@@ -324,7 +243,6 @@ pub fn parse_index(raw: &str) -> Result<RegistryIndex, BridgeError> {
     let mut seen_ids = BTreeSet::new();
 
     for (index, entry) in parsed.agents.into_iter().enumerate() {
-        // Recovered before deserializing so a rejected entry can still name itself.
         let declared_id = entry.get("id").and_then(Value::as_str).map(str::to_owned);
 
         let raw_agent: RawAgent = match serde_json::from_value(entry) {
@@ -403,11 +321,6 @@ fn empty_required_agent_field(agent: &RawAgent) -> Option<&'static str> {
     .find_map(|(field, value)| value.trim().is_empty().then_some(field))
 }
 
-/// Keep every method that parses; ignore the rest.
-///
-/// An unrecognized distribution key, or a platform target this build does not
-/// know, costs only that one method — never the whole entry. An entry left with
-/// nothing installable is skipped by the caller.
 fn parse_distribution(raw: &BTreeMap<String, Value>) -> Distribution {
     let package = |key: &str| {
         raw.get(key)
@@ -450,40 +363,25 @@ fn describe_keys(raw: &BTreeMap<String, Value>) -> String {
         .join(", ")
 }
 
-/// A cached copy of the upstream index.
-///
-/// The **verbatim document** is stored, not our parse of it. Two reasons: the
-/// cache stays a faithful copy of what upstream actually served, and a later
-/// improvement to [`parse_index`] takes effect on the next read instead of
-/// waiting for a network fetch to re-understand entries we previously skipped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedCatalog {
-    /// RFC 3339, when this document was received.
     pub fetched_at: String,
-    /// Where it came from — recorded so a cache written against a different
-    /// index URL is not silently reused.
     pub source_url: String,
-    /// Upstream's ETag, replayed as `If-None-Match` on the next fetch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
-    /// The upstream document, byte for byte.
     pub document: String,
 }
 
-/// A catalog handed to a caller, carrying its own freshness.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
     pub index: RegistryIndex,
     pub fetched_at: String,
-    /// True when this came from cache after a failed refresh. A client must be
-    /// able to say the catalog is old rather than quietly showing stale data.
     pub stale: bool,
 }
 
 impl CachedCatalog {
-    /// Parse the cached document into a catalog.
     pub fn to_catalog(&self, stale: bool) -> Result<Catalog, BridgeError> {
         Ok(Catalog {
             index: parse_index(&self.document)?,
@@ -493,16 +391,10 @@ impl CachedCatalog {
     }
 }
 
-/// Where the cache lives under a data directory.
 pub fn cache_path(data_dir: &Path) -> PathBuf {
     data_dir.join("acp-registry").join("index.json")
 }
 
-/// Read the cache, or `None` when there isn't a usable one.
-///
-/// A missing, unreadable, or corrupt cache is not an error — it is simply the
-/// absence of a cache. A half-written or hand-edited file must not be able to
-/// keep Bridge from starting, so anything that fails to decode is discarded.
 pub fn read_cache(path: &Path) -> Option<CachedCatalog> {
     let mut raw = Vec::new();
     fs::File::open(path)
@@ -517,11 +409,6 @@ pub fn read_cache(path: &Path) -> Option<CachedCatalog> {
     serde_json::from_str(&raw).ok()
 }
 
-/// Write the cache atomically.
-///
-/// Writes a sibling temp file and renames it over the destination, so a crash
-/// mid-write leaves either the previous cache or the new one — never a truncated
-/// document that would read as corrupt on the next start.
 pub fn write_cache(path: &Path, cached: &CachedCatalog) -> Result<(), BridgeError> {
     write_cache_with(path, cached, |temp, destination| {
         temp.persist(destination)
@@ -545,9 +432,6 @@ where
     let encoded = serde_json::to_string(cached)
         .map_err(|error| BridgeError::Invalid(format!("cannot encode registry cache: {error}")))?;
 
-    // Every writer gets its own sibling temp file. Keeping it beside the
-    // destination makes replacement atomic without making concurrent refreshes
-    // race over one shared `index.json.tmp` path.
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(encoded.as_bytes())?;
     temp.as_file().sync_all()?;
@@ -555,30 +439,17 @@ where
     Ok(())
 }
 
-/// How much time a catalog refresh may take before it is treated as offline.
-/// The catalog is never on a critical path — a slow CDN must degrade to the
-/// cached copy rather than hold anything up.
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// What a refresh actually did, so a caller can distinguish new data from
-/// unchanged data from "we could not reach upstream".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "detail")]
 pub enum RefreshOutcome {
-    /// Upstream served a new document and the cache was replaced.
     Fetched,
-    /// Upstream confirmed the cached copy is current; nothing was rewritten.
     NotModified,
-    /// Upstream served a usable document, but it could not be persisted. The
-    /// returned catalog is fresh for this process; the reason explains why the
-    /// next process may need to fetch it again.
     FetchedUncached(String),
-    /// Upstream was unreachable or unusable; the cached copy is being served.
-    /// Carries the reason so a client can say *why* the catalog is old.
     Offline(String),
 }
 
-/// The result of a refresh: a usable catalog, and what it took to get one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Refresh {
@@ -586,16 +457,10 @@ pub struct Refresh {
     pub outcome: RefreshOutcome,
 }
 
-/// Refresh the catalog for a data directory, against the upstream index.
 pub fn refresh(data_dir: &Path) -> Result<Refresh, BridgeError> {
     refresh_from(REGISTRY_INDEX_URL, &cache_path(data_dir))
 }
 
-/// Refresh from an explicit URL and cache path.
-///
-/// Never fatal while a usable cache exists: a fetch that fails, times out, or
-/// returns something unparseable degrades to the cached copy marked stale. It is
-/// an error only when there is nothing to fall back to.
 pub fn refresh_from(url: &str, cache: &Path) -> Result<Refresh, BridgeError> {
     let _refresh_guard = REFRESH_LOCK
         .lock()
@@ -607,8 +472,6 @@ fn refresh_from_with_writer<F>(url: &str, cache: &Path, write: F) -> Result<Refr
 where
     F: FnOnce(&Path, &CachedCatalog) -> Result<(), BridgeError>,
 {
-    // A cache recorded against a different index URL is not this catalog, so it
-    // is neither reused nor revalidated against.
     let cached = read_cache(cache)
         .filter(|entry| entry.source_url == url)
         .and_then(|entry| {
@@ -649,7 +512,6 @@ where
     };
 
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-        // Only reachable when a cache supplied the ETag, but do not assume it.
         return match &cached {
             Some((_, catalog)) => Ok(Refresh {
                 catalog: catalog.clone(),
@@ -687,9 +549,6 @@ where
         Err(error) => return fallback(format!("upstream registry is not UTF-8: {error}")),
     };
 
-    // Parse before writing. A document we cannot read must not replace a cached
-    // one we can — otherwise a bad upstream publish costs the user their
-    // last-good catalog as well as this refresh.
     let index = match parse_index(&document) {
         Ok(index) => index,
         Err(error) => return fallback(error.to_string()),
@@ -720,13 +579,6 @@ where
     })
 }
 
-/// Registry agents Bridge already runs through a hand-written adapter, keyed by
-/// registry id and naming the Bridge harness that serves them.
-///
-/// One agent, one harness: listing `claude-acp` as installable beside the
-/// built-in Claude harness would show the same product twice under two names,
-/// which is the confusion [`bridge_protocol::messages::HarnessId`] exists to
-/// prevent. A client shows these as built in and never installs them.
 pub const BUILT_IN_ALIASES: &[(&str, &str)] = &[
     ("claude-acp", "claude"),
     ("codex-acp", "codex"),
@@ -737,7 +589,6 @@ pub const BUILT_IN_ALIASES: &[(&str, &str)] = &[
     ("pi-acp", "pi"),
 ];
 
-/// The Bridge harness that already serves a registry agent, when one does.
 pub fn builtin_alias(registry_id: &str) -> Option<&'static str> {
     BUILT_IN_ALIASES
         .iter()
@@ -745,24 +596,16 @@ pub fn builtin_alias(registry_id: &str) -> Option<&'static str> {
         .map(|(_, harness)| *harness)
 }
 
-/// Whether a registry id is safe to use as a harness id and a path segment:
-/// the same grammar as `HarnessId`.
 pub fn is_safe_agent_id(id: &str) -> bool {
     bridge_protocol::messages::HarnessId::parse(id).is_ok()
 }
 
-/// The only origin Bridge loads agent icons from. An entry's `icon` that
-/// points anywhere else is ignored rather than fetched: a catalog entry must
-/// not be able to make the daemon request an arbitrary URL.
 pub const ICON_ORIGIN: &str = "https://cdn.agentclientprotocol.com/registry/v1/";
 
-/// Icons are small monochrome SVGs (the largest live one is a few KiB).
 pub const MAX_ICON_BYTES: usize = 128 * 1024;
 
 const ICON_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The icon URL Bridge will fetch for an agent: its declared icon when that is
-/// on the official CDN, otherwise the CDN's conventional `<id>.svg`.
 pub fn official_icon_url(agent: &RegistryAgent) -> Option<String> {
     if !is_safe_agent_id(&agent.id) {
         return None;
@@ -781,11 +624,6 @@ pub fn official_icon_url(agent: &RegistryAgent) -> Option<String> {
     Some(format!("{ICON_ORIGIN}latest/{}.svg", agent.id))
 }
 
-/// Accept an icon body only when it is a bounded UTF-8 SVG document.
-///
-/// The client renders the result as an image, never as markup, so a script in
-/// it would not run; this check keeps the daemon from caching and relaying
-/// something that is not an icon at all.
 pub fn validate_icon(bytes: &[u8]) -> Result<String, BridgeError> {
     if bytes.len() > MAX_ICON_BYTES {
         return Err(BridgeError::Invalid(format!(
@@ -804,7 +642,6 @@ pub fn validate_icon(bytes: &[u8]) -> Result<String, BridgeError> {
     Ok(text.to_owned())
 }
 
-/// An SVG as a `data:` URL a client can put in an image source.
 pub fn icon_data_url(svg: &str) -> String {
     use base64::Engine;
     format!(
@@ -829,9 +666,6 @@ fn icon_path(data_dir: &Path, id: &str, version: &str) -> Option<PathBuf> {
     Some(icon_dir(data_dir).join(format!("{id}@{version}.svg")))
 }
 
-/// The cached icon for an agent at a version, as a data URL. Falls back to
-/// any cached version of the same agent, so an update never blanks a logo
-/// while the new one downloads.
 pub fn cached_icon(data_dir: &Path, id: &str, version: &str) -> Option<String> {
     let exact = icon_path(data_dir, id, version)?;
     let read = |path: &Path| icon_data_url_at(path);
@@ -853,9 +687,6 @@ pub fn cached_icon(data_dir: &Path, id: &str, version: &str) -> Option<String> {
     others.iter().rev().find_map(|path| read(path))
 }
 
-/// Encoded logos by file, valid while the file's length and modification time
-/// are unchanged. A catalog read draws every logo, and re-reading and
-/// re-encoding dozens of files for each one is work with nothing to show.
 type IconMemo = std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>, String)>;
 static ICON_MEMO: std::sync::Mutex<Option<IconMemo>> = std::sync::Mutex::new(None);
 
@@ -901,15 +732,8 @@ fn icon_data_url_at(path: &Path) -> Option<String> {
     Some(url)
 }
 
-/// Consecutive failed logo requests after which the rest are left for the
-/// next refresh: an unreachable CDN should cost seconds, not minutes.
 const ICON_FAILURES_BEFORE_GIVING_UP: usize = 4;
 
-/// Fetch and cache the icon of every agent that does not have one for its
-/// current version. Failures are per agent and silent: an icon is never
-/// load-bearing, and the client falls back to a generic mark.
-///
-/// Returns how many icons were newly cached.
 pub fn fetch_missing_icons(data_dir: &Path, agents: &[RegistryAgent]) -> usize {
     let Ok(client) = reqwest::blocking::Client::builder()
         .timeout(ICON_TIMEOUT)
@@ -982,7 +806,6 @@ fn prune_other_icon_versions(data_dir: &Path, id: &str, keep: &Path) {
     }
 }
 
-/// Read the cached catalog without touching the network.
 pub fn cached_catalog(data_dir: &Path) -> Option<Catalog> {
     read_cache(&cache_path(data_dir))
         .filter(|entry| entry.source_url == REGISTRY_INDEX_URL)
@@ -1086,7 +909,6 @@ mod tests {
         assert!(!memo_contains(&old));
         assert!(memo_contains(&current));
 
-        // Corrupting a cached icon on disk evicts the stale memo entry.
         let corrupt = super::icon_path(directory.path(), "goose", "3.0.0").unwrap();
         std::fs::write(&corrupt, "<svg><rect/></svg>").unwrap();
         assert!(super::icon_data_url_at(&corrupt).is_some());
@@ -1096,7 +918,6 @@ mod tests {
         assert!(!memo_contains(&corrupt));
         std::fs::remove_file(&corrupt).unwrap();
 
-        // Removing the file externally also evicts its memo entry on next read.
         std::fs::remove_file(&current).unwrap();
         assert_eq!(super::cached_icon(directory.path(), "goose", "2.0.0"), None);
         assert!(!memo_contains(&current));
@@ -1133,9 +954,6 @@ mod tests {
 
     #[test]
     fn every_live_registry_id_can_name_a_harness() {
-        // A catalog entry Bridge cannot name is an entry it can never install.
-        // Pinned against the captured index so upstream widening its id charset
-        // surfaces here rather than as an install that cannot start.
         for agent in &index().agents {
             let id = bridge_protocol::messages::HarnessId::parse(&agent.id)
                 .unwrap_or_else(|error| panic!("registry id {:?}: {error}", agent.id));
@@ -1147,11 +965,6 @@ mod tests {
 
     #[test]
     fn a_registry_entry_sharing_a_builtin_name_is_the_same_agent() {
-        // `cursor` and `opencode` are real entries in the live index, and Bridge
-        // also ships an adapter for each. One agent reached two ways — so one
-        // id, one session history, and one entry a user ever sees. Installing
-        // from the registry must not mint a second, competing copy, and writing
-        // a bespoke adapter for an entry that was already there must not either.
         let index = index();
         let shared: Vec<&str> = index
             .agents
@@ -1196,8 +1009,6 @@ mod tests {
 
     #[test]
     fn agent_offering_both_npx_and_binary_keeps_both() {
-        // Modelling `distribution` as a single choice would silently drop one of
-        // these, and the installer would lose a working fallback.
         for id in ["kilo", "sigit"] {
             let distribution = agent(id).distribution;
             assert!(
@@ -1422,10 +1233,6 @@ mod tests {
 
     #[test]
     fn the_parsed_index_survives_a_json_round_trip() {
-        // `PlatformTarget` is a *map key* inside `Distribution`, a shape serde
-        // only accepts because the variants serialize as plain strings. The RPC
-        // layer has to put this whole type on the wire, so prove it here rather
-        // than there.
         let parsed = index();
         let encoded = serde_json::to_string(&parsed).expect("index serializes");
         let decoded: RegistryIndex = serde_json::from_str(&encoded).expect("index deserializes");
@@ -1496,9 +1303,6 @@ mod tests {
 
     #[test]
     fn a_cached_document_that_no_longer_parses_surfaces_as_an_error() {
-        // Distinct from a corrupt *envelope*: the cache decoded fine, but what
-        // upstream served is no longer usable. That is worth reporting rather
-        // than silently pretending there is no cache.
         let cached = CachedCatalog {
             document: r#"{"version":"1.0.0"}"#.into(),
             ..sample_cache()
@@ -1594,16 +1398,12 @@ mod tests {
         );
     }
 
-    /// A scripted response the fake upstream will serve, in order.
     enum Canned {
         Ok { body: String, etag: Option<String> },
         NotModified,
         Status(u16),
     }
 
-    /// A local upstream, so no test in this suite touches the live CDN — CI has
-    /// to be deterministic and has to pass offline. Serves exactly `script.len()`
-    /// requests and then exits, which closes the socket without extra plumbing.
     fn spawn_upstream(
         script: Vec<Canned>,
     ) -> (
@@ -1713,7 +1513,6 @@ mod tests {
         }]);
         refresh_from(&url, &cache).expect("seed the cache");
 
-        // The scripted server has exited; the port no longer accepts.
         let offline = refresh_from(&url, &cache).expect("a cached catalog is still usable");
 
         assert!(matches!(offline.outcome, RefreshOutcome::Offline(_)));
@@ -1727,7 +1526,6 @@ mod tests {
     #[test]
     fn fetch_failure_without_cache_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        // Port 1 is reserved and unbound: connection refused, fast.
         let error = refresh_from("http://127.0.0.1:1/registry.json", &cache_path(dir.path()))
             .expect_err("no catalog and no cache is a genuine failure");
         assert!(matches!(error, BridgeError::Invalid(_)));
@@ -1930,8 +1728,6 @@ mod tests {
         };
         assert!(npx_only.installable_on_current_platform());
 
-        // A binary map that omits this host is the common "no build for your
-        // platform" state, and must not read as installable.
         let other = match PlatformTarget::current() {
             Some(PlatformTarget::DarwinAarch64) => PlatformTarget::WindowsX86_64,
             _ => PlatformTarget::DarwinAarch64,

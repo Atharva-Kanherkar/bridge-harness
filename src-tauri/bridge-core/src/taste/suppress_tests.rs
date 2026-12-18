@@ -120,8 +120,6 @@ fn a_keep_since_the_last_drop_wins_and_a_kept_hidden_one_counts_double() {
     past.push(signal("k", "kept", 9, 5, "src/helper.rs", fixture::NIT));
     assert!(!hides(&past, &nit), "kept after the last drop");
 
-    // drop, keep, keep (after a hide), drop, drop: three against, and the
-    // kept hidden one counts twice, so three for.
     let mut back = vec![
         signal("a", "dropped", 1, 1, "src/helper.rs", fixture::NIT),
         signal("b", "kept", 2, 2, "src/helper.rs", fixture::NIT),
@@ -147,7 +145,6 @@ fn an_ignored_thread_counts_half_a_drop() {
     assert!(hides(&past, &nit), "three");
 }
 
-/// The next review of `octo/repo` after the fixture's history.
 fn next_review(db: &Connection) -> (String, Vec<String>) {
     fixture::review(
         db,

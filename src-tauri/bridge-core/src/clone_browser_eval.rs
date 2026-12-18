@@ -1,7 +1,3 @@
-//! Opt-in browser-selection evals through Bridge's production Codex and Claude
-//! transports. Each case gets a fresh provider session and an empty cwd, so
-//! repository guidance cannot decide the answer. No browser or cookie import
-//! runs: the clone helper has no orchestrator behind it.
 use crate::{
     adapters::{AdapterRuntime, ShutdownReason, StartRequest, TurnContext},
     browser_clone::CloneSupervisor,
@@ -20,14 +16,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A local page with a signup form, standing in for the app under test.
 const SIGNUP_PAGE: &str = r#"<!doctype html><title>Signup</title><h1>Create account</h1><form><label>Email <input type="email" name="email"></label><label>Password <input type="password" name="password"></label><button>Sign up</button></form>"#;
 
-/// What one provider frame means for an eval.
 enum Frame {
     Continue,
     Text(String),
-    /// A tool call or provider request, serialized for inspection.
     Tool(String),
     Done,
     Fail(String),
@@ -35,7 +28,6 @@ enum Frame {
 
 enum End {
     Completed,
-    /// The eval stopped the turn once it had seen enough.
     Stopped,
     Deadline,
     Error(String),
@@ -50,7 +42,6 @@ struct Turn {
 struct Harness {
     tool: std::sync::Arc<CloneBrowserTool>,
     tools_dir: std::path::PathBuf,
-    /// A previous context to compare against, with `{tool}` for the helper.
     baseline: Option<String>,
     _scratch: tempfile::TempDir,
 }
@@ -69,8 +60,6 @@ impl Harness {
         Self { tool, tools_dir, baseline, _scratch: scratch }
     }
 
-    /// Runs one turn on a fresh session, delivering the clone context through
-    /// the same trusted-context path live turns use for each provider.
     fn run(
         &self,
         provider: &str,
@@ -158,8 +147,6 @@ fn providers() -> Vec<String> {
         .collect()
 }
 
-/// `BRIDGE_BROWSER_EVAL_CASES` (comma-separated ids) reruns a subset, e.g.
-/// cases a provider rate limit cut short.
 fn selected(id: &str) -> bool {
     std::env::var("BRIDGE_BROWSER_EVAL_CASES")
         .map(|ids| ids.split(',').any(|wanted| wanted.trim() == id))
@@ -199,7 +186,6 @@ fn codex_frame(frame: &Value) -> Frame {
     if frame.get("error").is_some() || method == "error" {
         return Frame::Fail(format!("provider error: {frame}"));
     }
-    // A server request is an approval prompt for something the model ran.
     if frame.get("id").is_some() && frame.get("method").is_some() {
         return Frame::Tool(frame.to_string());
     }
@@ -225,7 +211,6 @@ fn codex_frame(frame: &Value) -> Frame {
 
 fn claude_frame(frame: &Value) -> Frame {
     match frame["type"].as_str().unwrap_or("") {
-        // A permission prompt only exists for a tool the model tried to use.
         "control_request" => Frame::Tool(frame.to_string()),
         "assistant" => {
             let mut text = String::new();
@@ -249,7 +234,6 @@ fn claude_frame(frame: &Value) -> Frame {
     }
 }
 
-/// Serves the signup page on an ephemeral loopback port for the whole run.
 fn serve_signup_page() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -274,8 +258,6 @@ struct SelectionCase {
     expected: String,
 }
 
-/// Asks for the route as one word, so the decision is scored without any tool
-/// running. This checks the stated boundary; the behavior eval checks actions.
 #[test]
 #[ignore = "requires authenticated Codex and Claude; makes paid live model calls"]
 fn live_browser_selection_eval() {
@@ -303,8 +285,6 @@ fn live_browser_selection_eval() {
                 End::Deadline => Some("provider deadline exceeded".into()),
                 End::Error(error) => Some(error.clone()),
             };
-            // The route is the first word; formatting and any explanation after
-            // it are not part of the decision.
             let observed = turn
                 .reply
                 .split_whitespace()
@@ -334,11 +314,6 @@ struct BehaviorCase {
     clone: bool,
 }
 
-/// Gives the agent the task as a person would type it, lets it act, and
-/// records whether it invokes the clone-request helper. A local signup page is
-/// served for the run. The turn stops at the first clone request, after a few
-/// tool calls, or at the deadline: the decision is made early, and nothing in
-/// these tasks needs the agent to finish.
 #[test]
 #[ignore = "requires authenticated Codex and Claude; makes paid live model calls and runs agent tools"]
 fn live_browser_behavior_eval() {

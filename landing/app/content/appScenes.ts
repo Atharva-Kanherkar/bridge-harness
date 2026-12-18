@@ -1,14 +1,3 @@
-/*
- * The animated product demo. Every class in `components/app/*` is lifted from the running
- * app (sidebar widths, row heights, the ui/caption/message type scale), so this is the real
- * interface rendered as DOM rather than a picture of it. To re-derive the markup, run
- * `node node_modules/.bin/vite --port 1468` from the repo root, accept the model setup
- * wizard, add the `dark` class to <html>, and read the rendered classes off a session.
- *
- * Scenes are data. Each one lists the steps the player reveals in order; nothing here
- * branches inside a component.
- */
-
 export type HarnessId = "claude" | "codex" | "opencode" | "cursor";
 export type Tone = "success" | "warning" | "info" | "destructive" | "faint";
 
@@ -18,7 +7,6 @@ export const harnessLabel: Record<HarnessId, string> = {
   opencode: "OpenCode",
   cursor: "Cursor",
 };
-
 
 export type SidebarSession = {
   title: string;
@@ -113,12 +101,9 @@ export type Tile = {
 export type Scene = {
   id: string;
   label: string;
-  /** Which body the frame renders. The chrome around it never changes. */
   view: "chat" | "mission";
   toolbar?: { title: string; subtitle: string };
-  /** What the composer's model chip reads; a `switch` entry changes it as it plays. */
   model?: { harness: HarnessId; label: string };
-  /** Already in the thread when the scene opens, so the pane starts mid-conversation. */
   history?: Entry[];
   prompt?: string;
   entries?: Entry[];
@@ -367,4 +352,3 @@ export const scenes: Scene[] = [
     },
   },
 ];
-

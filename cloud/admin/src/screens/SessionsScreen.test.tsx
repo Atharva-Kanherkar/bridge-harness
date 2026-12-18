@@ -34,7 +34,6 @@ const page = (level: TelemetryLevel, sessions: SessionListRow[], next: string | 
   next_cursor: next,
 });
 
-/** A cloud with the filter sources answered; `sessions` answers the list. */
 function cloud(sessions: (sent: Sent) => unknown) {
   return new FakeCloud()
     .on(`GET ${BASE}/sessions`, sessions)

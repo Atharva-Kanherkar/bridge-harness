@@ -27,7 +27,6 @@ const event = (kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent =>
 const MODIFY = "--- a/src/policy.rs\n+++ b/src/policy.rs\n@@ -1,2 +1,3 @@\n fn a() {}\n-fn b() {}\n+fn b() { 1 }\n+fn c() {}";
 const CREATE = "--- /dev/null\n+++ b/testing/retry.md\n@@ -0,0 +1,2 @@\n+# Retry\n+budget";
 
-/** A settled turn: a check, two edits of one file, a new file, then the reply. */
 const editingTurn = (): AgentEvent[] => [
   event("message.completed", { role: "user", text: "Add a retry budget.", createdAt: at(0) }),
   event("command.completed", { title: "cargo test", createdAt: at(0), data: { type: "commandExecution", command: "cargo test", exitCode: 0, durationMs: 4000 } }),
@@ -69,7 +68,6 @@ describe("the turn changes card", () => {
     const section = card()!;
     expect(section).not.toBeNull();
     const header = section.querySelector("header")!.textContent;
-    // A file edited twice is one row; the totals sum every edit.
     expect(header).toContain("2 files changed");
     expect(header).toContain("+7");
     expect(header).toContain("−1");
@@ -80,7 +78,6 @@ describe("the turn changes card", () => {
       ["src/policy.rs", "Mpolicy.rs+5−1"],
       ["testing/retry.md", "Aretry.md+2−0"],
     ]);
-    // It sits inside the reply, ahead of the reply's actions.
     const reply = section.closest(".group")!;
     expect(reply.textContent).toContain("Added the retry budget.");
     expect(reply.querySelector("[data-turn-footer]")).not.toBeNull();
@@ -199,7 +196,6 @@ describe("the turn's worked-for summary", () => {
     act(() => {
       root.render(<AgentConversation session={session} events={editingTurn()} onResolve={() => undefined} />);
     });
-    // policy.rs is edited twice and retry.md once: two files, like the card.
     expect(host.textContent).toContain("edited 2 files");
     expect(host.querySelectorAll("[data-turn-file]")).toHaveLength(2);
   });

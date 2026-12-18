@@ -1,45 +1,8 @@
-//! What a model reads from one history entry, estimated once when the entry
-//! is written.
-//!
-//! `session_entries.token_estimate` was empty on every row, so nothing could
-//! say which kinds of entry fill a window. This fills it at write time with
-//! the method the prompt compiler already names, [`METHOD`]: UTF-8 bytes of
-//! the text divided by four, rounded up. No tokenizer.
-//!
-//! Only the text a model reads is counted: message prose, a tool call's
-//! input, a tool's output, the summaries Bridge itself injects, and the
-//! summary of an imported harness compaction. The JSON
-//! envelope, ids, `providerMeta`, `_bridgeRepoState` and image attachments are
-//! not. Every adapter shapes its payload differently, so each kind lists the
-//! fields it reads in order and takes the first one present.
-//!
-//! Each row is estimated on its own. One provider item can be written more
-//! than once (OpenCode stores every tool-part update as a start, Claude a
-//! `preparing` and a `running` start), so a report summing a kind counts each
-//! `provider_event_id` once, with its largest estimate. Deduplicating here
-//! would cost a query per frame.
-//!
-//! `None` means "no model-readable text known for this entry": either the
-//! kind is bookkeeping (turn boundaries, usage, status, streaming deltas whose
-//! terminal event carries the whole text) or none of the kind's fields were
-//! present. Readers treat `NULL` as unknown, as they must for rows written
-//! before this existed.
-//!
-//! This runs inside the append transaction for every adapter frame, so it is
-//! a length computation over the payload already in hand and nothing more: no
-//! query, no branch load, and JSON inputs are sized by a counting writer
-//! rather than serialized into a buffer.
-
 use serde_json::Value;
 use std::io;
 
-/// The estimate's method label. Shared with prompt accounting so the two
-/// numbers are comparable.
 pub const METHOD: &str = crate::prompt_compiler::TOKEN_ESTIMATE_SOURCE;
 
-/// A tool call's input: Claude `input`, OpenCode `state.input`, Codex MCP
-/// `arguments`, file-change `changes`, shell `command`, web search `query`,
-/// and Bridge's own normalized `patch` last.
 const INPUT_FIELDS: [&str; 7] = [
     "/data/input",
     "/data/state/input",
@@ -50,8 +13,6 @@ const INPUT_FIELDS: [&str; 7] = [
     "/data/patch",
 ];
 
-/// The kinds that [`model_readable_bytes`] reads. Each other kind gives
-/// `None`. The token report reads only these kinds.
 pub const ESTIMATED_KINDS: [&str; 18] = [
     "user.message",
     "assistant.message",
@@ -73,38 +34,21 @@ pub const ESTIMATED_KINDS: [&str; 18] = [
     "worker.result",
 ];
 
-/// True for the first start that Claude writes for a tool call, while the
-/// model still writes the arguments. That start has no input.
 pub(crate) fn is_preparing_start(payload: &Value) -> bool {
     payload.pointer("/data/phase").and_then(Value::as_str) == Some("preparing")
 }
 
-/// Estimated tokens a model reads from an entry of `kind` with `payload`.
 pub fn estimate(kind: &str, payload: &Value) -> Option<i64> {
     model_readable_bytes(kind, payload)
         .map(|bytes| i64::try_from(bytes.div_ceil(4)).unwrap_or(i64::MAX))
 }
 
-/// UTF-8 bytes of the text a model reads from this entry, or `None` when the
-/// kind carries none or its shape is unknown.
 pub fn model_readable_bytes(kind: &str, payload: &Value) -> Option<usize> {
     match kind {
-        // An import writes the kind `reasoning` for the text that a live
-        // adapter stores as `reasoning.completed`.
         "user.message" | "assistant.message" | "reasoning.completed" | "reasoning"
         | "session.context" | "delegation.result" => first_text(payload, &["/text", "/data/text"]),
-        // The compaction of a harness. A live boundary has only the token
-        // figures from the provider, so it stores `NULL`. An imported boundary
-        // also has the summary that replaced the window, and a model reads
-        // that summary. Root `text` is the label of the transcript card.
         "context.compacted" => first_text(payload, &["/data/summary"]),
-        // The call's input is counted where the call starts and its output
-        // where it completes, so neither is counted twice. Claude reattaches
-        // the command to the completion; that copy is ignored.
         "tool.started" | "command.started" | "file_change.started" => {
-            // Claude writes a start at `content_block_start`, while the model
-            // is still writing the arguments (`{}` so far), and another when
-            // they are complete. Only the second carries the input.
             if is_preparing_start(payload) {
                 return None;
             }
@@ -131,9 +75,6 @@ pub fn model_readable_bytes(kind: &str, payload: &Value) -> Option<usize> {
     }
 }
 
-/// Root `text` is the adapters' normalized output. Without it, the raw shape:
-/// Codex `aggregatedOutput`, OpenCode `state.output`, a plain `output`, Claude
-/// `content` blocks, Codex MCP `result`.
 fn tool_output(payload: &Value) -> Option<usize> {
     if let Some(bytes) = first_text(
         payload,
@@ -153,8 +94,6 @@ fn tool_output(payload: &Value) -> Option<usize> {
     })
 }
 
-/// A content field: a string, or blocks whose `text` is what the model reads
-/// (an image block has none and counts zero).
 fn content_bytes(content: &Value) -> usize {
     match content {
         Value::String(text) => text.len(),
@@ -181,8 +120,6 @@ fn first_value(payload: &Value, pointers: &[&str]) -> Option<usize> {
         .map(value_bytes)
 }
 
-/// Strings by length and lists by their items; `None` only when every field
-/// is absent.
 fn sum_fields(payload: &Value, fields: &[&str]) -> Option<usize> {
     let mut found = false;
     let mut bytes = 0usize;
@@ -210,14 +147,10 @@ fn value_bytes(value: &Value) -> usize {
     }
 }
 
-/// Compact JSON length without building the string: a model receives a tool
-/// input as JSON, so its serialized size is the size it reads.
 fn json_bytes(value: &Value) -> usize {
     let mut counter = ByteCounter(0);
     match serde_json::to_writer(&mut counter, value) {
         Ok(()) => counter.0,
-        // Writing to a counter cannot fail and a `Value` always serializes;
-        // if it ever did, the count so far is still a lower bound.
         Err(_) => counter.0,
     }
 }
@@ -259,27 +192,22 @@ mod tests {
         assert_eq!(estimate("user.message", &payload), Some(10));
         assert_eq!(estimate("assistant.message", &json!({"text": "hello"})), Some(2));
         assert_eq!(estimate("session.context", &json!({"text": "x".repeat(8)})), Some(2));
-        // Codex reasoning without a summary has no readable text at the root;
-        // OpenCode keeps it under data.
         assert_eq!(
             estimate("reasoning.completed", &json!({"text": null, "data": {"text": "x".repeat(12)}})),
             Some(3)
         );
         assert_eq!(estimate("reasoning.completed", &json!({"text": null, "data": {}})), None);
-        // An import stores the same text with the typed kind `reasoning`.
         assert_eq!(estimate("reasoning", &json!({"text": "x".repeat(12)})), Some(3));
     }
 
     #[test]
     fn a_harness_compaction_counts_only_an_imported_summary() {
-        // An imported boundary: root `text` repeats the summary for the card.
         let imported = json!({
             "title": "Context compacted",
             "text": "s".repeat(40),
             "data": {"harness": "claude", "summary": "s".repeat(40)},
         });
         assert_eq!(estimate("context.compacted", &imported), Some(10));
-        // A live boundary has figures and a label, but no summary.
         let live = json!({
             "title": "Context compacted",
             "text": "Context compacted",
@@ -298,8 +226,6 @@ mod tests {
         let command = json!({"data": {"command": "cargo test --workspace", "cwd": "/repo"}});
         assert_eq!(estimate("command.started", &command), tokens("cargo test --workspace".len()));
 
-        // Claude reattaches the command to the completion; only the output
-        // counts there.
         let completed = json!({
             "text": "ok\n".repeat(10),
             "data": {"command": "x".repeat(4_000), "tool_use_id": "toolu_1", "content": "ok\n".repeat(10)},
@@ -354,7 +280,6 @@ mod tests {
 
     #[test]
     fn a_preparing_tool_start_is_not_counted() {
-        // The two rows Claude writes for one call, as stored in a live run.
         let preparing = json!({"status": "inProgress", "data": {"id": "toolu_1", "name": "Bash", "phase": "preparing", "input": {}}});
         let running = json!({"status": "inProgress", "data": {"id": "toolu_1", "name": "Bash", "phase": "running", "input": {"command": "ls"}}});
         assert_eq!(estimate("command.started", &preparing), None);
@@ -364,7 +289,6 @@ mod tests {
 
     #[test]
     fn estimated_kinds_match_the_estimator() {
-        // This payload has one field that each estimated kind reads.
         let full = json!({
             "text": "x",
             "summary": "s",

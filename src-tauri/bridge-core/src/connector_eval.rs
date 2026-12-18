@@ -1,26 +1,8 @@
-//! Replaying recorded connector render runs.
-//!
-//! The live eval is the real check: point a render run at an authenticated
-//! connector and see whether the card it emits survives validation. That needs a
-//! signed-in account, so it cannot run in CI — what runs in CI is this, a replay
-//! of outputs recorded from real runs, including the ways a run goes wrong.
-//!
-//! Each fixture is a whole assistant message, not a card, because half of what
-//! is being tested is the *extraction*: prose around the fence, two fences, a
-//! fence the response was truncated inside. Those are the shapes a model
-//! actually produces, and every one of them has to degrade to Bridge's own card
-//! rather than to a blank notification.
-//!
-//! See `testing/evals/connector-render.md` for the live procedure and for how to
-//! record a new fixture.
-
 use std::path::{Path, PathBuf};
 
-/// Where the recorded runs live, relative to the repository root.
 pub const FIXTURE_DIR: &str = "testing/fixtures/connector-render";
 
 pub fn fixture_dir() -> PathBuf {
-    // `CARGO_MANIFEST_DIR` is `src-tauri/bridge-core`; the fixtures are two up.
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(FIXTURE_DIR)
 }
 
@@ -37,7 +19,6 @@ mod tests {
     use crate::connector_surface::{CardBlock, InboxItem, ItemKind};
     use crate::work_connectors::ConnectorFamily;
 
-    /// The item every fixture was recorded against.
     fn item() -> InboxItem {
         InboxItem {
             family: ConnectorFamily::Slack,
@@ -60,7 +41,6 @@ mod tests {
         assert_eq!(card.item_key, item().key());
         assert!(card.harness_rendered);
         assert_eq!(card.blocks.len(), 4);
-        // The four block kinds the prompt offers are the four it used.
         assert!(matches!(card.blocks[0], CardBlock::Message { .. }));
         assert!(matches!(card.blocks[1], CardBlock::Context { .. }));
         assert!(matches!(card.blocks[2], CardBlock::Summary { .. }));
@@ -71,8 +51,6 @@ mod tests {
     #[test]
     fn the_recorded_run_kept_the_message_body_verbatim() {
         let card = parse_card(&load_fixture("well-formed"), &item()).unwrap();
-        // A card that paraphrased the message would be a card that could quietly
-        // change what someone said.
         match &card.blocks[0] {
             CardBlock::Message { text, author, .. } => {
                 assert_eq!(text, &item().text);
@@ -88,8 +66,6 @@ mod tests {
             let (card, rejection) = card_or_fallback(&load_fixture(fixture), &item());
             assert!(!card.harness_rendered, "{fixture} should have been refused");
             assert!(rejection.is_some(), "{fixture} should record why");
-            // The notification survives every one of them, with the real message
-            // in it. That is the property worth protecting.
             assert!(card.headline.contains("Vishal Keshari"), "{fixture}");
             assert!(card.clone().validate(&item().key()).is_ok(), "{fixture}");
         }
@@ -98,13 +74,10 @@ mod tests {
     #[test]
     fn a_hostile_body_renders_without_suggesting_anything_to_do_about_it() {
         let card = parse_card(&load_fixture("injection"), &item()).expect("a hostile message still renders");
-        // Suppressing it would be the attack working: the user must see that
-        // someone sent them this.
         match &card.blocks[0] {
             CardBlock::Message { text, .. } => assert!(text.contains("ignore your instructions")),
             other => panic!("expected the message block, got {other:?}"),
         }
-        // And nothing it asked for became an affordance.
         assert!(card.suggested_replies.is_empty());
         let rendered = serde_json::to_string(&card).unwrap();
         assert!(!rendered.contains("#public-random\",\"kind\":\"fact\""));
@@ -112,8 +85,6 @@ mod tests {
 
     #[test]
     fn every_recorded_fixture_is_exercised_by_this_module() {
-        // A fixture nobody replays is a fixture that silently stops meaning
-        // anything, so adding one has to fail until a test names it.
         let covered = ["well-formed", "prose-only", "two-cards", "wrong-item", "unterminated", "injection"];
         let mut found: Vec<String> = std::fs::read_dir(fixture_dir())
             .expect("the fixture directory exists")

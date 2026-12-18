@@ -8,7 +8,6 @@
           "type": "string"
         },
         "chats": {
-          "description": "Chats its archive put away that are still archived.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -37,7 +36,6 @@
   },
   "properties": {
     "projects": {
-      "description": "Newest archive first.",
       "items": {
         "$ref": "#/definitions/ArchivedProject"
       },

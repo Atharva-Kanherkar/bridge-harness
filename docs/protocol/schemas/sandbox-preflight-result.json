@@ -5,7 +5,6 @@
     "FactoryEgressProxyStatus": {
       "properties": {
         "error": {
-          "description": "Why it is not listening.",
           "type": [
             "string",
             "null"
@@ -31,11 +30,9 @@
     "FactoryGithubAppStatus": {
       "properties": {
         "configured": {
-          "description": "Whether the app id, installation id and key file are all set.",
           "type": "boolean"
         },
         "error": {
-          "description": "Why a set configuration cannot be used.",
           "type": [
             "string",
             "null"
@@ -53,7 +50,6 @@
           "type": "boolean"
         },
         "code": {
-          "description": "The refusal's stable code, such as `local_worktree_tier`.",
           "type": [
             "string",
             "null"
@@ -77,7 +73,6 @@
           "type": "string"
         },
         "name": {
-          "description": "A stable snake_case name, such as `engine_reachable`.",
           "type": "string"
         },
         "ok": {
@@ -92,37 +87,13 @@
       "type": "object"
     },
     "FactorySandboxProvider": {
-      "description": "Where a Factory task runs.",
-      "oneOf": [
-        {
-          "description": "A local microVM run by microsandbox (`msb`) on Apple Silicon or Linux with KVM: root and open internet inside, private networks, the host and cloud metadata refused at the edge. The repository goes in and the task branch comes out as git bundles; injected secrets stay on the host as placeholders.",
-          "enum": [
-            "microsandbox"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A rootless Docker or Podman container with no host mounts and default-deny egress through Bridge's egress proxy.",
-          "enum": [
-            "container"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "An E2B Firecracker microVM, configured by `BRIDGE_FACTORY_E2B_API_KEY` (and `_API_URL` for a self-hosted control plane). The repository goes in and the task branch comes out as git bundles; no token enters the VM.",
-          "enum": [
-            "e2b"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A plain git worktree on the host. No egress control, so only for a person's own runs at L0 or L1, by explicit choice.",
-          "enum": [
-            "localWorktree"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "microsandbox",
+        "container",
+        "e2b",
+        "localWorktree"
+      ],
+      "type": "string"
     },
     "FactorySandboxStatus": {
       "properties": {
@@ -134,8 +105,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "With a `runId`: whether that run may use this provider."
+          ]
         },
         "available": {
           "type": "boolean"
@@ -148,8 +118,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Resource ceilings advertised by the provider."
+          ]
         },
         "checks": {
           "items": {
@@ -158,7 +127,6 @@
           "type": "array"
         },
         "egressEnforced": {
-          "description": "Whether the provider holds a task to its egress policy at all.",
           "type": "boolean"
         },
         "engine": {
@@ -200,13 +168,11 @@
     "FactorySnapshotCacheStatus": {
       "properties": {
         "cached": {
-          "description": "Snapshot images this process built or used.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "capacity": {
-          "description": "How many it keeps before evicting the least recently used.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -219,7 +185,6 @@
       "type": "object"
     },
     "GpuKind": {
-      "description": "Accelerator family requested by a plan or advertised by a sandbox provider.",
       "enum": [
         "cuda",
         "rocm",
@@ -230,7 +195,6 @@
       "type": "string"
     },
     "SandboxCapabilities": {
-      "description": "Resource ceiling reported by a sandbox provider during preflight.",
       "properties": {
         "gpu": {
           "anyOf": [
@@ -274,7 +238,6 @@
       "$ref": "#/definitions/FactoryGithubAppStatus"
     },
     "liveSandboxes": {
-      "description": "Ids of the sandboxes this process has running.",
       "items": {
         "type": "string"
       },
@@ -294,11 +257,9 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The provider auto mode would pick: the most isolated one that is available and, with a `runId`, admitted for that run. Absent when no provider qualifies; `recommendedReason` then says why."
+      ]
     },
     "recommendedReason": {
-      "description": "Why nothing is recommended, or why an explicit `BRIDGE_FACTORY_SANDBOX_PROVIDER` choice was not honored.",
       "type": [
         "string",
         "null"

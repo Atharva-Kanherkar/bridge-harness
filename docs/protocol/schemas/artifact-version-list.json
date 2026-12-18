@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ArtifactVersion": {
-      "description": "One published version: a frozen, content-addressed JSON bundle.",
       "properties": {
         "actor": {
-          "description": "Who published it, with no local session id (`agent:claude`, `person`).",
           "type": "string"
         },
         "authorPersonId": {
@@ -16,7 +14,6 @@
           "type": "string"
         },
         "hash": {
-          "description": "The SHA-256 of the canonical bundle bytes, 64 lowercase hex.",
           "type": "string"
         },
         "isCurrent": {
@@ -26,7 +23,6 @@
           "type": "boolean"
         },
         "name": {
-          "description": "A milestone name. Named versions are never pruned.",
           "type": [
             "string",
             "null"
@@ -39,7 +35,6 @@
           ]
         },
         "roomSeq": {
-          "description": "The room sequence the bundle was built from.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"

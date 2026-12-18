@@ -1,16 +1,9 @@
-//! Which repository a workspace works in, as a taste scope
-//! (`project:<owner>/<repo>`): from its latest review when it has one, else
-//! from its checkout's `origin` remote, read from the git config without
-//! running git.
-
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::BridgeError;
 
-/// The repository scope of a workspace, if it is a GitHub repository Bridge
-/// can name.
 pub fn scope_of_workspace(db: &Connection, workspace_id: &str) -> Result<Option<String>, BridgeError> {
     let reviewed: Option<(String, String)> = db
         .query_row(
@@ -29,8 +22,6 @@ pub fn scope_of_workspace(db: &Connection, workspace_id: &str) -> Result<Option<
         .and_then(|(owner, repo)| crate::memory_ledger::project_scope(&owner, &repo).ok()))
 }
 
-/// The repository scope of a chat's workspace; none for a chat with no
-/// workspace or one Bridge cannot name.
 pub fn scope_of_session(db: &Connection, session_id: &str) -> Result<Option<String>, BridgeError> {
     let workspace: Option<String> = db
         .query_row("SELECT workspace_id FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
@@ -42,8 +33,6 @@ pub fn scope_of_session(db: &Connection, session_id: &str) -> Result<Option<Stri
     }
 }
 
-/// The git config a checkout reads: `.git/config`, or for a linked worktree
-/// the main repository's, through `gitdir:` and `commondir`.
 fn config_of(checkout: &Path) -> Option<PathBuf> {
     let dot_git = checkout.join(".git");
     if dot_git.is_dir() {
@@ -62,7 +51,6 @@ fn config_of(checkout: &Path) -> Option<PathBuf> {
     Some(common.join("config"))
 }
 
-/// The owner and name of the checkout's `origin` remote, when it is GitHub.
 pub fn origin_of(checkout: &Path) -> Option<(String, String)> {
     let config = std::fs::read_to_string(config_of(checkout)?).ok()?;
     let mut in_origin = false;

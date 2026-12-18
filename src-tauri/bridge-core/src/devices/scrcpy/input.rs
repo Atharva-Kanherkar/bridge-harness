@@ -1,6 +1,3 @@
-//! Input over a live session. Each returns false when the session cannot
-//! take it, so the caller can use `adb shell input` instead.
-
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
@@ -11,16 +8,12 @@ use crate::devices::{DeviceError, DeviceErrorCode, Point, Result};
 
 const GESTURE: Duration = Duration::from_millis(300);
 const STEP: Duration = Duration::from_millis(16);
-/// An app reads the clipboard only when it handles the paste key, so the next
-/// clipboard write waits. Orca saw repeated letters at 60 ms on Android 15.
 const PASTE_SETTLE: Duration = Duration::from_millis(200);
 
-/// One live finger event from the pane.
 pub fn finger(session: &Session, action: Touch, at: Point) -> bool {
     session.size().is_some_and(|size| session.send(&control::touch(action, at.to_pixels(size), size)))
 }
 
-/// Follow the whole path at a steady pace; one point is a tap.
 pub fn gesture(session: &Session, points: &[Point]) -> bool {
     let _whole = session.input.lock().unwrap_or_else(PoisonError::into_inner);
     let path = samples(points);
@@ -37,7 +30,6 @@ pub fn gesture(session: &Session, points: &[Point]) -> bool {
     finger(session, Touch::Up, *last)
 }
 
-/// Subdivide a sparse path, so the finger moves instead of jumping.
 fn samples(points: &[Point]) -> Vec<Point> {
     let Some(first) = points.first() else { return Vec::new() };
     let segments = points.len().saturating_sub(1).max(1);
@@ -62,8 +54,6 @@ fn press_code(session: &Session, code: i32) -> bool {
     session.send(&control::key(true, code, 0)) && session.send(&control::key(false, code, 0))
 }
 
-/// Plain keyboard text is typed, which works everywhere. Other text goes
-/// through the device clipboard, with its last line breaks as Enter.
 pub fn type_text(session: &Session, text: &str) -> Result<bool> {
     let text = text.replace('\r', "");
     let mut next_paste = session.input.lock().unwrap_or_else(PoisonError::into_inner);

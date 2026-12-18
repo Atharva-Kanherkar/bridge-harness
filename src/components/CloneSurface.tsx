@@ -18,20 +18,11 @@ import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
-// The dock tenant for a throwaway browser clone: the agent drives a private
-// copy of the browser, and this is where the person watches it, takes it over
-// for a login or 2FA, or destroys it: a root that fills its host, a poll that
-// runs hot while visible, and a supervision report upward.
-
 const statusLabel: Record<BrowserCloneStatus, string> = {
   none: "No clone", requested: "Awaiting your approval", starting: "Starting", acting: "Acting", waiting_for_you: "Waiting for you", taken_over: "You’re in control", destroyed: "Destroyed",
 };
 const signInLabel: Record<CloneSignInPath, string> = { import: "Signed in as you", sign_in_inside: "Blank profile" };
 
-/** Poll cadences, the same shape as the attached-tab surface: visible polls run
- *  hot because the page changes under the agent while you watch; a hidden pane
- *  that still holds a live clone keeps a slow heartbeat so waiting_for_you can
- *  reach the switcher; hidden with no clone there is nothing to watch. */
 export const CLONE_POLL_VISIBLE_MS = 700;
 export const CLONE_POLL_HIDDEN_MS = 5000;
 
@@ -48,16 +39,9 @@ function StatusDot({ status }: { status: BrowserCloneStatus }) {
 }
 
 export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude", onCancelStart, onClose, onError, onSupervisionChange }: {
-  /** False while another dock pane is showing. The surface stays mounted, so
-   *  the clone keeps running, but polling backs off or stops. */
   visible?: boolean;
-  /** The session this pane belongs to. Its clone (if any) is what shows here;
-   *  without it, only the mock fixture is exercisable (dev and tests). */
   sessionId?: string;
-  /** Names the agent's pointer on the page. */
   agentLabel?: string;
-  /** Set when a host shows this surface only while a clone is wanted: the
-   *  start form then offers a way back. */
   onCancelStart?: () => void;
   onClose?: () => void;
   onError: (message: string) => void;
@@ -74,15 +58,12 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
 
   const refresh = useCallback(async () => {
     if (currentSession.current !== sessionId) return;
-    // Only the newest read lands: an action's refresh must not be overwritten
-    // by a slower poll that started before it.
     const request = ++latestRequest.current;
     const next = await bridgeApi.browserCloneState(sessionId);
     if (request === latestRequest.current && currentSession.current === sessionId) setSnapshot(next);
   }, [sessionId, currentSession]);
   const status = snapshot?.status ?? "none";
   const live = isLive(status);
-  // Another chat's clone starts clean, before its first frame paints.
   useResetOnChange([sessionId], () => {
     setSnapshot(undefined);
     setBusy(false);
@@ -218,17 +199,13 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
   </div>;
 }
 
-/** Keys the clone accepts one at a time; everything printable is typed. */
 const FORWARDED_KEYS = new Set(["Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
-/** Typed characters are sent in bursts, so a password arrives as one value. */
 const TYPE_FLUSH_MS = 350;
-/** How long the agent's cursor stays on the page after its last action. */
 const POINTER_VISIBLE_MS = 6000;
 
 function LiveView({ snapshot, takenOver, agentLabel, onInput }: { snapshot: BrowserCloneSnapshot; takenOver: boolean; agentLabel: string; onInput: (input: CloneInputEvent) => void }) {
   const pending = useRef("");
   const timer = useRef<ReturnType<typeof setTimeout>>();
-  // Ticks only while there is a cursor to fade, so a quiet clone costs nothing.
   const now = useNow(snapshot.agentPointer && !takenOver ? 1000 : null);
   const flush = () => {
     clearTimeout(timer.current);
@@ -239,8 +216,6 @@ function LiveView({ snapshot, takenOver, agentLabel, onInput }: { snapshot: Brow
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => { if (!takenOver) { clearTimeout(timer.current); pending.current = ""; } }, [takenOver]);
 
-  // While the person holds the clone, a click on the frame is forwarded to the
-  // page as a fraction of the viewport, so the scaled image maps onto the site.
   const fraction = (event: { clientX: number; clientY: number; currentTarget: Element }) => {
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return undefined;
@@ -273,8 +248,6 @@ function LiveView({ snapshot, takenOver, agentLabel, onInput }: { snapshot: Brow
 
   if (!snapshot.screenshot) return <SkeletonRegion label={snapshot.status === "starting" ? "Starting the clone" : "Waiting for the first frame"} className="min-h-full p-4"><Skeleton className="h-full min-h-64 w-full rounded-lg" /></SkeletonRegion>;
   const pointer = snapshot.agentPointer;
-  // The cursor lingers where the agent last acted, then fades, so a quiet page
-  // does not look like it is still being driven.
   const pointerShown = !!pointer && !takenOver && now - pointer.at < POINTER_VISIBLE_MS;
   return <div data-clone-viewport tabIndex={takenOver ? 0 : undefined} aria-label={takenOver ? "Clone page. Click and type to control it" : undefined}
     onKeyDown={forwardKey} onWheel={forwardWheel} onPaste={event => { if (!takenOver) return; event.preventDefault(); pending.current += event.clipboardData.getData("text"); flush(); }}

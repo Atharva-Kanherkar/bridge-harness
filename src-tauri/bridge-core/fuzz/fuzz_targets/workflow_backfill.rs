@@ -1,12 +1,3 @@
-//! Migration 128 on raw bytes: whatever an older store holds as a workflow's
-//! current definition, the upgrade never panics and never fails. Its
-//! `alwaysAllow`, when it is a list of strings, becomes the signed-in person's
-//! (or `local`'s) grants, and anything else grants nothing. The revision's
-//! approval carries over to the same person.
-//!
-//! The first input byte holds flags: bit 0 signed in, bits 1-2 how the bytes
-//! are stored (0: as text, lossily; 1: spliced into a valid definition as its
-//! `alwaysAllow` value; 2: as a blob; 3: as text that need not be UTF-8).
 #![no_main]
 
 use std::collections::BTreeSet;
@@ -56,7 +47,6 @@ fn definition() -> wire::WorkflowDefinition {
     }
 }
 
-/// A store as it was at schema 127, with one approved workflow, built once.
 fn template() -> &'static Template {
     static TEMPLATE: OnceLock<Template> = OnceLock::new();
     TEMPLATE.get_or_init(|| {
@@ -103,7 +93,6 @@ fuzz_target!(|data: &[u8]| {
     copy_store(&template.dir, dir.path());
     let path = dir.path().join("bridge.db");
 
-    // What the revision holds, as the bytes the backfill reads.
     let stored: Vec<u8> = {
         let old = Connection::open(&path).unwrap();
         let stored = match (flags >> 1) & 3 {

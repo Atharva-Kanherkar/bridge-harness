@@ -18,7 +18,6 @@ const flush = async () => { for (let i = 0; i < 4; i += 1) await Promise.resolve
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // jsdom here ships no Storage; a Map is all the screen needs.
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,

@@ -4,25 +4,16 @@ import { Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { BlockAction } from "@/components/ui/block-action";
 import { Tip } from "@/components/ui/tooltip";
 
-/**
- * A diagram laid out to fit a chat column is often unreadable — a wide Mermaid
- * flowchart shrinks its labels to a few pixels. The overlay gives the same
- * figure the whole window and a zoom control, without touching how the block
- * renders in the transcript.
- */
-
 export const ZOOM_MIN = 50;
 export const ZOOM_MAX = 300;
 export const ZOOM_STEP = 25;
 export const ZOOM_DEFAULT = 100;
 
-/** One step on the zoom ladder, clamped so the controls never dead-end. */
 export function nextZoom(current: number, direction: "in" | "out"): number {
   const delta = direction === "in" ? ZOOM_STEP : -ZOOM_STEP;
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, current + delta));
 }
 
-/** The inline affordance, styled like the block's other hover actions. */
 export function ExpandButton({ onClick }: { onClick: () => void }) {
   return (
     <Tip label="Fullscreen"><BlockAction
@@ -39,7 +30,6 @@ export function ExpandButton({ onClick }: { onClick: () => void }) {
 export interface VisualFullscreenProps {
   open: boolean;
   onClose: () => void;
-  /** Short lowercase kind shown in the overlay's header, e.g. `diagram`. */
   label: string;
   children: ReactNode;
 }
@@ -47,9 +37,6 @@ export interface VisualFullscreenProps {
 export function VisualFullscreen({ open, onClose, label, children }: VisualFullscreenProps) {
   const [zoom, setZoom] = useState(ZOOM_DEFAULT);
 
-  // Reopening always starts from fit-the-window, not whatever the last look
-  // left behind — the reader's mental model of "open it big" does not change
-  // because they once zoomed a different diagram.
   const close = () => {
     setZoom(ZOOM_DEFAULT);
     onClose();
@@ -94,10 +81,6 @@ export function VisualFullscreen({ open, onClose, label, children }: VisualFulls
           </div>
         </div>
         <div className="flex-1 overflow-auto bg-background p-5">
-          {/* Zoom is expressed as the canvas width, so the overlay's own width
-              is the 100% baseline and everything past it scrolls instead of
-              clipping. `visual-fullscreen-canvas` turns that width into an SVG
-              width; see src/index.css. */}
           <div className="visual-fullscreen-canvas mx-auto" style={{ width: `${zoom}%` }}>
             {children}
           </div>

@@ -5,7 +5,6 @@
   "definitions": {
     "ArtifactGrantChange": {
       "additionalProperties": false,
-      "description": "A grant to add, or a role to change.",
       "properties": {
         "principalId": {
           "type": "string"
@@ -25,7 +24,6 @@
       "type": "object"
     },
     "ArtifactGrantRole": {
-      "description": "A role a grant can give. `owner` comes only from owning the page or administering its space, never from a grant.",
       "enum": [
         "viewer",
         "commenter",
@@ -35,7 +33,6 @@
     },
     "ArtifactInviteChange": {
       "additionalProperties": false,
-      "description": "An external email to invite to this one artifact.",
       "properties": {
         "email": {
           "type": "string"
@@ -51,7 +48,6 @@
       "type": "object"
     },
     "ArtifactPrincipalKind": {
-      "description": "Who a grant names. Team grants count direct membership only.",
       "enum": [
         "person",
         "team",
@@ -61,7 +57,6 @@
     },
     "ArtifactPrincipalRef": {
       "additionalProperties": false,
-      "description": "A grant to remove.",
       "properties": {
         "principalId": {
           "type": "string"
@@ -77,7 +72,6 @@
       "type": "object"
     },
     "ArtifactPublicLinkSetting": {
-      "description": "Turn the public link on or off. Turning it off keeps every named grant.",
       "enum": [
         "off",
         "viewer"
@@ -85,7 +79,6 @@
       "type": "string"
     }
   },
-  "description": "Change who can reach an artifact. Every field is optional and a field left out is left alone. Widening access asks the person first in every permission mode (D8).",
   "properties": {
     "allowViewerHistory": {
       "default": null,
@@ -146,7 +139,6 @@
       ]
     },
     "revokeInvites": {
-      "description": "Open invites to revoke, by id, in the same all-or-nothing change.",
       "items": {
         "type": "string"
       },

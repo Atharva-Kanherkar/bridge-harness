@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-// A second opinion's draft end to end, in the browser preview linked to a real
-// `bridged --listen` (testing/feat-review-second-opinion.md). There is no
-// offline stand-in for a second harness, so the store is seeded with what the
-// runner leaves after two passes and a merge: a drafted job on Claude and
-// Codex, one finding both flagged (agreed_by 2, both pass ids) and one each.
-// The real pane renders it, a person keeps the agreed finding, and the real
-// post path sends it to the shared fake `gh`. Everything lives in a scratch
-// folder with its own HOME.
-//
-//   BRIDGED_BIN=<path to bridged> BRIDGE_PLAYWRIGHT_MODULE=<playwright> \
-//     node scripts/e2e-review-second-opinion.mjs [--out <screenshot dir>]
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -34,7 +23,6 @@ const waitFor = async (check, what, ms = 30_000) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
-// A repository whose origin stands in for GitHub, with PR #103 changing README.md line 2.
 const repo = path.join(scratch, "repo");
 const github = path.join(scratch, "github.git");
 fs.mkdirSync(repo);
@@ -52,7 +40,6 @@ git(repo, "push", "-q", "origin", "HEAD:refs/pull/103/head");
 const prHead = git(repo, "rev-parse", "HEAD");
 git(repo, "checkout", "-q", "main");
 
-// The shared fake gh, first on PATH, resolving the repository by its default.
 const gh = path.join(scratch, "gh");
 fs.mkdirSync(gh);
 const fixtures = path.join(repoRoot, "testing/fixtures/github");
@@ -72,7 +59,6 @@ const env = {
   BRIDGE_CLAUDE_SIDECAR: path.join(e2e, "sidecar.mjs"),
 };
 
-
 const vitePort = await freePort();
 const daemonPort = await freePort();
 const origin = `http://127.0.0.1:${vitePort}`;
@@ -81,8 +67,6 @@ const children = [];
 const stopAll = () => { for (const child of children) child.kill("SIGTERM"); };
 process.on("exit", stopAll);
 
-// The first start creates the store; then a project, its workspace, a chat,
-// and per colour scheme one drafted second-opinion job as the runner leaves it.
 let first = daemon();
 await waitFor(() => fs.existsSync(path.join(data, "daemon.token")) && fs.existsSync(path.join(scratch, "d.sock")), "the first daemon start");
 first.kill("SIGTERM");
@@ -91,8 +75,6 @@ const job = (scheme, minutes) => {
   const id = `job-${scheme}`;
   const at = new Date(Date.now() - minutes * 60_000).toISOString();
   const parts = ["`get` panics at the end of the slice; `Sum_All` is not snake case.", "One real problem: the bound check lets `index == len` through."];
-  // As the runner stores it: no reviewer named, and the named form for when
-  // attribution is shown.
   const summary = `**Reviewer 1:** ${parts[0]}\n\n**Reviewer 2:** ${parts[1]}`;
   const named = `**Claude:** ${parts[0]}\n\n**Codex:** ${parts[1]}`;
   return `
@@ -155,7 +137,6 @@ try {
       await pane.screenshot({ path: path.join(out, `${scheme}-${name}.png`) });
     };
 
-    // The finding both reviewers flagged comes first, badged and naming both.
     const findings = draft.locator("[data-finding]");
     const agreed = draft.locator(`[data-finding="${jobId}-agreed"]`);
     assert.equal(await findings.first().getAttribute("data-finding"), `${jobId}-agreed`, "the agreed finding ranks first");
@@ -167,7 +148,6 @@ try {
     assert.match(single, /Claude/);
     await shot("1-draft");
 
-    // Keep it and post: the comment names both reviewers.
     await agreed.focus();
     await page.keyboard.press("k");
     await page.waitForFunction(id => document.querySelector(`[data-finding="${id}-agreed"]`)?.getAttribute("data-decision") === "kept", jobId);

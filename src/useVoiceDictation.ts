@@ -6,7 +6,6 @@ import { VoiceDictationController, type VoiceDraft, type VoiceView } from "./voi
 import { useLatest } from "./useLatest";
 import { useResetOnChange } from "./useResetOnChange";
 
-// Composers that mount together share one local probe instead of racing two.
 let inflightLocalProbe: Promise<VoiceCapabilitiesResult> | undefined;
 function probeCapabilities(sessionId?: string): Promise<VoiceCapabilitiesResult> {
   if (sessionId !== undefined) return bridgeApi.voiceCapabilities(sessionId);
@@ -28,7 +27,6 @@ type Options = {
   commit(text: string, caret: number): void;
 };
 
-/** React owns presentation; the controller owns all async recording resources. */
 export function useVoiceDictation(options: Options) {
   const latest = useLatest(options);
   const [view, setView] = useState<VoiceView>({ state: "idle", preview: "" });
@@ -36,8 +34,6 @@ export function useVoiceDictation(options: Options) {
   const [listening, setListening] = useState(false);
   const [subscriptionError, setSubscriptionError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
-  // Local and cloud speech never touch the chat, so only the experimental Codex
-  // transport re-probes (and cancels) as the session or its turn changes.
   const bound = options.provider === "codex";
   const sessionScope = bound ? [options.sessionId, options.harness, options.kind, options.runtimeStatus, options.working] : [];
   const scope = JSON.stringify([options.provider, ...sessionScope, refresh]);
@@ -55,7 +51,6 @@ export function useVoiceDictation(options: Options) {
     changed: setView,
   }));
 
-  // A retry starts from a fresh connection, before it paints.
   useResetOnChange([controller, refresh], () => { setListening(false); setSubscriptionError(undefined); });
   useEffect(() => {
     let active = true;
@@ -79,8 +74,6 @@ export function useVoiceDictation(options: Options) {
     };
   }, [controller]);
 
-  // A scope whose answer has not come back reads as "Checking"; one where the
-  // chat's turn is still running needs no probe at all.
   const waitForTurn = bound && !!options.working;
   useEffect(() => {
     if (waitForTurn) return;
@@ -95,11 +88,9 @@ export function useVoiceDictation(options: Options) {
       if (current) setCapability({ scope, available: false, reason: "Could not check dictation availability. Retry.", recovery: "retry" });
     });
     return () => { current = false; };
-    // `scope` serializes every input this probe reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope]);
 
-  // Check every commit, including updates from shortcuts and restored drafts.
   useLayoutEffect(() => { controller.draftChanged(); });
   useLayoutEffect(() => () => { controller.cancel(); }, [controller, cancelScope]);
 
@@ -107,8 +98,6 @@ export function useVoiceDictation(options: Options) {
   const currentCapability = shown.scope === scope;
   const available = !!options.ownerKey && currentCapability && shown.available && listening;
 
-  // Pre-warm the selected local Metal model when a composer with local voice available
-  // mounts so the first take skips the "model" loading phase.
   useEffect(() => {
     if (options.provider !== "local" || !available) return;
     void bridgeApi.voiceLocalPrewarm?.().catch(() => undefined);

@@ -1,8 +1,3 @@
-// How each project-layout call changes the layout: the rules core applies
-// (see `bridge_core::project_layout`), with the same refusals and messages.
-// The store uses them to show a drop or a fold at once, and the mock to
-// answer as core would. Core stays the authority: the store always keeps
-// core's answer over its own guess.
 import type {
   ArrangeProjectsParams,
   CreateProjectGroupParams,
@@ -16,30 +11,23 @@ import type {
 } from "./protocol/generated/protocol";
 import type { Project, Workspace } from "./types";
 
-/** Groups nest at most this deep: a top-level group is depth 1. */
 export const MAX_PROJECT_GROUP_DEPTH = 16;
-/** A group's name is at most this many characters. */
 export const MAX_PROJECT_GROUP_NAME = 120;
 const MAX_PROJECT_GROUPS = 1_000;
 const MAX_ARRANGED_PROJECT_ITEMS = 5_000;
 const MAX_COLOR = 32;
 
-/** What the rules need to know about the projects and workspaces themselves. */
 export type ProjectWorld = {
   projectExists: (id: string) => boolean;
-  /** A workspace's project: `undefined` when there is no such workspace,
-   *  `null` for a plain folder. */
   workspaceProject: (id: string) => string | null | undefined;
 };
 
-/** The world the app's own state describes. */
 export function projectWorld(projects: readonly Pick<Project, "id">[], workspaces: readonly Pick<Workspace, "id" | "projectId">[]): ProjectWorld {
   const known = new Set(projects.map(project => project.id));
   const owners = new Map(workspaces.map(workspace => [workspace.id, workspace.projectId ?? null]));
   return { projectExists: id => known.has(id), workspaceProject: id => owners.get(id) };
 }
 
-/** Core said no. The message is core's own. */
 export class ProjectLayoutRefusal extends Error {}
 
 const refuse = (message: string): never => { throw new ProjectLayoutRefusal(message); };
@@ -48,7 +36,6 @@ export const EMPTY_PROJECT_LAYOUT: ProjectLayout = { groups: [], places: [] };
 
 const KIND_ORDER: Record<ProjectItemKind, number> = { group: 0, project: 1, workspace: 2 };
 
-/** The order core breaks a tie in: kind, then id. */
 export function compareItems(a: ProjectItem, b: ProjectItem): number {
   return KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
@@ -68,7 +55,6 @@ const byString = (a: string | null | undefined, b: string | null | undefined): n
   return a < b ? -1 : 1;
 };
 
-/** The layout in the order core reports it, so two layouts compare by value. */
 export function normalizeLayout(layout: ProjectLayout): ProjectLayout {
   const groups = layout.groups
     .map(group => ({ id: group.id, name: group.name, parentId: group.parentId ?? null, position: group.position, collapsed: group.collapsed, color: group.color ?? null }))
@@ -90,7 +76,6 @@ export function sameLayout(a: ProjectLayout, b: ProjectLayout): boolean {
   return JSON.stringify(normalizeLayout(a)) === JSON.stringify(normalizeLayout(b));
 }
 
-/** A working copy of a layout that the rules edit in place. */
 class Draft {
   groups: ProjectGroup[];
   places: ProjectPlace[];
@@ -117,7 +102,6 @@ class Draft {
     return this.places.find(place => sameItem(place.item, item));
   }
 
-  /** The arranged children of a container, first to last. */
   children(holder: ProjectContainer): ProjectItem[] {
     const rows: { position: number; item: ProjectItem }[] = [];
     const groupId = holder.kind === "group" ? holder.id : null;
@@ -141,7 +125,6 @@ class Draft {
     return rows.map(row => row.item);
   }
 
-  /** Where an item sits now. */
   holderOf(item: ProjectItem): ProjectContainer {
     const inGroup = (groupId: string | null | undefined): ProjectContainer => (groupId ? { kind: "group", id: groupId } : { kind: "root" });
     if (item.kind === "group") return inGroup(this.group(item.id)?.parentId);
@@ -174,7 +157,6 @@ class Draft {
 const sameHolder = (a: ProjectContainer, b: ProjectContainer): boolean =>
   a.kind === b.kind && (a.kind === "root" || (b.kind !== "root" && a.id === b.id));
 
-/** How deep a group sits: 1 at the top level. A loop counts as deep as it got. */
 function depthOf(parents: Map<string, string | null>, group: string): number {
   const seen = new Set<string>();
   let at: string | null | undefined = group;
@@ -188,7 +170,6 @@ function depthOf(parents: Map<string, string | null>, group: string): number {
   return depth;
 }
 
-/** How many levels a group and the groups under it take: 1 with none inside. */
 function heightOf(parents: Map<string, string | null>, group: string): number {
   const children = new Map<string, string[]>();
   for (const [id, parent] of parents) if (parent) children.set(parent, [...(children.get(parent) ?? []), id]);
@@ -205,7 +186,6 @@ function heightOf(parents: Map<string, string | null>, group: string): number {
   return tallest;
 }
 
-/** Whether `group` is `ancestor` or sits somewhere inside it. */
 export function isWithin(parents: ReadonlyMap<string, string | null>, group: string, ancestor: string): boolean {
   const seen = new Set<string>();
   let at: string | null | undefined = group;
@@ -218,7 +198,6 @@ export function isWithin(parents: ReadonlyMap<string, string | null>, group: str
   return false;
 }
 
-/** `workspaces/arrange_projects`: put `children` first in `container`. */
 export function arrangeProjectLayout(layout: ProjectLayout, params: ArrangeProjectsParams, world: ProjectWorld): ProjectLayout {
   if (params.children.length > MAX_ARRANGED_PROJECT_ITEMS) refuse(`Bridge can arrange up to ${MAX_ARRANGED_PROJECT_ITEMS} items at once.`);
   const draft = new Draft(layout, world);
@@ -273,7 +252,6 @@ function cleanColor(color: string): string | null {
   return trimmed;
 }
 
-/** `workspaces/create_project_group`, with the id the new group takes. */
 export function createGroupInLayout(layout: ProjectLayout, params: CreateProjectGroupParams, world: ProjectWorld, id: string): ProjectLayout {
   const name = cleanName(params.name);
   const color = params.color == null ? null : cleanColor(params.color);
@@ -292,7 +270,6 @@ export function createGroupInLayout(layout: ProjectLayout, params: CreateProject
   return draft.layout();
 }
 
-/** `workspaces/update_project_group`: rename, or change or clear the colour. */
 export function updateGroupInLayout(layout: ProjectLayout, params: UpdateProjectGroupParams): ProjectLayout {
   const draft = new Draft(layout, { projectExists: () => false, workspaceProject: () => undefined });
   const group = draft.group(params.id) ?? refuse("That group no longer exists.");
@@ -301,7 +278,6 @@ export function updateGroupInLayout(layout: ProjectLayout, params: UpdateProject
   return draft.layout();
 }
 
-/** `workspaces/delete_project_group`: its groups, projects and folders take its place. */
 export function deleteGroupInLayout(layout: ProjectLayout, id: string, world: ProjectWorld): ProjectLayout {
   const draft = new Draft(layout, world);
   const group = draft.group(id) ?? refuse("That group no longer exists.");
@@ -321,7 +297,6 @@ export function deleteGroupInLayout(layout: ProjectLayout, id: string, world: Pr
   return draft.layout();
 }
 
-/** `workspaces/set_project_collapsed`. Folding never arranges. */
 export function setCollapsedInLayout(layout: ProjectLayout, item: ProjectItem, collapsed: boolean, world: ProjectWorld): ProjectLayout {
   const draft = new Draft(layout, world);
   if (item.kind === "group") {

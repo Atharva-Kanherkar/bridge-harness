@@ -1,9 +1,3 @@
-// The Storage page's copilot rail: a chat docked beside the listing. Each
-// storage chat is a direct chat created with the `storage` purpose, so its
-// brief is a system prompt of its own (`storage_agent.rs`). A visit opens on a
-// blank rail; earlier storage chats are listed under Recent and stay reachable
-// from the sidebar like any other chat.
-
 import { useState, type ReactNode } from "react";
 import { ArrowUp, Boxes, ChevronRight, Container, FolderSearch, HardDrive, ListChecks, MessageSquare, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -13,7 +7,6 @@ import { Textarea } from "@/components/ui/textarea";
 
 export interface StorageQuickAsk { label: string; prompt: string; icon: typeof Sparkles }
 
-/** Starting points, each a full instruction so a click is a whole request. */
 export const STORAGE_QUICK_ASKS: StorageQuickAsk[] = [
   { label: "What can I safely delete?", prompt: "What can I safely delete? Measure first, then give me a plan.", icon: Sparkles },
   { label: "Old node_modules and builds", prompt: "Find node_modules, target, dist, and .next folders across my projects that haven't been touched in 30 days, and plan their removal.", icon: FolderSearch },
@@ -22,25 +15,16 @@ export const STORAGE_QUICK_ASKS: StorageQuickAsk[] = [
   { label: "Why is System Data so large?", prompt: "Why is System Data so large? Check local Time Machine snapshots, caches, and logs.", icon: HardDrive },
 ];
 
-/** What the host app lends the Storage page: the page knows what it measured,
- *  the app owns sessions. */
 export interface StorageCopilotHost {
-  /** Send a prompt into the storage chat, starting the chat if there is none. */
   ask: (prompt: string) => void;
-  /** The rail. `brief` folds what the page measured onto a message. */
   render: (brief: (question: string) => string, selectedCount: number) => ReactNode;
-  /** The page opened: the host may clear the rail back to a blank chat. */
   onVisit?: () => void;
-  /** The storage chat is taking a turn. When one ends the page measures
-   *  again, since the agent may have cleaned something up itself. */
   working?: boolean;
 }
 
-/** An earlier storage chat the rail can reopen. */
 export interface StorageRecentChat { id: string; title: string; at: string }
 
 export function StorageCopilot({ chat, selectedCount, starting = false, recent = [], onOpenRecent, onAsk }: {
-  /** The docked chat, once a storage chat is open. */
   chat?: ReactNode;
   selectedCount: number;
   starting?: boolean;
@@ -52,8 +36,6 @@ export function StorageCopilot({ chat, selectedCount, starting = false, recent =
   return <StorageCopilotIntro selectedCount={selectedCount} starting={starting} recent={recent} onOpenRecent={onOpenRecent} onAsk={onAsk} />;
 }
 
-/** The rail fills the window beside the page (title bar, sticky offset, and
- *  bottom gap taken out) and stays put while the listing scrolls. */
 const RAIL = "flex h-[38rem] flex-col lg:sticky lg:top-6 lg:h-[calc(100dvh-6rem)] lg:self-start";
 
 const selectedAsk = (count: number) => `Tell me what the ${count} item${count === 1 ? "" : "s"} I selected are, and whether I can delete them.`;
@@ -67,7 +49,6 @@ const when = (at: string) => {
   return date.toLocaleDateString([], { month: "short", day: "numeric" });
 };
 
-/** One-click requests, as a grouped list: an icon, the request, a chevron. */
 function QuickAsks({ selectedCount, disabled, onAsk }: { selectedCount: number; disabled: boolean; onAsk: (prompt: string) => void }) {
   const asks = selectedCount > 0
     ? [{ label: `Explain the ${selectedCount} selected`, prompt: selectedAsk(selectedCount), icon: ListChecks }, ...STORAGE_QUICK_ASKS]
@@ -93,8 +74,6 @@ function StorageCopilotIntro({ selectedCount, starting, recent, onOpenRecent, on
     onAsk(text);
     setQuestion("");
   };
-  // Shaped like the chat it becomes: what it can do on top, the starting
-  // points in the middle, the composer pinned to the bottom.
   return <aside aria-label="Ask Bridge" className={cn(RAIL, "overflow-hidden border-l border-foreground/8")}>
     <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-6">
       <div className="flex flex-col items-center text-center">

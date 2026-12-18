@@ -1,8 +1,5 @@
-// How a request fails. Callers branch on `kind`, never on the message.
-
 import type { RpcErrorBody } from './envelope'
 
-/** Codes from the Mac's registry (src-tauri/bridge-protocol/src/error.rs) this app acts on. */
 export const RPC_CODES = {
   methodNotFound: -32601,
   invalidParams: -32602,
@@ -13,13 +10,9 @@ export const RPC_CODES = {
 } as const
 
 export type RequestErrorKind =
-  /** No answer within the method's time. */
   | 'timeout'
-  /** The socket dropped while the request was out; it may or may not have run. */
   | 'disconnected'
-  /** Not connected when asked; nothing was sent. */
   | 'offline'
-  /** The Mac answered with an error. */
   | 'rpc'
 
 export class RequestError extends Error {

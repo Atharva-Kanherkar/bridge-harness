@@ -3,44 +3,14 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "FactoryAutonomyTier": {
-      "description": "How much a run may do without a person. Ordered: L0 asks for every step, L4 may merge on its own. A run's tier never exceeds its policy ceiling, and only a person raises it.",
-      "oneOf": [
-        {
-          "description": "Suggest only: every step waits for a person.",
-          "enum": [
-            "l0"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Builds and opens draft pull requests; a person approves each stage.",
-          "enum": [
-            "l1"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Moves between stages on its own; a person approves the Blueprint and every merge.",
-          "enum": [
-            "l2"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Merges low-risk tasks that passed verification.",
-          "enum": [
-            "l3"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Merges anything its policy allows.",
-          "enum": [
-            "l4"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "l0",
+        "l1",
+        "l2",
+        "l3",
+        "l4"
+      ],
+      "type": "string"
     },
     "FactoryDecision": {
       "properties": {
@@ -87,7 +57,6 @@
           ]
         },
         "requiredApprovers": {
-          "description": "When not empty, only these people may answer.",
           "items": {
             "type": "string"
           },
@@ -150,7 +119,6 @@
           "$ref": "#/definitions/FactoryRevisionKind"
         },
         "markdown": {
-          "description": "The revision as a readable page.",
           "type": "string"
         },
         "notesPageId": {
@@ -163,11 +131,9 @@
           "type": "string"
         },
         "sha256": {
-          "description": "Lowercase hex SHA-256 of `structured_json`.",
           "type": "string"
         },
         "structuredJson": {
-          "description": "The validated document as canonical JSON (sorted keys, no whitespace).",
           "type": "string"
         }
       },
@@ -183,25 +149,13 @@
       "type": "object"
     },
     "FactoryRevisionKind": {
-      "oneOf": [
-        {
-          "description": "One of several optional prototype takes. Never approved.",
-          "enum": [
-            "prototypeTake"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Blueprint. One per run is approved, and its SHA-256 is pinned.",
-          "enum": [
-            "blueprint"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "prototypeTake",
+        "blueprint"
+      ],
+      "type": "string"
     },
     "FactoryRiskClass": {
-      "description": "How much damage a task could do. Ordered from least to most.",
       "enum": [
         "low",
         "medium",
@@ -213,25 +167,18 @@
     "FactoryRun": {
       "properties": {
         "autonomyCeiling": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/FactoryAutonomyTier"
-            }
-          ],
-          "description": "The highest tier that policy allows."
+          "$ref": "#/definitions/FactoryAutonomyTier"
         },
         "autonomyTier": {
           "$ref": "#/definitions/FactoryAutonomyTier"
         },
         "blueprintRevisionId": {
-          "description": "The approved Blueprint revision, once one is approved.",
           "type": [
             "string",
             "null"
           ]
         },
         "blueprintSha256": {
-          "description": "The approved Blueprint's SHA-256, pinned at approval.",
           "type": [
             "string",
             "null"
@@ -288,7 +235,6 @@
           "type": "string"
         },
         "policyHash": {
-          "description": "SHA-256 of the effective policy the run started under.",
           "type": "string"
         },
         "projectId": {
@@ -348,71 +294,25 @@
       "type": "object"
     },
     "FactoryRunOverlay": {
-      "description": "Whether a run is moving, independent of its stage.",
-      "oneOf": [
-        {
-          "enum": [
-            "running",
-            "paused"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Stopped by a person. Terminal.",
-          "enum": [
-            "stopped"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Failed for good. Terminal.",
-          "enum": [
-            "failed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "running",
+        "paused",
+        "stopped",
+        "failed"
+      ],
+      "type": "string"
     },
     "FactoryRunStage": {
-      "description": "Where a run is in its life. Stages only move forward, except that verification can send a run back to build.",
-      "oneOf": [
-        {
-          "enum": [
-            "verify",
-            "integrate",
-            "done"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The goal is being clarified.",
-          "enum": [
-            "shaping"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Optional: several prototype takes are being compared.",
-          "enum": [
-            "prototyping"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Blueprint is drafted and waits for approval.",
-          "enum": [
-            "blueprint"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Tasks from the approved Blueprint are being built.",
-          "enum": [
-            "build"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "shaping",
+        "prototyping",
+        "blueprint",
+        "build",
+        "verify",
+        "integrate",
+        "done"
+      ],
+      "type": "string"
     },
     "FactoryTask": {
       "properties": {
@@ -449,7 +349,6 @@
           "type": "string"
         },
         "key": {
-          "description": "The task's key in the Blueprint, unique within the run.",
           "type": "string"
         },
         "laneId": {
@@ -526,27 +425,17 @@
       "type": "object"
     },
     "FactoryTaskState": {
-      "oneOf": [
-        {
-          "enum": [
-            "ready",
-            "running",
-            "verifying",
-            "prOpen",
-            "merged",
-            "failed",
-            "cancelled"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Waiting on tasks it depends on.",
-          "enum": [
-            "pending"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "pending",
+        "ready",
+        "running",
+        "verifying",
+        "prOpen",
+        "merged",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
     }
   },
   "properties": {

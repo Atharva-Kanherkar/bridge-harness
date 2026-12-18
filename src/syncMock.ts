@@ -1,6 +1,3 @@
-// Bridge Cloud sync outside the desktop app (the dev server, component tests):
-// five collections, three devices, and switches that stick. Sync is available
-// only while the mock account is signed in.
 import { mockAccountStatus } from "./accountMock";
 import type { CloudOwner, CloudOwners, DraftOrgPlaybookParams, MyPlaybooks, Playbook, PlaybookDraft, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 
@@ -29,9 +26,7 @@ function freshOwners(): CloudOwner[] {
 let enabled = new Set<string>();
 let devices = freshDevices();
 let owners = freshOwners();
-// No company manages the mock account unless a test or demo says so.
 let managed: SyncManagedNotice | undefined;
-// What the managing company records of the mock account's agent work.
 let telemetry: SyncTelemetry | undefined;
 const listeners = new Set<() => void>();
 
@@ -64,13 +59,11 @@ export function mockSetSyncCollection(collection: string, on: boolean): SyncStat
   return mockSyncStatus();
 }
 
-/** Mark the mock account as managed by `organizationName`, or not. */
 export function mockSetManaged(organizationName: string | null): void {
   managed = organizationName ? { organizationName, acknowledged: false } : undefined;
   changed();
 }
 
-/** Say what the managing company records, or nothing. A rise asks to be read. */
 export function mockSetTelemetry(next: Omit<SyncTelemetry, "noticePending"> | null): void {
   telemetry = next ? { ...next, noticePending: next.level > (telemetry && !telemetry.noticePending ? telemetry.level : 0) } : undefined;
   changed();
@@ -145,7 +138,6 @@ export function mockShareTasteRule(recordId: string, teamOwnerId: string): Share
 let proposals: Playbook[] = [];
 let drafts: PlaybookDraft[] = [];
 
-/** The browser preview's proposals (#1440): kept in memory, decided by nobody. */
 export function mockProposePlaybook(params: ProposePlaybookParams): Playbook {
   if (signedOut()) throw UNAVAILABLE;
   const target = owners.find(owner => owner.id === params.targetOwnerId && (owner.kind === "team" || owner.kind === "org"));
@@ -164,7 +156,6 @@ export function mockListMyPlaybooks(): MyPlaybooks {
   return { proposals, active: [], maxOpenProposals: 5 };
 }
 
-/** An agent's draft in mock mode: a candidate for the console, as the real run posts it. */
 export function mockDraftOrgPlaybook(params: DraftOrgPlaybookParams): UsageDraftOrgPlaybookResult {
   if (signedOut()) return { status: "unavailable", detail: "Sign in to Bridge to draft a playbook for your team." };
   const target = owners.find(owner => owner.id === params.targetOwnerId);

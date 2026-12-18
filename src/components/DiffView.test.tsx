@@ -37,8 +37,6 @@ describe("PatchView", () => {
   it("lays out rows, kinds and the gutter on first render, before any colour arrives", () => {
     const patch = `${PATCH}\n+<script>&</script>`;
     act(() => { root.render(<PatchView patch={patch} path="a.ts" />); });
-    // `.stx` is a column now — a scrolling rows area above an optional fold
-    // bar — so the rows sit one level deeper than they used to.
     const rows = container.querySelectorAll(".stx > div > div > div");
     expect(rows.length).toBeGreaterThan(0);
     expect(container.textContent).toContain("const a = 1;");
@@ -50,8 +48,6 @@ describe("PatchView", () => {
   });
 
   it("gives an add and a del row a coloured run edge", async () => {
-    // C18. An 8–10% body tint has no boundary against surrounding context, so
-    // a short run inside a long file was near-invisible; the edge is the cue.
     await act(async () => { root.render(<PatchView patch={PATCH} path="src/a.ts" />); });
     const rowFor = (marker: string) => [...container.querySelectorAll("div.group\\/hunk")]
       .find(node => node.textContent?.includes(marker));
@@ -59,7 +55,6 @@ describe("PatchView", () => {
       node?.querySelector('span[aria-hidden].absolute')?.className ?? "";
     expect(edge(rowFor("const a = 2;"))).toContain("bg-success");
     expect(edge(rowFor("const a = 1;"))).toContain("bg-destructive");
-    // Context rows have no run to bound.
     expect(edge(rowFor("@@"))).toBe("");
   });
 
@@ -88,8 +83,6 @@ describe("PatchView", () => {
   });
 
   it("does not draw a grey gutter border beside a coloured run edge", async () => {
-    // Minor from review: 2px of colour abutting a 1px border read as a
-    // three-pixel smear.
     await act(async () => { root.render(<PatchView patch={PATCH} path="src/a.ts" />); });
     const added = [...container.querySelectorAll("div.group\\/hunk")]
       .find(node => node.textContent?.includes("const a = 2;"))!;
@@ -187,9 +180,6 @@ describe("PatchView", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  // Folding by hunk is what lets an edit render inline by default: the reader
-  // sees what changed first without a long patch taking over the transcript,
-  // and — unlike the old `patch.slice(-8000)` — nothing is cut mid-hunk.
   describe("hunk folding", () => {
     const TWO_HUNKS = [
       "@@ -1,2 +1,2 @@",

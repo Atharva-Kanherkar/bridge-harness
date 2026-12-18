@@ -18,24 +18,14 @@ import { ScreenHeading } from "@/components/ui/screen";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-// Projects are their own entity, not a second kind of row in the chat rail. This
-// screen is where a repo's identity lives: where it is on disk, what branch it is
-// on, what is uncommitted, and which agents are working in it. It follows the
-// groups the person sorted projects into: a section per top-level group, and in
-// it one entry per project listing its checkouts, and one per plain folder.
-
 const CHATS_SHOWN = 5;
 const NO_PROJECTS: readonly Project[] = [];
 
-/** The leaf directory identifies a repo; its ancestors rarely do. Shortening in
- * JS rather than clipping with `direction: rtl`, which reorders a leading slash
- * onto the end and renders `/Users/x/harness` as `Users/x/harness/`. */
 export function shortPath(path: string): string {
   const parts = path.split("/").filter(Boolean);
   return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
 }
 
-/** What a chat is doing, when that is worth saying beside its name. */
 const CHAT_STATUS: Partial<Record<SessionStatus, { label: string; dot: string }>> = {
   working: { label: "Working", dot: "bg-success" },
   waiting: { label: "Needs you", dot: "bg-warning" },
@@ -44,11 +34,8 @@ const CHAT_STATUS: Partial<Record<SessionStatus, { label: string; dot: string }>
 
 export type ProjectsScreenProps = {
   workspaces: Workspace[];
-  /** The repositories the workspaces belong to; a project's entry wears its name. */
   projects?: readonly Project[];
-  /** Groups and places as core keeps them. Absent: no sections. */
   projectLayout?: ProjectLayout;
-  /** Every top-level chat; the screen selects each project's own. */
   chats: Session[];
   activeSessionId?: string;
   busy: boolean;
@@ -56,9 +43,7 @@ export type ProjectsScreenProps = {
   onNewWorkspace: () => void;
   onNewWorkspaceSession: (workspaceId: string) => void;
   onConnectFolder: (workspaceId: string) => void;
-  /** Put the project away with its chats. Absent: no Archive button. */
   onArchiveProject?: (workspaceId: string) => void;
-  /** Put a repository away: all of its checkouts and their chats. */
   onArchiveRepository?: (projectId: string) => void;
 };
 
@@ -110,7 +95,6 @@ function GroupHeading({ id, depth, children }: { id: string; depth: number; chil
   </Heading>;
 }
 
-/** A group's heading, its own projects and folders, then its groups. */
 function GroupSection({ group, chats, actions }: { group: GroupNode; chats: Session[]; actions: EntryActions }) {
   const own = group.children.filter(node => node.kind !== "group");
   const subgroups = group.children.filter((node): node is GroupNode => node.kind === "group");
@@ -125,12 +109,10 @@ function GroupSection({ group, chats, actions }: { group: GroupNode; chats: Sess
   </div>;
 }
 
-/** The projects and folders of one container, two to a row when there is room. */
 function Entries({ nodes, chats, single, actions }: { nodes: readonly StructureNode[]; chats: Session[]; single: boolean; actions: EntryActions }) {
   return <div className={cn("grid grid-cols-1 gap-y-12", !single && "gap-x-12 @min-[900px]/main:grid-cols-2")}>
     {nodes.map(node => {
       if (node.kind === "group") return null;
-      // A project with one checkout reads like a folder: there is nothing to list.
       const only = node.kind === "folder" ? node.workspace : node.checkouts.length === 1 ? node.checkouts[0].workspace : undefined;
       return only
         ? <WorkspaceEntry key={node.key} id={node.item.id} title={node.name} workspace={only} chats={chats} single={single} actions={actions} />
@@ -139,8 +121,6 @@ function Entries({ nodes, chats, single, actions }: { nodes: readonly StructureN
   </div>;
 }
 
-/** One project or folder: where it is, what it holds, and the chats working in
- *  it. On its own it fills the page; several share it. */
 function Entry({ id, title, path, single, actions, detail, chats, activeSessionId, onOpenSession }: {
   id: string;
   title: string;
@@ -179,7 +159,6 @@ function DiffSummary({ workspace }: { workspace: Workspace }) {
     : <span>No changes</span>;
 }
 
-/** A plain folder, or a project with one checkout. */
 function WorkspaceEntry({ id, title, workspace, chats, single, actions }: {
   id: string;
   title: string;
@@ -206,7 +185,6 @@ function WorkspaceEntry({ id, title, workspace, chats, single, actions }: {
     </MetaLine>} />;
 }
 
-/** A repository with several checkouts: each one's branch and changes, main first. */
 function ProjectEntry({ node, chats, single, actions }: { node: ProjectNode; chats: Session[]; single: boolean; actions: EntryActions }) {
   const ids = new Set(node.checkouts.map(checkout => checkout.workspace.id));
   const own = chats.filter(chat => !!chat.workspaceId && ids.has(chat.workspaceId)).sort(newestFirst);

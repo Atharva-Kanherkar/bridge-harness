@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "MeterProviderEntry": {
-      "description": "One provider in the meter registry. Mirrors `bridge_core::meter::MeterProviderEntry`.",
       "properties": {
         "id": {
           "type": "string"
@@ -29,7 +28,6 @@
       "type": "object"
     }
   },
-  "description": "Static registry payload for `meter/get_meter_snapshot`.",
   "properties": {
     "adaptiveDefaultSeconds": {
       "format": "int64",

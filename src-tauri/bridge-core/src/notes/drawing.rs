@@ -1,22 +1,3 @@
-//! Excalidraw drawings inside a page, as agents see and change them.
-//!
-//! A drawing is an ordinary fenced block, ```` ```excalidraw ````, whose body
-//! is an Excalidraw scene (`{"type":"excalidraw","elements":[...]}`), the same
-//! JSON an `.excalidraw` file holds. The editor draws it; the `.md` file keeps
-//! it as text.
-//!
-//! Elements come in two shapes. One a person drew carries the whole of
-//! Excalidraw's element (it has a `version`). One an agent added through
-//! `notes_draw` is a skeleton in Excalidraw's own `ExcalidrawElementSkeleton`
-//! form: a container with `label: {text}`, an arrow with `start: {id}` and
-//! `end: {id}`, and no `version`. The editor completes skeletons when it loads
-//! the scene (`convertToExcalidrawElements`) and saves them whole once the
-//! person edits the drawing. Everything here reads both.
-//!
-//! Agents never see the raw JSON: [`for_agent`] swaps each body for a marker,
-//! and [`describe`] says what the drawing holds in a few plain lines, by
-//! element id, so an agent can answer about it and name what to change.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
@@ -25,32 +6,23 @@ use super::drawing_check as check;
 use super::drawing_layout::{self as layout, Direction};
 
 pub const FENCE: &str = "excalidraw";
-/// Lines one drawing's description may take before it is clipped.
 const MAX_LINES: usize = 160;
 const LABEL_CHARS: usize = 160;
-/// Room between a shape and an arrow's end.
 const ARROW_GAP: f64 = 6.0;
-/// The most elements one `notes_draw` call may add, change or remove.
 pub const MAX_OPS: usize = 80;
 
-/// One ```` ```excalidraw ```` block in a page's Markdown, by byte range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fence {
-    /// The whole block, opening and closing fence lines included.
     pub start: usize,
     pub end: usize,
-    /// The body between the fence lines.
     pub body_start: usize,
     pub body_end: usize,
 }
 
-/// Every drawing in `markdown`, in page order. Follows CommonMark's fence
-/// rules: up to three spaces of indent, backticks or tildes, and a closing run
-/// of the same character at least as long. An unclosed fence runs to the end.
 pub fn find(markdown: &str) -> Vec<Fence> {
     let mut fences = Vec::new();
     let mut offset = 0;
-    let mut open: Option<(char, usize, usize, bool)> = None; // marker, length, start, is drawing
+    let mut open: Option<(char, usize, usize, bool)> = None;
     let mut body_start = 0;
     for line in markdown.split_inclusive('\n') {
         let text = line.trim_end_matches(['\n', '\r']);
@@ -62,7 +34,6 @@ pub fn find(markdown: &str) -> Vec<Fence> {
             None if indent <= 3 && run >= 3 => {
                 let marker = marker.unwrap();
                 let info = trimmed[run..].trim();
-                // A backtick fence's info string may not hold a backtick.
                 if marker == '`' && info.contains('`') {
                     offset += line.len();
                     continue;
@@ -87,7 +58,6 @@ pub fn find(markdown: &str) -> Vec<Fence> {
     fences
 }
 
-/// A scene from a fence body. An empty body is an empty scene.
 pub fn parse(body: &str) -> Result<Value, String> {
     if body.trim().is_empty() {
         return Ok(empty_scene());
@@ -104,9 +74,6 @@ pub fn empty_scene() -> Value {
     json!({"type": "excalidraw", "version": 2, "source": "bridge", "elements": [], "appState": {"viewBackgroundColor": "#ffffff"}, "files": {}})
 }
 
-/// A scene as a fence body: one element per line, so a change to one element
-/// is a one-line change in the page's history and in git. The editor writes
-/// the same layout (`serializeScene`).
 pub fn serialize(scene: &Value) -> String {
     let scene = &whole_numbers(scene.clone());
     let source = scene.get("source").cloned().unwrap_or_else(|| json!("bridge"));
@@ -126,8 +93,6 @@ pub fn serialize(scene: &Value) -> String {
     out
 }
 
-/// Whole numbers written as integers (`40`, not `40.0`), as JavaScript writes
-/// them, so a scene reads the same whichever side wrote it last.
 fn whole_numbers(value: Value) -> Value {
     match value {
         Value::Number(number) => match number.as_f64() {
@@ -140,8 +105,6 @@ fn whole_numbers(value: Value) -> Value {
     }
 }
 
-/// The page as an agent reads it: each drawing's body swapped for a marker,
-/// and each drawing described, in page order.
 pub fn for_agent(markdown: &str) -> (String, Vec<Value>) {
     let fences = find(markdown);
     if fences.is_empty() {
@@ -166,8 +129,6 @@ pub fn for_agent(markdown: &str) -> (String, Vec<Value>) {
     (out, drawings)
 }
 
-// ----- reading a scene -----
-
 pub(super) fn num(value: &Value, key: &str) -> f64 {
     value.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
@@ -176,8 +137,6 @@ pub(super) fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// Whether the editor completed this element (a person drew it, or edited
-/// the drawing since): it carries a `version`. An agent's skeleton does not.
 pub(super) fn is_full(element: &Value) -> bool {
     element.get("version").is_some_and(Value::is_number)
 }
@@ -220,7 +179,6 @@ pub(super) struct Box2 {
 impl Box2 {
     pub fn of(element: &Value) -> Self {
         let (x, y, w, h) = (num(element, "x"), num(element, "y"), num(element, "width"), num(element, "height"));
-        // Excalidraw allows a negative width or height on some elements.
         Box2 { x: x.min(x + w), y: y.min(y + h), w: w.abs(), h: h.abs() }
     }
     pub fn center(&self) -> (f64, f64) {
@@ -234,7 +192,6 @@ impl Box2 {
     }
 }
 
-/// A linear element's or a freehand stroke's points, in scene coordinates.
 pub(super) fn absolute_points(element: &Value) -> Vec<(f64, f64)> {
     let (x, y) = (num(element, "x"), num(element, "y"));
     element["points"]
@@ -255,11 +212,9 @@ fn points_box(points: &[(f64, f64)]) -> Option<Box2> {
     Some(Box2 { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
 }
 
-/// What a scene's elements say, indexed once.
 struct Scene<'a> {
     elements: Vec<&'a Value>,
     by_id: HashMap<&'a str, &'a Value>,
-    /// A container's bound text, by container id.
     bound_text: HashMap<&'a str, &'a str>,
 }
 
@@ -309,7 +264,6 @@ impl<'a> Scene<'a> {
         self.elements.iter().filter(|e| str_of(e, "type").is_some_and(|kind| is_shape(kind) && !kind.ends_with("frame")))
     }
 
-    /// The smallest shape around a point, so a box inside a box is named.
     fn shape_at(&self, point: (f64, f64), slack: f64, skip: &str) -> Option<&'a Value> {
         self.shapes()
             .filter(|e| str_of(e, "id") != Some(skip) && Box2::of(e).contains(point, slack))
@@ -317,8 +271,6 @@ impl<'a> Scene<'a> {
             .copied()
     }
 
-    /// The element an arrow end is attached to: its binding, the skeleton's
-    /// `start`/`end`, or the shape the end touches.
     fn end_of(&self, element: &Value, which: &str, point: Option<(f64, f64)>) -> Option<String> {
         let binding = if which == "start" { "startBinding" } else { "endBinding" };
         let bound = element.get(binding).and_then(|b| str_of(b, "elementId")).or_else(|| element.get(which).and_then(|end| str_of(end, "id")));
@@ -329,8 +281,6 @@ impl<'a> Scene<'a> {
     }
 }
 
-/// Excalidraw's palette by name, both the stroke shades and the lighter fills
-/// people pick for a background.
 const PALETTE: [(&str, &str); 22] = [
     ("black", "#1e1e1e"),
     ("gray", "#868e96"),
@@ -363,7 +313,6 @@ fn rgb(hex: &str) -> Option<(f64, f64, f64)> {
     Some((((value >> 16) & 255) as f64, ((value >> 8) & 255) as f64, (value & 255) as f64))
 }
 
-/// The nearest palette name for a color, so "#e03131" reads as "red".
 fn color_name(color: &str) -> Option<String> {
     let lower = color.trim().to_ascii_lowercase();
     if lower.is_empty() || lower == "transparent" {
@@ -380,7 +329,6 @@ fn color_name(color: &str) -> Option<String> {
         .map(|(name, _)| (*name).to_owned())
 }
 
-/// A color an agent names, as Excalidraw stores it.
 fn color_value(name: &str) -> Option<String> {
     let lower = name.trim().to_ascii_lowercase();
     if lower == "transparent" || lower == "none" {
@@ -423,9 +371,6 @@ fn at(element: &Value) -> String {
     format!("at ({}, {}) {}×{}", b.x.round(), b.y.round(), b.w.round(), b.h.round())
 }
 
-/// A drawing in plain lines an agent can reason about: every shape and text
-/// with its id, label, place and color; every arrow by what it connects; every
-/// freehand stroke by what it circles or marks. Reading order, top to bottom.
 pub fn describe(scene: &Value) -> String {
     let scene_index = Scene::new(scene);
     let elements = &scene_index.elements;
@@ -533,16 +478,11 @@ pub fn describe(scene: &Value) -> String {
     lines.join("\n")
 }
 
-// ----- changing a scene -----
-
-/// What one `notes_draw` call asks for.
 #[derive(Debug, Default)]
 pub struct Ops {
     pub add: Vec<Value>,
     pub update: Vec<Value>,
     pub remove: Vec<String>,
-    /// Place every shape an agent drew again: in a direction, or, inner
-    /// `None`, whichever reads best on the page.
     pub layout: Option<Option<Direction>>,
 }
 
@@ -579,7 +519,6 @@ impl Ops {
     }
 }
 
-/// What a change did, for the tool's answer.
 #[derive(Debug, Default, PartialEq)]
 pub struct Applied {
     pub added: Vec<String>,
@@ -600,7 +539,6 @@ fn label_text(op: &Value) -> Option<String> {
     str_of(op, "label").or_else(|| str_of(op, "text")).map(str::to_owned)
 }
 
-/// Style an agent asked for, in Excalidraw's fields.
 fn apply_style(element: &mut Map<String, Value>, op: &Value) -> Result<(), String> {
     if let Some(color) = str_of(op, "color") {
         element.insert("strokeColor".into(), json!(color_value(color).ok_or_else(|| format!("unknown color {color}: use a hex value or {}", palette_names()))?));
@@ -624,8 +562,6 @@ fn position(op: &Value) -> Option<(f64, f64)> {
     Some((op.get("x")?.as_f64()?, op.get("y")?.as_f64()?))
 }
 
-/// The fields an element keeps when it goes back to being a skeleton: the
-/// editor completes it again on load, with a fresh label measured to fit.
 fn demote(element: &Value, scene: &Scene) -> Map<String, Value> {
     let mut skeleton = element.as_object().cloned().unwrap_or_default();
     for key in ["version", "versionNonce", "seed", "updated", "index"] {
@@ -635,7 +571,6 @@ fn demote(element: &Value, scene: &Scene) -> Map<String, Value> {
     if let Some(text) = scene.bound_text.get(id) {
         skeleton.insert("label".into(), json!({"text": text}));
     }
-    // The label comes back from `label`; only arrows stay bound.
     if let Some(Value::Array(bound)) = skeleton.get_mut("boundElements") {
         bound.retain(|entry| str_of(entry, "type") == Some("arrow"));
     }
@@ -650,18 +585,12 @@ fn demote(element: &Value, scene: &Scene) -> Map<String, Value> {
     skeleton
 }
 
-/// Apply `ops` to `scene`. Ids an agent passes are kept; any it leaves out
-/// are made. Arrows name their ends by id and are routed between them.
-/// Shapes added without a position are laid out left to right along the
-/// arrows added with them, below what is already there.
 pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
     let original = scene.clone();
     let index = Scene::new(&original);
     let mut taken: HashSet<String> = original["elements"].as_array().into_iter().flatten().filter_map(|e| str_of(e, "id")).map(str::to_owned).collect();
     let mut applied = Applied::default();
 
-    // Removals first, with each removed shape's label and the arrows that hang
-    // off it, so nothing is left pointing at a gap.
     let mut gone: HashSet<String> = HashSet::new();
     for id in &ops.remove {
         if !index.by_id.contains_key(id.as_str()) {
@@ -686,7 +615,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         }
     }
     let mut elements: Vec<Value> = original["elements"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| !str_of(e, "id").is_some_and(|id| gone.contains(id))).collect();
-    // What is left forgets what went: no binding or bound entry names it.
     for element in elements.iter_mut() {
         if let Some(Value::Array(bound)) = element.get_mut("boundElements") {
             bound.retain(|entry| !str_of(entry, "id").is_some_and(|id| gone.contains(id)));
@@ -701,8 +629,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
     removed.sort();
     applied.removed = removed;
 
-    // Updates: a changed label or text goes back to a skeleton, so the editor
-    // measures it again; a moved or resized shape reroutes its arrows.
     let mut moved: HashSet<String> = HashSet::new();
     for op in &ops.update {
         let id = str_of(op, "id").ok_or("each update needs the id of an element")?.to_owned();
@@ -714,8 +640,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         }
         let relabel = label_text(op);
         let reshaped = ["x", "y", "width", "height"].iter().any(|key| op.get(*key).is_some_and(Value::is_number));
-        // A full element whose label or box changes goes back to a skeleton,
-        // so the editor measures and places its label again.
         let mut next = if (relabel.is_some() || reshaped) && is_full(&current) { demote(&current, &index) } else { current.as_object().cloned().unwrap_or_default() };
         if let Some(text) = relabel {
             if kind == "text" {
@@ -737,9 +661,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
                 }
             }
         }
-        // A new label the shape's box cannot hold grows the box, as the editor
-        // would, and its arrows follow.
-        // A size the agent gives is kept unless the label would not fit, as on add.
         if relabel_fits_kind(&kind) && !is_full(&Value::Object(next.clone())) {
             if let Some(text) = next.get("label").and_then(|label| str_of(label, "text")) {
                 let (fit_w, fit_h) = layout::fit_shape(&kind, Some(text));
@@ -752,7 +673,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
             }
         }
         apply_style(&mut next, op)?;
-        // A demoted container lost its bound text; drop the old one.
         if next.contains_key("label") && current.get("label").is_none() {
             elements.retain(|e| !(str_of(e, "type") == Some("text") && str_of(e, "containerId") == Some(id.as_str())));
         }
@@ -761,7 +681,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         applied.updated.push(id);
     }
 
-    // Additions: shapes and text first, so arrows can name them.
     let mut added_shapes: Vec<(String, Value)> = Vec::new();
     let mut added_links: Vec<Value> = Vec::new();
     for op in &ops.add {
@@ -784,8 +703,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         }
     }
 
-    // New shapes, each sized so its label fits the way the editor will wrap
-    // it; a size the agent gave is kept unless the label would not fit.
     let mut placed_by_agent: HashSet<String> = HashSet::new();
     for (id, op) in &added_shapes {
         let kind = str_of(op, "type").unwrap_or("rectangle");
@@ -821,7 +738,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         applied.added.push(id.clone());
     }
 
-    // Every link the drawing will hold, old and new, by the ids it joins.
     struct Link {
         id: String,
         from: String,
@@ -857,9 +773,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         links.push(Link { id, from: from.to_owned(), to: to.to_owned(), label });
     }
 
-    // What the layout places: new shapes that came without a position and,
-    // when the call asks for layout, every shape an agent drew. What the
-    // person drew never moves.
     let placeable = |e: &Value| matches!(str_of(e, "type"), Some("rectangle" | "ellipse" | "diamond" | "text")) && !is_full(e) && !index.is_bound_text(e) && str_of(e, "containerId").is_none();
     let added_ids: HashSet<&str> = added_shapes.iter().map(|(id, _)| id.as_str()).collect();
     let free: Vec<String> = elements
@@ -878,7 +791,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         }).unwrap_or((layout::MIN_WIDTH, layout::MIN_HEIGHT));
         let inner: Vec<(usize, usize, usize)> = links.iter().enumerate().filter_map(|(k, link)| Some((k, *slot.get(link.from.as_str())?, *slot.get(link.to.as_str())?))).collect();
         let linked: HashSet<usize> = links.iter().flat_map(|link| [slot.get(link.from.as_str()), slot.get(link.to.as_str())]).flatten().copied().collect();
-        // Fixed things the placed shapes must keep clear of.
         let fixed_ids: HashSet<String> = elements.iter().filter_map(|e| str_of(e, "id")).filter(|id| !slot.contains_key(id)).map(str::to_owned).collect();
         let mut obstacles: Vec<Box2> = Vec::new();
         let mut walls: Vec<((f64, f64), (f64, f64))> = Vec::new();
@@ -928,7 +840,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
             let graph = layout::Graph { sizes: group.iter().map(|node| size_of(&free[*node])).collect(), edges: edges.iter().map(|(k, a, b)| (*a, *b, links[*k].label)).collect(), uniform };
             let arranged = layout::arrange(&graph, direction);
             let block: Vec<Box2> = group.iter().enumerate().map(|(i, _)| Box2 { x: arranged.positions[i].0, y: arranged.positions[i].1, w: arranged.sizes[i].0, h: arranged.sizes[i].1 }).collect();
-            // Links from this group to shapes that stay where they are.
             let anchors: Vec<(usize, Box2)> = links
                 .iter()
                 .filter_map(|link| {
@@ -968,8 +879,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
                 }
             }
         }
-        // Shapes joined to nothing: a title above the drawing, the rest in a
-        // row beneath it.
         let lone: Vec<usize> = (0..free.len()).filter(|node| !placed.contains_key(node) && !linked.contains(node)).collect();
         let first_shape = added_shapes.iter().position(|(_, op)| str_of(op, "type") != Some("text")).unwrap_or(usize::MAX);
         let is_title = |node: usize| {
@@ -1003,7 +912,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
                 let moved_now = num(element, "x") != b.x || num(element, "y") != b.y;
                 element["x"] = json!(b.x);
                 element["y"] = json!(b.y);
-                // A box widened to match its rank.
                 if str_of(element, "type") == Some("rectangle") && (b.w > num(element, "width") || b.h > num(element, "height")) {
                     element["width"] = json!(b.w);
                     element["height"] = json!(b.h);
@@ -1015,7 +923,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         }
     }
 
-    // Boxes as the editor will draw them, for routing.
     let boxes: HashMap<String, (Box2, String)> = elements
         .iter()
         .filter(|e| !is_linear(str_of(e, "type").unwrap_or("")) && !index.is_bound_text(e))
@@ -1028,8 +935,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
         Some(route(*from_box, from_kind, *to_box, to_kind, bends.get(link_id).map(Vec::as_slice).unwrap_or(&[]), &others))
     };
 
-    // Arrows, routed between their ends, and any old arrow on a shape that
-    // moved rerouted.
     for op in &added_links {
         let kind = str_of(op, "type").unwrap_or("arrow");
         let id = str_of(op, "id").unwrap_or_default().to_owned();
@@ -1067,7 +972,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
             }
             let Some(points) = route_between(&id, &from, &to) else { continue };
             let mut next = demote(element, &index);
-            // Keep the label the editor bound to it.
             if let Some(text) = index.bound_text.get(id.as_str()) {
                 next.insert("label".into(), json!({"text": text}));
             }
@@ -1076,7 +980,6 @@ pub fn apply(scene: &mut Value, ops: &Ops) -> Result<Applied, String> {
             next.insert("end".into(), json!({"id": to}));
             *element = Value::Object(next);
         }
-        // The rerouted arrows' old labels go; `label` brings them back.
         let relabeled: HashSet<String> = elements.iter().filter(|e| e.get("label").is_some() && !is_full(e)).filter_map(|e| str_of(e, "id").map(str::to_owned)).collect();
         elements.retain(|e| !(str_of(e, "type") == Some("text") && str_of(e, "containerId").is_some_and(|c| relabeled.contains(c))));
     }
@@ -1088,15 +991,11 @@ fn relabel_fits_kind(kind: &str) -> bool {
     matches!(kind, "rectangle" | "ellipse" | "diamond")
 }
 
-/// The id a link's end is joined to: its binding, or a skeleton's `start`/`end`.
 fn link_end(element: &Value, which: &str) -> Option<String> {
     let binding = if which == "start" { "startBinding" } else { "endBinding" };
     element.get(binding).and_then(|b| str_of(b, "elementId")).or_else(|| element.get(which).and_then(|end| str_of(end, "id"))).map(str::to_owned)
 }
 
-/// The nearest offset from `target` at which `block` sits clear of everything
-/// already drawn, with room around it, and its links to `anchors` cross no
-/// shape. Searched outward in rings.
 fn free_spot(block: &[Box2], target: (f64, f64), taken: &[Box2], walls: &[((f64, f64), (f64, f64))], anchors: &[(usize, Box2)]) -> Option<(f64, f64)> {
     const STEP: f64 = 20.0;
     const RINGS: i32 = 60;
@@ -1136,8 +1035,6 @@ fn free_spot(block: &[Box2], target: (f64, f64), taken: &[Box2], walls: &[((f64,
     None
 }
 
-/// Where a link leaves a shape toward `toward`: on its outline (a diamond's
-/// and an ellipse's own, not their box's), a little outside it.
 fn exit(b: Box2, kind: &str, toward: (f64, f64)) -> (f64, f64) {
     let (cx, cy) = b.center();
     let (dx, dy) = (toward.0 - cx, toward.1 - cy);
@@ -1155,8 +1052,6 @@ fn exit(b: Box2, kind: &str, toward: (f64, f64)) -> (f64, f64) {
     (cx + dx * t, cy + dy * t)
 }
 
-/// A link's points from one shape to another: through the layout's bends, or
-/// straight, or, when straight would cut through another shape, with one bend.
 fn route(from: Box2, from_kind: &str, to: Box2, to_kind: &str, bends: &[(f64, f64)], others: &[Box2]) -> Vec<(f64, f64)> {
     if let (Some(first), Some(last)) = (bends.first(), bends.last()) {
         let mut points = vec![exit(from, from_kind, *first)];
@@ -1186,7 +1081,6 @@ fn route(from: Box2, from_kind: &str, to: Box2, to_kind: &str, bends: &[(f64, f6
     straight
 }
 
-/// A link's geometry from absolute points.
 fn set_points(arrow: &mut Map<String, Value>, points: &[(f64, f64)]) {
     let Some(&(x, y)) = points.first() else { return };
     let relative: Vec<Value> = points.iter().map(|(px, py)| json!([(px - x).round(), (py - y).round()])).collect();
@@ -1203,9 +1097,6 @@ fn set_points(arrow: &mut Map<String, Value>, points: &[(f64, f64)]) {
 pub(crate) mod tests {
     use super::*;
 
-    /// A drawing as Excalidraw saves it after a person drew it: two boxes with
-    /// bound labels, a bound arrow with its own label, a free text, a red
-    /// box, and a freehand loop around one box.
     pub(crate) fn human_scene() -> Value {
         serde_json::from_str(include_str!("../../../../testing/fixtures/excalidraw/human-architecture.excalidraw")).unwrap()
     }
@@ -1222,7 +1113,6 @@ pub(crate) mod tests {
         assert_eq!(&page[fences[0].body_start..fences[0].body_end], "{\"elements\":[]}\n");
         assert_eq!(&page[fences[1].body_start..fences[1].body_end], "{}\n");
         assert_eq!(&page[fences[2].body_start..fences[2].body_end], "unclosed");
-        // A shorter closing run does not close a longer fence.
         assert_eq!(find("````excalidraw\n```\nstill in\n````\n")[0].body_end, "````excalidraw\n```\nstill in\n".len());
     }
 
@@ -1231,15 +1121,12 @@ pub(crate) mod tests {
         let text = describe(&human_scene());
         assert!(text.contains("[api] rectangle \"API server\""), "{text}");
         assert!(text.contains("[db] rectangle \"Postgres\""), "{text}");
-        // The arrow is named by what it joins, with its own label.
         assert!(text.contains("[a1] arrow \"SQL\" from \"API server\" [api] to \"Postgres\" [db]"), "{text}");
-        // An unbound arrow is still read by where its ends land.
         assert!(text.contains("[a2] arrow from \"Web app\" [web] to \"API server\" [api]"), "{text}");
         assert!(text.contains("[legacy] rectangle \"Legacy cron\""), "{text}");
         assert!(text.contains("red outline"), "{text}");
         assert!(text.contains("[circle] freehand loop drawn around \"Postgres\" [db]"), "{text}");
         assert!(text.contains("[note] text \"remove this?\""), "{text}");
-        // Bound labels are not listed twice, and deleted elements not at all.
         assert!(!text.contains("[api-label]"), "{text}");
         assert!(!text.contains("ghost"), "{text}");
     }
@@ -1284,13 +1171,10 @@ pub(crate) mod tests {
         assert_eq!(applied.added, ["login", "check", "home", "e1", "e2"]);
         let elements = scene["elements"].as_array().unwrap();
         let get = |id: &str| elements.iter().find(|e| e["id"] == id).unwrap();
-        // Laid out left to right along the arrows.
         assert!(num(get("login"), "x") < num(get("check"), "x") && num(get("check"), "x") < num(get("home"), "x"));
-        // Skeletons, for the editor to complete.
         assert!(get("login").get("version").is_none());
         assert_eq!(get("e1")["start"]["id"], "login");
         assert_eq!(get("home")["backgroundColor"], "#b2f2bb");
-        // The arrow starts at the first box's right edge and ends short of the next.
         let (lx, lw) = (num(get("login"), "x"), num(get("login"), "width"));
         assert!((num(get("e1"), "x") - (lx + lw)).abs() <= ARROW_GAP + 1.0, "{}", get("e1"));
         let end_x = num(get("e1"), "x") + get("e1")["points"][1][0].as_f64().unwrap();
@@ -1313,19 +1197,15 @@ pub(crate) mod tests {
         let applied = apply(&mut scene, &ops).unwrap();
         assert_eq!(applied.removed, ["a3", "legacy"]);
         let elements = scene["elements"].as_array().unwrap();
-        // The freehand loop and the untouched shapes are byte for byte as drawn.
         for id in ["circle", "web", "note", "a2"] {
             let was = before.iter().find(|e| e["id"] == id).unwrap();
             assert_eq!(elements.iter().find(|e| e["id"] == id), Some(was), "{id} changed");
         }
-        // The relabelled box went back to a skeleton with the new label, and
-        // its old bound text is gone.
         let db = elements.iter().find(|e| e["id"] == "db").unwrap();
         assert_eq!(db["label"]["text"], "Postgres 16");
         assert!(db.get("version").is_none());
         assert_eq!(db["strokeColor"], "#2f9e44");
         assert!(!elements.iter().any(|e| e["containerId"] == "db"));
-        // The legacy box went with its label and the arrow that hung off it.
         assert!(!elements.iter().any(|e| e["id"] == "legacy" || e["containerId"] == "legacy" || e["id"] == "a3"));
         assert!(!elements.iter().any(|e| e["boundElements"].as_array().is_some_and(|bound| bound.iter().any(|b| b["id"] == "a3"))));
         let text = describe(&scene);
@@ -1354,7 +1234,6 @@ pub(crate) mod tests {
         let sf = &scene["elements"][0];
         assert!(num(sf, "width") - 10.0 >= layout::text_width("Salesforce", 20.0), "{sf}");
         assert!(num(sf, "height") >= layout::MIN_HEIGHT, "{sf}");
-        // A layout call alone is a change: it places again what agents drew.
         assert!(!Ops::from_args(&json!({"layout": "down"})).unwrap().is_empty());
         assert!(Ops::from_args(&json!({"layout": "sideways"})).is_err());
     }
@@ -1373,15 +1252,11 @@ pub(crate) mod tests {
         assert!(Ops::from_args(&json!({"remove": [1]})).is_err());
         let too_many: Vec<Value> = (0..=MAX_OPS).map(|i| json!({"label": i.to_string()})).collect();
         assert!(Ops::from_args(&json!({"add": too_many})).is_err());
-        // A refused change leaves the scene as it was.
         let before = scene.clone();
         assert!(apply(&mut scene, &Ops::from_args(&json!({"add": [{"label": "ok"}], "remove": ["nope"]})).unwrap()).is_err());
         assert_eq!(scene, before);
     }
 
-    /// What `notes_draw` writes, checked in for the editor's tests to load:
-    /// they complete these skeletons with Excalidraw itself.
-    /// `BRIDGE_UPDATE_FIXTURES=1` rewrites them after a deliberate change.
     #[test]
     fn agent_fixtures_are_what_notes_draw_writes() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/excalidraw");
@@ -1412,9 +1287,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Re-places every agent shape in recorded bench scenes, to try layout
-    /// changes without new chats: `BRIDGE_RELAYOUT_IN=<bench dir>
-    /// BRIDGE_RELAYOUT_OUT=<dir>`, then score the output with score.mjs.
     #[test]
     #[ignore = "a development tool over recorded drawings"]
     fn relayout_recorded_drawings() {

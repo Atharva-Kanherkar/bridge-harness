@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "limit": {
-      "description": "1 to 200.",
       "format": "int64",
       "type": "integer"
     },

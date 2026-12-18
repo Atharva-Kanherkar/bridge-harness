@@ -1,11 +1,5 @@
-// A database as a list: one line per row, its title and the view's visible
-// properties as compact text. Grouped, rows sit in collapsible sections;
-// ungrouped, the lines are windowed like the table's.
-
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import type { DatabaseRow } from "../../../types";
 import { ROW_HEIGHT, windowOf } from "./DatabaseTable";
@@ -52,8 +46,6 @@ function Windowed({ rows, render }: { rows: DatabaseRow[]; render: (row: Databas
     return () => observer.disconnect();
   }, []);
   const [start, end] = windowOf(rows.length, scrollTop, height);
-  // The scroller stays mounted when empty, so it is measured once and rows
-  // that arrive later are windowed against its real height.
   return <div ref={scroller} aria-label="List" onScroll={event => setScrollTop(event.currentTarget.scrollTop)} className="max-h-[70vh] overflow-y-auto">
     {!rows.length && <p className="m-0 px-1 py-4 text-ui text-muted-foreground">No rows yet</p>}
     <div role="list">
@@ -70,7 +62,6 @@ function Line({ row, columns, host, onOpen }: { row: DatabaseRow; columns: Colum
   return <div role="listitem" className="h-9">
     <RowButton size="bare" tone="default" shape="card" onClick={onOpen}><span className="flex h-9 w-full min-w-0 items-center gap-3 px-2">
       <span className={clsx("min-w-0 max-w-[60%] shrink-0 truncate text-ui font-medium", row.note.title ? "text-foreground" : "text-faint")}>{row.note.title || "Untitled"}</span>
-      {/* Right-aligned, and clipped at the right edge when there are more than fit. */}
       <span className="ml-auto flex min-w-0 shrink items-center gap-1.5 overflow-hidden">
         {chips.map(([column, text]) => <Tip key={column.id} label={`${column.name}: ${text}`}><span className="max-w-48 shrink-0 truncate rounded-md bg-muted px-1.5 py-0.5 text-meta text-muted-foreground">{column.type === "checkbox" ? column.name : text}</span></Tip>)}
       </span>

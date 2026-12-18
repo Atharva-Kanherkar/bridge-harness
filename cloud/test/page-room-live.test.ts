@@ -1,7 +1,3 @@
-/**
- * A7: the live lane. The upgrade route, the frames, awareness, revocation and
- * the inline recheck. Checks from `testing/feat-artifacts.md` (A7 test plan).
- */
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import * as Y from "yjs";
@@ -66,7 +62,6 @@ async function connect(who: SignedIn, pageId: string): Promise<Live> {
   const frames: Frame[] = [];
   const texts: string[] = [];
   let code: number | null = null;
-  // The test client hands binary messages over as Blobs; read them in order.
   let order = Promise.resolve();
   ws.addEventListener("message", (event) => {
     const data = event.data as string | ArrayBuffer | Blob;
@@ -95,7 +90,6 @@ async function syncUpdate(bytes: Uint8Array, header: Record<string, unknown> = {
   return encodeFrame(KIND.syncUpdate, { updateId: await updateIdOf(bytes), hlc: hlc(), actor: "person", ...header }, bytes);
 }
 
-/** A team page whose team admin owns it, with an artifact the test shares from. */
 async function teamPage(): Promise<{ org: Org; pageId: string; artifactId: string }> {
   const org = await fixture.organization();
   const pageId = newPageId();
@@ -137,7 +131,6 @@ describe("the upgrade", () => {
     expect(plain.status).toBe(426);
     expect(((await plain.json()) as { error: string }).error).toBe("upgrade_required");
 
-    // A member of the org outside team A, at each role below editor, and with none.
     expect((await upgrade(org.member, pageId)).status).toBe(404);
     for (const role of ["viewer", "commenter"]) {
       expect((await grant(org, artifactId, org.member.sub, role)).status).toBe(200);
@@ -149,9 +142,7 @@ describe("the upgrade", () => {
     expect(await liveCount(pageId)).toBe(1);
     editor.ws.close(1000);
 
-    // A page that no one registered looks the same as one the caller cannot edit.
     expect((await upgrade(org.teamAdmin, newPageId())).status).toBe(404);
-    // A page token is never a way in.
     const minted = await callJson<{ token: string }>(`/v1/pages/${pageId}/tokens`, {
       method: "POST",
       token: org.teamAdmin.token,
@@ -204,7 +195,6 @@ describe("sync", () => {
     doc.on("update", (update: Uint8Array) => pending.push(update));
     doc.getText("body").insert(doc.getText("body").length, " world");
     const bytes = Y.mergeUpdates(pending);
-    // A forged person, device and name in the header are ignored.
     editor.ws.send(await syncUpdate(bytes, { personId: org.owner.sub, deviceId: "forged", displayName: "Owner" }));
     const ack = await waitFor(() => ofKind(editor, KIND.syncAck)[0], "sync_ack");
     expect(ack.header).toMatchObject({ seq: 2, status: "applied" });
@@ -215,7 +205,6 @@ describe("sync", () => {
 
     const pulled = await pullPage(org.teamAdmin, pageId, 1);
     expect(pulled.body.updates?.[0]).toMatchObject({ seq: 2, person_id: org.member.sub });
-    // A retry of the same update is a duplicate, not a second row.
     editor.ws.send(await syncUpdate(bytes));
     await waitFor(() => ofKind(editor, KIND.syncAck)[1], "second ack");
     expect(ofKind(editor, KIND.syncAck)[1]?.header).toMatchObject({ seq: 2, status: "duplicate" });
@@ -287,9 +276,7 @@ describe("awareness", () => {
     expect(relayed.header.displayName).not.toBe("The CEO");
     expect(relayed.header.color).not.toBe("#000000");
 
-    // Over 4 KB: dropped, socket kept.
     editor.ws.send(encodeFrame(KIND.awareness, { clientId: "c1", anchor: "A".repeat(5000) }));
-    // Past 10 a second: the rest are dropped.
     for (let i = 0; i < 20; i += 1) editor.ws.send(encodeFrame(KIND.awareness, { clientId: "c1", anchor: toBase64(new Uint8Array([i])) }));
     await waitFor(() => ofKind(owner, KIND.awareness).length >= 2 && true, "a few relays");
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -355,7 +342,6 @@ describe("revocation", () => {
     await editor.closed;
     expect(editor.closeCode()).toBe(4403);
     await waitFor(() => ofKind(owner, KIND.awarenessRemove)[0], "awareness_remove");
-    // The owner keeps editing.
     expect(owner.closeCode()).toBeNull();
     expect(await liveCount(pageId)).toBe(1);
 
@@ -403,7 +389,6 @@ describe("revocation", () => {
     const talker = await connect(org.member, pageId);
     const listener = await connect(org.member, pageId);
     const owner = await connect(org.teamAdmin, pageId);
-    // Access ends behind the room's back.
     await env.DB.prepare("DELETE FROM artifact_grants WHERE artifact_id = ?").bind(artifactId).run();
     await runInDurableObject(roomFor(pageId), (_room, state) => {
       for (const ws of state.getWebSockets()) {
@@ -416,7 +401,6 @@ describe("revocation", () => {
     expect(talker.closeCode()).toBe(4403);
     expect(ofKind(owner, KIND.awareness)).toHaveLength(0);
 
-    // The owner writes; the listener is rechecked before it would hear it.
     owner.ws.send(await syncUpdate(new Page().type("secret")));
     await listener.closed;
     expect(listener.closeCode()).toBe(4403);
@@ -429,7 +413,6 @@ describe("revocation", () => {
 describe("idle", () => {
   it("leaves no socket and no alarm once everyone closes", async () => {
     const { org, pageId } = await teamPage();
-    // Let the first push's catalog bump settle.
     await runInDurableObject(roomFor(pageId), async (_room, state) => {
       await state.storage.deleteAlarm();
     });

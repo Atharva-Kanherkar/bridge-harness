@@ -1,13 +1,3 @@
-//! Artifacts: notes pages shared with people, teams, an organization or the
-//! web (epic #1455, design in `docs/artifacts.md`).
-//!
-//! This is the contract slice. Every `artifacts/*` method is wired end to end
-//! through `api`, `bridged` and the Tauri shell, and every one answers
-//! [`ArtifactError::NotAvailable`] until the slice that owns its behavior
-//! lands. The error keeps its own protocol code (3100 to 3104) and carries a
-//! typed [`wire::ArtifactErrorDetail`] so a client branches on data, never on
-//! message text.
-
 use std::error::Error;
 use std::fmt;
 
@@ -15,30 +5,19 @@ use bridge_protocol::messages as wire;
 
 use crate::BridgeError;
 
-/// Why an artifact operation was refused.
 #[derive(Debug)]
 pub enum ArtifactError {
-    /// This build, or this Bridge Cloud, cannot do it yet.
     NotAvailable { method: &'static str },
-    /// The write was based on an older revision of the shared page.
     Stale { current_rev: u64 },
-    /// A per-owner quota refused it.
     QuotaExceeded { resource: wire::ArtifactQuotaResource, limit: u64, used: u64 },
-    /// The organization's policy refused it. `reason` is a stable code.
     PolicyRefused { reason: String },
-    /// An organization admin took the artifact down.
     TakedownActive { reason: String },
-    /// An interactive block's `ifRev` no longer matched (A9).
     StorageConflict { current_rev: u64, current_value: Option<String> },
-    /// The page keeps no block state: it is not synced with Bridge Cloud.
     PageNotSynced,
-    /// A runtime failure underneath, keeping its own code.
     Runtime(BridgeError),
 }
 
 impl ArtifactError {
-    /// The typed detail a client reads from the error's `data`. `None` for a
-    /// runtime failure, which is not an artifact condition.
     pub fn detail(&self) -> Option<wire::ArtifactErrorDetail> {
         Some(match self {
             Self::NotAvailable { .. } => wire::ArtifactErrorDetail::NotAvailable,
@@ -118,8 +97,6 @@ impl From<BridgeError> for ArtifactError {
 }
 
 impl From<&ArtifactError> for bridge_protocol::ErrorCode {
-    /// Exhaustive on purpose: a new condition fails to compile here until the
-    /// protocol assigns it a stable code.
     fn from(error: &ArtifactError) -> Self {
         use bridge_protocol::ErrorCode;
         match error {
@@ -135,9 +112,6 @@ impl From<&ArtifactError> for bridge_protocol::ErrorCode {
     }
 }
 
-/// Tauri serializes a command error by `Serialize`: the code, its name, the
-/// message and the typed detail travel together, the same shape `bridged`
-/// puts in a JSON-RPC error.
 impl serde::Serialize for ArtifactError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -153,7 +127,6 @@ impl serde::Serialize for ArtifactError {
 
 pub type Result<T> = std::result::Result<T, ArtifactError>;
 
-/// The answer of a method whose slice has not landed.
 pub fn not_available<T>(method: bridge_protocol::MethodName) -> Result<T> {
     Err(ArtifactError::NotAvailable { method: method.as_str() })
 }

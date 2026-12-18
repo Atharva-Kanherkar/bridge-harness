@@ -1,10 +1,6 @@
 import { EARLY_COMPACTION_DESCRIPTION, useEarlyCompaction } from "../../earlyCompaction";
 import { SettingsGroup, SettingsRow, Switch } from "./kit";
 
-/**
- * The global early compaction switch. A chat can opt out from its menu, but
- * no chat can turn the feature on. A chat cannot change this setting either.
- */
 export function EarlyCompactionSetting() {
   const { view, error, busy, set } = useEarlyCompaction();
   return <SettingsGroup label="Context" note="On by default">

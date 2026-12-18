@@ -1,7 +1,3 @@
-//! Shared pages in Bridge (artifacts A5): lists, links, the read-only reader
-//! and a copy in the personal space, against the fake cloud and its pages
-//! host.
-
 use base64::Engine;
 use bridge_protocol::messages as wire;
 use rusqlite::params;
@@ -36,8 +32,6 @@ fn reach<'a>(mac: &'a Install, cloud: &'a FakeCloud) -> Reach<'a> {
     }
 }
 
-/// A published version with one image and one database, put in the fake
-/// cloud for `person` to read; answers its hash and the image's SHA-256.
 fn publish(cloud: &FakeCloud, person: &str, role: &str) -> (String, String) {
     publish_with_apps(cloud, person, role, json!([]))
 }
@@ -238,7 +232,6 @@ fn a_link_opens_its_page_where_this_mac_already_has_it() {
         (opened.artifact.id.as_str(), opened.local_page_id.as_deref()),
         (ART, Some(own.id.as_str()))
     );
-    // A page mirrored in the `shared` space is never the canonical one.
     mac.core
         .notes
         .with_db(|db| {
@@ -323,7 +316,6 @@ fn a_reading_shows_the_current_version_with_its_tables_and_images_and_writes_not
             .unwrap(),
         PNG
     );
-    // Shown again from memory.
     shared::read_image_with(
         &at,
         &wire::ReadArtifactImageParams {
@@ -442,7 +434,6 @@ fn a_public_link_reads_through_the_pages_host_and_never_names_its_token() {
         0,
         "no grant, no Cloud bundle route"
     );
-    // The token goes in a body, never a Cloud URL, and in no error.
     assert!(cloud.with(|state| state
         .requests
         .iter()
@@ -465,7 +456,6 @@ fn a_copy_lands_in_the_personal_space_with_every_image_renamed_past_a_collision(
     let mac = Install::new(Some("ana"), "tok_ana");
     let (_, image) = publish(&cloud, "ana", "viewer");
     let notes = &mac.core.notes;
-    // Other bytes already hold this image's first 16 hex here.
     notes
         .with_db(|db| {
             db.execute(
@@ -497,7 +487,6 @@ fn a_copy_lands_in_the_personal_space_with_every_image_renamed_past_a_collision(
     );
     assert!(page.markdown.contains("| Ship \\| it | Done |"));
     assert_eq!(page.note.title.as_deref(), Some("Plan"));
-    // Readable with Bridge Cloud gone: the bytes live in notes.db.
     drop(cloud);
     let stored = notes.read_asset(&renamed).unwrap();
     assert_eq!(
@@ -633,7 +622,6 @@ fn cached_images_and_reading_metadata_stay_scoped_to_the_signed_in_account() {
     let (_, image) = publish(&cloud, "ana", "viewer");
     let at = reach(&mac, &cloud);
 
-    // Ana reads a private shared page and caches its image.
     shared::read_with(&at, &wire::ReadArtifactParams { artifact_id: ART.into() }).unwrap();
     let shown = shared::read_image_with(
         &at,
@@ -643,7 +631,6 @@ fn cached_images_and_reading_metadata_stay_scoped_to_the_signed_in_account() {
     assert_eq!(base64::engine::general_purpose::STANDARD.decode(shown.data).unwrap(), PNG);
     assert_eq!(cloud.requests_matching(&format!("/assets/{image}")), 1);
 
-    // Signing out refuses cached private bytes and clears remembered readings.
     mac.sign_out();
     let signed_out = shared::read_image_with(
         &at,
@@ -653,7 +640,6 @@ fn cached_images_and_reading_metadata_stay_scoped_to_the_signed_in_account() {
     assert!(signed_out.to_string().contains("Sign in"), "{signed_out}");
     assert!(mac.core.sync.readings.is_empty());
 
-    // Even signing back in as Ana requires re-opening the page before serving images.
     mac.sign_in("ana");
     let after_relogin = shared::read_image_with(
         &at,
@@ -662,7 +648,6 @@ fn cached_images_and_reading_metadata_stay_scoped_to_the_signed_in_account() {
     .unwrap_err();
     assert!(after_relogin.to_string().contains("Open this shared page again"), "{after_relogin}");
 
-    // Ana re-reads and caches the image, then account B (no grant) signs in.
     shared::read_with(&at, &wire::ReadArtifactParams { artifact_id: ART.into() }).unwrap();
     shared::read_image_with(
         &at,
@@ -682,7 +667,6 @@ fn cached_images_and_reading_metadata_stay_scoped_to_the_signed_in_account() {
     assert!(as_ben.to_string().contains("Open this shared page again"), "{as_ben}");
     assert_eq!(cloud.requests_matching(&format!("/assets/{image}")), 2, "no asset fetch for Ben");
 
-    // Switching back to Ana does not resurrect bytes cached before Ben signed in.
     mac.sign_in("ana");
     *mac.auth.token.lock().unwrap() = Some("tok_ana".into());
     *mac.auth.refreshed.lock().unwrap() = Some("tok_ana".into());
@@ -694,7 +678,6 @@ fn cached_images_and_reading_metadata_stay_scoped_to_the_signed_in_account() {
     assert!(back_to_ana.to_string().contains("Open this shared page again"), "{back_to_ana}");
 }
 
-/// An app block as a bundle lists it, its hash recomputed after `change`.
 fn app_block(block_id: &str, change: impl FnOnce(&mut wire::PublishedAppBlock)) -> serde_json::Value {
     let manifest = crate::apps::personal::Manifest {
         name: "Triage".into(),

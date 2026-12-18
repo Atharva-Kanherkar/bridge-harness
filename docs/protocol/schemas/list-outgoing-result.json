@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "OutgoingAttachment": {
-      "description": "An image a draft carries: a local file, checked to be an image by its content when attached and again when read.",
       "properties": {
         "bytes": {
           "format": "uint64",
@@ -11,7 +10,6 @@
           "type": "integer"
         },
         "mime": {
-          "description": "`image/png`, `image/jpeg`, `image/gif` or `image/webp`.",
           "type": "string"
         },
         "name": {
@@ -22,7 +20,6 @@
         },
         "sha256": {
           "default": "",
-          "description": "Hex SHA-256 of the bytes when attached. A read refuses a file whose digest moved, so the image cannot change outside the draft's revision.",
           "type": "string"
         }
       },
@@ -35,7 +32,6 @@
       "type": "object"
     },
     "OutgoingDestination": {
-      "description": "Where a draft is addressed. Names are kept as the agent wrote them (`#dev`, `@nina`); they are resolved to ids before offering send approval.\n\n`rename_all` renames the variant tags only, so multi-word fields carry an explicit rename to stay camelCase on the wire.",
       "oneOf": [
         {
           "properties": {
@@ -170,7 +166,6 @@
       ]
     },
     "OutgoingFormat": {
-      "description": "How a destination takes text. `slackMarkdown` is standard Markdown that Slack's connector converts itself (tables, headings and fenced code included); `slack` is mrkdwn, for text pasted into Slack by hand.",
       "enum": [
         "slackMarkdown",
         "slack",
@@ -180,7 +175,6 @@
       "type": "string"
     },
     "OutgoingLintFinding": {
-      "description": "One style-rule finding. `fixed` means Bridge already changed the text; a fixable finding that is not fixed is what the card's Fix button applies.",
       "properties": {
         "fixable": {
           "type": "boolean"
@@ -189,7 +183,6 @@
           "type": "boolean"
         },
         "line": {
-          "description": "1-based line in the body, when the finding has one.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -201,7 +194,6 @@
           "type": "string"
         },
         "rule": {
-          "description": "`no_em_dash`, `no_ai_attribution`, `slack_table`, `slack_heading`, `max_lines`.",
           "type": "string"
         }
       },
@@ -217,14 +209,12 @@
       "properties": {
         "attachments": {
           "default": [],
-          "description": "Images to send with the text, in order.",
           "items": {
             "$ref": "#/definitions/OutgoingAttachment"
           },
           "type": "array"
         },
         "body": {
-          "description": "The text as written, in Markdown.",
           "type": "string"
         },
         "createdAt": {
@@ -240,7 +230,6 @@
           "type": "string"
         },
         "label": {
-          "description": "The chip text: `Slack · #dev · thread`, `GitHub · owner/repo#123`.",
           "type": "string"
         },
         "lastError": {
@@ -262,7 +251,6 @@
           ]
         },
         "reason": {
-          "description": "Why the person wants this message, in the agent's words.",
           "type": "string"
         },
         "remoteRef": {
@@ -272,11 +260,9 @@
           ]
         },
         "rendered": {
-          "description": "The body as the destination shows it.",
           "type": "string"
         },
         "revision": {
-          "description": "Bumped on every text change; edits and copies name the revision they saw.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -291,7 +277,6 @@
           "type": "string"
         },
         "sourceId": {
-          "description": "The draft this one was copied from when its chat was forked. The fork's transcript still names the original id, so a card looks for either.",
           "type": [
             "string",
             "null"
@@ -322,7 +307,6 @@
       "type": "object"
     },
     "OutgoingState": {
-      "description": "Where a draft is in its life. `copied` returns to `draft` on an edit.",
       "enum": [
         "draft",
         "copied",
@@ -336,7 +320,6 @@
   },
   "properties": {
     "items": {
-      "description": "Oldest first, discarded ones included.",
       "items": {
         "$ref": "#/definitions/OutgoingMessage"
       },

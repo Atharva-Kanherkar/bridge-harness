@@ -1,6 +1,3 @@
-//! The listener end to end on loopback: a test phone built from
-//! `bridge_phone_link`'s client half pairs, signs in and calls methods.
-
 use super::*;
 use bridge_core::phone_link::DEFAULT_PORT;
 use bridge_phone_link::{ClientHandshake, DeviceKey, LinkContext, PairingOffer, RejectCode, Session};
@@ -87,7 +84,6 @@ fn open(port: u16) -> Socket {
     socket
 }
 
-/// The key agreement, from the phone's side.
 fn agree(socket: &mut Socket, host_key: [u8; 32]) -> Session {
     let client = ClientHandshake::new(&mut OsRng, host_key, LinkContext::direct()).unwrap();
     socket.send(Message::text(client.hello_text())).unwrap();
@@ -134,7 +130,6 @@ impl Phone {
         self.socket.send(Message::binary(sealed)).unwrap();
     }
 
-    /// The next response, skipping notifications.
     fn recv(&mut self) -> Value {
         loop {
             let Message::Binary(frame) = self.socket.read().unwrap() else { continue };
@@ -166,7 +161,6 @@ impl Phone {
         )
     }
 
-    /// True once the Mac has closed the socket.
     fn closed_within(&mut self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
@@ -191,7 +185,6 @@ fn a_phone_pairs_signs_in_again_and_calls_only_its_methods() {
     assert_eq!(phone.call(1, "health/health", json!(null))["error"], Value::Null);
     wait_until(|| phone_link::status(&mac.core).unwrap().devices.first().is_some_and(|device| device.connected));
 
-    // Not on the allowlist: indistinguishable from a method that does not exist.
     let refused = phone.call(2, "phone/reset_phone_link", json!(null));
     let unknown = phone.call(3, "nothing/at_all", json!(null));
     assert_eq!(refused["error"]["code"], unknown["error"]["code"]);
@@ -199,7 +192,6 @@ fn a_phone_pairs_signs_in_again_and_calls_only_its_methods() {
     assert_eq!(phone_link::status(&mac.core).unwrap().devices.len(), 1, "the reset never ran");
     drop(phone);
 
-    // The ticket is spent; the device key is the way back in.
     assert_eq!(pair(&mac, &offer, &key).err(), Some(RejectCode::TicketUsed));
     let mut phone = again(&mac, &offer, &key).unwrap();
     assert!(phone.handshake().get("result").is_some());
@@ -244,14 +236,12 @@ fn a_busy_port_moves_only_while_no_phone_is_paired() {
     let blocker = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let busy = blocker.local_addr().unwrap().port();
 
-    // Nobody paired: it moves, and saves where it went so it stays there.
     phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: true, port: busy }).unwrap();
     wait_until(|| phone_link::settings(&mac.core).unwrap().port != busy);
     let moved = phone_link::settings(&mac.core).unwrap().port;
     wait_until(|| mac.port() == Some(moved));
     assert!(phone_link::status(&mac.core).unwrap().last_error.is_none());
 
-    // A paired phone knows the Mac by its port: it waits for it, and says why.
     drop(pair(&mac, &mac.offer(), &DeviceKey::generate(&mut OsRng)).unwrap());
     phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: true, port: busy }).unwrap();
     wait_until(|| phone_link::status(&mac.core).unwrap().last_error.is_some());
@@ -260,7 +250,6 @@ fn a_busy_port_moves_only_while_no_phone_is_paired() {
     assert!(status.last_error.unwrap().starts_with(&format!("Port {busy} is in use")));
     assert_eq!(status.settings.port, busy, "the port paired phones know is kept");
 
-    // Freed, it is taken on the next recheck.
     drop(blocker);
     wait_until_within(RECHECK * 2, || mac.port() == Some(busy));
 }
@@ -277,17 +266,14 @@ fn the_listener_follows_the_macs_addresses_on_one_port() {
     assert!(answers(v4));
     assert!(!answers(v6), "an address the Mac does not offer is not bound");
 
-    // A new network joins on the same port, so paired phones keep finding it.
     *current.lock().unwrap() = vec![v4, v6];
     wait_until_within(RECHECK * 2, || answers(v6));
     assert_eq!(mac.port(), Some(port));
 
-    // Gone from the Mac, gone from the listener.
     *current.lock().unwrap() = vec![v6];
     wait_until_within(RECHECK * 2, || !answers(v4));
     assert!(answers(v6));
 
-    // No network a phone could use: nothing listens, and the status says why.
     *current.lock().unwrap() = vec![];
     wait_until_within(RECHECK * 2, || mac.port().is_none());
     let error = phone_link::status(&mac.core).unwrap().last_error.unwrap();
@@ -300,7 +286,6 @@ fn a_wrong_host_key_never_gets_a_ready() {
     let mut socket = open(mac.port().unwrap());
     let client = ClientHandshake::new(&mut OsRng, [9u8; 32], LinkContext::direct()).unwrap();
     socket.send(Message::text(client.hello_text())).unwrap();
-    // The Mac answers with its own key; the phone's pin refuses it.
     let Message::Text(ready) = socket.read().unwrap() else { panic!("expected e2ee_ready") };
     assert!(client.finish(ready.as_str()).is_err());
 }
@@ -315,7 +300,6 @@ fn browsers_and_other_paths_are_refused_before_any_key_work() {
         Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::FORBIDDEN),
         other => panic!("expected 403, got {:?}", other.map(|_| ())),
     }
-    // What the iOS WebSocket sends on its own: the address it dialed.
     let mut native = format!("ws://127.0.0.1:{port}/").into_client_request().unwrap();
     native.headers_mut().insert(header::ORIGIN, format!("http://127.0.0.1:{port}").parse().unwrap());
     assert!(tungstenite::connect(native).is_ok());
@@ -346,11 +330,9 @@ fn phones_that_have_not_signed_in_never_take_the_daemons_slots() {
     assert!(phone.handshake().get("result").is_some());
     assert_eq!(mac.state.connections.load(Ordering::SeqCst), 1, "a signed-in phone is a daemon connection");
 
-    // Strangers on the Wi-Fi holding sockets open fill only their own cap.
     let idle: Vec<TcpStream> = (0..MAX_SIGNING_IN).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
     match tungstenite::connect(format!("ws://127.0.0.1:{port}/")) {
         Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE),
-        // The 503 went out and the socket closed with the request unread.
         Err(WsError::Io(error)) if error.kind() == ErrorKind::ConnectionReset => {}
         other => panic!("expected 503, got {:?}", other.map(|_| ())),
     }
@@ -381,8 +363,6 @@ fn five_failed_sign_ins_shut_the_address_out() {
         assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
     }
     wait_until(|| !mac.core.phone_link.allows(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-    // Told so, sealed, so the phone waits rather than reading it as a Mac it
-    // cannot reach; and not checked, so even the right key does not get in.
     assert_eq!(again(&mac, &offer, &key).err(), Some(RejectCode::Throttled));
     assert_eq!(again(&mac, &offer, &key).err(), Some(RejectCode::Throttled));
 }
@@ -396,7 +376,6 @@ fn only_the_dialed_address_passes_as_an_origin() {
     for (origin, host) in [
         ("https://evil.example", "192.168.1.4:4319"),
         ("http://192.168.1.50", "192.168.1.4:4319"),
-        // DNS rebinding: the page's own public name, resolved to this Mac.
         ("http://rebind.example:4319", "rebind.example:4319"),
         ("http://.local:4319", ".local:4319"),
         ("https://192.168.1.4:4319", "192.168.1.4:4319"),

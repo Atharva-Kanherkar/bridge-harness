@@ -1,29 +1,6 @@
-//! Menu-bar usage meter, ported from CodexBar (MIT licence,
-//! steipete/CodexBar).
-//!
-//! Direct ports (logic copied, translated Swift → Rust):
-//! - `UsagePace.weekly` (`Sources/CodexBarCore/UsagePace.swift`): even-rate
-//!   pace, deficit/reserve delta, run-out ETA, last-until-reset, and the
-//!   speed multiplier needed to land exactly on the reset.
-//! - `AdaptiveRefreshPolicy` table (`Sources/CodexBar/AdaptiveRefreshPolicy.swift`,
-//!   documented in `docs/refresh-loop.md`): constrained 30m, recent-interaction
-//!   2m, warm/coding-activity 5m, idle 15m, long-idle 30m.
-//! - Pace visibility rule (`docs/ui.md`): hidden until 3% of the window has
-//!   elapsed; the weekly menu-bar token is the one exception at 1%.
-//!
-//! Bridge differences (deliberate, not drift):
-//! - Windows arrive from Bridge's own `usage.updated` rate-limit frames, not
-//!   from CodexBar's fetch pipeline (OAuth/cookies/PTY). The math is identical;
-//!   only the source differs.
-//! - Only Codex and Claude are wired in v1. Every other CodexBar provider id is
-//!   present in the registry as `planned` so follow-ups extend coverage without
-//!   changing the contract.
-
 use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 
-/// A CodexBar provider id. `codex` and `claude` are live in v1; the rest of
-/// CodexBar's matrix is registered as planned (see [`PROVIDER_REGISTRY`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MeterProvider {
@@ -47,22 +24,16 @@ impl MeterProvider {
     }
 }
 
-/// One provider in the meter registry: live ones report windows, planned ones
-/// name the CodexBar source they will reuse when wired.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterProviderEntry {
     pub id: String,
     pub label: String,
     pub supported: bool,
-    /// Why a planned provider is not live yet (absent for live providers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned_source: Option<String>,
 }
 
-/// A slice of CodexBar's 69-provider matrix (`docs/*.md` upstream). v1 wires
-/// the two Bridge already reads (Codex rate-limit frames, Claude `/usage`
-/// probe); 41 further providers are registered below as planned follow-ups.
 const PLANNED_PROVIDERS: &[(&str, &str, &str)] = &[
     ("openai", "OpenAI", "Admin API key usage/cost graphs"),
     ("azure-openai", "Azure OpenAI", "API key, endpoint and deployment probe"),
@@ -107,7 +78,6 @@ const PLANNED_PROVIDERS: &[(&str, &str, &str)] = &[
     ("xai", "xAI", "management API key + team spend"),
 ];
 
-/// The full registry: live providers first, then planned ones in CodexBar order.
 pub fn provider_registry() -> Vec<MeterProviderEntry> {
     let mut entries = vec![
         MeterProviderEntry { id: MeterProvider::Codex.id().into(), label: MeterProvider::Codex.label().into(), supported: true, planned_source: None },
@@ -122,8 +92,6 @@ pub fn provider_registry() -> Vec<MeterProviderEntry> {
     entries
 }
 
-/// One quota window, mirroring CodexBar's `RateWindow`: percentage used plus
-/// the reset the countdown reads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterWindow {
@@ -132,22 +100,16 @@ pub struct MeterWindow {
     pub used_percent: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_minutes: Option<i64>,
-    /// RFC 3339 reset instant, when the provider names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_in_seconds: Option<f64>,
 }
 
-/// Pace detail for one window: a direct port of `UsagePace.weekly`'s even-rate
-/// path (CodexBar's historical-curve path needs its SQLite history store and
-/// is a follow-up; the even-rate model is what every non-Codex provider uses).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterPace {
     pub stage: PaceStage,
-    /// Signed delta vs the sustainable rate: `+11` is 11% ahead of pace
-    /// (deficit), `-8` is 8% behind (reserve). CodexBar's compact token form.
     pub delta_percent: f64,
     pub expected_used_percent: f64,
     pub actual_used_percent: f64,
@@ -189,11 +151,6 @@ fn clamp(value: f64, lower: f64, upper: f64) -> f64 {
     value.max(lower).min(upper)
 }
 
-/// The window's reset instant: the provider's absolute timestamp when present,
-/// otherwise the live countdown Bridge normalizes absolute resets into (see
-/// `src/usage.ts`, which stores only `resetsInSeconds`). Both halves must
-/// accept both shapes — a countdown-only window is the common case on live
-/// data, and requiring one shape while tests set both hid that asymmetry.
 fn reset_instant(window: &MeterWindow, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     if let Some(text) = window.resets_at.as_deref() {
         if let Ok(instant) = text.parse() {
@@ -206,13 +163,6 @@ fn reset_instant(window: &MeterWindow, now: DateTime<Utc>) -> Option<DateTime<Ut
     })
 }
 
-/// Even-rate pace for one window at `now`.
-///
-/// Ports `UsagePace.weekly(window:now:defaultWindowMinutes:workDays:calendar:)`
-/// with `work_days = None` (the explicit-schedule path needs a calendar and is
-/// covered by [`pace_weekly_with_workdays`]). Returns `None` when the reset is
-/// missing, outside the window, or the sample is contradictory (usage recorded
-/// with zero elapsed time).
 pub fn pace_weekly(window: &MeterWindow, now: DateTime<Utc>) -> Option<MeterPace> {
     pace_weekly_inner(window, now, None)
 }
@@ -250,9 +200,6 @@ fn pace_weekly_inner(
         _ => (clamp(elapsed / duration * 100.0, 0.0, 100.0), elapsed, time_until_reset),
     };
     let actual = clamp(window.used_percent, 0.0, 100.0);
-    // Guard on the clock the expectation runs on, not wall time: a window that
-    // opens on a non-workday has zero pace-elapsed while wall time advances,
-    // and recording usage against a zero expectation is contradictory data.
     if pace_elapsed == 0.0 && actual > 0.0 {
         return None;
     }
@@ -313,10 +260,6 @@ impl WorkdayProgress {
     }
 }
 
-/// Weekly work-day split at the viewer's local day boundaries (CodexBar
-/// `workdayProgress`). `utc_offset_seconds` is the viewer's zone offset (east
-/// positive); day slices and weekday classification both run in local time so
-/// weekend detection is correct around local midnight.
 fn workday_progress(
     now: DateTime<Utc>,
     duration: f64,
@@ -355,15 +298,11 @@ fn next_local_day_boundary(after: DateTime<Utc>, utc_offset_seconds: i64) -> Opt
     (boundary > after).then_some(boundary)
 }
 
-/// Monday = 1 .. Sunday = 7 in the viewer's local time; `work_days` counts
-/// from Monday.
 fn is_workday(instant: DateTime<Utc>, work_days: u32, utc_offset_seconds: i64) -> bool {
     let local = instant + chrono::Duration::seconds(utc_offset_seconds);
     local.weekday().number_from_monday() <= work_days
 }
 
-/// Whether pace is shown for a window (`docs/ui.md`): hidden until 3% of the
-/// window has elapsed; the weekly menu-bar token appears after 1%.
 pub fn pace_visible(window: &MeterWindow, now: DateTime<Utc>, weekly_menu_token: bool) -> bool {
     let Some(resets_at) = reset_instant(window, now) else {
         return false;
@@ -381,8 +320,6 @@ pub fn pace_visible(window: &MeterWindow, now: DateTime<Utc>, weekly_menu_token:
     elapsed / duration >= threshold
 }
 
-/// Human pace line: "3% in deficit · runs out in 2h" / "5% in reserve · lasts
-/// until reset" / "on pace". CodexBar menu-card copy, compacted to one line.
 pub fn pace_label(pace: &MeterPace) -> String {
     let delta = pace.delta_percent.round() as i64;
     let head = match pace.stage {
@@ -406,7 +343,6 @@ pub fn pace_label(pace: &MeterPace) -> String {
     format!("{head} · {tail}")
 }
 
-/// Signed compact delta for menu-bar tokens (`+11%` ahead, `-8%` behind).
 pub fn pace_token_delta(pace: &MeterPace) -> String {
     format!("{:+.0}%", pace.delta_percent)
 }
@@ -427,12 +363,10 @@ fn compact_duration(seconds: f64) -> String {
     }
 }
 
-/// Adaptive refresh input: all signals CodexBar's pure policy reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AdaptiveInput {
     pub now_ms: i64,
     pub last_menu_open_ms: Option<i64>,
-    /// Latest local Codex/Claude transcript activity (agent-aware mode only).
     pub last_coding_activity_ms: Option<i64>,
     pub low_power_mode: bool,
     pub thermally_constrained: bool,
@@ -463,8 +397,6 @@ impl AdaptiveReason {
     }
 }
 
-/// Next automatic refresh delay, ported from CodexBar's `AdaptiveRefreshPolicy`
-/// table (first match wins; every decision lands in 2–30 minutes).
 pub fn adaptive_delay(input: AdaptiveInput) -> (std::time::Duration, AdaptiveReason) {
     use std::time::Duration;
     const MINUTE: i64 = 60_000;
@@ -480,8 +412,6 @@ pub fn adaptive_delay(input: AdaptiveInput) -> (std::time::Duration, AdaptiveRea
             return (Duration::from_secs(300), AdaptiveReason::Warm);
         }
         if age <= 4 * 60 * MINUTE {
-            // Agent-aware coding activity can only bring the tick forward to
-            // `warm`, never postpone it (CodexBar policy note).
             if input.agent_aware {
                 if let Some(activity) = input.last_coding_activity_ms {
                     if input.now_ms.saturating_sub(activity) < 5 * MINUTE {
@@ -493,7 +423,6 @@ pub fn adaptive_delay(input: AdaptiveInput) -> (std::time::Duration, AdaptiveRea
         }
         return (Duration::from_secs(1_800), AdaptiveReason::LongIdle);
     }
-    // No recorded menu open: coding activity alone can still warm one tick.
     if input.agent_aware {
         if let Some(activity) = input.last_coding_activity_ms {
             if input.now_ms.saturating_sub(activity) < 5 * MINUTE {
@@ -504,11 +433,8 @@ pub fn adaptive_delay(input: AdaptiveInput) -> (std::time::Duration, AdaptiveRea
     (Duration::from_secs(1_800), AdaptiveReason::LongIdle)
 }
 
-/// Representative cadence for interval-derived heuristics (CodexBar
-/// `nominalIntervalForHeuristics`): the steady-state active delay.
 pub const NOMINAL_INTERVAL_SECONDS: u64 = 300;
 
-/// Static registry payload for `meter/get_meter_snapshot`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeterRegistry {
@@ -544,21 +470,18 @@ mod tests {
     }
 
     fn monday_noon() -> DateTime<Utc> {
-        // 2026-09-07 is a Monday.
         Utc.with_ymd_and_hms(2026, 9, 7, 12, 0, 0).single().unwrap()
     }
 
     #[test]
     fn even_pace_reports_deficit_with_an_eta() {
         let now = monday_noon();
-        // Half the week gone, 75% used: 25 points ahead, burns out early.
         let pace = pace_weekly(&window(75.0, 10_080, 5_040.0 * 60.0, now), now).unwrap();
         assert!((pace.expected_used_percent - 50.0).abs() < 1e-6);
         assert!((pace.delta_percent - 25.0).abs() < 1e-6);
         assert_eq!(pace.stage, PaceStage::FarAhead);
         assert!(!pace.will_last_to_reset);
         assert!(pace.eta_seconds.unwrap() > 0.0);
-        // 25 points of headroom against 75 projected: exactly one third.
         assert!((pace.speed_multiplier_to_reset.unwrap() - 1.0 / 3.0).abs() < 1e-9);
         assert_eq!(pace_token_delta(&pace), "+25%");
         assert!(pace_label(&pace).contains("in deficit"));
@@ -570,7 +493,6 @@ mod tests {
         let pace = pace_weekly(&window(20.0, 10_080, 5_040.0 * 60.0, now), now).unwrap();
         assert_eq!(pace.stage, PaceStage::FarBehind);
         assert!(pace.will_last_to_reset);
-        // 80 points of headroom against 20 projected: four times the pace.
         assert!((pace.speed_multiplier_to_reset.unwrap() - 4.0).abs() < 1e-9);
         assert!(pace_label(&pace).contains("in reserve"));
         assert!(pace_label(&pace).contains("lasts until reset"));
@@ -580,14 +502,11 @@ mod tests {
     fn contradictory_and_missing_resets_yield_nothing() {
         let now = monday_noon();
         assert!(pace_weekly(&MeterWindow { id: "w".into(), label: "W".into(), used_percent: 10.0, window_minutes: Some(10_080), resets_at: None, resets_in_seconds: None }, now).is_none());
-        // Reset outside the window.
         assert!(pace_weekly(&window(10.0, 10_080, 20_000.0 * 60.0, now), now).is_none());
     }
 
     #[test]
     fn countdown_only_windows_take_the_same_path_as_absolute_resets() {
-        // Live Bridge data carries countdowns (see usage.ts normalization),
-        // not timestamps — a countdown-only window must produce pace.
         let now = monday_noon();
         let countdown = MeterWindow {
             id: "weekly".into(),
@@ -612,8 +531,6 @@ mod tests {
 
     #[test]
     fn workday_boundaries_follow_the_viewer_offset_not_utc() {
-        // Monday 00:30 UTC is still Sunday evening in UTC-5: with a 5-day
-        // week those minutes are non-work time.
         let monday_0030_utc = Utc.with_ymd_and_hms(2026, 9, 7, 0, 30, 0).single().unwrap();
         assert!(!is_workday(monday_0030_utc, 5, -5 * 3_600));
         assert!(is_workday(monday_0030_utc, 5, 0));
@@ -693,7 +610,6 @@ mod tests {
         assert_eq!(adaptive_delay(AdaptiveInput { last_menu_open_ms: Some(now - 2 * 60 * 60_000), ..base }).1, AdaptiveReason::Idle);
         let activity = AdaptiveInput { last_menu_open_ms: Some(now - 2 * 60 * 60_000), last_coding_activity_ms: Some(now - 60_000), agent_aware: true, ..base };
         assert_eq!(adaptive_delay(activity).1, AdaptiveReason::CodingActivity);
-        // Non-agent-aware activity never warms the tick.
         let plain = AdaptiveInput { agent_aware: false, ..activity };
         assert_eq!(adaptive_delay(plain).1, AdaptiveReason::Idle);
     }

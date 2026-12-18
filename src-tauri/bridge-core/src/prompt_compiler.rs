@@ -1,9 +1,3 @@
-//! Deterministic prompt assembly for provider cache reuse.
-//!
-//! The stable prefix is canonical, versioned, and deliberately separate from
-//! per-task facts and session capabilities. Provider adapters receive the
-//! rendered prompt unchanged so Codex and Claude see the stable bytes first.
-
 use crate::{secret_interception, BridgeError};
 use serde::Serialize;
 use serde_json::Value;
@@ -24,8 +18,6 @@ pub struct PromptMetadata {
     pub prefix_token_estimate: u64,
 }
 
-/// Which region of the wire payload (`stable_prefix + "\n\n" + variable_suffix`)
-/// an accounting entry's bytes belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptAccountingRegion {
@@ -45,8 +37,6 @@ pub enum PromptAccountingKind {
     Overhead,
 }
 
-/// A leave-one-out attribution of serialized bytes to one causing element
-/// (or, for `Overhead`, to envelope tags/punctuation charged to no element).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptAccountingEntry {
@@ -74,9 +64,6 @@ impl PromptAccountingEntry {
     }
 }
 
-/// Exact byte accounting for a compiled prompt. Entries sum to
-/// `stable_bytes + variable_bytes + 2` (the `\n\n` separator) with zero
-/// unattributed remainder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptAccounting {
@@ -123,9 +110,6 @@ struct NamedText {
 #[serde(rename_all = "camelCase")]
 struct StableEnvelope<'a> {
     schema_version: u32,
-    // `Option` so leave-one-out accounting can serialize a "role removed"
-    // variant by passing `None`; real compilations always pass `Some`, so
-    // the wire bytes are unaffected.
     #[serde(skip_serializing_if = "Option::is_none")]
     role: Option<&'a str>,
     stable_sections: &'a BTreeMap<String, String>,
@@ -250,15 +234,9 @@ impl PromptCompiler {
     }
 }
 
-/// The one way a resolved prompt stack becomes a compiler: every surviving
-/// section enters, in resolve order, as a stable section. Both the live turn
-/// path and the Prompt Studio preview must use this builder so their
-/// compositions cannot drift.
 pub fn compiler_for_resolved_stack(
     stack: &crate::prompt_sections::ResolvedPromptStack,
 ) -> Result<PromptCompiler, BridgeError> {
-    // Shared execution policy belongs to the host capability layer, alongside
-    // the resolved role sections. The live launch and preview compile it alike.
     let mut compiler = PromptCompiler::new(stack.target.compiler_role())
         .stable_section("activity_visibility", crate::prompts::ACTIVITY_VISIBILITY_GUIDANCE);
     for section in &stack.sections {
@@ -267,12 +245,6 @@ pub fn compiler_for_resolved_stack(
     Ok(compiler)
 }
 
-/// Leave-one-out delta serialization: for each surviving element, serialize
-/// the envelope once with it present and once with it removed; the byte
-/// difference is charged to that element (escaping, quotes, colons, and
-/// separators included). What's left over — tag literals, braces, the
-/// `schema_version` field, and any un-attributed JSON punctuation — becomes
-/// an explicit overhead entry so the region's bytes close exactly.
 #[allow(clippy::too_many_arguments)]
 fn compute_accounting(
     role: &str,
@@ -433,8 +405,6 @@ fn insert_text(
     }
 }
 
-/// The one text normalization the compiled prompt and the session-context
-/// frame share, so "unchanged text" means the same bytes in both regions.
 pub(crate) fn canonical_text(value: &str) -> String {
     value
         .replace("\r\n", "\n")

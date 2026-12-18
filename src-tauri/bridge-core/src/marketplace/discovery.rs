@@ -69,8 +69,6 @@ impl Slot {
             let generation = state.generation;
             drop(state);
             self.refresh(generation, &probe, &clock);
-            // Re-read under the lock in case a marketplace action invalidated
-            // the result while this cold probe was running.
             state = self.lock();
         }
     }
@@ -99,7 +97,6 @@ impl Slot {
         let success = configuration.diagnostics.is_empty();
         match &mut state.cached {
             Some(cached) if cached.has_successful_value && !success => {
-                // Keep the last usable result, and retry at the usual cadence.
                 cached.checked_at = now;
                 cached.configuration.diagnostics = configuration.diagnostics;
             }

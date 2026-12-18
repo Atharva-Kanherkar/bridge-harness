@@ -59,9 +59,7 @@ fn advance_to_build_without_an_approved_blueprint_is_rejected() {
         reduce(&snapshot, &RunCommand::Advance { to: RunStage::Build }, &person()),
         Err(Rejection::BlueprintNotApproved)
     );
-    // Verify back to build is rework, and the approval still holds.
     assert!(reduce(&run(RunStage::Verify), &RunCommand::Advance { to: RunStage::Build }, &agent()).is_ok());
-    // Skipping the Blueprint stage is a stage error, not an approval error.
     let mut shaping = run(RunStage::Shaping);
     shaping.blueprint_approved = false;
     assert_eq!(
@@ -141,7 +139,6 @@ fn person_cannot_raise_tier_above_the_policy_ceiling() {
         reduce(&snapshot, &RunCommand::SetAutonomyTier { tier: AutonomyTier::L4 }, &person()),
         Err(Rejection::TierAbovePolicy { requested: AutonomyTier::L4, ceiling: AutonomyTier::L3 })
     );
-    // A paused run can still have its tier changed.
     let mut paused = snapshot;
     paused.overlay = RunOverlay::Paused;
     assert!(reduce(&paused, &RunCommand::SetAutonomyTier { tier: AutonomyTier::L0 }, &agent()).is_ok());
@@ -246,7 +243,6 @@ fn failed_task_retries_only_below_max_attempts() {
         task_transition(TaskState::Failed, TaskState::Ready, 4, 3),
         Err(Rejection::AttemptsExhausted { attempt: 4, max_attempts: 3 })
     );
-    // The attempt budget gates retries and reworks, not a first start.
     assert_eq!(task_transition(TaskState::Ready, TaskState::Running, 9, 3), Ok(()));
 }
 
@@ -265,7 +261,6 @@ fn rework_spends_an_attempt_and_stops_at_the_budget() {
             assert_eq!(starts_attempt(from, to), expected, "{from} -> {to}");
         }
     }
-    // Everything short of merged can be cancelled when a run stops.
     for from in [TaskState::Pending, TaskState::Ready, TaskState::Running, TaskState::Verifying, TaskState::PrOpen, TaskState::Failed] {
         assert_eq!(task_transition(from, TaskState::Cancelled, 3, 3), Ok(()), "{from}");
     }
@@ -290,7 +285,6 @@ fn l0_and_l1_wait_for_a_person_at_every_stage() {
         snapshot.autonomy_tier = tier;
         assert!(reduce(&snapshot, &RunCommand::Advance { to: RunStage::Verify }, &agent()).is_ok(), "{tier}");
     }
-    // An invalid edge is still reported as such, whoever asks.
     let mut low = run(RunStage::Build);
     low.autonomy_tier = AutonomyTier::L0;
     assert_eq!(

@@ -1,16 +1,3 @@
-/**
- * A message a chat drafted for someone else, as the transcript shows it.
- *
- * The agent's `outgoing_draft` call becomes this card. It shows where the
- * message is going, the text as the destination will show it, and what
- * Bridge's style rules found or already fixed. The person edits, fixes,
- * copies, discards or sends it here. Sending requires approval of the exact
- * destination, text and pinned images, using a one-use revision-bound token.
- *
- * Still being written: a quiet placeholder. Refused by the core: one muted
- * line that opens to the reason, which the agent also received.
- */
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, AtSign, Check, ChevronRight, ClipboardCopy, ExternalLink, Hash, ImageIcon, MessageSquareText, Pencil, Send, Trash2, Wand2, X } from "lucide-react";
 import { bridgeApi } from "../api";
@@ -83,7 +70,6 @@ function RefusedRow({ detail }: { detail?: string }) {
   );
 }
 
-/** An image as a PNG blob, which is what the clipboard reliably takes. */
 async function pngBlob(dataUrl: string, mime: string): Promise<Blob> {
   const source = await (await fetch(dataUrl)).blob();
   if (mime === "image/png") return source;
@@ -152,7 +138,6 @@ function Attachment({ draftId, index, attachment, readOnly, canRemove, busy, onR
   );
 }
 
-/** The card for one stored draft. Exported for tests and other surfaces. */
 export function OutgoingDraft({ draft, readOnly = false, onChange }: {
   draft: OutgoingMessage;
   readOnly?: boolean;
@@ -162,8 +147,6 @@ export function OutgoingDraft({ draft, readOnly = false, onChange }: {
   const [approval, setApproval] = useState<{ effect: string; token: string; id: string; revision: number } | null>(null);
   const actionInFlight = useRef(false);
   const currentApproval = approval?.id === draft.id && approval.revision === draft.revision ? approval : null;
-  // The revision the editor opened at. A refresh while editing must not
-  // move it, or a save would overwrite the change that caused the refresh.
   const [editBase, setEditBase] = useState(draft.revision);
   const [text, setText] = useState(draft.body);
   const [busy, setBusy] = useState(false);
@@ -258,8 +241,6 @@ export function OutgoingDraft({ draft, readOnly = false, onChange }: {
             disabled={busy}
           />
         ) : (
-          // Markdown destinations (Slack through its connector, GitHub) are
-          // previewed formatted; pasted mrkdwn and plain text as typed.
           draft.format === "slackMarkdown" || draft.format === "github" ? (
             <div data-outgoing-preview className="mt-3 max-h-96 overflow-auto rounded-panel bg-background/60 px-3 py-2.5 text-ui leading-relaxed text-foreground">
               <Markdown text={draft.rendered} richFences={false} />
@@ -335,10 +316,6 @@ export function OutgoingDraft({ draft, readOnly = false, onChange }: {
   );
 }
 
-/**
- * A transcript row for an `outgoing_draft` call. Loads the stored draft and
- * follows it: the card shows the draft as it is now, not as it was drafted.
- */
 export function OutgoingCard({ item, sessionId, readOnly = false }: { item: ConversationItem; sessionId?: string; readOnly?: boolean }) {
   const state = outgoingCallState(item);
   const draftId = outgoingDraftId(item);
@@ -350,8 +327,6 @@ export function OutgoingCard({ item, sessionId, readOnly = false }: { item: Conv
     let live = true;
     const load = () => bridgeApi.listOutgoing(sessionId).then(result => {
       if (!live) return;
-      // A forked chat's transcript still names the original draft; its own
-      // copy records that id as `sourceId`.
       const found = result.items.find(candidate => candidate.id === draftId || candidate.sourceId === draftId) ?? null;
       setDraft(found);
       setMissing(!found);

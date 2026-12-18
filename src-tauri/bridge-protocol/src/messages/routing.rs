@@ -1,11 +1,6 @@
-//! The routing domain: how much authority the learned router has over harness
-//! and model selection, and how to roll a policy back.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// How much authority the router has. Mirrors
-/// `bridge_core::learning_router::RouterMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RouterMode {
@@ -14,15 +9,10 @@ pub enum RouterMode {
     Autonomous,
 }
 
-/// Per-workspace routing preferences. Mirrors
-/// `bridge_core::learning_router::RouterPreferences`, including its refusal of
-/// unknown fields — a misspelled preference must not silently do nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RouterPreferences {
     pub mode: RouterMode,
-    /// Minimum expected pass rate in basis points; the server rejects values
-    /// above 10000 (100%).
     #[schemars(range(min = 0, max = 10_000))]
     pub minimum_pass_bps: u16,
     #[serde(default)]
@@ -52,21 +42,14 @@ pub struct UpdateRouterPreferencesParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RollbackRoutingPolicyParams {
     pub workspace_id: String,
-    /// The policy version to make active again.
     pub target_version: i64,
-    /// Why the rollback happened; recorded with the policy change.
     pub explanation: String,
 }
 
-/// Whether this workspace runs a bounded model evaluation over outcomes whose
-/// own result said nothing, and which judge it pins if it pins one. Mirrors
-/// `bridge_core::routing_evaluation::EvaluationSettings`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingEvaluationSettings {
     pub scope_key: String,
-    /// `bounded` runs the evaluator; `off` queues nothing and skips whatever is
-    /// already queued.
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -74,20 +57,15 @@ pub struct RoutingEvaluationSettings {
     pub model: Option<String>,
 }
 
-/// One evaluation run. A score is present only on a completed run: a failed or
-/// skipped one carries none rather than a zero, because a zero is a judgement
-/// about the delegation and neither of those reached one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutingEvaluationRun {
     pub run_id: String,
     pub decision_id: String,
-    /// One of `queued`, `running`, `completed`, `failed`, `skipped`.
     pub status: String,
     pub harness: String,
     pub model: String,
     pub evaluator_version: String,
-    /// SHA-256 of the exact bytes the verdict was reached from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence_digest: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,8 +104,6 @@ pub struct GetEvaluationSettingsParams {
 pub struct UpdateEvaluationSettingsParams {
     pub workspace_id: String,
     pub mode: String,
-    /// A pinned judge is both halves or neither, and the server refuses a
-    /// harness that cannot run with an empty tool scope.
     #[serde(default)]
     pub harness: Option<String>,
     #[serde(default)]

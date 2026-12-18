@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "WorkTaskActionKind": {
-      "description": "What a human asked of a task.\n\nDeliberately no `pin` variant: pinning is orthogonal to these five, so folding it in would let a caller send `pin` where a state change is expected and get one.",
       "enum": [
         "done",
         "snooze",
@@ -19,7 +18,6 @@
       "$ref": "#/definitions/WorkTaskActionKind"
     },
     "snoozedUntil": {
-      "description": "The future deadline for a snooze. Ignored by every other action.",
       "type": [
         "string",
         "null"

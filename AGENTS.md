@@ -4,6 +4,15 @@ Guidance for AI agents and contributors working in this repository.
 
 Bridge is a desktop app: **Tauri 2** (Rust) shell hosting a **React 18 + TypeScript + Vite** frontend. UI lives in `src/`; the native side lives in `src-tauri/`.
 
+## Code comments and workarounds — non-negotiable
+
+- **No code comments.** Prose comments are blocked across the entire repository and enforced in CI by `bun run lint` (`scripts/check-comments.mjs`). Write self-explanatory code instead of explaining it in comments.
+  - **Only allowed comments:**
+    - Comments containing an `http://` or `https://` URL documenting an external dependency, spec, or upstream issue.
+    - Mandatory tool/compiler directives (e.g. `@vitest-environment`, `oxlint-disable`, `@ts-expect-error`, `eslint-disable`, `prettier-ignore`, `biome-ignore`, `vite-ignore`, `# noqa`, `# type:`, `# pragma:`, `# shellcheck`, `/// <reference ...>`) and shebangs (`#!`).
+    - Rust doc comments (`///` and `//!`).
+- **No sneaky workarounds.** Never add silent workarounds, hacky fallbacks, or band-aid patches to mask bugs or appease tests—and never leave comments trying to justify a hack. Fix root causes directly. If an external constraint genuinely prevents a clean fix, surface it explicitly to the user instead of hiding it in code.
+
 ## Styling: Tailwind CSS v4 only — non-negotiable
 
 **This project styles exclusively with Tailwind CSS v4. There are no exceptions.**

@@ -1,7 +1,3 @@
-// The eval's view host: Bridge's own McpAppFrame, exactly as a draft card
-// mounts it (the same nested sandbox and CSP), with every tool call sent to
-// the real daemon's `apps/preview_personal_app_tool`. Reads run live; writes
-// come back as Bridge's "would send" preview and are never sent.
 import { createRoot } from "react-dom/client";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { McpAppFrame } from "../../src/mcp-apps/McpAppFrame";

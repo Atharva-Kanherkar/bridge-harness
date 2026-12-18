@@ -14,7 +14,6 @@ async function flush() {
   await new Promise(resolve => setTimeout(resolve, 0));
 }
 
-/** React tracks an input's value, so a direct assignment is invisible to it. */
 function type(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
   setter.call(input, value);
@@ -42,14 +41,10 @@ describe("SettingsScreen", () => {
     const shown = (page: PageId) => html.includes(`>${PAGES[page].label.replace("&", "&amp;")}<`);
     for (const page of ALL_PAGES) expect(shown(page), page).toBe(PAGES[page].group === "basics" || PAGES[page].group === "footer");
     for (const group of ["Agents &amp; models", "Data", "Advanced"]) expect(html).toContain(`>${group}<`);
-    // The rail does not repeat the screen's name above the destinations.
     expect(html).not.toContain(">Settings</h1>");
     for (const label of ["Presets", "Harnesses", "Clones", "Runtimes"]) expect(html).not.toContain(`>${label}<`);
   });
 
-  // The header bar and the shield note are both gone: one described a Settings
-  // screen that no longer exists, the other stated a prompt fact on a surface
-  // that is not only prompts.
   it("drops the old header subtitle and the rail's shield note", () => {
     const html = renderToStaticMarkup(<SettingsScreen {...props} />);
     expect(html).not.toContain("Providers, models, prompts, and agent presets.");
@@ -121,8 +116,6 @@ describe("SettingsScreen", () => {
       }
     });
 
-    // The search index is only as good as the rows it points at. Every fixed
-    // row id has to be drawn by its page, so the index cannot go stale.
     it("renders every search index row on its page", async () => {
       for (const page of ALL_PAGES) {
         const ids = SETTINGS_ROWS.filter(row => row.page === page).map(row => row.id);
@@ -243,7 +236,6 @@ describe("SettingsScreen", () => {
       const results = container.querySelector('[aria-label="Search results"]')!;
       expect(results.textContent).toContain("Typing & search");
       expect(results.textContent).toContain("Suggestion model");
-      // A search hit navigates to the page that owns the row.
       await act(async () => {
         results.querySelector<HTMLButtonElement>("button")!.click();
         await flush();
@@ -271,8 +263,6 @@ describe("SettingsScreen", () => {
     it("opens a harness detail page from a list row, and comes back by breadcrumb", async () => {
       await render({ initialSection: "harnesses" });
       expect(container.textContent).toContain("Installed");
-      // Bridge is always on and lives under Defaults rather than in the
-      // install/repair groups.
       expect(container.textContent).toContain("Always on");
 
       await open("Configure Claude Code");
@@ -291,8 +281,6 @@ describe("SettingsScreen", () => {
     it("opens a preset detail page from the list, with no third sidebar", async () => {
       await render({ initialSection: "agents" });
       expect(container.textContent).toContain("Bridge orchestrator");
-      // The list is rows in the one column; the old build drew its own sidebar
-      // here and started content 440px in.
       expect(container.querySelector('[aria-label="Settings"]')).toBeTruthy();
 
       await open("Edit Bridge orchestrator");
@@ -302,10 +290,6 @@ describe("SettingsScreen", () => {
       expect(container.querySelector('[aria-label="Breadcrumb"]')).toBeTruthy();
     });
 
-    // Row content is covered in settings/ModelsPage.test.tsx, which can supply
-    // profiles; the mock setup deliberately ships none.
-    // A rail item is named for a page, not for whatever detail was last open on
-    // it. The draft still survives, which is what the contract asks for.
     it("returns to the list when the rail item is clicked again, keeping the draft", async () => {
       await render({ initialSection: "agents" });
       await open("Edit Bridge orchestrator");
@@ -332,13 +316,10 @@ describe("SettingsScreen", () => {
         .not.toContain("Save profiles");
     });
 
-    // The screen-wide invariants. A page that reintroduces a native select or
-    // a lucide icon breaks here rather than in review.
     it("renders no native select and no native checkbox on any page", async () => {
       for (const section of ALL_PAGES) {
         await render({ initialSection: section });
         expect(container.querySelectorAll("select"), PAGES[section].label).toHaveLength(0);
-        // The Checkbox primitive keeps a hidden, aria-hidden native input for forms.
         expect(container.querySelectorAll('input[type="checkbox"]:not([aria-hidden="true"])'), PAGES[section].label).toHaveLength(0);
         await act(async () => root.unmount());
         container.remove();
@@ -355,8 +336,6 @@ describe("SettingsScreen", () => {
         const column = container.querySelector<HTMLElement>("[data-settings-column]");
         expect(column, PAGES[section].label).toBeTruthy();
         const width = [...column!.classList].find(name => name.startsWith("max-w-"))!;
-        // The storage pages carry a disk explorer and a copilot rail side by
-        // side; they are the one deliberate exception.
         if (section === "data") expect(width, PAGES[section].label).toBe("max-w-page-wide");
         else widths.add(width);
         await act(async () => root.unmount());

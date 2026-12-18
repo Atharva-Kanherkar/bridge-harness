@@ -22,7 +22,6 @@ fn families_come_from_the_model_then_the_harness() {
         ("opencode", "groq/llama-4", Some("meta")),
         ("opencode", "google/gemini-3-pro", Some("google")),
         ("opencode", "lmstudio/mystery", None),
-        // A word that only starts like a family is not one.
         ("opencode", "x/metaphor-1", None),
     ] {
         assert_eq!(family(&model(harness, id)), expected, "{harness} {id}");

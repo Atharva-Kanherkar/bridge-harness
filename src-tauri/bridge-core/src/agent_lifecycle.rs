@@ -1,26 +1,3 @@
-//! Installation readiness and process lifecycle for managed agents.
-//!
-//! Three facts about an agent are independent and this module never collapses
-//! them into one boolean:
-//!
-//!   * Bridge owns a receipt-bound payload (`installed`).
-//!   * The integration's own non-destructive readiness check passes (`ready`).
-//!   * A process is alive right now (`running`).
-//!
-//! Like [`crate::worker_lifecycle`], the state machine owns transition
-//! validation only — callers persist an accepted transition before publishing
-//! events. The coordinator above it owns the ordering that keeps the filesystem
-//! and the process table honest with each other.
-//!
-//! # Authentication boundary
-//!
-//! Vendor authentication stays vendor-owned. A vendor reporting a missing login
-//! or API key is not a Bridge failure and is never represented as Bridge
-//! credential state: readiness returns [`ReadinessOutcome::VendorBlocked`], the
-//! vendor's own message is preserved verbatim, and the agent stays `installed`
-//! rather than being recast as `broken` or promoted to `ready`. This module has
-//! no credential store, no OAuth client, and no logout path.
-
 use crate::adapters::ShutdownReason;
 use crate::managed_payload::{
     inspect_external_runtime, ManagedPayloadStatus, ManagedPayloadStore, PayloadRecipe,
@@ -43,26 +20,15 @@ use std::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentLifecycleState {
-    /// No Bridge-managed payload and no discoverable user-managed runtime.
     NotInstalled,
-    /// A managed install is in flight and may still be cancelled.
     Installing,
-    /// Bridge owns a receipt-bound payload; launch readiness is not yet proven.
     Installed,
-    /// The integration's own readiness check passed. Spawn-on-use starts here.
     Ready,
-    /// A live process exists.
     Running,
-    /// A stop was requested and the process has not been reaped yet.
     Stopping,
-    /// A managed payload is being removed.
     Uninstalling,
-    /// A user-managed runtime is discoverable. Bridge holds no receipt for it
-    /// and must never remove it.
     External,
-    /// Unusable for a reason repair cannot be expected to fix on its own.
     Broken,
-    /// Bridge owns the payload but it drifted from its receipt.
     Repairable,
 }
 
@@ -95,13 +61,6 @@ impl AgentLifecycleState {
         }
     }
 
-    /// Does Bridge hold, or expect to hold, a receipt for this agent's payload?
-    ///
-    /// False for `external`, where a discoverable user-managed runtime is usable
-    /// but not Bridge's to remove, and false for `installing`, where staging has
-    /// not been promoted yet so there is nothing to own. `broken` is owned: it is
-    /// only reachable from states that already had a managed payload, which is
-    /// why removing a broken install is allowed.
     pub const fn is_bridge_owned(self) -> bool {
         matches!(
             self,
@@ -115,7 +74,6 @@ impl AgentLifecycleState {
         )
     }
 
-    /// Might a process still be alive in this state?
     pub const fn may_have_process(self) -> bool {
         matches!(self, Self::Running | Self::Stopping)
     }
@@ -153,19 +111,7 @@ impl fmt::Display for ParseAgentLifecycleStateError {
 
 impl Error for ParseAgentLifecycleStateError {}
 
-/// The complete transition relation.
-///
-/// Two absences are load-bearing rather than oversights, and both are asserted
-/// in the tests below:
-///
-///   * `running` has no edge to `uninstalling`. Removing a payload underneath a
-///     live process, or handing a fresh launch a path that is being deleted, is
-///     only prevented if stopping is a state the machine must pass through.
-///   * `external` has no edge to `uninstalling`. Bridge holds no receipt for a
-///     user-managed runtime, so there is no state from which it could begin
-///     removing one.
 pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = [
-    // Discovery.
     (
         AgentLifecycleState::NotInstalled,
         AgentLifecycleState::Installing,
@@ -178,12 +124,10 @@ pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = 
         AgentLifecycleState::External,
         AgentLifecycleState::NotInstalled,
     ),
-    // Opting into a managed payload alongside a user-managed runtime.
     (
         AgentLifecycleState::External,
         AgentLifecycleState::Installing,
     ),
-    // Install, including cancellation back to where it started.
     (
         AgentLifecycleState::Installing,
         AgentLifecycleState::Installed,
@@ -197,7 +141,6 @@ pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = 
         AgentLifecycleState::Repairable,
     ),
     (AgentLifecycleState::Installing, AgentLifecycleState::Broken),
-    // Readiness is a separate promotion from ownership.
     (AgentLifecycleState::Installed, AgentLifecycleState::Ready),
     (
         AgentLifecycleState::Installed,
@@ -208,7 +151,6 @@ pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = 
         AgentLifecycleState::Installed,
         AgentLifecycleState::Uninstalling,
     ),
-    // Spawn-on-use.
     (AgentLifecycleState::Ready, AgentLifecycleState::Running),
     (AgentLifecycleState::Ready, AgentLifecycleState::Installed),
     (AgentLifecycleState::Ready, AgentLifecycleState::Repairable),
@@ -217,7 +159,6 @@ pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = 
         AgentLifecycleState::Ready,
         AgentLifecycleState::Uninstalling,
     ),
-    // Run and stop.
     (AgentLifecycleState::Running, AgentLifecycleState::Stopping),
     (AgentLifecycleState::Running, AgentLifecycleState::Ready),
     (AgentLifecycleState::Running, AgentLifecycleState::Broken),
@@ -227,7 +168,6 @@ pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = 
         AgentLifecycleState::Uninstalling,
     ),
     (AgentLifecycleState::Stopping, AgentLifecycleState::Broken),
-    // Uninstall, including a refusal that leaves the payload intact.
     (
         AgentLifecycleState::Uninstalling,
         AgentLifecycleState::NotInstalled,
@@ -240,7 +180,6 @@ pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = 
         AgentLifecycleState::Uninstalling,
         AgentLifecycleState::Broken,
     ),
-    // Repair.
     (
         AgentLifecycleState::Repairable,
         AgentLifecycleState::Installing,
@@ -253,7 +192,6 @@ pub const LEGAL_TRANSITIONS: [(AgentLifecycleState, AgentLifecycleState); 32] = 
         AgentLifecycleState::Repairable,
         AgentLifecycleState::Uninstalling,
     ),
-    // Retry and removal out of a broken install.
     (AgentLifecycleState::Broken, AgentLifecycleState::Installing),
     (
         AgentLifecycleState::Broken,
@@ -294,24 +232,14 @@ pub fn validate_transition(
     }
 }
 
-/// What the #165 payload engine says about the payload, reduced to what the
-/// lifecycle needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PayloadCondition {
-    /// No Bridge-managed payload.
     Absent,
-    /// Bridge owns a receipt-bound payload with a verified entrypoint.
     Installed { entrypoint: PathBuf },
-    /// Bridge owns the payload but it no longer matches its receipt.
     Repairable { reason: RepairReason },
 }
 
 impl PayloadCondition {
-    /// Reduce a [`ManagedPayloadStatus`] without reinterpreting it.
-    ///
-    /// Every repair reason stays a repair reason, including
-    /// `EntrypointNotExecutable`: an installed payload that cannot be executed
-    /// is drift to be repaired, never a `ready` agent.
     pub fn from_status(status: ManagedPayloadStatus) -> Self {
         match status {
             ManagedPayloadStatus::NotInstalled => Self::Absent,
@@ -321,46 +249,24 @@ impl PayloadCondition {
     }
 }
 
-/// A user-managed runtime Bridge can see but does not own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalRuntime {
     pub candidate: PathBuf,
 }
 
-/// The result of an integration's own non-destructive readiness check.
-///
-/// Bridge does not implement these checks — Claude's is a Node and sidecar
-/// probe, Codex's is a `codex --version`, OpenCode's is its provider catalog —
-/// and this enum exists so their verdicts can be carried without being
-/// rewritten.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadinessOutcome {
-    /// The integration can launch.
     Ready { version: Option<String> },
-    /// The integration cannot launch for a reason reinstalling will not fix — a
-    /// missing runtime prerequisite, say.
     Unavailable { reason: String },
-    /// The vendor reported that it needs a login or an API key.
-    ///
-    /// Deliberately distinct from [`Self::Unavailable`]: nothing is broken, the
-    /// user simply has not authenticated with the vendor. `vendor_message` is
-    /// the vendor's own text, carried verbatim, and Bridge stores no credential
-    /// state of its own for it.
     VendorBlocked { vendor_message: String },
-    /// Not probed — there was no payload to probe.
     NotProbed,
 }
 
 impl ReadinessOutcome {
-    /// Is this verdict the vendor's rather than Bridge's?
-    ///
-    /// Callers use this to keep a vendor auth prompt recognizable as a vendor
-    /// concern instead of reporting it as a Bridge failure.
     pub const fn is_vendor_owned(&self) -> bool {
         matches!(self, Self::VendorBlocked { .. })
     }
 
-    /// The message to show, if any. Vendor text is never reworded.
     pub fn message(&self) -> Option<&str> {
         match self {
             Self::Ready { .. } | Self::NotProbed => None,
@@ -370,14 +276,12 @@ impl ReadinessOutcome {
     }
 }
 
-/// Whether a process is alive right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessCondition {
     None,
     Running { pid: u32 },
 }
 
-/// The three independent facts, gathered from sources this module does not own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleObservation {
     pub payload: PayloadCondition,
@@ -396,26 +300,6 @@ impl LifecycleObservation {
         }
     }
 
-    /// Resolve the settled state these facts describe.
-    ///
-    /// "Settled" means no operation is in flight: `installing`, `stopping`, and
-    /// `uninstalling` are owned by the coordinator driving an operation and are
-    /// never inferred from an observation.
-    ///
-    /// Precedence, in order, and each rule is load-bearing:
-    ///
-    /// 1. **A live process resolves to `running`, whatever the payload says.**
-    ///    `stopping` is only reachable from `running`, so any other answer would
-    ///    leave a live process in a state Bridge cannot legally stop it from. A
-    ///    payload that drifted or vanished underneath a running process becomes
-    ///    actionable once the process is reaped, and until then the observation
-    ///    still carries the payload condition for callers that want to warn.
-    /// 2. Drift outranks readiness. A `repairable` payload is never `ready`.
-    /// 3. A Bridge-managed payload outranks a discoverable external runtime,
-    ///    because the managed payload is the one Bridge would launch. `external`
-    ///    describes the case where there is nothing managed to launch.
-    /// 4. Readiness promotes `installed` to `ready`. A vendor auth block leaves
-    ///    the agent `installed` — owned, not launch-ready, nothing broken.
     pub fn settled_state(&self) -> AgentLifecycleState {
         if matches!(self.process, ProcessCondition::Running { .. }) {
             return AgentLifecycleState::Running;
@@ -440,26 +324,15 @@ impl LifecycleObservation {
     }
 }
 
-/// How many consecutive failures a agent may accumulate before Bridge stops
-/// relaunching it on its own.
 pub const DEFAULT_MAX_CONSECUTIVE_FAILURES: u32 = 3;
-/// Ceiling on a retained failure context. A stderr tail is already bounded by
-/// [`crate::adapters::StderrTail`]; this bounds anything else a caller hands in.
 pub const FAILURE_CONTEXT_MAX_BYTES: usize = 2_000;
 
-/// Why an agent failed, in a form that is safe to keep in lifecycle state.
-///
-/// The context has been through [`secret_interception::sanitize`] and truncated,
-/// because the most useful failure context available — a provider's stderr tail —
-/// is also the most likely place for a token to appear.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedactedFailure {
     pub context: String,
-    /// Which consecutive attempt this was, 1-based.
     pub attempt: u32,
 }
 
-/// A bounded budget for consecutive failures, so a crash loop stops on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailureBudget {
     max_consecutive: u32,
@@ -490,12 +363,10 @@ impl FailureBudget {
         self.max_consecutive
     }
 
-    /// Has Bridge stopped relaunching this agent on its own?
     pub const fn is_exhausted(&self) -> bool {
         self.consecutive >= self.max_consecutive
     }
 
-    /// May Bridge attempt another launch without an explicit operator retry?
     pub const fn may_retry(&self) -> bool {
         !self.is_exhausted()
     }
@@ -504,10 +375,6 @@ impl FailureBudget {
         self.last.as_ref()
     }
 
-    /// Record a failure, redacting and bounding its context.
-    ///
-    /// Counting saturates so a long-lived agent cannot wrap the counter back
-    /// into a state where Bridge would start relaunching it again.
     pub fn record_failure(&mut self, context: Option<&str>) -> &RedactedFailure {
         self.consecutive = self.consecutive.saturating_add(1);
         self.last = Some(RedactedFailure {
@@ -517,21 +384,16 @@ impl FailureBudget {
         self.last.as_ref().expect("failure was just recorded")
     }
 
-    /// A run got far enough to count as working. Clears the streak but keeps the
-    /// last failure, which is still the useful thing to show after a flap.
     pub fn record_success(&mut self) {
         self.consecutive = 0;
     }
 
-    /// An operator asked to try again, which is the only thing that clears an
-    /// exhausted budget.
     pub fn reset(&mut self) {
         self.consecutive = 0;
         self.last = None;
     }
 }
 
-/// Redact and bound a failure context.
 fn redact_failure_context(raw: &str) -> String {
     let mut redacted = secret_interception::sanitize(raw).text;
     if redacted.len() > FAILURE_CONTEXT_MAX_BYTES {
@@ -569,11 +431,6 @@ impl AgentLifecycle {
     }
 }
 
-/// Whether an in-flight install has been cancelled.
-///
-/// A trait rather than a bare `&AtomicBool` so the two poll sites — before
-/// staging and after promotion — can be told apart in tests. Real callers pass
-/// an `AtomicBool`.
 pub trait CancellationSignal: Send + Sync {
     fn is_cancelled(&self) -> bool;
 }
@@ -584,36 +441,22 @@ impl CancellationSignal for AtomicBool {
     }
 }
 
-/// A process the coordinator launched and is now responsible for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchedProcess {
     pub pid: u32,
 }
 
-/// An integration's own non-destructive readiness check.
-///
-/// Bridge does not reimplement these. Claude probes Node and its sidecar entry,
-/// Codex runs `codex --version`, OpenCode reads its provider catalog; this trait
-/// only carries their existing verdicts into the lifecycle.
 pub trait ReadinessProbe: Send + Sync {
     fn probe(&self, agent_id: &str, entrypoint: &Path) -> ReadinessOutcome;
 }
 
-/// Spawn-on-use, liveness, and clean stop for one agent's process.
 pub trait ProcessSupervisor: Send + Sync {
     fn launch(&self, agent_id: &str, entrypoint: &Path) -> Result<LaunchedProcess, String>;
     fn is_running(&self, pid: u32) -> bool;
-    /// Request that a process stop. The coordinator confirms the result through
-    /// [`Self::is_running`] before it clears process state or removes a payload.
     fn stop(&self, pid: u32, reason: ShutdownReason) -> bool;
-    /// Escalate an app-shutdown stop and wait for the process to reap.
-    ///
-    /// Called only after [`Self::stop`] left a process live. Returning `true`
-    /// is not itself proof of success; the coordinator checks liveness again.
     fn force_stop(&self, pid: u32, reason: ShutdownReason) -> bool;
 }
 
-/// What a caller sees. Nothing here represents vendor credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStatus {
     pub agent_id: String,
@@ -626,10 +469,6 @@ pub struct AgentStatus {
 }
 
 impl AgentStatus {
-    /// The vendor's own message, when the vendor is what is blocking.
-    ///
-    /// Separate from [`Self::last_failure`] so a caller cannot mistake "needs a
-    /// vendor login" for "Bridge failed".
     pub fn vendor_message(&self) -> Option<&str> {
         self.readiness
             .is_vendor_owned()
@@ -642,8 +481,6 @@ impl AgentStatus {
 pub enum LifecycleError {
     Payload(BridgeError),
     Transition(InvalidAgentLifecycleTransition),
-    /// A user-managed runtime is not Bridge's to remove. Deliberately distinct
-    /// from a generic invalid transition so a caller can say why.
     ExternalRuntimeNotRemovable {
         agent_id: String,
         candidate: PathBuf,
@@ -711,11 +548,8 @@ impl From<BridgeError> for LifecycleError {
     }
 }
 
-/// Per-agent bookkeeping the coordinator owns.
 #[derive(Debug)]
 struct AgentRecord {
-    /// Set only while the coordinator is driving an operation. When `None`, the
-    /// agent's state is whatever a fresh observation says it is.
     in_flight: Option<AgentLifecycleState>,
     budget: FailureBudget,
     process: Option<LaunchedProcess>,
@@ -733,33 +567,12 @@ impl Default for AgentRecord {
     }
 }
 
-/// Drives installation, readiness, and process lifecycle for managed agents.
-///
-/// # Why observed state is derived rather than converged
-///
-/// Only `installing`, `stopping`, and `uninstalling` are stored, because only
-/// those describe Bridge actively doing something. Every other state is computed
-/// from a fresh observation.
-///
-/// The alternative — storing the last state and walking legal edges toward each
-/// new observation — forces the machine to lie. A payload that vanishes out of
-/// band would have to be reported as having passed through `uninstalling`, which
-/// says Bridge removed it. Deriving instead means an observation is never
-/// dressed up as an operation, and the transition matrix still governs every
-/// edge the coordinator itself drives.
 pub struct AgentLifecycleCoordinator {
     store: ManagedPayloadStore,
     probe: Arc<dyn ReadinessProbe>,
     supervisor: Arc<dyn ProcessSupervisor>,
-    /// Opt-in. `None` means a long-untouched process is left alone.
     idle_timeout: Option<Duration>,
     records: Mutex<HashMap<String, AgentRecord>>,
-    /// One lock per agent, so a launch cannot interleave with a removal.
-    ///
-    /// Without this, `ensure_running` could observe `ready`, an `uninstall`
-    /// could complete, and the launch would then be handed an entrypoint that no
-    /// longer exists — the second half of the issue's race requirement, which
-    /// stopping first does not address on its own.
     operations: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
@@ -780,11 +593,6 @@ impl AgentLifecycleCoordinator {
         }
     }
 
-    /// Serialize operations for one agent.
-    ///
-    /// Poisoning is tolerated: the lock guards ordering, not data, so a panic
-    /// under it leaves nothing inconsistent and refusing every later operation
-    /// would be strictly worse.
     fn operation_lock(&self, agent_id: &str) -> Arc<Mutex<()>> {
         self.operations
             .lock()
@@ -800,14 +608,11 @@ impl AgentLifecycleCoordinator {
     }
 
     fn records(&self) -> std::sync::MutexGuard<'_, HashMap<String, AgentRecord>> {
-        // The map guards bookkeeping with no invariant a panic could corrupt,
-        // so poisoning is tolerated rather than bricking every later operation.
         self.records
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    /// Gather the three facts and the state they describe.
     pub fn observe(
         &self,
         agent_id: &str,
@@ -836,8 +641,6 @@ impl AgentLifecycleCoordinator {
         })
     }
 
-    /// A tracked process is only reported as running if it is actually alive, so
-    /// a reaped child cannot keep an agent pinned in `running`.
     fn live_process(&self, agent_id: &str) -> ProcessCondition {
         let mut records = self.records();
         let Some(record) = records.get_mut(agent_id) else {
@@ -870,10 +673,6 @@ impl AgentLifecycleCoordinator {
         let settled = observation.settled_state();
         let state = match record.and_then(|record| record.in_flight) {
             Some(in_flight) => in_flight,
-            // An agent Bridge has stopped relaunching must not claim to be
-            // `ready`: the payload is fine, but nothing will start it until an
-            // operator retries, and reporting readiness would invite a caller to
-            // keep asking. Both edges used here are in the matrix.
             None if record.is_some_and(|record| record.budget.is_exhausted())
                 && settled == AgentLifecycleState::Ready =>
             {
@@ -897,7 +696,6 @@ impl AgentLifecycleCoordinator {
         }
     }
 
-    /// The state right now, for guarding an operation.
     fn current_state(
         &self,
         agent_id: &str,
@@ -918,10 +716,6 @@ impl AgentLifecycleCoordinator {
         Ok(())
     }
 
-    /// Leave an in-flight state through a legal edge.
-    ///
-    /// The edge is validated even though the in-flight state is about to be
-    /// dropped, so an operation cannot finish somewhere the matrix forbids.
     fn finish(
         &self,
         agent_id: &str,
@@ -936,11 +730,6 @@ impl AgentLifecycleCoordinator {
         Ok(())
     }
 
-    /// Clear an `installing` operation after a store or rollback failure.
-    ///
-    /// The payload engine remains the source of truth for whether anything
-    /// landed. Every target here is an explicit edge out of `installing`, so an
-    /// error can never strand an agent in a synthetic in-flight state.
     fn finish_failed_install(&self, agent_id: &str) -> Result<(), LifecycleError> {
         let settled = match self.store.status(agent_id) {
             Ok(ManagedPayloadStatus::NotInstalled) => AgentLifecycleState::NotInstalled,
@@ -951,11 +740,6 @@ impl AgentLifecycleCoordinator {
         self.finish(agent_id, AgentLifecycleState::Installing, settled)
     }
 
-    /// Install a managed payload.
-    ///
-    /// `cancelled` is polled before staging and again after promotion; a
-    /// cancellation observed after the payload landed is rolled back through the
-    /// engine's own uninstall, so cancelling never leaves an active receipt.
     pub fn install(
         &self,
         recipe: &PayloadRecipe,
@@ -986,9 +770,6 @@ impl AgentLifecycleCoordinator {
             return self.status(agent_id, external_candidates);
         }
 
-        // A receipt-owned payload that has drifted must use the engine's repair
-        // operation. `install` deliberately refuses to overwrite that payload,
-        // because it needs its existing receipt as ownership proof.
         let installed = if from == AgentLifecycleState::Repairable {
             self.store.repair(recipe).map(|_| ())
         } else {
@@ -996,7 +777,6 @@ impl AgentLifecycleCoordinator {
         };
         let outcome = match installed {
             Ok(_) if cancelled.is_cancelled() => {
-                // Landed, then cancelled: roll back so no active receipt survives.
                 if let Err(error) = self.store.uninstall(agent_id) {
                     self.finish_failed_install(agent_id)?;
                     return Err(error.into());
@@ -1030,7 +810,6 @@ impl AgentLifecycleCoordinator {
         self.status(agent_id, external_candidates)
     }
 
-    /// Spawn-on-use. Only a `ready` agent launches.
     pub fn ensure_running(
         &self,
         agent_id: &str,
@@ -1052,10 +831,6 @@ impl AgentLifecycleCoordinator {
             self.touch(agent_id);
             return Ok(self.status_from(agent_id, observation));
         }
-        // A spent budget is reported before the state, because it is the more
-        // specific and more actionable reason: the payload is fine and an
-        // explicit retry is all that is needed. Checking the state first would
-        // report the `broken` that the spent budget itself produced.
         {
             let records = self.records();
             if let Some(record) = records.get(agent_id) {
@@ -1103,11 +878,6 @@ impl AgentLifecycleCoordinator {
         }
     }
 
-    /// Record that a launched process exited.
-    ///
-    /// A clean exit returns the agent to whatever a fresh observation says —
-    /// `ready`, normally, so spawn-on-use can start it again. A failure counts
-    /// against the crash-loop budget and keeps redacted context.
     pub fn note_process_exit(
         &self,
         agent_id: &str,
@@ -1118,8 +888,6 @@ impl AgentLifecycleCoordinator {
         let Some(record) = records.get_mut(agent_id) else {
             return Ok(());
         };
-        // Exit reporting can be delayed. A notification for an already-reaped
-        // process must not clear a replacement process that has since launched.
         match record.process {
             Some(process) if process.pid == pid => {}
             Some(_) | None => return Ok(()),
@@ -1134,7 +902,6 @@ impl AgentLifecycleCoordinator {
         Ok(())
     }
 
-    /// An explicit operator retry, the only thing that clears an exhausted budget.
     pub fn reset_retry_budget(&self, agent_id: &str) {
         let mut records = self.records();
         records
@@ -1152,7 +919,6 @@ impl AgentLifecycleCoordinator {
             .last_activity = Instant::now();
     }
 
-    /// Stop a running agent through `running → stopping → ready`.
     pub fn stop(
         &self,
         agent_id: &str,
@@ -1174,10 +940,6 @@ impl AgentLifecycleCoordinator {
             ProcessCondition::Running { pid } => pid,
             ProcessCondition::None => return self.status(agent_id, external_candidates),
         };
-        // Derive the state to leave rather than assuming `running`. A live
-        // process normally resolves to `running`, but if another operation is
-        // in flight the stored state wins, and interleaving a stop into it would
-        // step outside the matrix.
         let from = self.status(agent_id, external_candidates)?.state;
         if from != AgentLifecycleState::Running {
             return Err(LifecycleError::Transition(
@@ -1189,9 +951,6 @@ impl AgentLifecycleCoordinator {
         }
         self.begin(agent_id, from, AgentLifecycleState::Stopping)?;
         let _stop_requested = self.supervisor.stop(pid, reason);
-        // A supervisor acknowledgement is not proof that the child is gone.
-        // Keep tracking the PID until liveness says otherwise; otherwise an
-        // uninstall could delete the payload beneath a still-running process.
         let still_running = self.supervisor.is_running(pid);
         {
             let mut records = self.records();
@@ -1220,11 +979,6 @@ impl AgentLifecycleCoordinator {
         self.status(agent_id, external_candidates)
     }
 
-    /// Remove a Bridge-managed payload.
-    ///
-    /// Refuses a user-managed runtime outright, and stops a live process before
-    /// touching the filesystem so no process is left pointing at deleted files
-    /// and no fresh launch can be handed a path being removed.
     pub fn uninstall(
         &self,
         agent_id: &str,
@@ -1257,18 +1011,12 @@ impl AgentLifecycleCoordinator {
             return self.status(agent_id, external_candidates);
         }
 
-        // Stop first. The matrix has no running -> uninstalling edge, so this is
-        // the only way through, and it is what keeps the removal off a live
-        // process.
         let state = if state == AgentLifecycleState::Running {
             self.stop_locked(agent_id, ShutdownReason::Replaced, external_candidates)?
                 .state
         } else {
             state
         };
-        // Re-check liveness rather than trusting the state we just computed: the
-        // whole point of stopping first is that the payload is not removed while
-        // anything is still running against it.
         if let ProcessCondition::Running { pid } = self.live_process(agent_id) {
             return Err(LifecycleError::StopFailed {
                 agent_id: agent_id.to_owned(),
@@ -1288,8 +1036,6 @@ impl AgentLifecycleCoordinator {
                 self.status(agent_id, external_candidates)
             }
             Err(error) => {
-                // A refused uninstall leaves the payload intact, which is the
-                // engine's fail-closed behaviour, not a broken install.
                 self.finish(
                     agent_id,
                     AgentLifecycleState::Uninstalling,
@@ -1300,11 +1046,6 @@ impl AgentLifecycleCoordinator {
         }
     }
 
-    /// Stop every running agent. Called on app shutdown.
-    ///
-    /// A graceful stop that leaves a child alive is escalated before moving on
-    /// to the next agent. Failures are still collected so one unkillable child
-    /// does not prevent cleanup of the rest.
     pub fn shutdown(&self) -> Vec<LifecycleError> {
         let agent_ids = self.records().keys().cloned().collect::<Vec<_>>();
         let mut errors = Vec::new();
@@ -1342,10 +1083,6 @@ impl AgentLifecycleCoordinator {
         }
     }
 
-    /// Stop agents idle beyond the configured timeout.
-    ///
-    /// Opt-in: with no timeout configured this does nothing, however long an
-    /// agent has been sitting there.
     pub fn sweep_idle(&self) -> Vec<LifecycleError> {
         let Some(timeout) = self.idle_timeout else {
             return Vec::new();
@@ -1455,7 +1192,6 @@ mod tests {
 
     #[test]
     fn no_state_that_may_hold_a_process_reaches_uninstalling_directly() {
-        // `stopping` is the one exception: reaching it is the act of reaping.
         for from in AgentLifecycleState::ALL
             .into_iter()
             .filter(|state| state.may_have_process() && *state != AgentLifecycleState::Stopping)
@@ -1475,7 +1211,6 @@ mod tests {
             AgentLifecycleState::Uninstalling
         )
         .is_err());
-        // Nor by way of any state Bridge does not own the payload in.
         for from in AgentLifecycleState::ALL
             .into_iter()
             .filter(|state| !state.is_bridge_owned())
@@ -1569,9 +1304,6 @@ mod tests {
                 },
                 AgentLifecycleState::Running,
             ),
-            // Drift outranks readiness: an installed-but-unexecutable payload is
-            // repairable, never ready. This is the #165 EntrypointNotExecutable
-            // reason arriving through PayloadCondition::from_status.
             (
                 LifecycleObservation {
                     payload: PayloadCondition::Repairable {
@@ -1582,7 +1314,6 @@ mod tests {
                 },
                 AgentLifecycleState::Repairable,
             ),
-            // A managed payload outranks a discoverable external runtime.
             (
                 LifecycleObservation {
                     payload: installed_payload(),
@@ -1592,9 +1323,6 @@ mod tests {
                 },
                 AgentLifecycleState::Ready,
             ),
-            // Liveness outranks the payload condition, because `stopping` is only
-            // reachable from `running`: resolving a live process to anything else
-            // would leave it in a state Bridge cannot legally stop it from.
             (
                 LifecycleObservation {
                     payload: PayloadCondition::Absent,
@@ -1613,7 +1341,6 @@ mod tests {
             );
         }
 
-        // And that last case really is recoverable rather than a dead end.
         let mut stranded = AgentLifecycle::new(AgentLifecycleState::Running);
         stranded
             .transition_to(AgentLifecycleState::Stopping)
@@ -1625,8 +1352,6 @@ mod tests {
 
     #[test]
     fn settled_state_never_infers_an_in_flight_operation() {
-        // installing/stopping/uninstalling belong to the coordinator driving an
-        // operation and must never be produced by observing the world.
         for payload in [
             PayloadCondition::Absent,
             installed_payload(),
@@ -1688,7 +1413,6 @@ mod tests {
         assert!(readiness.is_vendor_owned());
         assert_eq!(readiness.message(), Some(vendor_message));
 
-        // A Bridge-side unavailability is the opposite: not vendor-owned.
         let bridge_side = ReadinessOutcome::Unavailable {
             reason: "Node.js 18+ is required".into(),
         };
@@ -1753,7 +1477,6 @@ mod tests {
             "Bridge must stop relaunching once the budget is spent"
         );
 
-        // Counting saturates rather than wrapping back into a retryable state.
         for _ in 0..5 {
             budget.record_failure(None);
         }
@@ -1763,13 +1486,11 @@ mod tests {
             "no failure context reported"
         );
 
-        // A working run clears the streak but keeps the last failure to show.
         budget.record_success();
         assert!(budget.may_retry() && !budget.is_exhausted());
         assert_eq!(budget.consecutive(), 0);
         assert!(budget.last_failure().is_some());
 
-        // An operator retry is the only thing that clears the record too.
         budget.reset();
         assert_eq!(budget.last_failure(), None);
         assert_eq!(FailureBudget::default().max_consecutive(), 3);
@@ -1795,7 +1516,6 @@ mod tests {
             "the useful part of the context must survive: {context}"
         );
 
-        // Bounded, and truncated on a character boundary rather than mid-glyph.
         let mut long = FailureBudget::default();
         let oversized = format!("{}é", "s".repeat(FAILURE_CONTEXT_MAX_BYTES));
         let bounded = long.record_failure(Some(&oversized)).context.clone();
@@ -1803,12 +1523,6 @@ mod tests {
         assert!(bounded.ends_with('…'));
         assert!(std::str::from_utf8(bounded.as_bytes()).is_ok());
     }
-
-    // ---- coordinator fakes -------------------------------------------------
-    //
-    // No test spawns a vendor process or touches the network. The payload store
-    // is real, so the lifecycle is proven against the #165 engine rather than a
-    // mock of it.
 
     struct FakeProbe {
         outcome: Mutex<ReadinessOutcome>,
@@ -1840,10 +1554,7 @@ mod tests {
         launch_error: Mutex<Option<String>>,
         refuse_stop: Mutex<bool>,
         acknowledge_stop_without_stopping: Mutex<bool>,
-        /// Checked at stop time to prove the payload had not been removed yet.
         watched_payload: Mutex<Option<PathBuf>>,
-        /// When held shut, `launch` blocks inside the call. Lets a test park a
-        /// launch mid-flight and run a removal to completion underneath it.
         launch_gate_open: Mutex<bool>,
         launch_gated: Mutex<bool>,
     }
@@ -1883,14 +1594,12 @@ mod tests {
         fn exit_without_notifying(&self, pid: u32) {
             self.running.lock().unwrap().remove(&pid);
         }
-        /// Hold every subsequent launch inside the call until `open_launch_gate`.
         fn gate_launches(&self) {
             *self.launch_gate_open.lock().unwrap() = false;
         }
         fn open_launch_gate(&self) {
             *self.launch_gate_open.lock().unwrap() = true;
         }
-        /// Did a launch actually reach the gate, i.e. get past every guard?
         fn launch_reached_gate(&self) -> bool {
             *self.launch_gated.lock().unwrap()
         }
@@ -1907,7 +1616,6 @@ mod tests {
             }
             if !*self.launch_gate_open.lock().unwrap() {
                 *self.launch_gated.lock().unwrap() = true;
-                // Bounded so a regression fails the assertion rather than hanging.
                 for _ in 0..400 {
                     if *self.launch_gate_open.lock().unwrap() {
                         break;
@@ -2016,7 +1724,6 @@ mod tests {
         let harness = new_harness(None);
         let recipe = managed_recipe(&harness.fixture_path, "fixture-agent");
 
-        // not_installed: refused, and nothing was launched.
         let error = harness
             .coordinator
             .ensure_running("fixture-agent", NO_CANDIDATES)
@@ -2030,7 +1737,6 @@ mod tests {
         ));
         assert!(harness.supervisor.log().is_empty());
 
-        // installed but readiness not proven: still refused.
         harness.probe.set(ReadinessOutcome::VendorBlocked {
             vendor_message: "Run `codex login` first.".into(),
         });
@@ -2057,7 +1763,6 @@ mod tests {
             "no launch was attempted"
         );
 
-        // ready: launches.
         harness.probe.set(ReadinessOutcome::Ready { version: None });
         let status = harness
             .coordinator
@@ -2067,7 +1772,6 @@ mod tests {
         assert!(status.process_id.is_some());
         assert_eq!(harness.supervisor.log().len(), 1);
 
-        // Already running: idempotent, no second process.
         let again = harness
             .coordinator
             .ensure_running("fixture-agent", NO_CANDIDATES)
@@ -2176,8 +1880,6 @@ mod tests {
             .unwrap();
         let pid = running.process_id.expect("launch returns a pid");
 
-        // A supervisor may acknowledge the stop request before the process has
-        // actually reaped. That acknowledgement alone cannot authorize removal.
         harness.supervisor.acknowledge_stop_without_stopping(true);
         let error = harness
             .coordinator
@@ -2235,7 +1937,6 @@ mod tests {
 
     #[test]
     fn cancelling_an_install_returns_to_not_installed() {
-        // Cancelled before staging.
         let harness = new_harness(None);
         let recipe = managed_recipe(&harness.fixture_path, "fixture-agent");
         let cancelled = AtomicBool::new(true);
@@ -2251,7 +1952,6 @@ mod tests {
             .join("agents/fixture-agent/active.json")
             .exists());
 
-        // Cancelled after the payload landed: rolled back, no active receipt.
         let late = new_harness(None);
         let recipe = managed_recipe(&late.fixture_path, "fixture-agent");
         let flag = LateCancel::new();
@@ -2305,8 +2005,6 @@ mod tests {
             "a failed install must not report a synthetic in-flight state"
         );
 
-        // A corrected recipe can run immediately, proving the failed operation
-        // cleared its in-flight state rather than wedging all future work.
         let corrected = managed_recipe(&harness.fixture_path, "fixture-agent");
         assert_eq!(
             harness
@@ -2330,8 +2028,6 @@ mod tests {
                 .join("agents/fixture-agent/active.json"),
         );
 
-        // The second cancellation poll runs after promotion. Corrupting the
-        // active receipt makes the rollback correctly fail closed.
         assert!(matches!(
             harness
                 .coordinator
@@ -2349,8 +2045,6 @@ mod tests {
             "rollback failure must expose the payload condition, not installing"
         );
 
-        // The embedded receipt still proves ownership, so the next explicit
-        // install repairs it instead of being blocked by stale coordinator state.
         assert_eq!(
             harness
                 .coordinator
@@ -2361,8 +2055,6 @@ mod tests {
         );
     }
 
-    /// Cancelled only after the first poll, so the pre-staging check passes and
-    /// the post-promotion check fires — the case that needs a rollback.
     struct LateCancel {
         polls: Mutex<u32>,
     }
@@ -2386,8 +2078,6 @@ mod tests {
         }
     }
 
-    /// Cancels after promotion while making the rollback's active receipt
-    /// corrupt, so the payload engine must refuse the rollback.
     struct CorruptRollbackCancel {
         polls: Mutex<u32>,
         active_receipt: PathBuf,
@@ -2491,7 +2181,6 @@ mod tests {
 
     #[test]
     fn idle_shutdown_is_opt_in_and_bounded() {
-        // Not configured: a running agent is left alone however long it sits.
         let never = new_harness(None);
         let recipe = managed_recipe(&never.fixture_path, "fixture-agent");
         never
@@ -2513,7 +2202,6 @@ mod tests {
             "with no idle timeout nothing is reaped"
         );
 
-        // Configured but not yet reached: still left alone.
         let patient = new_harness(Some(Duration::from_secs(3600)));
         let recipe = managed_recipe(&patient.fixture_path, "fixture-agent");
         patient
@@ -2534,7 +2222,6 @@ mod tests {
             AgentLifecycleState::Running
         );
 
-        // Reached: stopped, and back to ready rather than gone.
         let eager = new_harness(Some(Duration::ZERO));
         let recipe = managed_recipe(&eager.fixture_path, "fixture-agent");
         eager
@@ -2585,8 +2272,6 @@ mod tests {
             }
         }
 
-        // Budget spent: Bridge stops trying on its own, even though the payload
-        // is still perfectly installable.
         harness.supervisor.allow_launch();
         let error = harness
             .coordinator
@@ -2610,7 +2295,6 @@ mod tests {
             AgentLifecycleState::Broken,
             "an agent Bridge has stopped relaunching must not report itself ready"
         );
-        // ...and it is still Bridge's to remove or reinstall from there.
         assert!(status.state.is_bridge_owned());
         assert!(validate_transition(status.state, AgentLifecycleState::Installing).is_ok());
         assert!(validate_transition(status.state, AgentLifecycleState::Uninstalling).is_ok());
@@ -2618,7 +2302,6 @@ mod tests {
         assert!(!retained.context.contains("sk-ant-api03"));
         assert!(retained.context.contains("spawn failed"));
 
-        // An explicit retry is what clears it.
         harness.coordinator.reset_retry_budget("fixture-agent");
         let status = harness
             .coordinator
@@ -2673,9 +2356,6 @@ mod tests {
         let recipe = managed_recipe(&harness.fixture_path, "fixture-agent");
         let unrelated = harness.fixture_path.join("managed/unrelated-file");
 
-        // A user-managed runtime sits beside the managed one for the whole walk:
-        // the managed payload is what Bridge launches, and the user's own copy
-        // must still be there at the end.
         let external = harness.fixture_path.join("user-installed-agent");
         crate::test_exec::write_executable(&external, b"user's own runtime").unwrap();
         let candidates = vec![external.clone()];
@@ -2724,7 +2404,6 @@ mod tests {
                 .state,
             AgentLifecycleState::Ready
         );
-        // Spawn-on-use works again after a clean stop.
         assert_eq!(
             harness
                 .coordinator
@@ -2738,8 +2417,6 @@ mod tests {
             .stop("fixture-agent", ShutdownReason::UserStopped, &candidates)
             .unwrap();
 
-        // Removing the managed payload reveals the external runtime again rather
-        // than reporting nothing, and never touches the user's own copy.
         assert_eq!(
             harness
                 .coordinator
@@ -2764,8 +2441,6 @@ mod tests {
             "the user's runtime must be byte-identical after a managed uninstall"
         );
 
-        // Uninstalling again converges rather than erroring — and now that only
-        // the external runtime is left, it is refused rather than repeated.
         assert!(matches!(
             harness
                 .coordinator
@@ -2814,8 +2489,6 @@ mod tests {
                 ..
             }
         ));
-        // Repairable payloads need the receipt-proven repair path, not a fresh
-        // install (which correctly refuses to overwrite drift).
         let repaired = harness
             .coordinator
             .install(&recipe, NO_CANDIDATES, &go())
@@ -2830,7 +2503,6 @@ mod tests {
             AgentLifecycleState::Running,
             "a repaired payload is launchable again"
         );
-        // A drifted payload is still Bridge's to remove.
         assert_eq!(
             harness
                 .coordinator
@@ -2862,7 +2534,6 @@ mod tests {
         );
         assert_eq!(status.consecutive_failures, 0);
 
-        // Logging in with the vendor is all it takes; Bridge stored nothing.
         harness.probe.set(ReadinessOutcome::Ready { version: None });
         let status = harness
             .coordinator
@@ -2874,16 +2545,6 @@ mod tests {
 
     #[test]
     fn a_launch_can_never_race_an_uninstall_onto_a_deleted_payload() {
-        // The stopping-first rule keeps a removal off a process that is *already*
-        // running. This covers the other half of the issue's requirement: a
-        // launch starting while a removal runs must not end up holding an
-        // entrypoint that no longer exists.
-        //
-        // The interleaving is forced rather than raced for. The launcher thread
-        // is parked inside `launch`, the removal is run to completion underneath
-        // it, and only then is the launch released — so if operations are not
-        // serialized per agent, the launch returns a live process whose payload
-        // is already gone. Verified to fail when the operation lock is removed.
         let harness = Arc::new(new_harness(None));
         let recipe = managed_recipe(&harness.fixture_path, "fixture-agent");
         harness
@@ -2908,7 +2569,6 @@ mod tests {
             })
         };
 
-        // Give the launcher time to get as far as it is allowed to.
         std::thread::sleep(Duration::from_millis(80));
         let removed = harness
             .coordinator
@@ -2916,15 +2576,6 @@ mod tests {
         harness.supervisor.open_launch_gate();
         let launched = launcher.join().unwrap();
 
-        // Either order is safe, and serialization is what makes both safe:
-        //
-        //   * the launch won the agent, so the removal waited, stopped the
-        //     process it found, and only then removed the payload; or
-        //   * the removal won, so the launch re-observed an absent payload and
-        //     was refused.
-        //
-        // The invariant is the same either way and is what the missing lock
-        // breaks: a live process and a removed payload must never coexist.
         let payload_present = installation.exists();
         let live = harness.coordinator.live_process("fixture-agent");
         assert!(
@@ -2940,7 +2591,6 @@ mod tests {
                 "launched pid {pid} outlived its payload"
             );
         }
-        // And the removal itself must have converged rather than been starved.
         assert!(
             removed.is_ok(),
             "uninstall failed: {:?}",
@@ -2970,7 +2620,6 @@ mod tests {
             .unwrap();
         let first_pid = first.process_id.expect("launch returns a pid");
 
-        // A clean exit: back to ready, and spawn-on-use works again.
         harness
             .coordinator
             .note_process_exit("fixture-agent", first_pid, None)
@@ -2989,8 +2638,6 @@ mod tests {
         assert_eq!(replacement.state, AgentLifecycleState::Running);
         let replacement_pid = replacement.process_id.expect("launch returns a pid");
 
-        // A crash counts against the budget and keeps redacted context, but one
-        // crash is not a loop: the agent is still launchable.
         harness
             .coordinator
             .note_process_exit(
@@ -3027,7 +2674,6 @@ mod tests {
             .unwrap();
         let first_pid = first.process_id.expect("launch returns a pid");
 
-        // The child has exited, but its delayed notification has not arrived.
         harness.supervisor.exit_without_notifying(first_pid);
         let replacement = harness
             .coordinator

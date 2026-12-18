@@ -1,6 +1,3 @@
-// The chat usage dot reads the same provider overviews as the menu bar: the
-// ring headlines the tightest live window, stale and errored reads never turn
-// into a percentage, and the card draws one marked bar per quota window.
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ProviderUsageOverviews, UsageOverviewSnapshot, UsageQuotaWindow } from "../protocol/generated/protocol";
@@ -94,7 +91,6 @@ describe("UsageDot", () => {
     expect(html).toContain("bg-chart-cursor");
     expect(html.match(/data-quota-marker="50"/g)).toHaveLength(3);
     expect(html.match(/data-quota-marker="75"/g)).toHaveLength(3);
-    // A 0% window draws its track and markers but no fill.
     expect(html).not.toContain("width:0%");
   });
 
@@ -153,7 +149,6 @@ describe("UsageDot", () => {
     expect(html).toContain("Unavailable");
     expect(html).not.toMatch(/not installed/i);
 
-    // With no reason at all, it says unavailable, not a guess at why.
     const silent = [{ id: "codex", label: "Codex", available: false, authState: "unknown", version: null, capabilities: [], unavailableReason: null, models: [] }] as never;
     const bare = renderToStaticMarkup(<UsageDot overviews={overviews(codex)} adapters={silent} nowMs={NOW_MS} />);
     expect(bare).toContain("Codex is unavailable.");
@@ -175,7 +170,6 @@ describe("extra accounts", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(html).toContain("work@example.com · Max");
     expect(html).toContain("81% used");
-    // The tightest window may belong to an account; the ring names it.
     expect(html).toContain("81% of Claude · Work 5-hour used");
   });
 
@@ -187,9 +181,6 @@ describe("extra accounts", () => {
     expect(html).toContain("Refresh to load this account");
   });
 
-  /** Fuzz the card's ordering against arbitrary backend lists: rows are
-   *  never dropped or duplicated, each agent's own login leads its group,
-   *  and agents keep the menu bar's order. */
   it("orders any mix of rows without losing or repeating one", () => {
     let seed = 0x2f6e2b1;
     const rand = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };

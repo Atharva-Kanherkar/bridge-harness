@@ -59,7 +59,6 @@ function EventRow({ event, last, order, onOpen, onRemove }: { event: TrailEvent;
               <Button variant="link" size="inline" onClick={onOpen} className="min-w-0 flex-1 justify-start">{title}</Button>
             ) : title}
             <time dateTime={event.at} className="w-10 shrink-0 text-right text-meta tabular-nums text-foreground/60">{timeLabel(event.at)}</time>
-            {/* Always the slot, so every time sits in one column; checks have no button in it. */}
             <span data-remove-slot="" className="flex size-6 shrink-0 items-center justify-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
               {onRemove && (
                 <Button variant="ghost" size="icon-compact" tooltip="Remove from trail"
@@ -85,11 +84,9 @@ function EventRow({ event, last, order, onOpen, onRemove }: { event: TrailEvent;
 
 export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loading, refreshing = false, error, onBack, onContinue, onOpenEvent, onRemove, onRename, onArchive, onRefresh, onRetry, onAdd }: {
   trail: TrailDetail | null;
-  /** What is known before the detail arrives (the list's row): the header paints from it. */
   summary?: TrailSummary | null;
   workspaceTitle?: string;
   loading: boolean;
-  /** A GitHub re-read is in flight: Refresh spins and waits. */
   refreshing?: boolean;
   error?: string;
   onBack: () => void;
@@ -99,14 +96,11 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
   onRename: (title: string) => Promise<void>;
   onArchive: (archived: boolean) => void;
   onRefresh: () => void;
-  /** Read the trail again after its first read failed. */
   onRetry?: () => void;
-  /** Open the Add picker: a new or existing note, a chat, a pull request, a draft or an issue. */
   onAdd: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
-  // The brief answers for one trail; another trail's brief never shows here.
   const [brief, setBrief] = useState<{ trailId: string; result: PreviewTrailBriefResult | null } | null>(null);
   const summary = trail?.summary ?? knownSummary ?? null;
   const memberCount = trail?.summary.memberCount ?? 0;
@@ -149,8 +143,6 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
     if (next && next !== summary?.title) await onRename(next);
   }
 
-  // One count down the timeline, so its events cascade in order across days:
-  // each day starts where the one above it ended.
   const dayOrder: number[] = [];
   let order = 0;
   for (const day of days) {
@@ -160,7 +152,6 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
 
   const startRename = () => { setDraftTitle(summary.title); setEditing(true); };
   return (
-    // Keyed on the trail: another trail's page starts at its top.
     <AppScreen key={summary.id} app="trails" crumbs={crumbs} actions={<>
       <Button tooltip="Add a note, chat, pull request, draft or issue" variant="ghost" onClick={onAdd} aria-haspopup="dialog"><Plus aria-hidden="true" />Add</Button>
       <Button tooltip="Refresh from GitHub" loading={refreshing} variant="ghost" size="icon" onClick={onRefresh} aria-label="Refresh from GitHub"><RefreshCw aria-hidden="true" /></Button>
@@ -240,7 +231,6 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
             )}
           </div>
 
-          {/* The rail stays in view while a long timeline scrolls past it. */}
           <aside className="w-full shrink-0 @min-[900px]/main:sticky @min-[900px]/main:top-7 @min-[900px]/main:w-72 @min-[900px]/main:self-start">
             {!trail ? <TrailRailSkeleton /> : (
               <div className="trail-rise space-y-5" style={riseDelay(2)}>
@@ -293,7 +283,6 @@ export function TrailPage({ trail, summary: knownSummary, workspaceTitle, loadin
   );
 }
 
-/** The first read failed and nothing is on screen: say why, offer to read again. */
 function FirstReadError({ error, onRetry }: { error: string; onRetry?: () => void }) {
   return <PaneState role="alert" icon={CircleAlert} title="This trail did not load" action={onRetry && <Button variant="outline" onClick={onRetry}><RefreshCw aria-hidden="true" />Retry</Button>}>{error}</PaneState>;
 }

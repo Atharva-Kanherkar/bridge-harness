@@ -58,7 +58,6 @@ function InviteDialog({ api, orgId, teams, onClose, onSent }: {
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup>
-        {/* A flex column, as the popup is, so the panel's scroll area sizes to its content. */}
         <form
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
@@ -132,7 +131,6 @@ function InviteDialog({ api, orgId, teams, onClose, onSent }: {
   );
 }
 
-/** What an invitation gives: the organization role, and the team when there is one. */
 function invitationTerms(invitation: Invitation): string {
   const role = ROLE_LABELS[invitation.role] ?? invitation.role;
   const team = invitation.team_name ? `, ${invitation.team_name} (${ROLE_LABELS[invitation.team_role ?? "member"]})` : "";
@@ -161,7 +159,6 @@ function PendingInvitations({
     setRowNotice(null);
     try {
       await api.resendInvitation(orgId, invitation.id);
-      // An expired invitation comes back as a new one, so the list is read again.
       await onChanged();
       setRowNotice({ id: invitation.id, error: `Sent again to ${invitation.email}.`, tone: "success" });
     } catch (failure) {
@@ -299,7 +296,6 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
           {(people ?? []).map((person) => {
             const label = person.name || person.email || person.person_id;
             const self = person.person_id === selfId;
-            // Only an owner grants, changes or removes an owner (the API answers 403 otherwise).
             const ownerOnly = person.role === "org_owner" && org.role !== "org_owner";
             const roleLocked = self || person.directory_managed || ownerOnly;
             const removable = !self && !person.directory_managed && !person.managed && !ownerOnly;

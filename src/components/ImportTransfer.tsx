@@ -3,15 +3,8 @@ import { Check } from "lucide-react";
 import { BridgeGlyph } from "./BridgeGlyph";
 import { HarnessMark } from "./harnessMarks";
 
-// The transfer stage on the Import page, after a file copy on macOS or
-// Windows: the tool on the left, Bridge on the right, and chats arcing across
-// between them while the import runs. Bridge's tile pulses as each one lands.
-// When the import ends the cards stop and Bridge shows a check. Under reduced
-// motion the cards are not drawn at all; the stage stays as a still picture.
-
 const FLIGHTS = 6;
 
-/** Tools Bridge draws a mark for; others show their initial. */
 const TOOLS: Record<string, { label: string; harness?: string }> = {
   claude_code: { label: "Claude Code", harness: "claude" },
   codex: { label: "Codex", harness: "codex" },

@@ -1,12 +1,6 @@
 import AppKit
 import ScreenCaptureKit
 
-// The practice-field E2E (examples/everywhere_e2e.rs). It drives the real
-// controller, key router, overlay, Ask panel and edge handle through the
-// practice window, with events delivered the way the local monitor delivers
-// them, against a host that the example backs with an embedded Bridge core.
-// Compiled only with the `e2e` feature.
-
 private struct Step: Encodable {
     var name: String
     var ok: Bool
@@ -36,8 +30,6 @@ private final class Driver {
     var text: String { practice.textView.string }
     var replyWait: TimeInterval { live ? 30 : 4 }
 
-    // MARK: Running the app while waiting
-
     func pump(_ seconds: TimeInterval) {
         let end = Date().addingTimeInterval(seconds)
         repeat {
@@ -57,15 +49,12 @@ private final class Driver {
         return condition()
     }
 
-    // MARK: Keys, as the local monitor sees them
-
     func event(_ type: NSEvent.EventType, _ characters: String, code: UInt16, flags: NSEvent.ModifierFlags = []) -> NSEvent {
         NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: EverywhereMain.clock,
                          windowNumber: practice.window.windowNumber, context: nil, characters: characters,
                          charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
     }
 
-    /// What the monitor does: the controller first, then the window if the key was not swallowed.
     func deliver(_ event: NSEvent) {
         if !controller.localEvent(event) { practice.window.sendEvent(event) }
         pump(0.03)
@@ -79,7 +68,6 @@ private final class Driver {
             let before = text
             deliver(event(.keyDown, String(char), code: 0))
             if text == before {
-                // The text view would not take a key event in a window that is not key; insert it as it would.
                 practice.textView.insertText(String(char), replacementRange: practice.textView.selectedRange())
                 typingFallbacks += 1
             }
@@ -93,11 +81,6 @@ private final class Driver {
         pump(0.05)
     }
 
-    // MARK: Pictures
-
-    /// The windows as they draw themselves, composed at their screen
-    /// positions on a plain backdrop. Needs no capture permission: a window
-    /// capture returns nothing to a process without Screen Recording.
     func render(_ windows: [NSWindow]) -> NSBitmapImageRep? {
         let visible = windows.filter(\.isVisible)
         guard let first = visible.first else { return nil }
@@ -118,7 +101,6 @@ private final class Driver {
                 view.cacheDisplay(in: view.bounds, to: image)
                 let origin = CGPoint(x: window.frame.minX - frame.minX, y: window.frame.minY - frame.minY)
                 if window is EverywherePanel, window !== controller.overlay.panel {
-                    // A panel's material does not draw in a snapshot: give it its backing.
                     NSColor.windowBackgroundColor.setFill()
                     NSBezierPath(roundedRect: CGRect(origin: origin, size: window.frame.size), xRadius: 12, yRadius: 12).fill()
                 }
@@ -137,10 +119,6 @@ private final class Driver {
         return name
     }
 
-    /// One window as a screen share sees it, through ScreenCaptureKit (what
-    /// Zoom, Meet and the system recorder use). `listed` is false when the
-    /// share cannot see the window at all; `image` is its captured pixels.
-    /// Nil before macOS 14 or when ScreenCaptureKit refuses.
     func windowCapture(_ window: NSWindow) -> (listed: Bool, image: NSBitmapImageRep?)? {
         guard #available(macOS 14.0, *) else { return nil }
         var outcome: (Bool, CGImage?)?
@@ -173,7 +151,6 @@ private final class Driver {
         return (outcome.0, outcome.1.map { NSBitmapImageRep(cgImage: $0) })
     }
 
-    /// Pixels that are not fully transparent, sampled on a 2 px grid.
     static func inkedPixels(_ rep: NSBitmapImageRep) -> Int {
         var count = 0
         for y in stride(from: 0, to: rep.pixelsHigh, by: 2) {
@@ -183,8 +160,6 @@ private final class Driver {
         }
         return count
     }
-
-    // MARK: Steps
 
     func step(_ name: String, _ body: () -> (Bool, String, String?)) {
         let start = Date()
@@ -204,7 +179,6 @@ private final class Driver {
             type("The October invoice total was")
             let shown = wait(replyWait) { showing }
             let chip = controller.overlay.shownChip
-            // Settings → Everywhere → Last try counts the practice field too.
             let tried = EverywhereStatus.lastTry
             let noted = tried?.app == "Practice" && tried?.outcome == .suggested && tried?.detail == nil
             let ok = shown && noted && !controller.overlay.shownText.isEmpty && chip.hasPrefix("From ") && (live || controller.overlay.shownText == fullSuggestion)
@@ -366,10 +340,6 @@ private final class Driver {
                 pump(0.3)
                 let whileShown = windowCapture(panel)
                 if let whileHidden, let whileShown {
-                    // A share lists the windows it may show. Hidden, the
-                    // suggestion must be missing from that list (or capture
-                    // blank); shown, it must be listed and, when this process
-                    // may record the screen, captured with ink.
                     let hiddenInk = whileHidden.image.map(Driver.inkedPixels) ?? 0
                     let shownInk = whileShown.image.map(Driver.inkedPixels)
                     if let image = whileShown.image {
@@ -380,9 +350,6 @@ private final class Driver {
                         pixels = (!whileHidden.listed || hiddenInk == 0) && whileShown.listed && shownInk > 0
                         detail += "; captured ink: hidden \(hiddenInk) px, shown \(shownInk) px"
                     } else {
-                        // Without a capture nothing is proven at the pixel
-                        // level; the step stands on the property check and
-                        // says so.
                         detail += "; PIXEL CHECK NOT RUN: ScreenCaptureKit refused to capture (\(captureError ?? "no image"))"
                     }
                 } else {
@@ -464,8 +431,6 @@ private struct RecordedActivity: Decodable {
     var skipped: Int
 }
 
-/// Runs the practice-field E2E after the host has started and configured
-/// Everywhere. Returns 0 when every step passed.
 @_cdecl("bridge_everywhere_e2e_run")
 public func bridgeEverywhereE2ERun(_ outDir: UnsafePointer<CChar>, _ live: Bool, _ appearance: UnsafePointer<CChar>) -> Int32 {
     let app = NSApplication.shared

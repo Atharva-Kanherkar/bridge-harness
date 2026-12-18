@@ -1,6 +1,5 @@
 import type { MenuBarLayoutToken } from "../../protocol/generated/protocol";
 
-/** The quota every example on this page is drawn with. */
 export const EXAMPLE_REMAINING = 58;
 
 export const layoutTokens: { value: MenuBarLayoutToken; label: string; example: string }[] = [

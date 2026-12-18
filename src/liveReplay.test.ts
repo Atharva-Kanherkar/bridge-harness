@@ -10,7 +10,6 @@ function frame(sequence: number, sessionId = "s", kind = "turn.started", text: s
   };
 }
 
-/** A daemon holding `stored` frames per session, answering replay like `replay_session_events`. */
 function harness(stored: Record<string, AgentEvent[]> = {}) {
   const delivered: AgentEvent[] = [];
   const replay = vi.fn(async (sessionId: string, after: number, limit: number) =>

@@ -1,41 +1,12 @@
-/**
- * The flood: one turn, a hundred steps, in the shape the item-prefixed
- * emitter actually publishes it.
- *
- * Generated rather than written out. Four hundred hand-written frames would be
- * unreviewable, and the thing under test is a *shape* — a fresh reasoning item
- * between every tool item, four durable frames per step — not any particular
- * command. The recipe is the fixture; the numbers below are the contract.
- *
- * Frames per step mirror `codex.json` exactly:
- *
- * - a thought, as a transient delta plus a persisted completion;
- * - a command as started / output delta / completed, a file read as
- *   started / completed, a patch as started / completed.
- *
- * The turn opens with the user's message and a first thought, and closes with
- * a last thought and the reply — so a correct grouping draws five top-level
- * rows whatever the step count is.
- */
-
 import { asWireKind } from "../wire";
 import type { AgentEvent } from "../../types";
 
 type Step = "run" | "read" | "edit";
 
-/** What the collapsed run has to say about itself, at 100 steps. */
 export const FLOOD_SUMMARY = "Ran 62 commands, read 30 files, edited 8 files";
 
 export const FLOOD_STEPS = 100;
 
-/**
- * Exactly 62 commands, 30 reads and 8 patches, interleaved rather than left in
- * three blocks: a run that changes verb is the case the summary line and the
- * "Explored" chunking both have to survive.
- *
- * The cycle asks for one patch in ten; the quota grants eight and spends the
- * rest on commands, which is what makes the counts exact at any step count.
- */
 export function floodSteps(steps = FLOOD_STEPS): Step[] {
   const quota: Record<Step, number> = {
     run: Math.round(steps * 0.62),
@@ -53,7 +24,6 @@ export function floodSteps(steps = FLOOD_STEPS): Step[] {
   return order;
 }
 
-/** One turn of `steps` tool calls, as `bridgeApi.onAgentEvent` delivers it. */
 export function floodStream(steps = FLOOD_STEPS): AgentEvent[] {
   const events: AgentEvent[] = [];
   let sequence = 0;

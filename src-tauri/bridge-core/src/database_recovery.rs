@@ -1,25 +1,3 @@
-//! What happens when `bridge.db` is damaged.
-//!
-//! Opening (or migrating) the store can fail because the file is not a
-//! database or is malformed. That failure is classified here as *damaged*;
-//! every other failure (a locked file, no permission, a full disk, a schema
-//! newer than this build or schema syntax this SQLite cannot parse, a
-//! migration logic error) is *other* and keeps the
-//! hosts' existing behaviour. The open path gains no integrity check of its
-//! own: classification only reads the error opening already raised.
-//!
-//! For a damaged store a person may choose to restore the newest history
-//! snapshot that verifies, or to start fresh. Either way the damaged file and
-//! its `-wal`, `-shm` and `-journal` side files end up renamed to
-//! `<name>.damaged-<UTC timestamp>` in the data directory. A marker file,
-//! written before the first rename and removed after the last step, makes a
-//! recovery stopped at any point (a crash, a kill, a power cut) come back as
-//! damage on the next start, never as a silently created empty store; a
-//! failure undoes everything. Nothing is deleted and nothing runs on its own:
-//! a host calls [`recover`] only for a choice a person made, and only while
-//! it holds the data directory's ownership lease. See
-//! `docs/data-directory-and-recovery.md`.
-
 use crate::ownership::DataDirLease;
 use crate::{store, BridgeError};
 use chrono::Utc;
@@ -29,32 +7,20 @@ use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// The store's file name inside a data directory.
 pub const DATABASE_FILE: &str = "bridge.db";
 
-/// Where history snapshots live inside a data directory.
 pub const SNAPSHOT_DIR: &str = "history-snapshots";
 
-/// The `bridged` flag that recovers a damaged store for one start.
 pub const RECOVERY_FLAG: &str = "--recover-database";
 
-/// `bridged`'s exit code for "the store is damaged; start me with
-/// `--recover-database`". `EX_DATAERR` from `sysexits.h`: distinct from the
-/// generic failure (1) and the usage error (2), so the desktop app can tell a
-/// damaged store from every other way its daemon can die during startup.
 pub const DAMAGED_DATABASE_EXIT_CODE: u8 = 65;
 
-/// How an open or migration failure is classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenFailure {
-    /// The file is not a database or is malformed (`SQLITE_NOTADB`,
-    /// `SQLITE_CORRUPT`). Recovery may be offered.
     Damaged,
-    /// Anything else. Today's message and behaviour.
     Other,
 }
 
-/// Classify an error returned by `store::open` (or by boot, which marks it).
 pub fn classify(error: &BridgeError) -> OpenFailure {
     match error {
         BridgeError::DatabaseDamaged(_) => OpenFailure::Damaged,
@@ -63,10 +29,6 @@ pub fn classify(error: &BridgeError) -> OpenFailure {
     }
 }
 
-/// The only SQLite result codes that count as damage. SQLite also reports
-/// `SQLITE_CORRUPT` with "malformed database schema" when an older SQLite
-/// meets schema syntax a newer one wrote; that file is not damaged, so it is
-/// *other*.
 fn is_damage_code(error: &rusqlite::Error) -> bool {
     if let rusqlite::Error::SqliteFailure(_, Some(message)) = error {
         if message.starts_with("malformed database schema") {
@@ -79,10 +41,6 @@ fn is_damage_code(error: &rusqlite::Error) -> bool {
     )
 }
 
-/// Turn a damage error from `store::open` into `BridgeError::DatabaseDamaged`
-/// and leave every other error untouched. Boot applies it to the store open
-/// only, so damage a later query trips over is never mistaken for an open
-/// failure that recovery could act on.
 pub fn mark_damage(error: BridgeError) -> BridgeError {
     match error {
         BridgeError::Db(error) if is_damage_code(&error) => BridgeError::DatabaseDamaged(error),
@@ -90,17 +48,13 @@ pub fn mark_damage(error: BridgeError) -> BridgeError {
     }
 }
 
-/// What a person chose for a damaged store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryChoice {
-    /// Put the newest history snapshot that verifies in its place.
     RestoreSnapshot,
-    /// Let the normal open path create an empty store.
     StartFresh,
 }
 
 impl RecoveryChoice {
-    /// The `--recover-database` value.
     pub fn as_str(self) -> &'static str {
         match self {
             RecoveryChoice::RestoreSnapshot => "restore-snapshot",
@@ -117,24 +71,16 @@ impl RecoveryChoice {
     }
 }
 
-/// A history snapshot that passed every check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestorableSnapshot {
     pub database_path: PathBuf,
     pub manifest_path: PathBuf,
-    /// The snapshot's own creation time from its manifest (RFC 3339, UTC).
-    /// Everything written after it is lost by a restore.
     pub created_at: String,
     sha256: String,
 }
 
-/// The newest snapshot in `snapshot_dir` whose checksum matches its manifest,
-/// that opens read-only, whose schema this build supports, and that passes
-/// `PRAGMA integrity_check`. A snapshot failing any check is skipped and the
-/// next older one tried. Read-only: nothing in the directory is written.
 pub fn newest_restorable_snapshot(snapshot_dir: &Path) -> Option<RestorableSnapshot> {
     let mut pairs = store::valid_snapshot_pairs(snapshot_dir);
-    // The file name embeds the UTC timestamp, so name order is time order.
     pairs.sort_by(|left, right| right.database_file.cmp(&left.database_file));
     pairs.into_iter().find_map(|pair| {
         let manifest: store::HistorySnapshotManifest =
@@ -154,9 +100,6 @@ pub fn newest_restorable_snapshot(snapshot_dir: &Path) -> Option<RestorableSnaps
     })
 }
 
-/// Read-only open, a supported schema, and a clean integrity check. The file
-/// is opened `immutable` so checking it never creates `-wal` or `-shm` files
-/// next to a snapshot; its checksum was verified just before.
 fn snapshot_is_sound(path: &Path) -> bool {
     let Ok(connection) = Connection::open_with_flags(
         immutable_uri(path),
@@ -191,45 +134,23 @@ fn immutable_uri(path: &Path) -> String {
     uri
 }
 
-/// What [`recover`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryOutcome {
-    /// The store opened when recovery re-checked it, so nothing was moved
-    /// (apart from undoing a recovery that had stopped earlier).
     NotDamaged {
-        /// What undoing an earlier, stopped recovery kept aside under
-        /// `.failed-recovery-` names. Empty when there was none.
         kept_from_stopped_attempt: Vec<PathBuf>,
     },
-    /// The damaged files were moved aside and a store is in place.
     Recovered {
-        /// What undoing an earlier, stopped recovery kept aside under
-        /// `.failed-recovery-` names. Empty when there was none.
         kept_from_stopped_attempt: Vec<PathBuf>,
-        /// Where each damaged file now lives.
         moved_aside: Vec<PathBuf>,
-        /// The old store's migration backups and the history snapshot folder
-        /// as it was before recovery, each renamed with
-        /// `.before-recovery-<timestamp>`. Retention never prunes those names
-        /// and a later restore never looks there, so the new store's own
-        /// snapshots cannot push the pre-damage ones out.
         set_aside: Vec<PathBuf>,
-        /// The snapshot restored, for a restore. Its paths point into the
-        /// set-aside snapshot folder.
         restored: Option<RestorableSnapshot>,
     },
 }
 
-/// The line `bridged` writes to its log when a `--recover-database` run is
-/// over, whether it worked or not. The launcher gives a recovering daemon
-/// a long deadline only until this line appears, then the normal one.
 pub const RECOVERY_FINISHED_LINE: &str = "bridged: database recovery finished";
 
-/// The start of each log line naming a file the recovery kept from undoing
-/// a stopped attempt; the rest of the line is the path.
 pub const KEPT_LINE_PREFIX: &str = "bridged: kept from the recovery that had stopped: ";
 
-/// The paths named by [`KEPT_LINE_PREFIX`] lines in `log`.
 pub fn kept_paths_in_log(log: &str) -> Vec<PathBuf> {
     log.lines()
         .filter_map(|line| line.strip_prefix(KEPT_LINE_PREFIX))
@@ -237,27 +158,16 @@ pub fn kept_paths_in_log(log: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether `log` holds the [`RECOVERY_FINISHED_LINE`].
 pub fn recovery_finished_in_log(log: &str) -> bool {
     log.lines().any(|line| line.trim_end() == RECOVERY_FINISHED_LINE)
 }
 
-/// The file that says a recovery is under way. It is written and flushed
-/// before the first rename and removed only after the recovery finished or
-/// was fully undone, so a process stopped at any point in between leaves it
-/// behind. While it is there, boot reports the store as damaged (it never
-/// opens or creates `bridge.db`), and the next recovery first undoes the
-/// interrupted attempt from what it finds on disk.
 pub const RECOVERY_MARKER: &str = "bridge.db.recovering";
 
-/// Whether an earlier recovery in `data_dir` stopped before it finished.
 pub fn interrupted_recovery(data_dir: &Path) -> bool {
     std::fs::symlink_metadata(data_dir.join(RECOVERY_MARKER)).is_ok()
 }
 
-/// Boot's first check, before it opens the store: an interrupted recovery
-/// is reported as damage, so the host offers recovery instead of opening a
-/// half-made store or creating an empty one where the damaged store was.
 pub fn refuse_interrupted_recovery(data_dir: &Path) -> Result<(), BridgeError> {
     if !interrupted_recovery(data_dir) {
         return Ok(());
@@ -271,13 +181,6 @@ pub fn refuse_interrupted_recovery(data_dir: &Path) -> Result<(), BridgeError> {
     )))
 }
 
-/// The newest restorable snapshot for the recovery prompt, from the folder
-/// the recovery will actually restore from. After a stopped recovery, the
-/// recovery that follows first undoes it: a snapshot folder it had set aside
-/// goes back (and whatever is at `history-snapshots/` then is kept aside), so
-/// the prompt looks in the set-aside folder while it is still there. A record
-/// that cannot be read, or that names anything outside the data directory,
-/// offers nothing: that recovery stops before it restores.
 pub fn restorable_snapshot(data_dir: &Path) -> Option<RestorableSnapshot> {
     if !interrupted_recovery(data_dir) {
         return newest_restorable_snapshot(&data_dir.join(SNAPSHOT_DIR));
@@ -290,10 +193,6 @@ pub fn restorable_snapshot(data_dir: &Path) -> Option<RestorableSnapshot> {
     newest_restorable_snapshot(&folder)
 }
 
-/// Snapshot folders an earlier recovery set aside
-/// (`history-snapshots.before-recovery-<timestamp>`), oldest first. Nothing
-/// restores from them on its own; the data directory guide says how to by
-/// hand.
 pub fn snapshot_folders_kept_by_recovery(data_dir: &Path) -> Vec<PathBuf> {
     let prefix = format!("{SNAPSHOT_DIR}.before-recovery-");
     let mut folders: Vec<PathBuf> = std::fs::read_dir(data_dir)
@@ -308,24 +207,6 @@ pub fn snapshot_folders_kept_by_recovery(data_dir: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// Recover a damaged store in `data_dir` with a person's `choice`.
-///
-/// Refused unless `lease` is this process's lease on `data_dir`. An earlier
-/// recovery that stopped midway (its marker is still there) is undone first.
-/// Then the store is re-checked through the normal open path: a store that
-/// opens is left exactly where it is, and a failure that is not damage is
-/// returned with nothing moved.
-///
-/// The recovery writes its marker, makes and checks the restored copy under a
-/// pending name, sets the old migration backups aside, moves the damaged side
-/// files aside, swaps the restored copy into place in one step (on macOS) and
-/// renames the damaged store aside, sets the history snapshot folder aside,
-/// and opens the store (which creates an empty one for a fresh start). Any
-/// failure undoes all of it: whatever the attempt left under the store's
-/// names, and the pending copy, are kept as `<name>.failed-recovery-<timestamp>`,
-/// and every moved file goes back under its original name. Nothing is
-/// deleted. The marker is removed only after a finished recovery or a clean
-/// undo.
 pub fn recover(
     data_dir: &Path,
     lease: &DataDirLease,
@@ -344,8 +225,6 @@ pub fn recover(
     )
 }
 
-/// The points a recovery passes after its marker is written. Tests stop or
-/// fail the recovery at each one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Marker,
@@ -357,21 +236,14 @@ enum Step {
     AfterSwap,
     SetSnapshotsAside,
     Open,
-    /// The open has returned; the record has not been touched after it.
     Opened,
     Finish,
-    /// In an undo: the damaged store has been swapped back into place and
-    /// what was under `bridge.db` is at its old name, not yet kept aside.
     UndoAfterSwap,
 }
 
-/// Why a recovery stopped.
 #[derive(Debug)]
 enum Stop {
-    /// A step failed: undo and report.
     Fail(BridgeError),
-    /// Tests only: stop on the spot, as a killed process would, and leave
-    /// everything (marker included) as it is.
     Abandon,
 }
 
@@ -387,8 +259,6 @@ impl From<std::io::Error> for Stop {
     }
 }
 
-/// Every rename and swap recovery makes, a hook run at each [`Step`], and
-/// how often the record is touched while the store opens.
 struct Hooks<'a> {
     heartbeat: std::time::Duration,
     rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
@@ -403,7 +273,6 @@ enum MovedKind {
     SetAside,
 }
 
-/// One planned rename, by file name inside the data directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct PlannedMove {
     from: String,
@@ -411,24 +280,15 @@ struct PlannedMove {
     kind: MovedKind,
 }
 
-/// What the marker records: enough to undo the attempt from disk alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Marker {
     choice: String,
     stamp: String,
-    /// The damaged store, so the undo can find it wherever the attempt left it.
     store: StoreIdentity,
-    /// The restore's pending copy, by file name.
     pending: Option<String>,
-    /// Every rename, in the order the recovery makes them.
     moves: Vec<PlannedMove>,
 }
 
-/// How the undo recognises the damaged store under any name: its inode, its
-/// size and a hash of its first page. A rename keeps all three. The device
-/// is left out because it can change when a volume is mounted again. A copy
-/// (a data folder moved to another disk, or restored from a backup) gets a
-/// new inode and is not recognised.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoreIdentity {
     inode: u64,
@@ -436,7 +296,6 @@ struct StoreIdentity {
     head_sha256: String,
 }
 
-/// How much of the store's start the identity hashes: SQLite's default page.
 const IDENTITY_HEAD_BYTES: u64 = 4096;
 
 impl StoreIdentity {
@@ -453,20 +312,13 @@ impl StoreIdentity {
         })
     }
 
-    /// Whether the regular file at `path` is this store. A symlink never is:
-    /// its own inode is read, not its target's. A folder cannot be read.
     fn matches(&self, path: &Path) -> bool {
         StoreIdentity::of(path).is_ok_and(|found| found == *self)
     }
 }
 
-/// The side files SQLite may keep beside a store, in the order they move.
-/// The store file itself moves after them.
 const SIDE_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-/// The name the restore's pending copy is kept under when an undo sets it
-/// aside. After a stop during an undo it can hold what the attempt had put
-/// in place rather than a plain copy, so it is never deleted.
 const KEPT_COPY_NAME: &str = "bridge.db.restore-copy";
 
 fn recover_with(
@@ -484,8 +336,6 @@ fn recover_with(
     recover_now(data_dir, choice, hooks, kept.clone()).map_err(|error| after_undo(&error, &kept))
 }
 
-/// An error from a recovery that first undid a stopped one: the undo moved
-/// files, so "nothing was moved" no longer holds, and what it kept is named.
 fn after_undo(error: &BridgeError, kept: &[PathBuf]) -> BridgeError {
     let message = error.to_string().replace("Nothing was moved.", "Nothing else was moved.");
     BridgeError::Invalid(format!(
@@ -504,7 +354,6 @@ fn kept_sentence(kept: &[PathBuf]) -> String {
     format!(" What that attempt had made is kept at {}.", kept.join(", "))
 }
 
-/// The recovery itself, once no stopped recovery is left to undo.
 fn recover_now(
     data_dir: &Path,
     choice: RecoveryChoice,
@@ -512,8 +361,6 @@ fn recover_now(
     kept_from_stopped_attempt: Vec<PathBuf>,
 ) -> Result<RecoveryOutcome, BridgeError> {
     let database = data_dir.join(DATABASE_FILE);
-    // Re-check now, through the same path a start takes. A store that opens
-    // is healthy as far as recovery is concerned.
     if !database.try_exists()? {
         return Ok(RecoveryOutcome::NotDamaged { kept_from_stopped_attempt });
     }
@@ -525,8 +372,6 @@ fn recover_now(
         Err(error) if classify(&error) == OpenFailure::Damaged => {}
         Err(error) => return Err(error),
     }
-    // Found before anything moves: a restore with nothing to restore must
-    // leave the directory as it was.
     let snapshot = match choice {
         RecoveryChoice::RestoreSnapshot => Some(
             newest_restorable_snapshot(&data_dir.join(SNAPSHOT_DIR)).ok_or_else(|| {
@@ -551,10 +396,6 @@ fn recover_now(
     Ok(outcome(data_dir, &marker, snapshot, kept_from_stopped_attempt))
 }
 
-/// Undo a recovery a stopped process left behind, then drop its marker, and
-/// return what the undo kept aside. If anything cannot be put back the
-/// marker stays, so the next start asks again instead of opening whatever is
-/// under the store's name.
 fn finish_interrupted_recovery(data_dir: &Path, hooks: &Hooks<'_>) -> Result<Vec<PathBuf>, BridgeError> {
     let marker = read_marker(data_dir).map_err(|error| {
         BridgeError::Invalid(format!(
@@ -577,22 +418,12 @@ fn finish_interrupted_recovery(data_dir: &Path, hooks: &Hooks<'_>) -> Result<Vec
     Ok(report.kept)
 }
 
-/// How long after the record's time the attempt's own last write to the
-/// store may land. The record is touched after each step that writes under
-/// the store's names and every [`MARKER_HEARTBEAT`] while the store opens, so
-/// this covers only the step a stop cut short.
 const OWN_WRITE_ALLOWANCE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How often the record is touched while the store opens and migrates. Well
-/// inside [`OWN_WRITE_ALLOWANCE`].
 const MARKER_HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Run `work` while touching the record every `interval`, and stop touching
-/// it once `work` returns or panics.
 fn with_marker_heartbeat<T>(data_dir: &Path, interval: std::time::Duration, work: impl FnOnce() -> T) -> T {
     use std::sync::atomic::{AtomicBool, Ordering};
-    /// Ends the heartbeat when dropped, so a panic in `work` cannot leave
-    /// the scope waiting on it.
     struct EndBeat<'a> {
         done: &'a AtomicBool,
         beat: std::thread::Thread,
@@ -610,8 +441,6 @@ fn with_marker_heartbeat<T>(data_dir: &Path, interval: std::time::Duration, work
             if done.load(Ordering::SeqCst) {
                 break;
             }
-            // A record that cannot be touched only makes a later undo more
-            // cautious.
             touch_marker(data_dir).ok();
         });
         let _end = EndBeat { done: &done, beat: beat.thread().clone() };
@@ -619,14 +448,8 @@ fn with_marker_heartbeat<T>(data_dir: &Path, interval: std::time::Duration, work
     })
 }
 
-/// Refuse to undo when the store under `bridge.db` is not the damaged one,
-/// opens, and was written after the record: a Bridge build that does not
-/// know the record may have used it since. Moving it aside on its own could
-/// hide newer work, so the person decides by hand.
 fn refuse_if_used_since(data_dir: &Path, marker: &Marker) -> Result<(), BridgeError> {
     let database = data_dir.join(DATABASE_FILE);
-    // Only a store that opens can hold newer work; a missing file or a
-    // folder does not open either.
     if marker.store.matches(&database) || !opens_cleanly(&database) {
         return Ok(());
     }
@@ -650,8 +473,6 @@ fn refuse_if_used_since(data_dir: &Path, marker: &Marker) -> Result<(), BridgeEr
     }
 }
 
-/// A read-only probe that changes nothing on disk: the file is opened
-/// `immutable`, so no `-wal` or `-shm` file is made or read.
 fn opens_cleanly(path: &Path) -> bool {
     Connection::open_with_flags(
         immutable_uri(path),
@@ -661,9 +482,6 @@ fn opens_cleanly(path: &Path) -> bool {
     .is_ok()
 }
 
-/// Mark the record as no older than the attempt's latest write under the
-/// store's names, so a later undo can tell those writes from a store used
-/// since (see [`refuse_if_used_since`]).
 fn touch_marker(data_dir: &Path) -> std::io::Result<()> {
     let file = std::fs::OpenOptions::new().write(true).open(data_dir.join(RECOVERY_MARKER))?;
     file.set_modified(std::time::SystemTime::now())?;
@@ -708,8 +526,6 @@ fn outcome(
 }
 
 fn require_lease(data_dir: &Path, lease: &DataDirLease) -> Result<(), BridgeError> {
-    // A path that cannot be resolved is not one this process can be shown
-    // to own, so it is refused.
     let same_directory = |left: &Path, right: &Path| {
         matches!((left.canonicalize(), right.canonicalize()), (Ok(left), Ok(right)) if left == right)
     };
@@ -724,8 +540,6 @@ fn require_lease(data_dir: &Path, lease: &DataDirLease) -> Result<(), BridgeErro
     Ok(())
 }
 
-/// Every rename this recovery will make, with free target names, and the
-/// damaged store's identity. Nothing is moved here.
 fn plan(data_dir: &Path, choice: RecoveryChoice, stamp: &str, restoring: bool) -> Result<Marker, BridgeError> {
     let store = StoreIdentity::of(&data_dir.join(DATABASE_FILE))?;
     let mut moves = Vec::new();
@@ -736,16 +550,12 @@ fn plan(data_dir: &Path, choice: RecoveryChoice, stamp: &str, restoring: bool) -
         })?;
         Ok(PlannedMove { from: from.to_owned(), to, kind })
     };
-    // The old store's migration backups first, under a name retention does
-    // not parse, so the open at the end cannot prune them.
     for backup in migration_backups(data_dir)? {
         let Some(name) = backup.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
         moves.push(planned(name, format!("{name}.before-recovery-{stamp}"), MovedKind::SetAside)?);
     }
-    // The damaged store and its side files share one name ending, so they
-    // are found together.
     let store_names = present_store_names(data_dir);
     let tail = free_group_tail(data_dir, &store_names, &format!(".damaged-{stamp}"))?;
     for name in store_names {
@@ -764,7 +574,6 @@ fn plan(data_dir: &Path, choice: RecoveryChoice, stamp: &str, restoring: bool) -
     Ok(Marker { choice: choice.as_str().to_owned(), stamp: stamp.to_owned(), store, pending, moves })
 }
 
-/// The store's own names that exist now: its side files, then `bridge.db`.
 fn present_store_names(data_dir: &Path) -> Vec<String> {
     SIDE_SUFFIXES
         .iter()
@@ -774,9 +583,6 @@ fn present_store_names(data_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// One name ending, `tail` or `tail-2`, `tail-3`, ..., free for every name
-/// in `names`, so a store and its side files set aside together keep one
-/// ending and are found together.
 fn free_group_tail(data_dir: &Path, names: &[String], tail: &str) -> std::io::Result<String> {
     for attempt in 1..=1000_u32 {
         let candidate = if attempt == 1 { tail.to_owned() } else { format!("{tail}-{attempt}") };
@@ -793,14 +599,11 @@ fn free_group_tail(data_dir: &Path, names: &[String], tail: &str) -> std::io::Re
     ))
 }
 
-/// Write the marker under a draft name, flush it, and rename it into place,
-/// so a marker that exists is always whole.
 fn write_marker(data_dir: &Path, marker: &Marker) -> Result<(), BridgeError> {
     let bytes = serde_json::to_vec_pretty(marker)
         .map_err(|error| BridgeError::Invalid(format!("Could not write the recovery record: {error}.")))?;
     let draft = free_name(data_dir, &format!(".{RECOVERY_MARKER}-{}.draft", marker.stamp))?;
     if let Err(error) = place_marker(data_dir, &draft, &bytes) {
-        // A draft left here is removed by the next recovery.
         std::fs::remove_file(&draft).ok();
         return Err(BridgeError::Invalid(format!(
             "Could not write the recovery record: {error}. Nothing was moved."
@@ -817,7 +620,6 @@ fn place_marker(data_dir: &Path, draft: &Path, bytes: &[u8]) -> std::io::Result<
     sync_directory(data_dir)
 }
 
-/// The record, checked before any of its names is joined to `data_dir`.
 fn read_marker(data_dir: &Path) -> Result<Marker, BridgeError> {
     let bytes = std::fs::read(data_dir.join(RECOVERY_MARKER))?;
     let marker: Marker = serde_json::from_slice(&bytes).map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -825,11 +627,6 @@ fn read_marker(data_dir: &Path) -> Result<Marker, BridgeError> {
     Ok(marker)
 }
 
-/// Every name in the record must be one this module would have written: a
-/// single plain name inside the data directory, moving one of the store's
-/// own files to its `.damaged-` or `.before-recovery-` name. A record edited
-/// by hand or damaged on disk is refused whole, so nothing outside the data
-/// directory (or outside the store's files) is ever renamed or read.
 fn check_marker(marker: &Marker) -> Result<(), String> {
     if chrono::NaiveDateTime::parse_from_str(&marker.stamp, store::MIGRATION_BACKUP_TIMESTAMP_FORMAT).is_err() {
         return Err(format!("its time {:?} is not one recovery writes", marker.stamp));
@@ -863,13 +660,9 @@ fn check_marker(marker: &Marker) -> Result<(), String> {
     Ok(())
 }
 
-/// One normal path component: not empty, not `.` or `..`, no separator, not
-/// absolute.
 fn plain_name(name: &str) -> Result<(), String> {
     let mut components = Path::new(name).components();
     match (components.next(), components.next()) {
-        // `components` drops a trailing `/` or `/.`, so the name itself must
-        // have no separator.
         (Some(std::path::Component::Normal(_)), None) if !name.contains('/') => Ok(()),
         _ => Err(format!("{name:?} is not a plain file name")),
     }
@@ -881,8 +674,6 @@ fn remove_marker(data_dir: &Path) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// A draft is never the marker: the marker only exists once its draft was
-/// whole and renamed. A draft left by a stopped process is removed.
 fn remove_marker_drafts(data_dir: &Path) {
     let prefix = format!(".{RECOVERY_MARKER}-");
     for entry in std::fs::read_dir(data_dir).into_iter().flatten().flatten() {
@@ -896,7 +687,6 @@ fn remove_marker_drafts(data_dir: &Path) {
     }
 }
 
-/// Everything after the marker is written, in order.
 fn run_recovery(
     data_dir: &Path,
     marker: &Marker,
@@ -905,7 +695,6 @@ fn run_recovery(
 ) -> Result<(), Stop> {
     let database = data_dir.join(DATABASE_FILE);
     (hooks.before)(Step::Marker, &data_dir.join(RECOVERY_MARKER))?;
-    // The copy needs nothing moved, so it is made and checked first.
     let pending = marker.pending.as_ref().map(|name| data_dir.join(name));
     if let (Some(snapshot), Some(pending)) = (snapshot, &pending) {
         copy_and_check(snapshot, pending, hooks)?;
@@ -931,9 +720,6 @@ fn run_recovery(
     let store_aside = data_dir.join(&store_move.to);
     (hooks.before)(Step::PlaceStore, &database)?;
     match &pending {
-        // One exchange puts the restored copy in place, so there is never a
-        // moment without a bridge.db; the damaged store then leaves the
-        // pending name for its .damaged- one.
         Some(pending) => {
             if (hooks.swap)(pending, &database)? {
                 (hooks.before)(Step::AfterSwap, pending)?;
@@ -946,17 +732,10 @@ fn run_recovery(
         }
         None => rename(hooks, &database, &store_aside)?,
     }
-    // Before the open, so the new store's retention never sees the
-    // snapshots taken before the damage.
     (hooks.before)(Step::SetSnapshotsAside, &data_dir.join(SNAPSHOT_DIR))?;
     if let Some(entry) = marker.moves.iter().find(|entry| entry.from == SNAPSHOT_DIR) {
         rename_planned(data_dir, entry, hooks)?;
     }
-    // The normal open path: migrations run on a restored store, and a fresh
-    // one is created when nothing is there. Migrating a large restored store
-    // can take minutes, so the record is touched while it runs: a stop
-    // during it still leaves the record within the allowance of the open's
-    // own writes (see `refuse_if_used_since`).
     with_marker_heartbeat(data_dir, hooks.heartbeat, || -> Result<(), Stop> {
         (hooks.before)(Step::Open, &database)?;
         drop(store::open(&database)?);
@@ -981,8 +760,6 @@ fn rename(hooks: &Hooks<'_>, from: &Path, to: &Path) -> Result<(), BridgeError> 
         .map_err(|error| BridgeError::Invalid(format!("Could not move {} to {}: {error}.", from.display(), to.display())))
 }
 
-/// `bridge.db.backup-*` files in `data_dir`, named exactly as the store's
-/// migration backups and their pending copies are.
 fn migration_backups(data_dir: &Path) -> Result<Vec<PathBuf>, BridgeError> {
     let prefix = format!("{DATABASE_FILE}.backup-");
     let mut backups: Vec<PathBuf> = std::fs::read_dir(data_dir)?
@@ -1004,7 +781,6 @@ fn migration_backups(data_dir: &Path) -> Result<Vec<PathBuf>, BridgeError> {
     Ok(backups)
 }
 
-/// What an undo could not do, and what it kept.
 #[derive(Debug, Default)]
 struct UndoReport {
     problems: Vec<String>,
@@ -1012,8 +788,6 @@ struct UndoReport {
 }
 
 impl UndoReport {
-    /// Move whatever is at `path` out of the way under a
-    /// `.failed-recovery-<stamp>` name. It came from the attempt.
     fn keep_aside(&mut self, hooks: &Hooks<'_>, data_dir: &Path, path: &Path, stamp: &str) {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             return;
@@ -1021,8 +795,6 @@ impl UndoReport {
         self.keep_aside_as(hooks, data_dir, path, name, stamp);
     }
 
-    /// [`UndoReport::keep_aside`] under `name`, for a file that is now at
-    /// another name than the one it was made under.
     fn keep_aside_as(&mut self, hooks: &Hooks<'_>, data_dir: &Path, path: &Path, name: &str, stamp: &str) {
         let moved = free_name(data_dir, &format!("{name}.failed-recovery-{stamp}"))
             .map_err(BridgeError::from)
@@ -1033,7 +805,6 @@ impl UndoReport {
         }
     }
 
-    /// Move `path` to `to`, a name already chosen as free.
     fn keep_at(&mut self, hooks: &Hooks<'_>, path: &Path, to: PathBuf) {
         match rename(hooks, path, &to) {
             Ok(()) => self.kept.push(to),
@@ -1041,7 +812,6 @@ impl UndoReport {
         }
     }
 
-    /// A hook stopped the undo: on the spot for [`Stop::Abandon`].
     fn stopped(&mut self, stop: Stop) {
         match stop {
             Stop::Fail(error) => self.problems.push(error.to_string()),
@@ -1050,10 +820,6 @@ impl UndoReport {
     }
 }
 
-/// Undo an attempt from what is on disk and its marker. Safe to run again
-/// on a half-undone directory: a rename already undone is skipped. Deletes
-/// nothing: whatever the attempt made, the restore's pending copy included,
-/// is kept under a `.failed-recovery-` name.
 fn undo(data_dir: &Path, marker: &Marker, hooks: &Hooks<'_>) -> UndoReport {
     let mut report = UndoReport::default();
     let database = data_dir.join(DATABASE_FILE);
@@ -1080,15 +846,11 @@ fn undo(data_dir: &Path, marker: &Marker, hooks: &Hooks<'_>) -> UndoReport {
             return report;
         }
     }
-    // Usually a plain copy of a snapshot, but after a stop during an earlier
-    // undo it can hold what the attempt had put in place: kept, never deleted.
     if let Some(pending) =
         pending.filter(|path| std::fs::symlink_metadata(path).is_ok() && !marker.store.matches(path))
     {
         report.keep_aside_as(hooks, data_dir, &pending, KEPT_COPY_NAME, &marker.stamp);
     }
-    // Every other rename, last first. A name the attempt filled again is
-    // kept aside before the original goes back.
     for entry in marker.moves.iter().rev().filter(|entry| entry.from != DATABASE_FILE) {
         let (from, to) = (data_dir.join(&entry.from), data_dir.join(&entry.to));
         if std::fs::symlink_metadata(&to).is_err() {
@@ -1101,8 +863,6 @@ fn undo(data_dir: &Path, marker: &Marker, hooks: &Hooks<'_>) -> UndoReport {
             report.problems.push(format!("{} could not be put back: {error}", entry.from));
         }
     }
-    // The old backups are back under their names, so any other backup is
-    // one the attempt's open made.
     let planned: Vec<PathBuf> = marker.moves.iter().map(|entry| data_dir.join(&entry.from)).collect();
     for backup in migration_backups(data_dir).unwrap_or_default() {
         if !planned.contains(&backup) {
@@ -1115,15 +875,8 @@ fn undo(data_dir: &Path, marker: &Marker, hooks: &Hooks<'_>) -> UndoReport {
     report
 }
 
-/// Put the damaged store at `found` back as `bridge.db`. Whatever the
-/// attempt left under the store's names is kept aside, the store and its
-/// side files under one `.failed-recovery-<stamp>` ending so they stay
-/// together. Where the platform can, one exchange swaps the damaged store
-/// in, so there is never a moment without a `bridge.db`.
 fn put_store_back(data_dir: &Path, found: &Path, marker: &Marker, hooks: &Hooks<'_>, report: &mut UndoReport) {
     let database = data_dir.join(DATABASE_FILE);
-    // `bridge.db` is among the names whenever it is there; when it is not,
-    // only side files are kept aside and the damaged store is renamed back.
     let names = present_store_names(data_dir);
     let tail = match free_group_tail(data_dir, &names, &format!(".failed-recovery-{}", marker.stamp)) {
         Ok(tail) => tail,
@@ -1146,7 +899,6 @@ fn put_store_back(data_dir: &Path, found: &Path, marker: &Marker, hooks: &Hooks<
         return;
     }
     match (hooks.swap)(found, &database) {
-        // `found` now holds what the attempt had put in place.
         Ok(true) => {
             if let Err(stop) = (hooks.before)(Step::UndoAfterSwap, found) {
                 report.stopped(stop);
@@ -1169,13 +921,7 @@ fn put_store_back(data_dir: &Path, found: &Path, marker: &Marker, hooks: &Hooks<
     }
 }
 
-/// Undo a recovery that failed after its marker was written, and return the
-/// error to report. The marker goes only after a clean undo.
 fn roll_back(data_dir: &Path, marker: &Marker, hooks: &Hooks<'_>, error: &BridgeError) -> BridgeError {
-    // The failed step may have written under the store's names. If the undo
-    // leaves problems, a later undo must still count those writes as the
-    // attempt's own. A record that cannot be touched only makes that later
-    // undo more cautious.
     touch_marker(data_dir).ok();
     let mut report = undo(data_dir, marker, hooks);
     if report.problems.is_empty() {
@@ -1202,8 +948,6 @@ fn roll_back(data_dir: &Path, marker: &Marker, hooks: &Hooks<'_>, error: &Bridge
     BridgeError::Invalid(message)
 }
 
-/// `base` in `data_dir`, or `base` with `-2`, `-3`, ... when that is taken.
-/// The rename that follows refuses to replace a name taken in between.
 fn free_name(data_dir: &Path, base: &str) -> std::io::Result<PathBuf> {
     for attempt in 1..=1000_u32 {
         let candidate = if attempt == 1 {
@@ -1221,11 +965,6 @@ fn free_name(data_dir: &Path, base: &str) -> std::io::Result<PathBuf> {
     ))
 }
 
-/// Rename `from` to `to`, failing rather than replacing anything at `to`.
-/// macOS does this in one call (`renamex_np` with `RENAME_EXCL`); on a volume
-/// that does not support it, and on other platforms, the check and the rename
-/// are two steps, safe here only because the data directory is held under
-/// the ownership lease.
 fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -1244,28 +983,21 @@ fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
-/// Exchange the files at two names in one step. `Ok(false)` where the
-/// platform or the volume cannot; nothing has moved then.
 #[cfg(target_os = "macos")]
 fn swap_names(left: &Path, right: &Path) -> std::io::Result<bool> {
     renamex(left, right, libc::RENAME_SWAP)
 }
 
-/// Exchange the files at two names in one step. Not available here, so
-/// callers fall back to two renames.
 #[cfg(not(target_os = "macos"))]
 fn swap_names(_left: &Path, _right: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-/// `renamex_np` with `flags`. `Ok(false)` when the volume does not support
-/// the flag.
 #[cfg(target_os = "macos")]
 fn renamex(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<bool> {
     use std::os::unix::ffi::OsStrExt;
     let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
     let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
     let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), flags) };
     if result == 0 {
         return Ok(true);
@@ -1281,13 +1013,9 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
     std::fs::File::open(directory)?.sync_all()
 }
 
-/// Copy the snapshot to the pending name beside the store, flush it, and
-/// check the copy against the manifest. The snapshot itself stays where it
-/// is, and nothing is renamed yet.
 fn copy_and_check(snapshot: &RestorableSnapshot, pending: &Path, hooks: &Hooks<'_>) -> Result<(), Stop> {
     let directory = pending.parent().unwrap_or_else(|| Path::new("."));
     (hooks.before)(Step::Copy, pending)?;
-    // A new file only: an existing one at the pending name is never written over.
     let mut source = std::fs::File::open(&snapshot.database_path)?;
     let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).open(pending)?;
     std::io::copy(&mut source, &mut copy)?;
@@ -1311,7 +1039,6 @@ mod tests {
     use rusqlite::params;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A real store with a few hundred rows, so its tables span many pages.
     fn healthy_store(data_dir: &Path) -> PathBuf {
         let path = data_dir.join(DATABASE_FILE);
         let connection = store::open(&path).unwrap();
@@ -1331,8 +1058,6 @@ mod tests {
         path
     }
 
-    /// A connection holding an exclusive lock on a store in WAL mode, the
-    /// mode `store::open` leaves every store in.
     fn wal_lock_holder(path: &Path) -> Connection {
         let holder = Connection::open(path).unwrap();
         let mode: String = holder.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
@@ -1383,7 +1108,6 @@ mod tests {
         path
     }
 
-    /// Page 1 (header and schema) intact, every other page overwritten.
     fn broken_page_store(data_dir: &Path) -> PathBuf {
         let path = healthy_store(data_dir);
         let page_size = {
@@ -1398,8 +1122,6 @@ mod tests {
         path
     }
 
-    /// A snapshot pair in `history-snapshots/`, exported from a store with
-    /// `rows` probe rows, named so that `order` sorts it (higher is newer).
     fn snapshot(data_dir: &Path, order: u32, rows: usize) -> RestorableSnapshot {
         let source_dir = tempfile::tempdir().unwrap();
         let source = store::open(&source_dir.path().join("source.db")).unwrap();
@@ -1413,7 +1135,6 @@ mod tests {
         }
         let snapshot_dir = data_dir.join(SNAPSHOT_DIR);
         let (database_path, manifest_path) = store::export_history_snapshot(&source, &snapshot_dir).unwrap();
-        // Rename to a fixed timestamp so tests control the order.
         let stem = format!("bridge-history-2026010{order}T000000000000Z-{order:032}");
         let renamed_database = snapshot_dir.join(format!("{stem}.sqlite"));
         let renamed_manifest = snapshot_dir.join(format!("{stem}.manifest.json"));
@@ -1493,7 +1214,7 @@ mod tests {
         let result = store::open(&path);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let error = match result {
-            Ok(_) => return, // running as root: permissions do not apply
+            Ok(_) => return,
             Err(error) => error,
         };
         assert_eq!(classify(&error), OpenFailure::Other, "{error}");
@@ -1541,13 +1262,10 @@ mod tests {
         let good = snapshot(fixture.path(), 1, 3);
         let bad_checksum = snapshot(fixture.path(), 2, 4);
         let damaged = snapshot(fixture.path(), 3, 5);
-        // A changed byte at the end: the checksum no longer matches.
         let mut bytes = std::fs::read(&bad_checksum.database_path).unwrap();
         let last = bytes.len() - 1;
         bytes[last] ^= 0xff;
         std::fs::write(&bad_checksum.database_path, bytes).unwrap();
-        // A damaged file whose manifest matches it, so only the open and the
-        // integrity check can reject it.
         let mut bytes = std::fs::read(&damaged.database_path).unwrap();
         let page = 4096.min(bytes.len() / 2);
         let length = bytes.len();
@@ -1577,7 +1295,6 @@ mod tests {
         assert_eq!(newest_restorable_snapshot(&fixture.path().join(SNAPSHOT_DIR)), None);
     }
 
-    /// The damaged store plus side files with known bytes.
     fn damaged_with_side_files(data_dir: &Path) -> Vec<(&'static str, Vec<u8>)> {
         let path = random_store(data_dir);
         std::fs::write(path.with_file_name("bridge.db-wal"), b"wal bytes").unwrap();
@@ -1602,9 +1319,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} was not moved aside: {moved:?}"));
             assert_eq!(aside.parent(), Some(data_dir));
             if *name == "bridge.db-shm" {
-                // SQLite rebuilds the shared-memory index whenever a
-                // connection opens the store, as the failed boot open already
-                // did. It holds no data of its own; it is moved, not compared.
                 continue;
             }
             assert_eq!(&std::fs::read(aside).unwrap(), bytes, "{name} kept its bytes");
@@ -1696,7 +1410,6 @@ mod tests {
         let error = recover_with(data_dir, &lease, RecoveryChoice::RestoreSnapshot, &hooks).unwrap_err();
         assert!(error.to_string().contains("injected"), "{error}");
         assert!(error.to_string().contains("rolled back"), "{error}");
-        // The checked copy is kept, not deleted, and the error names it.
         let kept: Vec<String> =
             listing(data_dir).into_iter().filter(|name| name.contains(".failed-recovery-")).collect();
         assert_eq!(kept.len(), 1, "{kept:?}");
@@ -1707,7 +1420,6 @@ mod tests {
         assert_eq!(others, before, "nothing else changed");
         for (name, bytes) in &originals {
             if *name == "bridge.db-shm" {
-                // Rebuilt by SQLite on every open attempt; see assert_moved_aside.
                 assert!(data_dir.join(name).exists());
                 continue;
             }
@@ -1726,7 +1438,7 @@ mod tests {
         let result = recover(data_dir, &lease, RecoveryChoice::StartFresh);
         std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         if result.is_ok() {
-            return; // running as root: permissions do not apply
+            return;
         }
         assert_eq!(listing(data_dir), before);
     }
@@ -1757,9 +1469,6 @@ mod tests {
         }
     }
 
-    /// A draft record left by a process stopped while writing it is never
-    /// the record, and the next recovery removes it. Names that only look
-    /// alike, and a folder with a draft's name, stay.
     #[test]
     fn a_draft_record_left_by_a_stop_is_removed() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1813,9 +1522,6 @@ mod tests {
         assert_eq!(listing(data_dir), before);
     }
 
-    /// The lease and the recovery may name the same directory by different
-    /// paths (a symlink, as `/var` is on macOS): that is still this
-    /// process's lease, and the recovery runs.
     #[test]
     fn the_lease_counts_for_the_same_directory_under_another_path() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1829,8 +1535,6 @@ mod tests {
         assert!(matches!(outcome, RecoveryOutcome::Recovered { .. }), "{outcome:?}");
     }
 
-    /// Owning the data directory is not enough: the lease handed in must be
-    /// that directory's, not another one this process also holds.
     #[test]
     fn a_lease_for_another_directory_is_refused_even_while_this_one_is_held() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1845,8 +1549,6 @@ mod tests {
         assert_eq!(listing(data_dir), before);
     }
 
-    /// Two real migration backups of the old store, as `store::open` names
-    /// them. Retention would keep one of them and delete the other.
     fn old_migration_backups(data_dir: &Path) -> Vec<(String, Vec<u8>)> {
         let source_dir = tempfile::tempdir().unwrap();
         let source = healthy_store(source_dir.path());
@@ -1864,9 +1566,6 @@ mod tests {
         listing(&data_dir.join(SNAPSHOT_DIR))
     }
 
-    /// A rollback journal SQLite does not treat as hot: its first byte is
-    /// zero. A hot journal makes the read-only open fail with
-    /// `SQLITE_READONLY_ROLLBACK`, which is not damage, so recovery refuses.
     const COLD_JOURNAL: &[u8] = b"\0journal bytes";
 
     #[test]
@@ -1909,8 +1608,6 @@ mod tests {
         std::fs::write(data_dir.join("bridge.db-journal"), COLD_JOURNAL).unwrap();
         let order = std::cell::RefCell::new(Vec::<String>::new());
         let recording = |from: &Path, to: &Path| {
-            // A process killed just before this rename would leave the
-            // directory as it is now: the store must still be in place.
             assert!(data_dir.join(DATABASE_FILE).exists(), "the store moved before {from:?}");
             order.borrow_mut().push(from.file_name().unwrap().to_string_lossy().into_owned());
             rename_no_clobber(from, to)
@@ -1924,9 +1621,6 @@ mod tests {
         );
     }
 
-    /// The data directory a stopped or failed recovery works on: a damaged
-    /// store with side files, two old migration backups and one snapshot of
-    /// three rows.
     struct Scene {
         fixture: tempfile::TempDir,
         lease: DataDirLease,
@@ -1953,8 +1647,6 @@ mod tests {
             self.fixture.path()
         }
 
-        /// The directory is as it was before the attempt, apart from what
-        /// the attempt made, which is kept under `.failed-recovery-` names.
         fn assert_as_before(&self, case: &str) {
             let data_dir = self.dir();
             let after: Vec<String> = listing(data_dir)
@@ -1966,7 +1658,7 @@ mod tests {
             assert!(damaged_names(data_dir).is_empty(), "{case}");
             for (name, bytes) in &self.originals {
                 if *name == "bridge.db-shm" {
-                    continue; // rebuilt by SQLite on an open attempt
+                    continue;
                 }
                 assert_eq!(&std::fs::read(data_dir.join(name)).unwrap(), bytes, "{case}: {name}");
             }
@@ -1978,9 +1670,6 @@ mod tests {
             assert_eq!(classify(&error), OpenFailure::Damaged, "{case}: the next start asks again");
         }
 
-        /// A finished recovery: the damaged files and old backups kept with
-        /// their bytes, the snapshot folder set aside whole, the right store
-        /// in place, and nothing of the recovery's own left behind.
         fn assert_recovered(&self, outcome: RecoveryOutcome, choice: RecoveryChoice, case: &str) {
             let data_dir = self.dir();
             let RecoveryOutcome::Recovered { moved_aside, set_aside, restored, .. } = outcome else {
@@ -2051,11 +1740,6 @@ mod tests {
         restore.chain(fresh).collect()
     }
 
-    /// For each step, a failure there undoes everything: every moved file is
-    /// back under its original name, the partial copy is kept aside, whatever the
-    /// attempt made is kept under a `.failed-recovery-` name, the marker is
-    /// removed, and the next start finds the store damaged again. Run with
-    /// the one-step swap and with the two-rename fallback.
     #[test]
     fn a_failure_after_the_move_rolls_back_at_every_step() {
         for swap in [&swap_names as &dyn Fn(&Path, &Path) -> std::io::Result<bool>, &unsupported_swap] {
@@ -2068,14 +1752,11 @@ mod tests {
                     }
                     reached.set(true);
                     match step {
-                        // A copy that died halfway.
                         Step::Copy => {
                             std::fs::write(path, b"half a copy")?;
                             Err(Stop::Fail(BridgeError::Invalid("injected copy failure".into())))
                         }
-                        // A copy whose bytes changed: the real checksum rejects it.
                         Step::Checksum => Ok(std::fs::write(path, noise(8192, 5))?),
-                        // The store in place does not open: the real open fails.
                         Step::Open => Ok(std::fs::write(path, noise(64 * 1024, 9))?),
                         _ => Err(Stop::Fail(BridgeError::Invalid("injected failure".into()))),
                     }
@@ -2091,10 +1772,6 @@ mod tests {
         }
     }
 
-    /// A process stopped at any step (the test abandons the recovery there,
-    /// leaving the directory exactly as a kill would) comes back as damage on
-    /// the next start, and the recovery the person then chooses undoes the
-    /// stopped attempt and finishes with the right store.
     #[test]
     fn a_stop_at_any_step_leads_to_a_prompt_and_then_a_correct_store() {
         for swap in [&swap_names as &dyn Fn(&Path, &Path) -> std::io::Result<bool>, &unsupported_swap] {
@@ -2157,13 +1834,9 @@ mod tests {
 
     #[test]
     fn an_interrupted_recovery_boots_as_damaged_and_creates_nothing() {
-        // Boot re-registers the process-wide managed root; hold the shared
-        // lock so tests that count walks under that root are not perturbed.
         let _managed_root_guard = crate::managed_runtime::MANAGED_ROOT_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        // Stopped with no store in place, and stopped with a new store made
-        // but not yet confirmed.
         for (stopping_step, store_in_place) in [(Step::SetSnapshotsAside, false), (Step::Finish, true)] {
             let scene = Scene::new();
             let stop = |step: Step, _: &Path| -> Result<(), Stop> {
@@ -2201,7 +1874,6 @@ mod tests {
         let seen_at_open = std::cell::RefCell::new(None);
         let check_open = |step: Step, _: &Path| -> Result<(), Stop> {
             if step == Step::Open {
-                // The snapshots are already set aside when the store opens.
                 *seen_at_open.borrow_mut() = Some((
                     scene.dir().join(SNAPSHOT_DIR).exists(),
                     snapshot_folders_kept_by_recovery(scene.dir()).len(),
@@ -2237,7 +1909,6 @@ mod tests {
         assert_eq!(std::fs::read(&right).unwrap(), b"left");
     }
 
-    /// Run a recovery and abandon it at `step`, as a kill there would.
     fn stop_at(scene: &Scene, choice: RecoveryChoice, step: Step) {
         let stop = |reached: Step, _: &Path| -> Result<(), Stop> {
             if reached == step {
@@ -2250,8 +1921,6 @@ mod tests {
         assert!(interrupted_recovery(scene.dir()), "stopped at {step:?}: the record stays");
     }
 
-    /// Every file under `directory`, by name, with its bytes. `-shm` files
-    /// are left out: SQLite rebuilds them on any open.
     fn contents(directory: &Path) -> Vec<(String, Vec<u8>)> {
         listing(directory)
             .into_iter()
@@ -2276,7 +1945,6 @@ mod tests {
         std::fs::metadata(data_dir.join(RECOVERY_MARKER)).unwrap().modified().unwrap()
     }
 
-    /// The heartbeat touches the record while its work runs, and not after.
     #[test]
     fn the_heartbeat_touches_the_record_while_its_work_runs() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2299,24 +1967,17 @@ mod tests {
         assert!(panicked.is_err(), "a panic in the work ends the heartbeat instead of hanging");
     }
 
-    /// An open that migrates for a long time, stopped right after its last
-    /// write: the record stayed within the allowance of that write, so the
-    /// next recovery undoes the attempt and restores instead of refusing it
-    /// as a store used since.
     #[test]
     fn a_stop_during_a_long_open_is_undone_and_recovered() {
         let scene = Scene::new();
         let data_dir = scene.dir();
         let long_open = |step: Step, path: &Path| -> Result<(), Stop> {
             match step {
-                // The open has been migrating for two hours when its last
-                // write lands; the heartbeat keeps touching the record.
                 Step::Open => {
                     set_marker_time(data_dir, std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60));
                     std::thread::sleep(std::time::Duration::from_millis(300));
                     Ok(())
                 }
-                // The migration's last write, then a kill.
                 Step::Opened => {
                     Connection::open(path)
                         .unwrap()
@@ -2341,10 +2002,6 @@ mod tests {
         scene.assert_recovered(outcome, RecoveryChoice::RestoreSnapshot, "after a stop during a long open");
     }
 
-    /// Only a store that opens can hold newer work. A file at `bridge.db`
-    /// that does not open, written long after the record, is the attempt's
-    /// leftover as far as the undo is concerned: it is kept aside and the
-    /// recovery goes on.
     #[test]
     fn a_later_file_that_does_not_open_is_not_taken_for_newer_work() {
         let scene = Scene::new();
@@ -2360,8 +2017,6 @@ mod tests {
         scene.assert_recovered(outcome, RecoveryChoice::StartFresh, "a later file that does not open");
     }
 
-    /// The allowance is inclusive: a store changed exactly one allowance after
-    /// the record is still the attempt's own write.
     #[test]
     fn a_write_at_the_edge_of_the_allowance_is_the_attempts_own() {
         let scene = Scene::new();
@@ -2380,8 +2035,6 @@ mod tests {
         scene.assert_recovered(outcome, RecoveryChoice::StartFresh, "a write at the edge of the allowance");
     }
 
-    /// A stop after the open, then a Bridge build that ignores the record
-    /// uses the new store for days: the undo refuses and moves nothing.
     #[test]
     fn a_store_used_after_a_stopped_recovery_is_not_moved() {
         let scene = Scene::new();
@@ -2409,8 +2062,6 @@ mod tests {
         assert_eq!(classify(&error), OpenFailure::Damaged, "the next start still asks");
     }
 
-    /// The undo names what it kept, and a store with its side files keeps one
-    /// name ending, moving on to `-2` together when one of them is taken.
     #[test]
     fn the_undo_reports_what_it_kept_and_keeps_a_store_with_its_side_files() {
         let scene = Scene::new();
@@ -2436,8 +2087,6 @@ mod tests {
         scene.assert_recovered(outcome, RecoveryChoice::RestoreSnapshot, "after an undo that kept files");
     }
 
-    /// When the recovery after an undo fails, its error names what the undo
-    /// kept and no longer says nothing was moved.
     #[test]
     fn an_error_after_an_undo_names_what_the_undo_kept() {
         let scene = Scene::new();
@@ -2460,9 +2109,6 @@ mod tests {
         assert!(plain.to_string().contains("Nothing else was moved"), "{plain}");
     }
 
-    /// A record whose names point anywhere but at the store's own files in
-    /// the data directory is refused whole: nothing inside or outside the
-    /// data directory is touched, and the prompt offers nothing from it.
     #[test]
     fn a_record_with_a_name_recovery_never_writes_is_refused() {
         let outside = tempfile::tempdir().unwrap();
@@ -2484,8 +2130,6 @@ mod tests {
                 vec![("/moves/0/from", "sessions.json".into()), ("/moves/0/to", "sessions.json.damaged-x".into())],
             ),
             ("climbing pending", vec![("/pending", climbing.clone())]),
-            // Each keeps the prefix its check wants, so only the plain-name
-            // check stands between it and a path outside the data directory.
             (
                 "climbing to behind the right prefix",
                 vec![("/moves/0/to", format!("{{from}}.before-recovery-x/../../{outside_name}/victim"))],
@@ -2526,9 +2170,6 @@ mod tests {
         }
     }
 
-    /// A stop during the undo itself, after the damaged store is swapped back
-    /// but before what the attempt had put in place is kept aside. A second
-    /// undo deletes nothing: the restored copy is kept with its bytes.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_stop_during_the_undo_deletes_nothing_on_the_next_undo() {
@@ -2560,9 +2201,6 @@ mod tests {
         scene.assert_recovered(outcome, RecoveryChoice::RestoreSnapshot, "after a stop during the undo");
     }
 
-    /// The identity a rename keeps and a copy does not. The device is not
-    /// part of it, so a volume mounted again (a new device number) still
-    /// finds the store; a test cannot change the device number itself.
     #[test]
     fn the_store_identity_survives_a_rename_and_not_a_copy() {
         let fixture = tempfile::tempdir().unwrap();
@@ -2588,9 +2226,6 @@ mod tests {
         assert!(!identity.matches(&renamed), "a different size");
     }
 
-    /// A data folder restored from a copy after a stop: the damaged store has
-    /// a new inode, and the error says that a moved or restored folder is the
-    /// likely cause, with nothing moved.
     #[test]
     fn a_copied_data_folder_says_why_the_store_is_not_found() {
         let scene = Scene::new();
@@ -2608,9 +2243,6 @@ mod tests {
         assert!(interrupted_recovery(scene.dir()), "the record stays");
     }
 
-    /// The prompt offers the snapshot the recovery will restore: the one in
-    /// the folder the stopped attempt set aside, which the undo puts back,
-    /// not a newer one in a `history-snapshots/` the undo is about to set aside.
     #[test]
     fn the_prompt_offers_the_snapshot_the_recovery_will_use() {
         let scene = Scene::new();
@@ -2683,8 +2315,6 @@ mod tests {
             .expect("the snapshot folder is set aside");
         assert_eq!(listing(folder), snapshots_before);
 
-        // The new store's retention (which runs on every open) and a later
-        // restore lookup see none of it.
         drop(store::open(&data_dir.join(DATABASE_FILE)).unwrap());
         for path in &set_aside {
             assert!(path.exists(), "{path:?} survived retention");
@@ -2748,8 +2378,6 @@ mod tests {
 
     #[test]
     fn boot_reports_a_damaged_store_as_damaged() {
-        // Boot re-registers the process-wide managed root; hold the shared
-        // lock so tests that count walks under that root are not perturbed.
         let _managed_root_guard = crate::managed_runtime::MANAGED_ROOT_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());

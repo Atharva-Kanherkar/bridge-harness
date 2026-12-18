@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "BrowserActionRequest": {
-      "description": "One requested browser action. Mirrors `bridge_core::browser_bridge::BrowserActionRequest`.",
       "properties": {
         "actor": {
           "type": [
@@ -28,7 +27,6 @@
           "type": "string"
         },
         "sensitiveKind": {
-          "description": "Set when the action touches a sensitive field, so the supervisor can require an approval before it runs.",
           "type": [
             "string",
             "null"

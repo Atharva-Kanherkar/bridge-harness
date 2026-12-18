@@ -4,29 +4,12 @@
   "additionalProperties": false,
   "definitions": {
     "CommentDispatchDecision": {
-      "description": "The owner's answer to a teammate's request.",
-      "oneOf": [
-        {
-          "enum": [
-            "dismiss"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Run with this page only: no shell, files, memory, connectors or sharing.",
-          "enum": [
-            "page_only"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Send it to the chat this page is linked to, with that chat's access.",
-          "enum": [
-            "linked_chat"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "page_only",
+        "linked_chat",
+        "dismiss"
+      ],
+      "type": "string"
     }
   },
   "properties": {

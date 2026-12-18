@@ -20,8 +20,6 @@ const compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximum
 const RISK_BADGE = { low: "success", elevated: "error", moderate: "warning" } as const;
 const riskBadge = (risk: string) => RISK_BADGE[risk as keyof typeof RISK_BADGE] ?? "warning";
 
-/** The skills a person can add to their agents, and the ones already on this
- *  Mac. The Store's toolbar holds the search. */
 export function SkillMarketplace({ query }: { query: string }) {
   const [catalog, setCatalog] = useState<SkillCatalog>();
   const [scope, setScope] = useState<"community" | "personal">("community");
@@ -78,7 +76,6 @@ export function SkillMarketplace({ query }: { query: string }) {
   </>;
 }
 
-/** One community skill. Its row opens what installing it would mean. */
 function CommunityRow({ skill, installer, busy, open, onToggle, onRequest }: {
   skill: CommunitySkill;
   installer: string;

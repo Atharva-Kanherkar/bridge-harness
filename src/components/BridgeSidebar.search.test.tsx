@@ -7,10 +7,6 @@ import type { SearchChatsResult } from "../protocol/generated/protocol";
 import type { Session } from "../types";
 import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 
-// Cross-chat search from the rail: typed queries hit the index, arrows choose
-// a card and Enter opens it, Search deeper is its own button, and a card
-// opens its chat.
-
 const session = (id: string, title: string): Session => ({
   id, workspaceId: null, harness: "codex", label: id, title, model: null, status: "idle",
   startedAt: new Date().toISOString(), endedAt: null, contextPercent: null, usagePercent: null,
@@ -199,7 +195,6 @@ describe("sidebar chat search", () => {
     expect(text()).not.toContain("about first");
   });
 
-  // Issue #1547 §2: a changed query retires the old cards at once.
   it("retires the old cards the moment the query changes, and says what it is searching for", async () => {
     const pending: Array<() => void> = [];
     vi.spyOn(bridgeApi, "searchChats").mockImplementation(query => query === "rollback"
@@ -270,8 +265,6 @@ describe("sidebar chat search", () => {
     expect(search).toHaveBeenCalledWith("plugins stall");
   });
 
-  // Issue #1547 §3: two chats share a title. Each card names its project,
-  // arrows choose and Enter opens the chosen card, never a deep search.
   const sameTitles = (query: string) => indexResult(query, {
     terms: ["rollback"],
     hits: [
@@ -454,14 +447,12 @@ describe("sidebar chat search", () => {
     expect(input().value).toBe("stall");
     expect(text()).toContain("the marketplace stalls on an unbounded CLI call");
     expect(search).not.toHaveBeenCalled();
-    // Typing on from the restored words is a new search.
     type("stalls");
     await settle();
     expect(search).toHaveBeenCalledTimes(1);
     expect(search).toHaveBeenLastCalledWith("stalls");
   });
 
-  // Issue #1547 §4: one way forward when nothing matches.
   const statuses = () => [...container.querySelectorAll('[role="status"]')].map(node => node.textContent ?? "");
 
   it("says once that nothing matched, with a way to refine and an explicit deeper search", async () => {

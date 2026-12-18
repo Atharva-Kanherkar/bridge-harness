@@ -1,21 +1,3 @@
-//! The sandbox machinery one Bridge runs, and how auto mode picks a sandbox
-//! for a task.
-//!
-//! Providers, in auto mode's order ([`AUTO_PROVIDER_PRIORITY`]):
-//! 1. **`microsandbox`**: a local microVM through `msb`, on Apple Silicon or
-//!    Linux with KVM. Needs no account and no running daemon.
-//! 2. **`container`**: Docker or Podman, no host mounts, egress and pushes
-//!    through Bridge's egress proxy and git gateway. Started on first use.
-//! 3. **`e2b`**: an E2B microVM, when `BRIDGE_FACTORY_E2B_API_KEY` is set.
-//! 4. **`localWorktree`**: on the host, not confined by Bridge. Admission
-//!    keeps it to L0 and L1.
-//!
-//! Auto mode takes the first provider that is available *and* admitted for
-//! the run. It never falls back silently: an explicit
-//! `BRIDGE_FACTORY_SANDBOX_PROVIDER` that cannot be used, or is not a
-//! provider at all, recommends nothing and says why, and so does a run no
-//! provider can take.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -32,12 +14,9 @@ use bridge_protocol::messages as wire;
 pub type DetectEngine = Box<dyn Fn() -> Option<Arc<dyn ContainerCli>> + Send + Sync>;
 pub type ReadEnv = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// Auto mode's order: a local microVM first (the strongest boundary, and no
-/// account or daemon), then a container, then E2B, then the host.
 pub const AUTO_PROVIDER_PRIORITY: [SandboxProviderKind; 4] =
     [SandboxProviderKind::Microsandbox, SandboxProviderKind::Container, SandboxProviderKind::E2b, SandboxProviderKind::LocalWorktree];
 
-/// The variable that pins one provider instead of auto selection.
 pub const PROVIDER_OVERRIDE_ENV: &str = "BRIDGE_FACTORY_SANDBOX_PROVIDER";
 
 pub struct SandboxService {
@@ -48,8 +27,6 @@ pub struct SandboxService {
     e2b: E2bSandboxProvider,
     local: LocalWorktreeSandboxProvider,
     state: Mutex<State>,
-    /// Held while the container provider is built, so two callers never
-    /// build two (each would track its own live sandboxes).
     building: Mutex<()>,
 }
 
@@ -60,37 +37,27 @@ struct State {
     container: Option<Arc<ContainerSandboxProvider>>,
 }
 
-/// Why the container provider cannot be built right now.
 struct Unavailable {
     engine: Option<String>,
     check: PreflightCheck,
 }
 
-/// What auto mode would pick, or why nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoChoice {
     Use(SandboxProviderKind),
     Refused(String),
 }
 
-/// A stable label for the Bridge whose database lives at `database`, so a
-/// restart recognizes what a crash left behind and two Bridges on one engine
-/// never touch each other's sandboxes.
 pub fn instance_label(database: &Path) -> String {
     sha256_hex(database.to_string_lossy().as_bytes())[..16].to_string()
 }
 
-/// The non-container providers a service is built with.
 pub struct Providers {
     pub microsandbox: MicrosandboxProvider,
     pub e2b: E2bSandboxProvider,
 }
 
 impl SandboxService {
-    /// The real service: `msb` from PATH (or `BRIDGE_FACTORY_MSB_BIN`),
-    /// Docker or Podman from PATH (or `BRIDGE_FACTORY_CONTAINER_ENGINE`), E2B
-    /// from `BRIDGE_FACTORY_E2B_*`, the GitHub App from the environment, local
-    /// worktrees under `worktrees/factory`.
     pub fn for_host(database: &Path, worktrees: &Path) -> Self {
         let env = |key: &str| std::env::var(key).ok();
         let instance = instance_label(database);
@@ -117,8 +84,6 @@ impl SandboxService {
         }
     }
 
-    /// Providers for tests: E2B through `e2b`, or unconfigured, and no
-    /// microsandbox (set `microsandbox` on the result for one).
     pub fn test_providers(e2b: Option<(E2bConfig, Arc<dyn E2bTransport>)>) -> Providers {
         let e2b = match e2b {
             Some((config, transport)) => E2bSandboxProvider::new(Some(config), transport),
@@ -144,8 +109,6 @@ impl SandboxService {
         &self.microsandbox
     }
 
-    /// The provider of `kind`. The container provider is built (and the
-    /// egress proxy started) on first use; an error says why it cannot be.
     pub fn provider(&self, kind: SandboxProviderKind) -> Result<Arc<dyn SandboxProvider + '_>, SandboxError> {
         Ok(match kind {
             SandboxProviderKind::Container => self.container().map_err(|unavailable| SandboxError::Unavailable { provider: "container", reason: unavailable.check.detail })?,
@@ -155,7 +118,6 @@ impl SandboxService {
         })
     }
 
-    /// The GitHub App minter, `None` when unset, an error when misconfigured.
     fn minter(&self) -> Result<Option<Arc<dyn TokenMinter>>, String> {
         match GithubAppConfig::from_env(|key| (self.read_env)(key)) {
             None => Ok(None),
@@ -164,8 +126,6 @@ impl SandboxService {
         }
     }
 
-    /// The container provider, built the first time an engine is found. A
-    /// failure is retried on the next call: Docker may start later.
     fn container(&self) -> Result<Arc<ContainerSandboxProvider>, Unavailable> {
         let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(provider) = self.state().container.clone() {
@@ -182,8 +142,6 @@ impl SandboxService {
             engine: engine.clone(),
             check: PreflightCheck::new("egress_proxy", false, detail),
         })?;
-        // A broken GitHub App config is reported on its own; the sandbox can
-        // still run, it just cannot push.
         let minter = self.minter().ok().flatten();
         let mut config = ContainerConfig::new(proxy.addr().port());
         config.instance = self.instance.clone();
@@ -215,7 +173,6 @@ impl SandboxService {
         }
     }
 
-    /// One provider's readiness. Runs engine probes: call off the UI thread.
     fn status(&self, kind: SandboxProviderKind) -> wire::FactorySandboxStatus {
         match kind {
             SandboxProviderKind::Container => match self.container() {
@@ -246,8 +203,6 @@ impl SandboxService {
             .collect()
     }
 
-    /// The pinned provider, if `BRIDGE_FACTORY_SANDBOX_PROVIDER` names one.
-    /// `Err` when it is set to something that is not a provider.
     pub fn configured_override(&self) -> Result<Option<SandboxProviderKind>, String> {
         let Some(raw) = (self.read_env)(PROVIDER_OVERRIDE_ENV) else { return Ok(None) };
         let trimmed = raw.trim();
@@ -260,7 +215,6 @@ impl SandboxService {
         })
     }
 
-    /// What auto mode picks from already-gathered statuses.
     fn choose(&self, statuses: &[wire::FactorySandboxStatus]) -> AutoChoice {
         let find = |kind: SandboxProviderKind| statuses.iter().find(|status| status.kind == kind);
         let usable = |status: &wire::FactorySandboxStatus| status.available && status.admission.as_ref().is_none_or(|admission| admission.admitted);
@@ -293,19 +247,11 @@ impl SandboxService {
         ))
     }
 
-    /// The provider auto mode picks for a run, given its admission rule.
     pub fn select_for_auto(&self, admission: Option<&dyn Fn(SandboxProviderKind) -> Result<(), AdmissionRefusal>>) -> AutoChoice {
         let statuses = self.statuses(SandboxProviderKind::ALL, admission);
         self.choose(&statuses)
     }
 
-    /// Picks a sandbox provider for an Auto run whose capabilities satisfy
-    /// `resources` before applying `AUTO_PROVIDER_PRIORITY` and admission.
-    ///
-    /// Fails with `sandbox.gpu_unavailable` when a GPU is requested and no
-    /// available admitted provider offers a matching GPU, or
-    /// `sandbox.resources_unavailable` when CPU, memory, or disk exceeds every
-    /// available admitted provider.
     pub fn select_for_auto_with_resources(
         &self,
         resources: Option<&super::sandbox::AutoResourceRequest>,
@@ -377,8 +323,6 @@ impl SandboxService {
         pick_by_capacity(&candidates, req)
     }
 
-    /// Each provider's readiness, what auto mode would pick, and with
-    /// `admission` whether a run may use each provider.
     pub fn preflight(
         &self,
         only: Option<SandboxProviderKind>,
@@ -386,7 +330,6 @@ impl SandboxService {
     ) -> wire::SandboxPreflightResult {
         let kinds: Vec<SandboxProviderKind> = SandboxProviderKind::ALL.iter().copied().filter(|kind| only.is_none_or(|only| only == *kind)).collect();
         let providers = self.statuses(&kinds, admission);
-        // A narrowed preflight cannot rank providers it did not check.
         let (recommended, recommended_reason) = if only.is_some() {
             (None, None)
         } else {
@@ -464,8 +407,6 @@ fn pick_by_capacity(
     ))
 }
 
-/// A provider the service owns, lent out behind the same `Arc` as the
-/// container provider.
 struct Borrowed<'a, P: SandboxProvider>(&'a P);
 
 impl<P: SandboxProvider> SandboxProvider for Borrowed<'_, P> {

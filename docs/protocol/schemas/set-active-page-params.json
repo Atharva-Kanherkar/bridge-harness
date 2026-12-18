@@ -5,7 +5,6 @@
   "definitions": {
     "PageCursor": {
       "additionalProperties": false,
-      "description": "Where the person's caret is in the page they have open.",
       "properties": {
         "anchorUtf16": {
           "format": "uint32",
@@ -14,7 +13,6 @@
         },
         "blockHint": {
           "default": null,
-          "description": "A short hint of the block the caret is in (`drawing`, `math`, `database`, `image`) when that block shows no text caret.",
           "type": [
             "string",
             "null"
@@ -33,7 +31,6 @@
       "type": "object"
     }
   },
-  "description": "`notes/set_active_page`: the page on screen, or none, and the caret in it.",
   "properties": {
     "cursor": {
       "anyOf": [

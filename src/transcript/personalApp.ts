@@ -3,7 +3,6 @@ import type { ConversationItem } from "./item";
 const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-// ACP agents (Cursor) title an MCP call by server and tool, e.g. "bridge: apps_draft".
 const ACP_TITLE = /^\s*(?:mcp__)?bridge(?:\s*[:/.]\s*|_{1,2})apps_(draft|open)\s*$/;
 
 export type PersonalAppTool = "draft" | "open";
@@ -11,7 +10,6 @@ export type PersonalAppReference =
   | { kind: "draft"; draftId: string; contentHash: string }
   | { kind: "open"; openId: string; contentHash: string };
 
-/** Which personal-app tool this call is, as each agent names it: Claude, Codex, OpenCode, Cursor. */
 export function personalAppTool(item: ConversationItem): PersonalAppTool | undefined {
   if (item.type !== "activity" && item.type !== "artifact") return undefined;
   const data = item.data;
@@ -28,16 +26,12 @@ export function isPersonalAppItem(item: ConversationItem): boolean {
   return personalAppTool(item) !== undefined;
 }
 
-/** Read only the answer's identity. Streamed HTML and input never get rendered. */
 export function personalAppReference(item: ConversationItem): PersonalAppReference | undefined {
   const tool = personalAppTool(item);
   if (!tool || item.status === "failed" || item.data.is_error === true) return undefined;
   const result = object(item.data.result);
   if (result?.isError === true) return undefined;
   const texts = (value: unknown) => typeof value === "string" ? [value] : Array.isArray(value) ? value.map(part => object(part)?.text) : [];
-  // ACP (Cursor): the start frame stays under `update`, and the completion's
-  // fields are merged into the item's root. The answer is a rawOutput or an
-  // ACP text content block; tool input (`rawInput`) is never read.
   const acpNested = (value: unknown) => Array.isArray(value) ? value.map(part => object(object(part)?.content)?.text) : [];
   const fromAcp = (frame: Record<string, unknown> | undefined) => frame ? [
     frame.rawOutput, object(frame.rawOutput)?.structuredContent, ...texts(object(frame.rawOutput)?.content), ...acpNested(frame.content),

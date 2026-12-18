@@ -1,5 +1,3 @@
-//! Running devices and stopped AVDs as one list.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,8 +7,6 @@ use super::runner::{on_device, Runner, DEFAULT_TIMEOUT};
 use super::sdk::AndroidSdk;
 use crate::devices::{Device, DeviceKind, DeviceState, Result};
 
-/// Every adb state, including an emulator still booting. An error when adb
-/// fails, so a failed census never reads as every device gone.
 pub fn all(runner: &dyn Runner, sdk: &AndroidSdk) -> Result<Vec<AdbDevice>> {
     let output = runner.run(&sdk.adb, &["devices".into(), "-l".into()], DEFAULT_TIMEOUT).ensure_ok("adb devices")?;
     Ok(adb::parse_devices(&output.stdout))
@@ -24,7 +20,6 @@ pub fn avds(runner: &dyn Runner, sdk: &AndroidSdk) -> Vec<String> {
     sdk.emulator.as_ref().map(|emulator| adb::parse_avds(&runner.run(emulator, &["-list-avds".into()], DEFAULT_TIMEOUT).stdout)).unwrap_or_default()
 }
 
-/// AVD names by serial.
 fn avd_names(runner: &dyn Runner, sdk: &AndroidSdk, devices: &[AdbDevice]) -> HashMap<String, String> {
     devices
         .iter()
@@ -32,11 +27,8 @@ fn avd_names(runner: &dyn Runner, sdk: &AndroidSdk, devices: &[AdbDevice]) -> Ha
         .filter_map(|device| {
             let ask = |args: &[&str]| {
                 let output = runner.run(&sdk.adb, &on_device(&device.serial, args), Duration::from_secs(5));
-                // adb appends an OK status after the name.
                 output.stdout.lines().map(str::trim).find(|line| !line.is_empty() && *line != "OK").map(str::to_owned)
             };
-            // The console refuses a process that cannot read its token file;
-            // the device itself knows the name on newer images.
             let name = ask(&["emu", "avd", "name"]).or_else(|| ask(&["shell", "getprop", "ro.boot.qemu.avd_name"]))?;
             Some((device.serial.clone(), name))
         })
@@ -100,7 +92,6 @@ fn avd_home() -> Option<PathBuf> {
     })
 }
 
-/// The API level in an AVD's `image.sysdir.1`, such as `android-35`.
 fn stopped_api_level(home: &Path, avd: &str) -> Option<String> {
     if avd.contains(['/', '\\']) {
         return None;

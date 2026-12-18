@@ -1,10 +1,3 @@
-//! Generated-artifact rendering: JSON Schemas for the envelope and handshake
-//! types, registry tables for methods and error codes, and TypeScript types
-//! converted *from those schemas* so there is a single source of truth.
-//!
-//! Regenerate with `cargo run -p bridge-protocol --bin generate-protocol-artifacts`.
-//! Drift tests below fail whenever the checked-in artifacts are stale.
-
 use std::collections::BTreeMap;
 
 use schemars::schema_for;
@@ -24,9 +17,6 @@ macro_rules! regenerate_command {
     };
 }
 
-/// What to run when an artifact is stale. Shares the macro with the generated
-/// header, so what a reader is told and what a failing test prints cannot
-/// disagree.
 #[cfg(test)]
 const REGENERATE: &str = regenerate_command!();
 
@@ -35,13 +25,11 @@ const GENERATED_HEADER: &str = concat!(
     regenerate_command!()
 );
 
-/// A repo-relative path plus the exact content that belongs there.
 pub struct Artifact {
     pub path: &'static str,
     pub content: String,
 }
 
-/// The envelope and handshake shapes, which belong to no method domain.
 fn envelope_schemas() -> Vec<(&'static str, Value)> {
     vec![
         ("RpcRequest", serde_json::to_value(schema_for!(RpcRequest)).unwrap()),
@@ -56,23 +44,15 @@ fn envelope_schemas() -> Vec<(&'static str, Value)> {
 fn root_schemas() -> Vec<(&'static str, Value)> {
     let mut roots = envelope_schemas();
     roots.extend(payload_schemas());
-    // Voice is a transient notification rather than a method result. Generate
-    // its payload too so clients cannot drift on owner IDs or partial semantics.
     roots.push(("VoiceTranscriptEvent", serde_json::to_value(
         schema_for!(crate::messages::VoiceTranscriptEvent)
     ).unwrap()));
-    // A provider failure rides on every `error` session event as
-    // `data.failure`. Generated so the client reads the shape core writes.
     if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ProviderFailure)) {
         roots.push(("ProviderFailure", schema));
     }
-    // `artifacts/changed` is a refetch hint, and an artifact refusal carries
-    // its typed detail in the JSON-RPC error's `data`. Generated so a client
-    // branches on the shape core writes, not on message text.
     if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ArtifactsChanged)) {
         roots.push(("ArtifactsChanged", schema));
     }
-    // `notes/presence_changed` and `notes/comments_changed` (A7, A8).
     if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::NotePresenceChanged)) {
         roots.push(("NotePresenceChanged", schema));
     }
@@ -82,8 +62,6 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     if let Ok(schema) = serde_json::to_value(schema_for!(crate::messages::ArtifactErrorDetail)) {
         roots.push(("ArtifactErrorDetail", schema));
     }
-    // Hidden session kinds belong to no single payload, but clients filter
-    // sessions against them — generate both the union type and runtime list.
     roots.push((
         "HiddenSessionKind",
         serde_json::to_value(schema_for!(crate::messages::HiddenSessionKind))
@@ -91,16 +69,12 @@ fn root_schemas() -> Vec<(&'static str, Value)> {
     ));
     for (name, schema) in &mut roots {
         if let Some(object) = schema.as_object_mut() {
-            // schemars titles transparent wrappers after their inner type
-            // (e.g. Array_of_String); the registry name IS the contract, so
-            // force it — generators keying on title must see the public name.
             object.insert("title".into(), Value::String((*name).into()));
         }
     }
     roots
 }
 
-/// The schema artifact filename for a registry type name.
 fn schema_file(type_name: &str) -> String {
     format!("{}.json", kebab(type_name))
 }
@@ -131,18 +105,11 @@ fn methods_table() -> Value {
                 "domain": method.domain(),
                 "command": method.command_name(),
             });
-            // Non-TypeScript clients discover payload contracts here. Every
-            // method carries paramsSchema: a schema file, or an explicit null
-            // meaning "contracted to take no parameters". resultSchema is
-            // absent while a method's result shape is still uncontracted.
             let typed = TypedMethod::for_method(*method);
             entry["paramsSchema"] = match typed.params {
                 Some(params) => json!(schema_file(params)),
                 None => Value::Null,
             };
-            // Every result is a schema reference or a documented exception
-            // naming the core DTO still to be mirrored — never silently
-            // absent.
             match typed.result {
                 Some(result) => entry["resultSchema"] = json!(schema_file(result)),
                 None => {
@@ -179,7 +146,6 @@ fn error_codes_table() -> Value {
     })
 }
 
-/// Every artifact this crate maintains in the repository.
 pub fn artifacts() -> Vec<Artifact> {
     let mut artifacts = Vec::new();
     for (name, mut schema) in root_schemas() {
@@ -207,14 +173,6 @@ pub fn artifacts() -> Vec<Artifact> {
     artifacts
 }
 
-/// Serialize an artifact with object keys in a canonical order.
-///
-/// `serde_json::Map` keeps insertion order when *any* crate in the build
-/// enables serde_json's `preserve_order`, and sorts keys when none does. Cargo
-/// unifies features across the whole workspace, so which of the two a build
-/// gets depends on the dependencies of unrelated crates — and a checked-in
-/// artifact must not change its bytes because something elsewhere gained a
-/// dependency. Sorting here pins the output under either resolution.
 fn pretty(value: &Value) -> String {
     let mut text = serde_json::to_string_pretty(&canonical(value)).unwrap();
     text.push('\n');
@@ -235,13 +193,8 @@ fn canonical(value: &Value) -> Value {
     }
 }
 
-// ---------------------------------------------------------------------------
-// JSON Schema (draft-07, as emitted by schemars) → TypeScript
-// ---------------------------------------------------------------------------
-
 fn ts_type(schema: &Value) -> String {
     match schema {
-        // `true` is the "any" schema (e.g. serde_json::Value fields).
         Value::Bool(true) => "unknown".into(),
         Value::Bool(false) => "never".into(),
         Value::Object(object) => ts_type_of_object(object),
@@ -257,7 +210,6 @@ fn ts_type_of_object(object: &Map<String, Value>) -> String {
         let union: Vec<String> = members.iter().map(ts_type).collect();
         return union.join(" | ");
     }
-    // schemars wraps doc-commented $ref fields in a single-member allOf.
     if let Some(members) = object.get("allOf").and_then(Value::as_array) {
         let intersection: Vec<String> = members.iter().map(ts_type).collect();
         return intersection.join(" & ");
@@ -351,7 +303,6 @@ fn declaration(name: &str, schema: &Value) -> String {
     }
 }
 
-/// The complete generated TypeScript module.
 pub fn typescript() -> String {
     let mut definitions: BTreeMap<String, Value> = BTreeMap::new();
     let mut roots: Vec<(String, Value)> = Vec::new();
@@ -376,12 +327,6 @@ pub fn typescript() -> String {
     }
 
     let mut out = String::new();
-    for line in GENERATED_HEADER.lines() {
-        out.push_str("// ");
-        out.push_str(line);
-        out.push('\n');
-    }
-    out.push('\n');
     out.push_str(&format!(
         "export const PROTOCOL_VERSION = {{ major: {}, minor: {} }} as const;\n",
         PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor
@@ -436,7 +381,6 @@ pub fn typescript() -> String {
     }
     out.push_str("] as const;\n\n");
 
-    out.push_str("/** Params types for methods whose payloads are contracted so far. */\n");
     out.push_str("export interface BridgeMethodParams {\n");
     for entry in TYPED_METHODS {
         out.push_str(&format!(
@@ -446,7 +390,6 @@ pub fn typescript() -> String {
         ));
     }
     out.push_str("}\n\n");
-    out.push_str("/** Result types for every registered method. */\n");
     out.push_str("export interface BridgeMethodResults {\n");
     for method in MethodName::ALL {
         let entry = TypedMethod::for_method(*method);
@@ -601,8 +544,6 @@ mod tests {
 
     #[test]
     fn every_schema_root_keeps_its_registry_title() {
-        // Transparent wrappers would otherwise inherit their inner type's
-        // title (Array_of_String) and collide across future array results.
         for (name, schema) in root_schemas() {
             assert_eq!(
                 schema["title"], serde_json::json!(name),
@@ -660,9 +601,6 @@ mod tests {
 
     #[test]
     fn every_root_schema_round_trips_an_example_through_serde() {
-        // The schemas describe exactly what serde emits; spot-check that the
-        // envelope examples deserialize from their serialized form (the full
-        // per-type round-trip tests live next to each type).
         let request = RpcRequest::new(
             crate::RequestId::Number(1),
             MethodName::SendTurn.as_str(),
@@ -689,8 +627,6 @@ mod tests {
 
     #[test]
     fn no_orphaned_schema_files_linger_in_the_repository() {
-        // A renamed payload type would otherwise leave its old schema behind,
-        // where a non-TypeScript client could still be reading it.
         let generated: Vec<String> =
             artifacts().into_iter().map(|artifact| artifact.path.to_string()).collect();
         let directory = repository_root().join("docs/protocol/schemas");
@@ -704,8 +640,6 @@ mod tests {
         }
     }
 
-    /// Artifact paths are repository-relative; resolve them from the crate
-    /// manifest so the test does not depend on the working directory.
     fn repository_root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }

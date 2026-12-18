@@ -1,21 +1,3 @@
-//! Measures how long Bridge takes to get a harness from "send" to "first
-//! token", and prints one JSON line per launch.
-//!
-//! These tests drive real provider processes and need the machine's own
-//! sign-in, so they are `#[ignore]` by default:
-//!
-//! ```sh
-//! cargo test -p bridge-core --test launch_latency -- --ignored --nocapture
-//! BENCH_HARNESS=codex BENCH_ROUNDS=3 cargo test ...
-//! BRIDGE_LAUNCH_TIMING=1 ... # one phase line per launch
-//! ```
-//!
-//! A cold launch is the number that matters: the first send in a new chat, or
-//! the first send after a harness or model switch. Bridge records the phases it
-//! observes (`spawning`, `handshake`, `session_open`) as
-//! `CoreEvent::SessionStartup` events; this harness timestamps those on the
-//! event bus and reports the gap from the invoke to the first assistant frame.
-
 use bridge_core::{api, events::CoreEvent, model::Harness, BootConfig, BridgeCore};
 use std::{
     sync::Arc,
@@ -74,8 +56,6 @@ fn measure(core: &Arc<BridgeCore>, session_id: &str, prompt: &str) -> BenchResul
     let started = Instant::now();
     api::start_chat(core, session_id.to_owned())?;
     let mut launch = Launch::new(started.elapsed().as_secs_f64() * 1000.0);
-    // The composer sends the prompt as soon as the launch returns, exactly as
-    // the app does, so the send-to-first-token number is one continuous wait.
     let sent = Instant::now();
     api::submit_input(core, session_id.to_owned(), prompt.to_owned())?;
     launch.prompt_ms = Some(sent.saturating_duration_since(started).as_secs_f64() * 1000.0);
@@ -137,8 +117,6 @@ fn wait_for_idle(core: &Arc<BridgeCore>, session_id: &str) {
 }
 
 fn stop(core: &Arc<BridgeCore>, session_id: &str) -> f64 {
-    // Leave the cold path cold: stop the adapter so the next measurement is
-    // another cold launch, the way a new chat is.
     let stopped = Instant::now();
     drop(api::stop_session(core, session_id.to_owned()));
     stopped.elapsed().as_secs_f64() * 1000.0
@@ -156,8 +134,6 @@ fn cold_launch_latency() -> BenchResult<()> {
     let model = std::env::var("BENCH_MODEL").ok();
     let fixture = tempfile::tempdir()?;
     let core = boot(fixture.path())?;
-    // Let the background adapter discovery settle so it is not part of the
-    // first measurement.
     std::thread::sleep(Duration::from_secs(2));
     let parsed = Harness::parse(&harness)?;
 
@@ -186,10 +162,6 @@ fn cold_launch_latency() -> BenchResult<()> {
     Ok(())
 }
 
-/// What a model change costs, and what the send after it costs.
-///
-/// The switch command itself, then the next turn's first token: a person who
-/// changes model waits for both before they see an answer.
 #[test]
 #[ignore = "drives real provider processes and needs local sign-in"]
 fn model_switch_latency() -> BenchResult<()> {
@@ -210,8 +182,6 @@ fn model_switch_latency() -> BenchResult<()> {
         })
     );
 
-    // Pick a model the running build actually offers, so the switch is the one
-    // a person could make in the picker.
     let next_model = std::env::var("BENCH_NEXT_MODEL").ok().or_else(|| {
         core.adapter_registry
             .descriptors()

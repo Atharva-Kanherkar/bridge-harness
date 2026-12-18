@@ -4,8 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseScene } from "./drawingScene";
 
-// Excalidraw needs a real canvas. Only its SVG export matters here, held until
-// the test lets it land.
 const exported = vi.hoisted(() => ({ resolve: (_svg: SVGSVGElement) => {} }));
 vi.mock("@excalidraw/excalidraw", () => ({
   CaptureUpdateAction: { IMMEDIATELY: "IMMEDIATELY", NEVER: "NEVER", EVENTUALLY: "EVENTUALLY" },
@@ -51,8 +49,6 @@ describe("DrawingPreview", () => {
     expect(host.querySelector('[role="status"]')).toBeNull();
     expect(host.querySelector("[data-drawing-host] svg")).toBe(svg);
     expect(host.querySelector("[data-drawing-host]")?.classList.contains("hidden")).toBe(false);
-    // Drawn at its own size and scaled by width alone: a height cap would
-    // shrink a tall drawing's labels below the words around it.
     expect(svg.getAttribute("width")).toBe("600");
     expect(svg.hasAttribute("height")).toBe(false);
     expect(svg.getAttribute("class")).toContain("max-w-full");

@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// The note is audit-backed and absent at zero; clicking it opens Memory.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

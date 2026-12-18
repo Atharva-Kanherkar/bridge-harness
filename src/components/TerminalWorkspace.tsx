@@ -22,18 +22,9 @@ import { Tip } from "./ui/tooltip";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useLatest } from "../useLatest";
 
-// The Terminals page, multiplexed the way Orca does it: one strip of tabs per
-// workspace, where a tab is a terminal or a split of terminals. A one-pane tab
-// draws no pane chrome, because the tab already says what it is; a split tab
-// gives each pane a slim header so panes can be told apart, dragged and
-// closed. Only the active tab is mounted, so hidden tabs hold no GPU context;
-// the processes behind them keep running in the host.
-
 const PANE_DRAG = "application/x-bridge-terminal-pane";
 const TAB_DRAG = "application/x-bridge-terminal-tab";
 const AGENTS = TERMINAL_AGENTS;
-/** A renamed terminal keeps its name; an agent reads as its conversation; a
- *  shell reads as its first command. The footer already names the branch. */
 const displayTitle = (record: TerminalRecord) => terminalTitle(record);
 function measuredDirection(element: HTMLElement | undefined): SplitDirection | undefined {
   const rect = element?.getBoundingClientRect();
@@ -57,7 +48,6 @@ type PaneActions = {
   focus: (id: string) => void;
   split: (id: string, direction: SplitDirection) => void;
   close: (id: string) => void;
-  /** Start the terminal again: as `agentId` when given, else as it was. */
   restart: (id: string, agentId?: string) => void;
   deleteHistory: (id: string) => void;
   rename: (id: string, title: string) => void;
@@ -97,12 +87,10 @@ function IconButton({ title, onClick, children, className }: { title: string; on
   return <Button variant="ghost" size="icon-compact" tooltip={title} aria-label={title} className={className} onClick={onClick}>{children}</Button>;
 }
 
-/** A shell's icon, or the agent's own mark. */
 function TerminalIcon({ record }: { record?: TerminalRecord }) {
   return record?.agentId ? <HarnessMark harness={record.agentId} size={12} className="shrink-0" /> : <APP_GLYPHS.terminals size={12} className="shrink-0" aria-hidden="true" />;
 }
 
-/** Freshly mounted inline title editor; avoids stale drafts and Enter/Escape blur races. */
 function InlineRenameInput({ initialValue, ariaLabel, onDone }: { initialValue: string; ariaLabel: string; onDone: (title: string | null, restoreFocus: boolean) => void }) {
   const [draft, setDraft] = useState(initialValue);
   const done = useRef(false);
@@ -151,7 +139,7 @@ function Pane({ id, actions, chrome }: { id: string; actions: PaneActions; chrom
         if (payload.workspaceId !== actions.workspaceId || !actions.records[payload.id]) return;
         event.preventDefault(); const edge = dropSide(event);
         actions.move(payload.id, id, edge === "left" || edge === "right" ? "horizontal" : "vertical", edge === "left" || edge === "top");
-      } catch { /* Ignore external drags. */ }
+      } catch { }
     }} className="group/pane relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-code">
     {chrome && <>
       {/* oxlint-disable-next-line bridge/no-native-title-tooltip -- drag handle: a Tip on the whole header would stack with the tooltips of the controls inside it */}
@@ -192,7 +180,6 @@ function SplitTree({ node, path = "", actions, chrome }: { node: PaneNode; path?
   };
   return <div ref={container} className="grid h-full min-h-0 min-w-0" style={horizontal ? { gridTemplateColumns: `minmax(${firstMin.width}px, ${node.ratio}fr) 5px minmax(${secondMin.width}px, ${1 - node.ratio}fr)` } : { gridTemplateRows: `minmax(${firstMin.height}px, ${node.ratio}fr) 5px minmax(${secondMin.height}px, ${1 - node.ratio}fr)` }}>
     <SplitTree node={node.first} path={`${path}0`} actions={actions} chrome={chrome} />
-    {/* A one-pixel line in a five-pixel grab band, as Orca draws its dividers. */}
     <div role="separator" tabIndex={0} aria-label="Resize terminal split" aria-orientation={horizontal ? "vertical" : "horizontal"} aria-valuemin={10} aria-valuemax={90} aria-valuenow={Math.round(node.ratio * 100)}
       onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); }}
       onPointerMove={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) position(event.clientX, event.clientY); }}
@@ -213,12 +200,9 @@ function minimumSize(node: PaneNode): { width: number; height: number } {
 
 function releaseTerminalFocus() {
   const active = document.activeElement;
-  // Move focus before React removes a pane's textarea, so browser focus and
-  // accessibility bookkeeping never retain a detached terminal input.
   if (active instanceof HTMLElement && active.closest(".xterm")?.closest("[data-terminal-workspace]")) active.blur();
 }
 
-/** One tab on the strip: icon, title, pane count and close, Orca's anatomy. */
 function StripTab({ tab, label, record, ended, panes, active, single, expanded, drop, renaming, onSelect, onKey, onRename, onRenameDone, onClose, onRestore, onMenu, onDragStart, onDragOver, onDragLeave, onDrop }: {
   tab: TerminalTab;
   label: string;
@@ -244,7 +228,6 @@ function StripTab({ tab, label, record, ended, panes, active, single, expanded, 
 }) {
   return <div data-tab-id={tab.id} draggable={!renaming} onDragStart={onDragStart} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
     onContextMenu={renaming ? undefined : onMenu}
-    // Middle-click closes, as in a browser; holding it down must not start autoscroll.
     onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
     onAuxClick={event => { if (event.button === 1 && !renaming) { event.preventDefault(); onClose(); } }}
     className={cn("group/tab relative flex h-full w-52 min-w-28 shrink items-center gap-0.5 border-r border-border pr-1 pl-2.5",
@@ -265,7 +248,6 @@ function StripTab({ tab, label, record, ended, panes, active, single, expanded, 
           </span>
         </RowButton>}
     {!renaming && expanded && <Button variant="ghost" size="icon-compact" tooltip="Restore panes" aria-label="Restore panes" onClick={onRestore}><Minimize2 /></Button>}
-    {/* Orca keeps an inactive tab's close button hidden until the tab is hovered. */}
     {!renaming && <span className={cn("flex shrink-0", !active && "opacity-0 group-hover/tab:opacity-100 focus-within:opacity-100")}><Button variant="ghost" size="icon-compact" tooltip="Close tab" aria-label={`Close tab ${label}`} onClick={onClose}><X /></Button></span>}
   </div>;
 }
@@ -274,13 +256,10 @@ export type TerminalFocusRequest = { terminalId: string; nonce: number };
 
 export function TerminalWorkspace({ workspaceId, name, branch, onError, focusRequest, chatTitle, onOpenChat }: {
   workspaceId: string;
-  /** The project, for the empty state. */
   name: string;
   branch: string;
   onError: (message: string) => void;
-  /** Show this terminal: select its tab, or reopen it when it was closed. */
   focusRequest?: TerminalFocusRequest | null;
-  /** The chat a terminal came from, by id, when it is still around. */
   chatTitle?: (chatId: string) => string | undefined;
   onOpenChat?: (chatId: string) => void;
 }) {
@@ -298,7 +277,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
   const tabMenu = useMenuPanel<HTMLButtonElement>({ width: 224, height: 260 });
   const paneMenu = useMenuPanel<HTMLButtonElement>({ width: 224, height: 260 });
   const current = useLatest(state);
-  // Where each pane's element is, filled in by the panes' ref callbacks.
   const [elements] = useState(() => new Map<string, HTMLElement>());
   const strip = useRef<HTMLDivElement>(null);
   const draggingTab = useRef<string | null>(null);
@@ -308,13 +286,10 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
   const alive = useRef(true);
   const dirty = useRef(false);
   const closeMenus = () => { newTabMenu.close(); tabMenu.close(); paneMenu.close(); };
-  // Every terminal the runtime keeps for this workspace, closed ones too:
-  // the Recently closed menu, and titles a shell earned after it opened.
   const history = useTerminalHistory();
   const closedTerminals = recentlyClosed(history, workspaceId);
   const now = useNow(60_000);
   const fresh = new Map(history.filter(r => r.workspaceId === workspaceId).map(r => [r.terminalId, r]));
-  /** A record with what the runtime learned since this page read it. */
   const latest = (record: TerminalRecord): TerminalRecord => {
     const known = fresh.get(record.terminalId);
     if (!known || known.generation !== record.generation) return record;
@@ -372,9 +347,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
       return { ...s, layout: next };
     });
   };
-  /** A new terminal opens in its own tab, as in Orca; a split names the pane
-   * it splits. Split shells inherit that pane's cwd; everything else, agent
-   * CLIs included, starts at the checkout root. */
   async function launch(agentId?: string, split?: { target: string; direction?: SplitDirection }) {
     newTabMenu.close();
     if (busy) return;
@@ -398,8 +370,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
     } catch (value) { if (alive.current) onError(friendlyError(value, agentId ? "Couldn't start the agent." : "Couldn't open a terminal.")); }
     finally { if (alive.current) setBusy(false); }
   }
-  /** Close every terminal named; the ones that closed leave the layout even
-   * when another one fails, and the failure is reported once. */
   async function closeTerminals(ids: string[]) {
     const pending = ids.filter(id => !closing.current.has(id));
     if (!pending.length) return;
@@ -426,7 +396,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
       for (const id of pending) closing.current.delete(id);
     }
   }
-  /** Bring a closed terminal back as a tab with its saved output. */
   async function reopenClosed(id: string) {
     closeMenus();
     try {
@@ -444,7 +413,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
       terminalHistoryChanged();
     } catch (value) { errorHandler(value, "Couldn't reopen the terminal."); }
   }
-  /** Forget a terminal for good: its pane leaves and its output is deleted. */
   async function deleteHistory(id: string) {
     const record = current.current?.records[id];
     if (!window.confirm(`Delete the saved output of ${record ? displayTitle(record) : "this terminal"}? This can't be undone.`)) return;
@@ -462,8 +430,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
       terminalHistoryChanged();
     } catch (value) { errorHandler(value, "Couldn't delete the terminal's history."); }
   }
-  // A terminal named from outside (the sidebar, Archived chats): select its
-  // tab, or reopen it when it was closed. Once per request.
   const handledFocus = useRef(0);
   const focusTarget = focusRequest && state ? focusRequest : null;
   useEffect(() => {
@@ -502,7 +468,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
   function detachToTab(id: string) {
     if (state?.records[id]) change(layout => addTab(closeLeaves(layout, [id]), id, displayTitle(state.records[id])), true);
   }
-  /** Drops that land beside the panes, not on one. */
   const onBackground = (event: DragEvent) => event.dataTransfer.types.includes(PANE_DRAG) && !(event.target as Element).closest("[data-leaf-id]");
   function dropOnBackground(event: DragEvent) {
     setBackgroundDrop(false);
@@ -513,15 +478,12 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
       if (payload.workspaceId !== workspaceId || !record) return;
       event.preventDefault();
       change(l => appendToLastLeaf(l, payload.id, displayTitle(record)), true);
-    } catch { /* External drag. */ }
+    } catch { }
   }
   const layout = state?.layout ?? emptyLayout();
   const records = Object.fromEntries(Object.entries(state?.records ?? {}).map(([id, record]) => [id, latest(record)]));
   const tab = layout.tabs.find(t => t.id === layout.activeTabId);
-  // A tab is its first terminal. The saved layout's title is only what that
-  // was called when the tab opened, so read the live record.
   const tabLabel = (t: TerminalTab) => { const first = records[leafIds(t.root)[0]]; return first ? displayTitle(first) : t.title; };
-  /** The pane a tab-level action means: the focused one in the active tab, else the tab's first. */
   const tabTarget = (t: TerminalTab) => { const ids = leafIds(t.root); return t.id === layout.activeTabId && layout.activeLeafId && ids.includes(layout.activeLeafId) ? layout.activeLeafId : ids[0]; };
   const actions: PaneActions = {
     workspaceId, layout, records, searchRequest, onRecord, elements,
@@ -562,7 +524,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
     }
     if (id === "next-tab" || id === "previous-tab") selectTab(layout.tabs[(layout.tabs.indexOf(tab) + (id === "next-tab" ? 1 : layout.tabs.length - 1)) % layout.tabs.length].id);
   }
-  /** Arrow keys walk the strip as a WAI-ARIA tablist: selection follows focus. */
   function tabKey(event: ReactKeyboardEvent, index: number) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const count = layout.tabs.length;
@@ -596,7 +557,7 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
       if (payload.workspaceId !== workspaceId || !records[payload.id]) return;
       event.preventDefault();
       actions.move(payload.id, leafIds(t.root).at(-1)!, "horizontal", false);
-    } catch { /* External drag. */ }
+    } catch { }
   }
   const menuTabValue = layout.tabs.find(t => t.id === menuTab);
   const menuTabIndex = menuTabValue ? layout.tabs.indexOf(menuTabValue) : -1;
@@ -613,7 +574,6 @@ export function TerminalWorkspace({ workspaceId, name, branch, onError, focusReq
     onDragEnd={() => { draggingTab.current = null; setTabDrop(undefined); setBackgroundDrop(false); }}
     onKeyDownCapture={event => { const id = terminalCommand(event.nativeEvent); if (id) { event.preventDefault(); event.stopPropagation(); command(id); } }}>
     <div className="flex h-10 shrink-0 items-stretch border-b border-foreground/8 bg-background">
-      {/* With no terminal open, the strip says which branch one would open on. */}
       {state && !layout.tabs.length && branch && <span className="flex min-w-0 items-center gap-2 pl-5 text-ui text-foreground/70"><GitBranch size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0" /><span className="truncate">{branch}</span></span>}
       <div ref={strip} role="tablist" aria-label="Terminal tabs" className="flex min-w-0 items-stretch overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTabDrop(undefined); }}>

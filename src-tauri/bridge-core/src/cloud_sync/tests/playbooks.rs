@@ -1,7 +1,3 @@
-//! Team playbooks from Bridge (#1440) against the fake cloud: a proposal
-//! goes out as the signed-in person marked `via: "chat"`, a chat only ever
-//! drafts, and a draft reaches the cloud only when the person sends it.
-
 use super::*;
 use crate::playbooks;
 use bridge_protocol::messages::{self as wire, PlaybookDraftAction};
@@ -16,7 +12,6 @@ struct Mac {
 }
 
 impl Mac {
-    /// Ana's Mac, signed in, with Org and its Platform team synced, pointed at `cloud`.
     fn new(cloud: &FakeCloud) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let core = Arc::new(BridgeCore::for_tests(dir.path()));
@@ -35,7 +30,6 @@ impl Mac {
         Self { _dir: dir, core }
     }
 
-    /// A chat session, incognito or not.
     fn chat(&self, id: &str, incognito: bool) {
         let db = self.core.db.lock().unwrap();
         db.execute_batch(
@@ -248,7 +242,6 @@ fn a_draft_fetches_the_context_and_posts_as_the_signed_in_person() {
 fn a_draft_reports_the_cloud_refusals_in_words() {
     let cloud = cloud();
     let mac = Mac::new(&cloud);
-    // No context: the target is not theirs.
     let refused = crate::org_playbooks::fetch_context(&mac.core, &draft_params()).unwrap_err();
     assert_eq!(refused, "You cannot draft a playbook for that team in this organization.");
     cloud.with(|state| state.playbook_refusal = Some((422, "playbook_unsupported".into())));

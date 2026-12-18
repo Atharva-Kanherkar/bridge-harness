@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "Effort": {
-      "description": "A reasoning-effort level on the wire. Mirrors `bridge_core::delegation::Effort` variant for variant; a mirror test in bridge-core keeps the two from drifting.",
       "enum": [
         "low",
         "medium",
@@ -15,7 +14,6 @@
     },
     "ModelProfileDraft": {
       "additionalProperties": false,
-      "description": "A profile as the operator edits it, before the server stamps a version. Mirrors `bridge_core::model_profiles::ModelProfileDraft`, including its refusal of unknown fields.",
       "properties": {
         "budgetPreference": {
           "default": null,
@@ -36,8 +34,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Purpose to fall back to when this one cannot run."
+          "default": null
         },
         "latencyPreference": {
           "default": null,
@@ -53,7 +50,6 @@
           "type": "string"
         },
         "pinned": {
-          "description": "Pinned profiles are exempt from learned routing.",
           "type": "boolean"
         },
         "provider": {
@@ -71,8 +67,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Optional for compatibility with clients that predate explicit tracking."
+          "default": null
         }
       },
       "required": [
@@ -86,7 +81,6 @@
       "type": "object"
     },
     "ProfilePurpose": {
-      "description": "The role a profile fills. Mirrors `bridge_core::model_profiles::ProfilePurpose`.",
       "enum": [
         "standard_orchestrator",
         "premium_orchestrator",
@@ -110,7 +104,6 @@
   },
   "properties": {
     "profiles": {
-      "description": "The complete profile set; saving replaces what is stored.",
       "items": {
         "$ref": "#/definitions/ModelProfileDraft"
       },

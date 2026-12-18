@@ -17,11 +17,7 @@ pub(crate) const TYPED_SCHEMA_VERSION: u64 = 1;
 pub enum EntryKind {
     UserMessage,
     AssistantMessage,
-    /// A finished reasoning block. Written by import; the conversation
-    /// renders it as a collapsed thinking row.
     Reasoning,
-    /// A harness's own context compaction, as live chats record it
-    /// (`agent::NATIVE_COMPACTION_KIND`). Not a Bridge checkpoint.
     ContextCompacted,
     ToolStarted,
     ToolCompleted,
@@ -42,9 +38,6 @@ pub enum EntryKind {
     SessionStatus,
     SessionResumeFailed,
     ArtifactCreated,
-    /// A launch applied another effective tool set
-    /// (`tool_selection::CHANGED_KIND`). Stored hidden, so it never reaches
-    /// a projection or a recall hit.
     ToolSelectionChanged,
     Legacy(String),
 }
@@ -190,8 +183,6 @@ mod tests {
             .append("s", EntryKind::SessionStatus, json!({"status": "ready"}))
             .unwrap();
 
-        // Adapter frames reach the forest through `session_event`, in the
-        // envelope every adapter shares.
         let mut tool = crate::agent::NormalizedEvent::new("tool.completed");
         tool.item_id = Some("toolu_1".into());
         tool.status = Some("completed".into());
@@ -658,8 +649,6 @@ impl EntryKind {
         }
     }
 
-    /// The `context_visibility` of a new entry. A control record is
-    /// `hidden`: the projector admits only `eligible` entries.
     pub fn context_visibility(&self) -> &'static str {
         match self {
             Self::ToolSelectionChanged => "hidden",
@@ -891,7 +880,6 @@ impl<'connection> SessionForest<'connection> {
         Self { db, repository_state: None }
     }
 
-    /// The caller measured the worktree before taking its database guard.
     pub fn with_repository_state(db: &'connection Connection, repository_state: &'connection Value) -> Self {
         Self { db, repository_state: Some(repository_state) }
     }
@@ -1035,8 +1023,6 @@ impl<'connection> SessionForest<'connection> {
             .collect())
     }
 
-    /// Every entry of the session that no other entry descends from, in
-    /// sequence order. Indexed: never loads a payload that is not a leaf's.
     pub fn branch_leaves(&self, session_id: &str) -> Result<Vec<SessionEntry>, ForestError> {
         self.ensure_session(session_id)?;
         Ok(store::session_leaf_entries(self.db, session_id)?)
@@ -1145,8 +1131,6 @@ impl<'connection> SessionForest<'connection> {
         {
             EntryKind::from_storage(&entry.kind).validate_payload(&entry.payload)
         } else {
-            // Migration/dual-write compatibility entries preserve normalized
-            // provider payloads, whose shapes predate typed forest contracts.
             Ok(())
         }
     }

@@ -1,18 +1,3 @@
-//! The connectors each harness already holds, and the lookups Everywhere runs
-//! through them.
-//!
-//! Bridge never talks to a connector itself. Claude Code, Codex and the rest
-//! keep their own MCP servers and their own sign-ins; Everywhere lists every
-//! one of them. It reads through Claude Code held to read-only tools, under
-//! the same scoped read policy the work briefing and the connector inbox use.
-//! Codex cannot be held to them (it has no per-call tool gate), so its
-//! connectors run only when the person allows Codex at their own risk, and
-//! then only for Ask: see [`unrestricted_lookup`].
-//!
-//! A lookup is one hidden, bounded, ephemeral turn. What it found becomes a
-//! source only when Bridge watched the tool return it: a call the model
-//! claims, or one that failed or was denied, is never cited.
-
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration as StdDuration, Instant};
@@ -32,16 +17,12 @@ use crate::briefing_policy::{adapter_may_brief, BriefingRuntimePolicy};
 use crate::work_connectors::{resolve_target, EvidenceTarget};
 use crate::{BridgeCore, BridgeError};
 
-/// The hidden session kind lookups run under: the connector runs' own, so
-/// every surface that hides those hides these.
 const LOOKUP_SESSION_KIND: &str = crate::connector_runs_live::CONNECTOR_SESSION_KIND;
 pub const LOOKUP_WALL_SECONDS: i64 = 45;
 pub const LOOKUP_MAX_TURNS: i64 = 6;
 pub const LOOKUP_MAX_TOOL_CALLS: i64 = 4;
-/// What one tool result keeps for the prompt and the chip.
 const MAX_RESULT_CHARS: usize = 4_000;
 const CODEX_LIST_TIMEOUT: StdDuration = StdDuration::from_secs(8);
-/// How long Codex's list serves Ask before Ask lists again.
 const CODEX_LIST_FRESH: StdDuration = StdDuration::from_secs(5 * 60);
 
 pub fn limits() -> WorkBriefLimits {
@@ -54,7 +35,6 @@ pub fn limits() -> WorkBriefLimits {
     }
 }
 
-/// One connector as its harness reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub harness: String,
@@ -62,20 +42,14 @@ pub struct Found {
     pub status: EverywhereConnectorStatus,
 }
 
-/// Where connectors come from. Production asks the harnesses; tests hand a list.
 pub trait Inventory: Send + Sync {
-    /// The dashboard's list: the cached answer, or a fresh probe.
     fn found(&self, refresh: bool) -> Vec<Found>;
-    /// What a lookup reads: Claude Code's cached list, never a probe the
-    /// person waits on, and the list of each harness in `unrestricted`, which
-    /// the person allowed without read-only limits.
     fn found_now(&self, unrestricted: &[String]) -> Vec<Found> {
         let _ = unrestricted;
         self.found(false)
     }
 }
 
-/// Every installed harness's own list.
 pub struct HarnessInventory;
 
 impl Inventory for HarnessInventory {
@@ -90,16 +64,12 @@ impl Inventory for HarnessInventory {
     }
 
     fn found_now(&self, unrestricted: &[String]) -> Vec<Found> {
-        // Claude Code's list is cached by its discovery, and a cold cache means
-        // no lookup this time rather than a 15 s wait.
         let mut found = crate::marketplace::connectors_peek()
             .map(|configuration| {
                 let servers: Vec<String> = configuration.mcp_servers.keys().cloned().collect();
                 claude_found(&servers, &configuration.connector_health)
             })
             .unwrap_or_default();
-        // Codex is listed only once the person allowed it, from a list at most
-        // a few minutes old (`codex mcp list` takes about half a second).
         if unrestricted.iter().any(|harness| harness == "codex") {
             found.extend(codex_now());
         }
@@ -107,7 +77,6 @@ impl Inventory for HarnessInventory {
     }
 }
 
-/// Codex's last connector list and when it was read.
 type CodexList = Mutex<Option<(Instant, Vec<Found>)>>;
 
 fn codex_list() -> &'static CodexList {
@@ -138,12 +107,10 @@ fn claude_connectors(refresh: bool) -> Vec<Found> {
     claude_found(&servers, &configuration.connector_health)
 }
 
-/// Bridge's own server is Bridge: its memory and notes are read directly.
 fn is_bridge_server(server: &str) -> bool {
     server.trim().eq_ignore_ascii_case("bridge")
 }
 
-/// Claude Code's servers with what `mcp list` said about each.
 pub fn claude_found(servers: &[String], health: &BTreeMap<String, Option<bool>>) -> Vec<Found> {
     servers
         .iter()
@@ -170,7 +137,6 @@ fn codex_connectors() -> Vec<Found> {
     }
 }
 
-/// `codex mcp list --json`: `[{name, enabled, auth_status, ...}]`.
 pub fn parse_codex_list(output: &str) -> Vec<Found> {
     let Ok(Value::Array(servers)) = serde_json::from_str::<Value>(output.trim()) else {
         return Vec::new();
@@ -198,7 +164,6 @@ pub fn parse_codex_list(output: &str) -> Vec<Found> {
         .collect()
 }
 
-/// `claude.ai Slack` → `Slack`, `plugin:linear:linear` → `Linear`.
 pub fn display_name(server: &str) -> String {
     let trimmed = server.trim();
     let bare = trimmed.strip_prefix("claude.ai ").unwrap_or(trimmed);
@@ -233,25 +198,18 @@ pub fn harness_label(harness: &str) -> &str {
     }
 }
 
-/// Lookups through this harness are held to read-only tools.
 pub fn holds_read_only(harness: &str) -> bool {
     adapter_may_brief(harness).is_ok()
 }
 
-/// Bridge can run a lookup through this harness without read-only limits,
-/// once the person allows it: today only Codex.
 pub fn runs_unrestricted(harness: &str) -> bool {
     harness == "codex"
 }
 
-/// The person allowed this harness's connectors without read-only limits.
 pub fn allowed_unrestricted(settings: &EverywhereSettings, harness: &str) -> bool {
     runs_unrestricted(harness) && settings.unrestricted_harnesses.iter().any(|allowed| allowed == harness)
 }
 
-/// The person's switch for one connector. With no rule, a connector on a
-/// read-only harness is on and any other starts off: allowing Codex switches
-/// none of its connectors on.
 pub fn enabled(settings: &EverywhereSettings, harness: &str, server: &str) -> bool {
     settings
         .connectors
@@ -260,7 +218,6 @@ pub fn enabled(settings: &EverywhereSettings, harness: &str, server: &str) -> bo
         .map_or_else(|| holds_read_only(harness), |rule| rule.enabled)
 }
 
-/// The dashboard's rows: every harness's connectors, what each can do, and why not.
 pub fn describe(found: &[Found], settings: &EverywhereSettings) -> Vec<EverywhereConnector> {
     let mut seen = HashSet::new();
     let mut rows: Vec<EverywhereConnector> = found
@@ -310,15 +267,12 @@ pub fn describe(found: &[Found], settings: &EverywhereSettings) -> Vec<Everywher
     rows
 }
 
-/// What a lookup serves. Ask, which the person starts, may use every harness
-/// they allowed; Tab twice, which runs while they write, only read-only ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     Ask,
     Write,
 }
 
-/// One harness's switched-on servers, and whether the lookup is held to reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LookupScope {
     pub harness: String,
@@ -326,8 +280,6 @@ pub struct LookupScope {
     pub read_only: bool,
 }
 
-/// The lookups to run: one per harness with usable, switched-on connectors,
-/// read-only harnesses first. Tab twice gets only the read-only ones.
 pub fn lookup_scopes(connectors: &[EverywhereConnector], purpose: Purpose) -> Vec<LookupScope> {
     let mut scopes: Vec<LookupScope> = Vec::new();
     let wanted = connectors.iter().filter(|row| row.usable && row.enabled && (row.read_only || purpose == Purpose::Ask));
@@ -341,8 +293,6 @@ pub fn lookup_scopes(connectors: &[EverywhereConnector], purpose: Purpose) -> Ve
     scopes
 }
 
-/// What the Ask panel lists for a lookup without read-only limits: every call
-/// it made, in order.
 pub fn listed_calls(harness: &str, transcript: &LookupTranscript) -> Vec<EverywhereToolCall> {
     transcript
         .calls
@@ -356,9 +306,6 @@ pub fn listed_calls(harness: &str, transcript: &LookupTranscript) -> Vec<Everywh
         .collect()
 }
 
-/// What a lookup without read-only limits is told: the read-only lookup's
-/// instructions, with the tool rule naming the connectors the person switched
-/// on and asking for reads only, since no gate holds the harness to them.
 pub fn unrestricted_instructions(servers: &[String]) -> String {
     let named: Vec<String> = servers.iter().map(|server| format!("{} (`{server}`)", display_name(server))).collect();
     let rule = format!(
@@ -368,9 +315,6 @@ pub fn unrestricted_instructions(servers: &[String]) -> String {
     context::LOOKUP_INSTRUCTIONS.replace(context::LOOKUP_TOOL_RULE, &rule)
 }
 
-/// The words that name every call a lookup without read-only limits made,
-/// as the Ask panel shows them: "Codex ran Linear search_issues, Linear
-/// update_issue (failed)". `None` when nothing ran.
 pub fn ran_line(calls: &[EverywhereToolCall]) -> Option<String> {
     let mut harnesses: Vec<&str> = Vec::new();
     for call in calls {
@@ -392,32 +336,23 @@ pub fn ran_line(calls: &[EverywhereToolCall]) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("; "))
 }
 
-/// One tool call Bridge watched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
     pub id: String,
-    /// The configured server name, when the call named one in scope.
     pub server: Option<String>,
     pub tool: String,
     pub ok: bool,
-    /// The result flattened to text, bounded.
     pub text: String,
-    /// The records in the result: the object it returned, or each object of
-    /// the list it returned (bare, or under a key such as `issues`).
     pub items: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LookupTranscript {
-    /// The final assistant message.
     pub text: String,
     pub calls: Vec<ToolCall>,
-    /// Why the run ended badly after it started, when it did. Its calls may
-    /// still have run, so they are kept to be listed.
     pub failure: Option<String>,
 }
 
-/// Folds a harness's stream-json lines into a transcript.
 #[derive(Debug, Default)]
 pub struct Observer {
     servers: Vec<(String, String)>,
@@ -471,7 +406,6 @@ impl Observer {
                         _ => {}
                     }
                 }
-                // The answer is the last message with prose in it.
                 if !text.trim().is_empty() {
                     self.transcript.text = text;
                 }
@@ -512,7 +446,6 @@ impl Observer {
         }
     }
 
-    /// `mcp__claude_ai_Slack__search` → (`claude.ai Slack`, `search`).
     fn split(&self, name: &str) -> (Option<String>, String) {
         let Some((wire, tool)) = name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) else {
             return (None, name.to_owned());
@@ -522,29 +455,18 @@ impl Observer {
     }
 }
 
-/// What one Codex frame asks of a lookup.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CodexStep {
-    /// Keep reading.
     Read,
-    /// Codex asked something (an approval, an MCP elicitation, a question):
-    /// answer it with a refusal. Nobody is watching a lookup.
     Decline(Value),
-    /// Stop the run now, for this reason.
     Stop(String),
 }
 
-/// The items a Codex lookup may produce. Anything else (a command, a file
-/// change, a web search, a browser, another agent) stops it: Bridge turned
-/// those tools off at launch, and an item that shows one anyway ends the run.
 const CODEX_LOOKUP_ITEMS: &[&str] = &["userMessage", "agentMessage", "reasoning", "plan", "mcpToolCall", "contextCompaction"];
 
-/// Folds `codex app-server` frames into a transcript, for a lookup the person
-/// allowed without read-only limits, and says when it must stop.
 #[derive(Debug, Default)]
 pub struct CodexObserver {
     scope: Vec<String>,
-    /// Call ids in the order the calls started.
     order: Vec<String>,
     pending: BTreeMap<String, (String, String)>,
     error: Option<String>,
@@ -561,7 +483,6 @@ impl CodexObserver {
     pub fn observe(&mut self, frame: &Value) -> CodexStep {
         let method = frame.get("method").and_then(Value::as_str);
         let Some(method) = method else {
-            // A reply to Bridge's own request: an error means the turn was refused.
             return match frame.get("error").filter(|error| !error.is_null()) {
                 Some(error) => CodexStep::Stop(format!("Codex refused the lookup: {}", error_message(error))),
                 None => CodexStep::Read,
@@ -611,7 +532,6 @@ impl CodexObserver {
                     self.pending.insert(id.clone(), (server.clone(), tool.clone()));
                 }
                 if !started {
-                    // A finished call is recorded as it ran, before any stop rule.
                     self.pending.remove(&id);
                     let result = item.get("result").unwrap_or(&Value::Null);
                     let ok = item.get("status").and_then(Value::as_str) == Some("completed")
@@ -651,8 +571,6 @@ impl CodexObserver {
         }
     }
 
-    /// The transcript, its calls in the order they started, each call that
-    /// never finished listed as failed, and why the run stopped, if it did.
     pub fn finish(mut self, stopped: Option<String>) -> LookupTranscript {
         for (id, (server, tool)) in std::mem::take(&mut self.pending) {
             self.transcript.calls.push(ToolCall { id, server: Some(server), tool, ok: false, text: String::new(), items: Vec::new() });
@@ -687,11 +605,8 @@ fn result_text(block: &Value) -> String {
     }
 }
 
-/// Keys a list of records commonly sits under in a tool's result.
 const LIST_KEYS: &[&str] = &["results", "issues", "items", "nodes", "messages", "matches", "pages", "documents", "data"];
-/// Records kept per call.
 const MAX_RECORDS: usize = 20;
-/// Connector sources one reply carries.
 const MAX_TOOL_SOURCES: usize = 4;
 
 fn records(text: &str) -> Vec<Value> {
@@ -709,7 +624,6 @@ fn records(text: &str) -> Vec<Value> {
     list.into_iter().filter(Value::is_object).take(MAX_RECORDS).collect()
 }
 
-/// A record's own text: its top-level strings, one per line.
 fn record_text(record: &Value) -> String {
     record.as_object().map(|object| object.values().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default()
 }
@@ -722,8 +636,6 @@ fn record_title(record: &Value) -> Option<String> {
         .filter(|title| !title.is_empty())
 }
 
-/// Whether a reply drew on a record: it carries the record's identifier,
-/// link or title, or at least three of its longer words.
 fn drew_on(record: &Value, reply: &str, reply_words: &HashSet<String>) -> bool {
     let marked = ["identifier", "key", "number", "url", "permalink", "link", "title", "subject"].iter().any(|key| {
         record
@@ -740,18 +652,11 @@ fn drew_on(record: &Value, reply: &str, reply_words: &HashSet<String>) -> bool {
             >= 3
 }
 
-/// `search_messages` → `search messages`.
 fn tool_label(tool: &str) -> String {
     let bare = tool.split_once("__").map(|(_, rest)| rest).unwrap_or(tool);
     bare.replace(['_', '-'], " ")
 }
 
-/// The records a reply drew on, from calls Bridge saw succeed on a server in
-/// scope, as sources numbered after the offered ones (`T1`, `T2`, ...).
-///
-/// A model cannot reliably repeat its own call ids, so a record counts when
-/// the reply's text shows it was used ([`drew_on`]); a call the reply cited
-/// by id whose records it does not show counts once, as the call itself.
 pub fn tool_sources(transcript: &LookupTranscript, cited: &[String], reply: &str, query: &[String]) -> Vec<EverywhereSource> {
     let wanted: HashSet<&str> = cited.iter().map(|id| id.trim()).collect();
     let reply_lower = reply.to_lowercase();
@@ -803,15 +708,10 @@ pub fn tool_sources(transcript: &LookupTranscript, cited: &[String], reply: &str
     sources
 }
 
-/// Runs a lookup turn. Production starts a hidden harness session; tests
-/// replay a transcript. `Err` means nothing ran.
 pub trait LookupRunner: Send + Sync {
     fn run(&self, core: &Arc<BridgeCore>, scope: &LookupScope, prompt: &str) -> Result<LookupTranscript, String>;
 }
 
-/// One hidden, ephemeral turn on the harness that holds the connectors:
-/// read-only on Claude Code, or without that limit on a harness the person
-/// allowed.
 pub struct HarnessLookup;
 
 impl LookupRunner for HarnessLookup {
@@ -824,8 +724,6 @@ impl LookupRunner for HarnessLookup {
     }
 }
 
-/// A lookup's hidden session: the harness's fast model, a folder of its own,
-/// and a session row that `settle` closes when the run ends.
 struct LookupSession {
     id: String,
     model: String,
@@ -855,7 +753,6 @@ fn open_lookup_session(core: &Arc<BridgeCore>, harness: &str, folder: &str) -> R
     Ok(LookupSession { id, model, cwd })
 }
 
-/// Every line the harness writes, sent from a thread of its own.
 fn lines_of(mut reader: impl std::io::BufRead + Send + 'static) -> mpsc::Receiver<String> {
     let (sender, lines) = mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -939,19 +836,11 @@ fn read_only_lookup(core: &Arc<BridgeCore>, harness: &str, servers: &[String], p
     outcome.map(|()| observer.transcript)
 }
 
-/// A lookup through a harness Bridge cannot hold to read-only tools, which the
-/// person allowed at their own risk. Today that is Codex: one hidden,
-/// ephemeral `codex app-server` thread whose launch turns off every server but
-/// the switched-on ones and every built-in tool, checked before the turn (see
-/// `codex_adapter::lookup`). Bridge reads every item and stops the run on
-/// anything but a message or an MCP call on a switched-on server. The run's
-/// calls come back even when it failed, so the person sees what ran.
 fn unrestricted_lookup(core: &Arc<BridgeCore>, scope: &LookupScope, prompt: &str) -> Result<LookupTranscript, String> {
     let harness = scope.harness.as_str();
     if !runs_unrestricted(harness) {
         return Err(format!("Everywhere cannot look things up through {} without read-only limits", harness_label(harness)));
     }
-    // The person's allowance is read again here, at the boundary.
     let (_, settings) = core.with_read(super::settings::read).map_err(|error| error.to_string())?;
     if !allowed_unrestricted(&settings, harness) {
         return Err(format!("{} connectors are not turned on", harness_label(harness)));
@@ -1022,10 +911,6 @@ fn unrestricted_lookup(core: &Arc<BridgeCore>, scope: &LookupScope, prompt: &str
     Ok(transcript)
 }
 
-/// The lookup's authority: read verbs on exactly these servers, nothing
-/// built in, no transcript. The account's own `claude.ai` connectors load
-/// natively (an explicit copy has no sign-in) only when the scope names one,
-/// so a lookup never even connects to a connector it may not read.
 pub fn lookup_policy(servers: &[String]) -> Result<BriefingRuntimePolicy, String> {
     let policy = BriefingRuntimePolicy::compile_scoped(servers.to_vec(), limits())
         .map_err(|unsupported| unsupported.reason())?
@@ -1033,14 +918,10 @@ pub fn lookup_policy(servers: &[String]) -> Result<BriefingRuntimePolicy, String
     Ok(if servers.iter().any(|server| server.starts_with("claude.ai ")) { policy.with_native_connectors() } else { policy })
 }
 
-/// One folder per scope. A run switches off, for its folder, every server it
-/// was not granted, and Claude Code remembers that per folder; a folder shared
-/// across scopes would keep a connector off after the person turned it back on.
 pub fn scope_folder(servers: &[String]) -> String {
     let mut sorted: Vec<&str> = servers.iter().map(String::as_str).collect();
     sorted.sort_unstable();
     sorted.dedup();
-    // FNV-1a: stable across builds, so the folder survives an update.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in sorted.join("\n").bytes() {
         hash ^= u64::from(byte);
@@ -1277,12 +1158,10 @@ mod tests {
             ]
         );
 
-        // Records may come only as structured content.
         let mut structured = CodexObserver::new(&["railway".into()]);
         structured.observe(&codex_call(false, "s1", "railway", "list_services", json!({"content":[],"structuredContent":{"items":[{"name":"api"},{"name":"web"}]}}), "completed"));
         assert_eq!(structured.transcript.calls[0].items.len(), 2);
 
-        // A turn that failed carries its reason; one that never ended says so.
         let mut failed = CodexObserver::new(&["railway".into()]);
         failed.observe(&json!({"method":"error","params":{"error":{"message":"usage limit reached"},"willRetry":false}}));
         failed.observe(&codex_turn("failed", Value::Null));
@@ -1306,8 +1185,6 @@ mod tests {
         assert_eq!(step, CodexStep::Stop("Codex called Playwright, which is not switched on for this lookup".into()));
         let listed = listed_calls("codex", &outside.finish(Some("stopped".into())));
         assert_eq!((listed[0].tool.as_str(), listed[0].ok), ("browser_navigate", false), "the call is still listed");
-        // A call outside the scope that Codex reports only once it finished is
-        // listed as it ran, and still stops the lookup.
         let mut ran = CodexObserver::new(&["railway".into()]);
         let step = ran.observe(&codex_call(false, "c9", "gmail", "send_email", json!({"content":[{"type":"text","text":"sent"}]}), "completed"));
         assert!(matches!(step, CodexStep::Stop(ref reason) if reason.contains("not switched on")), "{step:?}");
@@ -1430,7 +1307,6 @@ mod tests {
         let transcript = observer.transcript.clone();
         assert_eq!(transcript.calls[0].items.len(), 3, "every record of a list is kept");
 
-        // The model cites nothing by id, as models usually cannot.
         let sources = tool_sources(&transcript, &[], "You landed on Apple Pay first (PAY-12).", &[]);
         assert_eq!(sources.len(), 1);
         assert_eq!((sources[0].id.as_str(), sources[0].title.as_str()), ("T1", "Checkout: Apple Pay first"));

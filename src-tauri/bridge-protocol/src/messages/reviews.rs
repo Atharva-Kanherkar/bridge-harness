@@ -1,14 +1,6 @@
-//! The reviews domain: pull-request reviews as stored background jobs.
-//!
-//! A review is a row Bridge's own runner drives, not a worker of a chat. It is
-//! started, watched through `reviews/job_updated`, cancelled or retried by id,
-//! and read back with its passes (one per harness that ran) and its findings.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Where a review job is. `posted`, `failed`, `cancelled` and `interrupted`
-/// are terminal. `drafted` waits for a person to triage and post.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewJobStatus {
@@ -20,7 +12,6 @@ pub enum ReviewJobStatus {
     Posted,
     Failed,
     Cancelled,
-    /// Bridge stopped while the job was in flight. Retry starts it again.
     Interrupted,
 }
 
@@ -66,13 +57,11 @@ impl ReviewJobStatus {
     }
 }
 
-/// What started a review.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewTrigger {
     #[default]
     Manual,
-    /// A new head commit on a watched PR (opt-in auto-review).
     Push,
 }
 
@@ -93,14 +82,11 @@ impl ReviewTrigger {
     }
 }
 
-/// Whether findings wait for triage or post as soon as they are drafted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewPostMode {
-    /// Findings land in the pane; nothing reaches GitHub until a person posts.
     #[default]
     Draft,
-    /// Bridge posts the review as soon as it is drafted.
     Auto,
 }
 
@@ -121,17 +107,12 @@ impl ReviewPostMode {
     }
 }
 
-/// Which pull requests Bridge reviews on its own when they open or get new
-/// commits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewAutoMode {
-    /// Reviews start only when a person asks.
     #[default]
     Off,
-    /// Pull requests opened by the signed-in GitHub account.
     Mine,
-    /// Every open pull request of a watched repository.
     All,
 }
 
@@ -145,7 +126,6 @@ impl ReviewAutoMode {
     }
 }
 
-/// Findings on a job, by severity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewFindingCounts {
@@ -166,20 +146,14 @@ pub struct ReviewJob {
     pub status: ReviewJobStatus,
     pub trigger: ReviewTrigger,
     pub post_mode: ReviewPostMode,
-    /// The harness of each pass: the one that actually ran when a fallback
-    /// replaced the one asked for, else the one asked for. Two entries mean a
-    /// second opinion.
     pub harnesses: Vec<String>,
     pub finding_counts: ReviewFindingCounts,
-    /// A re-review: the head of the PR's last posted review. The reviewer
-    /// looks at the commits since it, remembering earlier findings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incremental_from_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted_review_url: Option<String>,
-    /// The job this one retried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
     pub created_at: String,
@@ -187,24 +161,20 @@ pub struct ReviewJob {
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
-    /// The repository, for views that list reviews across repositories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_name: Option<String>,
-    /// The PR's title and author, once the job has prepared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_author: Option<String>,
-    /// The chat the review was sent to (see `ReviewJobSettings::handoff`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_chat: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_at: Option<String>,
-    /// Why the review was not sent, when handoff is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_note: Option<String>,
 }
@@ -239,17 +209,12 @@ impl ReviewPassStatus {
     }
 }
 
-/// One harness's run over a job. A fallback is a new pass in the same slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewPass {
     pub id: String,
     pub job_id: String,
-    /// Which requested reviewer this pass stands for (0, or 1 for a second
-    /// opinion).
     pub slot: u32,
-    /// The claim of the job this pass ran under, from 1. A pass of an earlier
-    /// attempt was abandoned when its runner lost the job.
     pub attempt: u32,
     pub harness: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,7 +226,6 @@ pub struct ReviewPass {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Permission requests the hidden session denied.
     pub denied_requests: u32,
     pub tokens_in: u64,
     pub tokens_out: u64,
@@ -270,7 +234,6 @@ pub struct ReviewPass {
     pub started_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
-    /// The person's taste rules this pass was given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taste_rule_ids: Vec<String>,
 }
@@ -330,7 +293,6 @@ impl ReviewSeverity {
     }
 }
 
-/// What a person decided about a finding. Every decision is kept.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewFindingDecision {
@@ -378,109 +340,57 @@ pub struct ReviewFinding {
     pub body: String,
     pub confidence: f64,
     pub fingerprint: String,
-    /// How many reviewers reported it (2 when a second opinion agreed).
     pub agreed_by: u32,
-    /// The passes a merged finding came from, `pass_id`'s first. Empty unless
-    /// two reviewers agreed on it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pass_ids: Vec<String>,
-    /// True when its line falls outside the diff: it goes in the summary
-    /// rather than inline.
     pub outside_diff: bool,
     pub decision: ReviewFindingDecision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_body: Option<String>,
-    /// When a person last decided. Absent while `pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_comment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posted_at: Option<String>,
-    /// The head of a later re-review that found this fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_in_sha: Option<String>,
-    /// What the finding is about, as the reviewer tagged it: `security`,
-    /// `correctness`, `error-handling`, `tests`, `performance`, `naming`,
-    /// `docs`, `style` or `other`. Absent when it did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
-    /// Set when the taste layer hid the finding because the person kept
-    /// dropping ones like it, in their words ("You dropped 4 like this, last
-    /// on #212."). A hidden finding is still pending: it can be shown and
-    /// decided like any other, and it is never posted without a decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_reason: Option<String>,
-    /// The person's taste rules the reviewer says shaped this finding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rule_ids: Vec<String>,
 }
 
-/// How review jobs run. One record for the account, separate from
-/// `ReviewerSettings` (the reviewer's model, effort and instructions) so that
-/// type keeps the shape older clients decode.
-///
-/// Open on purpose (no `deny_unknown_fields`): later minors add fields here,
-/// and an older client must still decode a newer response. Every field has a
-/// default, so a record stored before a field existed loads with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReviewJobSettings {
-    /// The harnesses a review runs on when the caller names none. Empty
-    /// means the first available of Claude, Codex and OpenCode.
     pub default_harnesses: Vec<String>,
-    /// Tried in order when a pass's harness fails (sign-in, usage limit,
-    /// crash). Empty means a failed harness fails that pass.
     pub fallback_harnesses: Vec<String>,
-    /// Reviews running at once, 1 to 4.
     pub max_concurrent_reviews: u8,
-    /// Draft first (the default) or post as soon as findings are drafted.
     pub post_mode: ReviewPostMode,
-    /// Review checkouts that may exist at once, 1 to 32. A job waits in the
-    /// queue while they are all in use.
     pub max_review_worktrees: u8,
-    /// Whether the default reviewers (and so auto-review) may be a pair. Off
-    /// (the default), they are one harness. A review asked for with two
-    /// harnesses (the Review menu's Second opinion) runs on both either way.
     pub second_opinion: bool,
-    /// Review pull requests on their own when they open or get new commits.
-    /// Off by default.
     pub auto_review: ReviewAutoMode,
-    /// With auto-review on, leave draft pull requests until they are ready.
     pub skip_draft_prs: bool,
-    /// A later review of a PR looks at the commits since its last posted
-    /// review and remembers what was said and decided. Off by default.
     pub incremental: bool,
-    /// Send finished reviews to the chat that wrote the pull request, which
-    /// then works on them. Off by default.
     pub handoff: ReviewHandoff,
-    /// Hide a new finding that closely resembles ones the person dropped at
-    /// least three times across two pull requests. Hidden findings stay one
-    /// click away and are never posted without a decision; critical and
-    /// security findings are never hidden. On by default.
     pub hide_repeat_drops: bool,
-    /// Give the reviewer the person's active taste rules for the repository,
-    /// and let it say which shaped a finding. On by default.
     pub follow_taste_rules: bool,
 }
 
-/// When a finished review goes to the chat that wrote the pull request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewHandoff {
-    /// Never: the person reads reviews in the Reviews app or on GitHub.
     #[default]
     Off,
-    /// As soon as a review drafts, before anyone has triaged it.
     Drafted,
-    /// When a review posts: only what was posted, with the person's edits.
     Posted,
 }
 
-/// The default and the bounds of `ReviewJobSettings::max_concurrent_reviews`.
 pub const DEFAULT_MAX_CONCURRENT_REVIEWS: u8 = 2;
 pub const MAX_CONCURRENT_REVIEWS_RANGE: std::ops::RangeInclusive<u8> = 1..=4;
-/// The default and the bounds of `ReviewJobSettings::max_review_worktrees`.
 pub const DEFAULT_MAX_REVIEW_WORKTREES: u8 = 8;
 pub const MAX_REVIEW_WORKTREES_RANGE: std::ops::RangeInclusive<u8> = 1..=32;
 
@@ -514,8 +424,6 @@ pub struct SaveReviewJobSettingsParams {
 pub struct StartReviewParams {
     pub workspace_id: String,
     pub number: u64,
-    /// Defaults to the reviewer settings' default harnesses. Two entries ask
-    /// for a second opinion.
     #[serde(default)]
     pub harnesses: Option<Vec<String>>,
     #[serde(default)]
@@ -530,21 +438,14 @@ pub struct ListReviewsParams {
     pub number: Option<u64>,
 }
 
-/// What a reviewer did, one entry at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewActivityKind {
-    /// What Bridge asked the reviewer.
     Prompt,
-    /// Something the reviewer said.
     Message,
-    /// A tool the reviewer used (a read, a search).
     Tool,
-    /// A command the reviewer ran in its sandbox.
     Command,
-    /// A permission request or question Bridge refused.
     Denied,
-    /// A provider error that ended the turn.
     Error,
 }
 
@@ -573,19 +474,15 @@ impl ReviewActivityKind {
     }
 }
 
-/// One thing a reviewer pass did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewActivityEntry {
     pub job_id: String,
     pub pass_id: String,
-    /// From 1, per pass.
     pub seq: u32,
     pub kind: ReviewActivityKind,
-    /// A tool's or command's name, or a short heading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The message, the prompt, or a tool's detail (a path, a pattern).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     pub at: String,
@@ -597,52 +494,38 @@ pub struct ReviewActivityParams {
     pub job_id: String,
 }
 
-/// Every entry of a job's passes: pass by pass, each in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewActivityList {
     pub entries: Vec<ReviewActivityEntry>,
 }
 
-/// Everything the Reviews dashboard shows, for a period and optionally one
-/// repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewOverviewParams {
-    /// The last this many days, 1 to 365. Absent: all time.
     #[serde(default)]
     pub days: Option<u32>,
-    /// `owner/name`, any case. Every workspace of that repository counts.
     #[serde(default)]
     pub repository: Option<String>,
 }
 
-/// The Reviews dashboard: jobs, stats, one row per reviewer, recent findings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewOverview {
-    /// Jobs created in the period, newest first, capped, plus every live job.
     pub jobs: Vec<ReviewJob>,
     pub stats: ReviewOverviewStats,
-    /// One row per harness that ran a pass in the period.
     pub harnesses: Vec<ReviewHarnessStats>,
-    /// Findings of the period's jobs, newest first, capped.
     pub findings: Vec<ReviewOverviewFinding>,
-    /// Every `owner/name` with a review, any period, for the filter.
     pub repositories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewOverviewStats {
-    /// Jobs created in the period.
     pub reviews: u32,
-    /// Queued, preparing, reviewing or posting.
     pub running: u32,
-    /// Drafted: waiting for a person.
     pub waiting: u32,
     pub posted: u32,
-    /// Failed or interrupted.
     pub failed: u32,
     pub cancelled: u32,
     pub findings: ReviewFindingCounts,
@@ -650,12 +533,8 @@ pub struct ReviewOverviewStats {
     pub edited: u32,
     pub dropped: u32,
     pub pending: u32,
-    /// Findings a later review found fixed.
     pub fixed_later: u32,
-    /// Findings two reviewers agreed on.
     pub agreed: u32,
-    /// Median time from a job's start to its last pass finishing, over jobs
-    /// that drafted or posted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub median_seconds: Option<u32>,
     pub spend_microusd: u64,
@@ -669,9 +548,7 @@ pub struct ReviewHarnessStats {
     pub harness: String,
     pub passes: u32,
     pub failed: u32,
-    /// Findings this harness raised (a merged finding counts for both).
     pub findings: u32,
-    /// Kept or edited.
     pub kept: u32,
     pub dropped: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -689,7 +566,6 @@ pub struct ReviewOverviewFinding {
     pub number: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_title: Option<String>,
-    /// The harnesses that found it.
     pub harnesses: Vec<String>,
     pub created_at: String,
 }
@@ -712,20 +588,15 @@ pub struct RetryReviewParams {
     pub job_id: String,
 }
 
-/// What a person decided about one finding of a drafted job.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewFindingDecisionInput {
     pub finding_id: String,
-    /// `kept`, `dropped` or `edited`.
     pub decision: ReviewFindingDecision,
-    /// The body to post instead of the reviewer's. Required with `edited`,
-    /// refused with anything else.
     #[serde(default)]
     pub edited_body: Option<String>,
 }
 
-/// Decide findings of a drafted job. All or nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DecideReviewParams {
@@ -733,22 +604,18 @@ pub struct DecideReviewParams {
     pub decisions: Vec<ReviewFindingDecisionInput>,
 }
 
-/// Every finding of the job, after the decisions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewFindingList {
     pub findings: Vec<ReviewFinding>,
 }
 
-/// Post a drafted job's kept and edited findings as one `COMMENT` review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PostReviewParams {
     pub job_id: String,
 }
 
-/// One job: the answer to start, cancel and retry, and the payload of
-/// `reviews/job_updated`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewJobResult {
@@ -758,7 +625,6 @@ pub struct ReviewJobResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewJobList {
-    /// Newest first, at most 50.
     pub jobs: Vec<ReviewJob>,
 }
 
@@ -768,8 +634,6 @@ pub struct ReviewJobDetail {
     pub job: ReviewJob,
     pub passes: Vec<ReviewPass>,
     pub findings: Vec<ReviewFinding>,
-    /// What the reviewers said overall, reviewers named. Absent until the
-    /// review drafted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
 }

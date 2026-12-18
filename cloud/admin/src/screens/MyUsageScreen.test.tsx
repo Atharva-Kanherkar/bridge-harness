@@ -30,7 +30,6 @@ const access = (totalsVisibility: TelemetryAccess["totals"]): TelemetryAccess =>
   level: 1,
 });
 
-/** Three sessions on Claude, on a subscription, on one day. */
 function usage(overrides: Partial<PersonUsage> = {}): PersonUsage {
   return personUsage({
     totals: totals(),
@@ -102,7 +101,6 @@ describe("my usage", () => {
       "/v1/organizations/org_1/telemetry/people/p_ada",
       "/v1/organizations/org_1/telemetry/sessions",
     ]);
-    // The person read asks only about this person, and nothing on the page leads to anyone else.
     expect(fake.sent.find((sent) => sent.path.endsWith("/sessions"))?.url).toContain("person_id=p_ada");
     expect([...host.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([]);
   });
@@ -151,7 +149,6 @@ describe("my usage", () => {
     const fake = new FakeCloud().on("GET /v1/organizations/org_1/telemetry/access", () => refusal(404, "not_found")).on(MINE, NOTHING_MINE);
     const host = await render(<MyUsageScreen api={apiFor(fake)} org={MEMBER} selfId="p_ada" reload={noReload} />);
     expect(host.textContent).toContain("Acme does not record your agent work.");
-    // Seat requests do not depend on telemetry: a member may ask for a seat before anything is recorded.
     expect(host.querySelector("#seat-requests")?.textContent).toBe("Seat requests");
     expect([...asked(fake)].sort()).toEqual(["/v1/organizations/org_1/decisions/mine", "/v1/organizations/org_1/telemetry/access"]);
   });

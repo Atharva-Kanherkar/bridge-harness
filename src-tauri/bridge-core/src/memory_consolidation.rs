@@ -1,42 +1,3 @@
-//! Consolidation: the job that keeps a scope from growing until retrieval
-//! stops working, and the budget that refuses instead of evicting.
-//!
-//! The deterministic half is the whole point. A scope carries a budget, and a
-//! write that would exceed it fails naming the budget and what is held; nothing
-//! is discarded to make room. Silently dropping the oldest record is the
-//! failure the ledger exists to avoid, because a user cannot then distinguish
-//! "full" from "trimmed" from "never written" — so the refusal reaches whoever
-//! caused it and the scope is left exactly as it was.
-//!
-//! The bounded half is written against a trait rather than a provider process,
-//! for the reason [`crate::memory_extraction`] is: what a candidate list
-//! contains, what shape an answer must have, and what the gate refuses are this
-//! module's decisions, and they have to be checkable without a network. The
-//! live binding ([`crate::memory_consolidation_live`]) runs the memory model
-//! ([`crate::memory_model`]) in a hidden bounded session; the learning router is never
-//! consulted, and a consolidation run writes no router decision.
-//!
-//! Three choices are worth naming, because each is where a memory system
-//! usually goes wrong:
-//!
-//! * The vocabulary is closed and every operation names a target that already
-//!   exists. A model that can only emit a typed operation against an existing
-//!   row cannot smuggle an instruction into the ledger, and cannot invent a
-//!   record with a status, a provenance, a scope, an interval, or an expiry the
-//!   gate did not derive. [`OPERATIONS`] is the entire surface.
-//! * [`OPERATION_KEEP`] exists so a candidate can be declined. A model with no
-//!   way to say "leave this alone" answers with a change anyway, and the
-//!   cheapest way to get churn out of a bookkeeping job is to make doing
-//!   nothing an available, counted answer.
-//! * A run is a nightly *dream*, not a reaction to a turn. Reflecting in the
-//!   middle of a conversation reads a scope that is about to change, and pays
-//!   for the privilege; once a night, while the user is away, reads it settled
-//!   and pays once. A full scope and "Dream now" are the only other triggers.
-//!
-//! The job is bookkeeping rather than judgement, which is why it runs on the
-//! memory model the user chose rather than a hardcoded one: the right choice
-//! here is usually the cheapest model the user has configured.
-
 use crate::memory_ledger;
 use crate::BridgeError;
 use bridge_protocol::messages::{MemoryModelSettings, MemoryRecord, ACCOUNT_MEMORY_SCOPE};
@@ -52,24 +13,15 @@ pub const STATUS_COMPLETED: &str = "completed";
 pub const STATUS_FAILED: &str = "failed";
 pub const STATUS_CANCELLED: &str = "cancelled";
 
-/// Rewrite several records as one. Every target is superseded by the result.
 pub const OPERATION_MERGE: &str = "merge";
-/// Replace one record's claim with a corrected one.
 pub const OPERATION_CORRECT: &str = "correct";
-/// Put an end on a record that is only true for a while.
 pub const OPERATION_EXPIRE: &str = "expire";
-/// Bind records that contradict each other, leaving one answering the subject.
 pub const OPERATION_GROUP: &str = "group";
-/// Remove a record. Opt-in: with removal off this is refused, never downgraded.
 pub const OPERATION_RETIRE: &str = "retire";
-/// Decline the candidate. The answer that means the scope is already right.
 pub const OPERATION_KEEP: &str = "keep";
-/// Approve a waiting proposal. A dream's, in Automatic mode only.
 pub const OPERATION_APPROVE: &str = "approve";
-/// Reject a waiting proposal. In Review-first mode only as a duplicate.
 pub const OPERATION_REJECT: &str = "reject";
 
-/// The closed vocabulary, in the order the instructions present it.
 pub const OPERATIONS: [&str; 8] = [
     OPERATION_MERGE,
     OPERATION_CORRECT,
@@ -81,14 +33,10 @@ pub const OPERATIONS: [&str; 8] = [
     OPERATION_REJECT,
 ];
 
-/// What queued a dream: the nightly cadence, "Dream now", or a full scope.
 pub const TRIGGER_NIGHTLY: &str = "nightly";
 pub const TRIGGER_MANUAL: &str = "manual";
 pub const TRIGGER_FULL: &str = "full";
-/// The local hour a nightly dream becomes due.
 pub const DEFAULT_DREAM_HOUR: i64 = 3;
-/// No automatic dream starts sooner than this after the last one, so a dream
-/// at 10:00 by hand is not followed by another at 03:00.
 pub const DREAM_FLOOR_HOURS: i64 = 20;
 
 pub(crate) const FENCE_TAG: &str = "```bridge-memory-operations";
@@ -139,10 +87,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// Schema 103: a dream is a consolidation run with a trigger and a report, the
-/// dream hour is a setting, and a record an undo restored is held so a later
-/// dream leaves it alone. Runs from before carry the trigger they had: a turn
-/// queued them, or a full scope did.
 pub(crate) fn install_dream(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(transaction, "memory_consolidation_runs", "trigger", "TEXT")?;
     crate::store::add_column_if_missing(transaction, "memory_consolidation_runs", "report", "TEXT")?;
@@ -165,11 +109,8 @@ pub struct ConsolidationSettings {
     pub scope_key: String,
     pub mode: String,
     pub max_records: i64,
-    /// Deprecated: a dream's retire is a restorable retirement, so it no
-    /// longer needs an opt-in. Stored and returned, never read.
     pub allow_removal: bool,
     pub debounce_seconds: i64,
-    /// The local hour, 0-23, a nightly dream becomes due.
     pub dream_hour: i64,
 }
 
@@ -179,11 +120,6 @@ impl ConsolidationSettings {
     }
 }
 
-/// Nightly cleanup is on by default: it runs on the memory model, every
-/// change it makes is in the morning report with an Undo, and a scope with no
-/// memory model simply never dreams. The budget is a default too: a scope that
-/// never configured anything still has a ceiling, because the ceiling is what
-/// makes the refusal honest rather than a surprise at some unpredictable size.
 pub fn settings(db: &Connection, scope_key: &str) -> Result<ConsolidationSettings, BridgeError> {
     let scope_key = memory_ledger::parse_scope_key(scope_key)?;
     let row = db
@@ -219,8 +155,6 @@ pub fn settings(db: &Connection, scope_key: &str) -> Result<ConsolidationSetting
     })
 }
 
-/// The local hour a nightly dream becomes due, 0-23. Everything else about the
-/// scope's settings is kept as it was.
 pub fn update_dream_hour(db: &Connection, dream_hour: i64) -> Result<ConsolidationSettings, BridgeError> {
     if !(0..=23).contains(&dream_hour) {
         return Err(BridgeError::Invalid(format!(
@@ -246,8 +180,6 @@ pub fn update_dream_hour(db: &Connection, dream_hour: i64) -> Result<Consolidati
     settings(db, ACCOUNT_MEMORY_SCOPE)
 }
 
-/// Propose mode runs on the memory model, so it needs no pin of its own; the
-/// legacy `harness` and `model` columns are no longer read or written.
 pub fn update_settings(
     db: &Connection,
     scope_key: &str,
@@ -303,10 +235,6 @@ pub fn update_settings(
     settings(db, &scope_key)
 }
 
-/// What the scope occupies against its active budget: the memories that can
-/// reach a prompt. Proposals have their own allowance
-/// ([`crate::memory_retention`]), so a review backlog can no longer block a
-/// save or an approval.
 pub fn held_records(db: &Connection, scope_key: &str) -> Result<i64, BridgeError> {
     db.query_row(
         "SELECT COUNT(*) FROM memory_records
@@ -317,14 +245,6 @@ pub fn held_records(db: &Connection, scope_key: &str) -> Result<i64, BridgeError
     .map_err(BridgeError::from)
 }
 
-/// The one refusal, shared by every write path that would grow a scope.
-///
-/// It names the budget and what is held because a bare failure is the same
-/// unusable signal as a silent truncation: the writer has to be able to tell
-/// what to do next, and what to do next is reduce the scope, never let
-/// something be dropped on their behalf.
-/// Whether a write that grows `scope_key` would be refused right now. The
-/// question a job asks before it spends anything on producing such a write.
 pub fn scope_full(db: &Connection, scope_key: &str) -> Result<bool, BridgeError> {
     if scope_key != ACCOUNT_MEMORY_SCOPE {
         return Ok(false);
@@ -333,9 +253,6 @@ pub fn scope_full(db: &Connection, scope_key: &str) -> Result<bool, BridgeError>
 }
 
 pub(crate) fn enforce_scope_budget(db: &Connection, scope_key: &str) -> Result<(), BridgeError> {
-    // Only the account scope has a configurable budget in this release, so
-    // only the account scope pays one: an unraisable default ceiling on a
-    // scope whose settings cannot be edited would be a wall with no door.
     if scope_key != ACCOUNT_MEMORY_SCOPE {
         return Ok(());
     }
@@ -344,18 +261,12 @@ pub(crate) fn enforce_scope_budget(db: &Connection, scope_key: &str) -> Result<(
     if held < budget {
         return Ok(());
     }
-    // The remedies named here must all actually work in a full scope: forget
-    // clears an active memory, unused ones retire on their own, and
-    // consolidation reorganises active records.
     Err(BridgeError::Invalid(format!(
         "Memory scope '{scope_key}' holds {held} of {budget} memories and nothing was written. \
          Forget a memory you no longer need, or let unused ones retire or consolidation make room."
     )))
 }
 
-/// The latest local instant at `dream_hour:00` at or before `now`: tonight's
-/// dream once the hour has passed, last night's before it. A local hour that a
-/// clock change skips is read an hour later.
 pub fn dream_slot<Tz: TimeZone>(now: &DateTime<Tz>, dream_hour: i64) -> DateTime<Utc> {
     let hour = u32::try_from(dream_hour.clamp(0, 23)).unwrap_or(3);
     let zone = now.timezone();
@@ -377,14 +288,6 @@ pub fn dream_slot<Tz: TimeZone>(now: &DateTime<Tz>, dream_hour: i64) -> DateTime
     }
 }
 
-/// Whether the clock alone makes an automatic dream due.
-///
-/// Never within [`DREAM_FLOOR_HOURS`] of the last dream, whatever queued it.
-/// Otherwise due once the newest dream started before the latest slot. That
-/// one rule covers both nights the app was open, where the slot passes at
-/// 03:00, and nights the Mac slept through, where the first tick after launch
-/// already sits past a slot the last dream never reached. An install that has
-/// never dreamed is due at once.
 pub fn automatic_dream_due<Tz: TimeZone>(
     now: &DateTime<Tz>,
     dream_hour: i64,
@@ -400,7 +303,6 @@ pub fn automatic_dream_due<Tz: TimeZone>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LastDream {
     started: DateTime<Utc>,
-    /// When it settled, absent while it is still open.
     settled: Option<String>,
 }
 
@@ -421,9 +323,6 @@ fn last_dream(db: &Connection, scope_key: &str) -> Result<Option<LastDream>, Bri
     Ok(Some(LastDream { started, settled }))
 }
 
-/// Whether the scope has anything a dream could act on that the last one did
-/// not see: a record written or changed, or a retention sweep, after it
-/// settled. With no dream yet, any active or waiting record counts.
 pub fn changed_since_last_dream(db: &Connection, scope_key: &str) -> Result<bool, BridgeError> {
     let since = last_dream(db, scope_key)?.and_then(|last| last.settled);
     let changed: Option<i64> = match since {
@@ -478,12 +377,6 @@ fn insert_run(
     Ok(id)
 }
 
-/// The nightly cadence, asked once per maintenance tick with the local clock.
-///
-/// Queues a dream due at once when nightly cleanup is on, a memory model
-/// resolves, nothing is open, the clock says so ([`automatic_dream_due`]) and
-/// something changed since the last dream. Every check is a read, so a tick
-/// that finds nothing to do writes nothing.
 pub fn enqueue_nightly<Tz: TimeZone>(
     db: &Connection,
     now: &DateTime<Tz>,
@@ -505,9 +398,6 @@ pub fn enqueue_nightly<Tz: TimeZone>(
     Ok(true)
 }
 
-/// "Dream now": a run due at once, whatever the hour, the floor, the changes
-/// or the mode, because the user asked for it. A run already queued or running
-/// is returned rather than joined by a second. The second value says which.
 pub fn start_dream(
     db: &Connection,
     now: DateTime<Utc>,
@@ -524,19 +414,6 @@ pub fn start_dream(
     Ok((insert_run(db, TRIGGER_MANUAL, now, now)?, false))
 }
 
-/// Reaching the budget schedules a run rather than blocking one.
-///
-/// Nothing in the vocabulary can grow a scope: a merge and a retire shrink it,
-/// and correct, group, expire and keep leave it the size it was. So a full
-/// scope is the strongest reason to consolidate, not a reason to refuse — the
-/// job is what a user at the ceiling has instead of clearing it by hand, and
-/// the write-path refusals stay exactly as they are while it works. A scope
-/// with no conversation in it would otherwise never schedule anything, which is
-/// the case this covers; a turn already schedules its own run.
-///
-/// The debounce still applies, so this cannot start a run against a scope
-/// somebody is still talking to, and a turn arriving later replaces the pending
-/// run and pushes it out again.
 pub fn enqueue_when_full(
     db: &Connection,
     now: DateTime<Utc>,
@@ -552,9 +429,6 @@ pub fn enqueue_when_full(
     if open_run(db, ACCOUNT_MEMORY_SCOPE)?.is_some() {
         return Ok(false);
     }
-    // A full scope is a reason to dream before the night, not to dream every
-    // debounce: the floor and the change check hold here too, so a scope that
-    // stays full and unchanged after a dream is not read again and again.
     if let Some(last) = last_dream(db, ACCOUNT_MEMORY_SCOPE)? {
         if now - last.started < Duration::hours(DREAM_FLOOR_HOURS) {
             return Ok(false);
@@ -571,21 +445,12 @@ pub fn enqueue_when_full(
 pub struct ClaimedConsolidation {
     pub run_id: String,
     pub scope_key: String,
-    /// `nightly`, `manual` or `full`; `turn` for a run queued before 103.
     pub trigger: String,
     pub lease_owner: String,
     pub harness: String,
-    /// `None` runs the harness on its default model.
     pub model: Option<String>,
 }
 
-/// One due run, leased.
-///
-/// Two gates settle a run instead of executing it, and neither is a failure nor
-/// a model call: a scope that has since turned nightly cleanup off, because
-/// off means off including for work already queued (but not for "Dream now",
-/// which the user asked for by hand), and no memory model to run on. A full
-/// scope is deliberately not one of them — see [`enqueue_when_full`].
 pub fn claim_due(
     db: &Connection,
     now: DateTime<Utc>,
@@ -669,9 +534,6 @@ pub fn heartbeat(
     Ok(held > 0)
 }
 
-/// Store a dream's report so far. Called after every batch, so a dream that
-/// dies mid-night still leaves an undoable record of what it already changed.
-/// `false` when the lease is no longer this worker's.
 pub fn record_report(
     db: &Connection,
     run_id: &str,
@@ -688,9 +550,6 @@ pub fn record_report(
     Ok(held > 0)
 }
 
-/// The one transition out of `running`. A settled run stays settled, so a
-/// worker whose lease expired mid-flight cannot overwrite the answer the
-/// worker that reclaimed it already recorded.
 #[allow(clippy::too_many_arguments)]
 pub fn settle(
     db: &Connection,
@@ -749,8 +608,6 @@ pub struct ConsolidationRunSummary {
     pub updated_at: String,
 }
 
-/// The newest **settled** run. A queued row carries zeroes it has not earned,
-/// and reporting those would erase the last real spend the moment a turn ends.
 pub fn last_run(
     db: &Connection,
     scope_key: &str,
@@ -781,9 +638,6 @@ pub fn last_run(
     .map_err(BridgeError::from)
 }
 
-/// A conflict group is derived from the subject, never taken from the model as
-/// an opaque key: two runs naming the same subject must land in the same group,
-/// and a key the model chose could collide with one the gate already uses.
 pub(crate) fn conflict_group_key(subject: &str) -> String {
     let normalized = subject.to_lowercase();
     let digest = Sha256::digest(normalized.as_bytes());
@@ -797,8 +651,6 @@ pub struct ConsolidationOutput {
     pub spend_microusd: i64,
 }
 
-/// The seam the live binding implements and tests fake. No test performs a
-/// model call.
 pub trait ConsolidationModel {
     fn consolidate(&mut self, prompt: &str) -> Result<ConsolidationOutput, BridgeError>;
 }
@@ -823,13 +675,10 @@ mod tests {
         .unwrap();
     }
 
-    /// Claude is the harness that can hold briefing authority, so it is the
-    /// one a fixture may pin as the memory model.
     fn pin_memory_model(db: &Connection) {
         crate::memory_model::set(db, Some("claude"), Some("haiku")).unwrap();
     }
 
-    /// The memory model as the live loop resolves it, with no standard choice.
     fn memory(db: &Connection) -> MemoryModelSettings {
         crate::memory_model::resolve_with(db, |_| None, || Err("no standard choice in tests".into())).unwrap()
     }
@@ -843,7 +692,6 @@ mod tests {
         memory_ledger::save(db, body, None, None).unwrap()
     }
 
-    /// An active memory a dream may change: an approved proposal, not a pin.
     fn approved(db: &Connection, body: &str) -> MemoryRecord {
         let proposal = memory_ledger::insert_proposal(db, ACCOUNT_MEMORY_SCOPE, body, "fact", None, None, "s1").unwrap();
         memory_ledger::approve(db, &proposal.id).unwrap()
@@ -930,9 +778,6 @@ mod tests {
             .with_timezone(&Utc);
         memory_ledger::forget(&db, &secret.id).unwrap();
 
-        // Superseded and expired records are lifecycle history and stay
-        // readable; a tombstone is the one closure the user asked for by name,
-        // and unpin means the body is gone from search *and* from history.
         for instant in [while_it_held, Utc::now()] {
             let records = memory_ledger::list_as_of(&db, ACCOUNT_MEMORY_SCOPE, instant)
                 .unwrap()
@@ -1064,8 +909,6 @@ mod tests {
         let refusal = memory_ledger::save(&db, "Third pin", None, None).unwrap_err().to_string();
         assert!(refusal.contains("holds 2 of 2 memories"), "{refusal}");
         assert!(refusal.contains("account:local"), "{refusal}");
-        // Every remedy named has to be one that works in a full scope.
-        // Proposals no longer count, so the queue is not named.
         assert!(refusal.contains("Forget a memory"), "{refusal}");
         assert!(!refusal.contains("proposal"), "{refusal}");
         assert_eq!(
@@ -1074,8 +917,6 @@ mod tests {
             "the scope is left exactly as it was: nothing evicted, nothing trimmed"
         );
 
-        // Proposals have their own allowance, so a full active budget still
-        // accepts one; approving it is what the budget refuses.
         let waiting = memory_ledger::insert_proposal(
             &db,
             ACCOUNT_MEMORY_SCOPE,
@@ -1119,8 +960,6 @@ mod tests {
             "the write-path refusal is unchanged"
         );
 
-        // Nothing is talking to this scope, so nothing enqueued a run. Reaching
-        // the ceiling is what schedules one.
         let start = Utc::now();
         assert!(enqueue_when_full(&db, start, &memory(&db)).unwrap());
         assert!(
@@ -1152,7 +991,6 @@ mod tests {
         )
         .unwrap());
 
-        // And the run it was refused before can actually clear the ceiling.
         let plan = crate::memory_dream::plan(&db, ACCOUNT_MEMORY_SCOPE).unwrap();
         let (a, b) = (plan.alias_of(&one.id).unwrap(), plan.alias_of(&two.id).unwrap());
         let mut model = CannedModel(fenced(&format!(
@@ -1190,8 +1028,6 @@ mod tests {
             "an off scope does not schedule a capacity run either"
         );
 
-        // A profile that went missing under a propose-mode scope is a gap
-        // rather than a decision, and it stops the run for its own reason.
         propose_mode(&db);
         insert_run(&db, TRIGGER_NIGHTLY, due, due).unwrap();
         crate::memory_model::set(&db, None, None).unwrap();
@@ -1371,8 +1207,6 @@ mod tests {
         let start = Utc::now();
         insert_run(&db, TRIGGER_NIGHTLY, start, start).unwrap();
         let due = start + Duration::seconds(DEFAULT_DEBOUNCE_SECONDS + 1);
-        // No pin and no new-chat default: what a new chat would start on
-        // answers, with no model id, so the harness runs its default.
         let standard = crate::memory_model::resolve_with(&db, |_| None, || Ok(("claude".into(), None))).unwrap();
         let claimed = claim_due(&db, due, &standard).unwrap().expect("the resolver answered");
         assert_eq!((claimed.harness.as_str(), claimed.model.as_deref()), ("claude", None));
@@ -1403,7 +1237,6 @@ mod tests {
             .collect()
     }
 
-    /// A settled dream that started at `started`, finished a minute later.
     fn dreamed(db: &Connection, trigger: &str, started: DateTime<Utc>) {
         let id = insert_run(db, trigger, started, started).unwrap();
         db.execute(
@@ -1415,7 +1248,6 @@ mod tests {
 
     #[test]
     fn a_dream_is_due_at_the_dream_hour_and_not_a_minute_before() {
-        // Last night's dream ran at 03:00:30 in UTC+05:30.
         let last = Some(utc("2026-11-25T03:00:30+05:30"));
         assert!(!automatic_dream_due(&local("2026-11-26T02:59:00+05:30"), 3, last));
         assert!(automatic_dream_due(&local("2026-11-26T03:00:00+05:30"), 3, last));
@@ -1432,7 +1264,6 @@ mod tests {
 
     #[test]
     fn a_missed_night_dreams_on_the_first_tick_after_launch() {
-        // The Mac slept through last night's 03:00; the app opens at 09:00.
         let last = Some(utc("2026-11-25T03:01:00+00:00"));
         assert!(automatic_dream_due(&local("2026-11-27T09:00:00+00:00"), 3, last));
         let (_dir, db) = consolidation_db();

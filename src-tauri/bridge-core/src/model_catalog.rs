@@ -1,8 +1,3 @@
-//! Normalized model discovery, conservative promotion, and bounded caching.
-//!
-//! Provider adapters only supply facts. This module owns the shared policy
-//! that turns those facts into selectable models and promoted tier defaults.
-
 use crate::{
     model::{
         CapabilityTier, ModelCatalogDiagnostics, ModelCatalogSource, ModelLifecycle, ModelOption,
@@ -25,27 +20,13 @@ pub const MAX_CATALOG_ENTRIES: usize = 256;
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024;
 const CACHE_SCHEMA_VERSION: u32 = 1;
 
-/// The context window Bridge assumes for a model it cannot classify. This is
-/// the figure the restoration projection and the context breakdown already
-/// used for every model, so an unknown id changes nothing; only a recognised
-/// family moves off it.
 pub const DEFAULT_CONTEXT_WINDOW_TOKENS: i64 = 128_000;
 
-/// The incoming model's context window in tokens, by family.
-///
-/// Adapters do not yet report a per-model window (OpenCode's discovery sees
-/// one but nothing carries it through `ModelOption`), so this is a static table
-/// keyed on the model id. It exists to size what a cold start injects as
-/// restoration context: too small and the new model forgets the conversation,
-/// too large and the prompt compiler rejects the launch. Unknown ids and a
-/// missing selection fall back to [`DEFAULT_CONTEXT_WINDOW_TOKENS`]; a bare
-/// Claude alias (`opus`, `sonnet`) resolves through the harness.
 pub fn context_window_tokens(harness: &str, model: Option<&str>) -> i64 {
     let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) else {
         return DEFAULT_CONTEXT_WINDOW_TOKENS;
     };
     let lowered = model.to_ascii_lowercase();
-    // OpenCode ids are `provider/model`; the family lives in the model part.
     let id = lowered.rsplit('/').next().unwrap_or(&lowered);
     if id.contains("[1m]") || id.ends_with("-1m") {
         return 1_000_000;
@@ -82,14 +63,8 @@ pub struct CatalogCandidate {
     pub available: bool,
     pub compatible: bool,
     pub lifecycle: ModelLifecycle,
-    /// Reasoning effort levels this model accepts, carried through to the
-    /// selectable `ModelOption`. Empty means the model has no effort knob.
     pub supported_effort_levels: Vec<String>,
-    /// Faster service tiers, carried through to `ModelOption::speed_tiers`.
     pub speed_tiers: Vec<crate::model::SpeedTier>,
-    /// Higher values win promotion. Provider defaults should outrank ordinary
-    /// discoveries; release-aware adapters may use monotonically increasing
-    /// values so a newly stable model becomes Standard automatically.
     pub promotion_priority: i64,
 }
 
@@ -151,7 +126,6 @@ fn lifecycle_from_name(candidate: &CatalogCandidate) -> ModelLifecycle {
     }
 }
 
-/// Normalize and promote candidates independently from their availability.
 pub fn normalize(
     source: ModelCatalogSource,
     candidates: impl IntoIterator<Item = CatalogCandidate>,
@@ -218,9 +192,6 @@ pub fn normalize(
     models
 }
 
-/// The model a picker preselects: the Standard tier's default, else the
-/// default of the cheapest tier that has one. Chosen by tier, not by position:
-/// the list is ordered newest first, so its first default can be a premium one.
 pub fn preselected_default<'a>(
     models: impl IntoIterator<Item = &'a ModelOption>,
 ) -> Option<&'a ModelOption> {
@@ -230,15 +201,10 @@ pub fn preselected_default<'a>(
         .min_by_key(|model| (model.tier != CapabilityTier::Standard, tier_rank(model.tier)))
 }
 
-/// The first model of the cheapest tier on offer, for a caller that needs any
-/// model and must not land on a premium one because it is listed first.
 pub fn cheapest<'a>(models: impl IntoIterator<Item = &'a ModelOption>) -> Option<&'a ModelOption> {
     models.into_iter().min_by_key(|model| tier_rank(model.tier))
 }
 
-/// Stable models first. `Unknown` ranks with them: Cursor and ACP harnesses
-/// leave every model but their default without a lifecycle, and ranking those
-/// apart would split a family around its default.
 fn lifecycle_rank(lifecycle: ModelLifecycle) -> u8 {
     match lifecycle {
         ModelLifecycle::Stable | ModelLifecycle::Unknown => 0,
@@ -247,14 +213,6 @@ fn lifecycle_rank(lifecycle: ModelLifecycle) -> u8 {
     }
 }
 
-/// Splits a label into its family and version. The version is the first run
-/// of digits and dots in the model name, as integers: `Opus 5.5` is `[5, 5]`
-/// and `Opus 4.10` is `[4, 10]`, so versions compare as numbers, and trailing
-/// zero parts are dropped so `5.0` equals `5`. The family is the text before
-/// the version, folded to lowercase words (`GPT-5.3 Codex` is `gpt`); a label
-/// with no version is its own family (`Opus` joins `Opus 4.6`). OpenCode
-/// labels read `Provider · Model`: the provider stays in the family, but only
-/// the model part is searched for a version, so `302.AI` is not one.
 fn family_and_version(label: &str) -> (String, Option<Vec<u32>>) {
     let (scope, name) = label.rsplit_once(" · ").unwrap_or(("", label));
     let Some(start) = name.find(|character: char| character.is_ascii_digit()) else {
@@ -285,11 +243,6 @@ fn fold_family(scope: &str, name: &str) -> String {
         .join(" ")
 }
 
-/// Puts a harness's models newest first: by lifecycle, then by family (the
-/// family with the newest version first), then by version descending, with an
-/// unversioned label after its family's versions. Label and id break ties, so
-/// any input order gives the same output. Tier plays no part: it would split a
-/// family and sink the strongest, usually newest, models to the bottom.
 fn sort_newest_first(models: &mut Vec<ModelOption>) {
     let parsed = models
         .iter()
@@ -330,9 +283,6 @@ fn sort_newest_first(models: &mut Vec<ModelOption>) {
     models.extend(keyed.into_iter().map(|(_, model)| model));
 }
 
-/// Feed an already parsed provider catalog through the same normalization
-/// policy. Existing provider defaults become the only entries whose lifecycle
-/// can be treated as stable when the runtime supplies no lifecycle metadata.
 pub fn normalize_runtime_options(models: &[ModelOption]) -> Vec<ModelOption> {
     normalize(
         ModelCatalogSource::RuntimeApi,
@@ -414,7 +364,6 @@ fn failed(
                 model
             })
             .collect();
-        // A cache written by an older build holds that build's order.
         sort_newest_first(&mut models);
         return ResolvedCatalog {
             models,
@@ -561,7 +510,6 @@ mod tests {
         .collect()
     }
 
-    /// Every ordering of `items`, by Heap's algorithm.
     fn permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
         fn heap<T: Clone>(size: usize, items: &mut Vec<T>, out: &mut Vec<Vec<T>>) {
             if size <= 1 {
@@ -620,7 +568,6 @@ mod tests {
 
     #[test]
     fn keeps_a_family_together_across_tiers() {
-        // By tier, Sonnet (Standard) sat between the Fast and Strong Opus.
         let models = normalize(
             ModelCatalogSource::RuntimeApi,
             [
@@ -695,7 +642,6 @@ mod tests {
             1
         );
 
-        // Equal family and version leave only label and id to decide.
         let mut twin = labelled("Opus 5", CapabilityTier::Fast);
         twin.id = "opus-5-twin".into();
         let catalog = vec![
@@ -881,7 +827,6 @@ mod tests {
             None,
             now,
         );
-        // An older build wrote the catalog oldest first.
         let mut old_order = live.models.clone();
         old_order.reverse();
         write_cache(&path, "h", &old_order, now).unwrap();

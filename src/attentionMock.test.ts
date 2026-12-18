@@ -39,7 +39,6 @@ describe("attention mock ledger", () => {
     off();
     expect(calls).toBe(1);
     expect(mockUnreadSummary(top).byChat).toEqual({ a: "finished" });
-    // An answered request waits on nobody.
     const request = pushMockAttention({ kind: "needsYou", sessionId: "b", title: "Bridge needs you" });
     resolveMockAttention(request.sequence);
     mockMarkAttentionSeen("b");
@@ -60,7 +59,6 @@ describe("attention mock ledger", () => {
   });
 
   describe("unread summary", () => {
-    // chat <- worker <- nested, and a separate top-level chat.
     const parents: Record<string, string | null> = { chat: null, worker: "chat", nested: "worker", other: null };
     const parentOf = (id: string) => parents[id];
 

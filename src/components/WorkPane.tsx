@@ -15,11 +15,6 @@ import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
 
-// The detail behind the composer shelf: every pull request this chat opened
-// or had attached, and every task its agent left running. One row grammar for
-// both (glyph, name, status, time); one row open at a time. Nothing here
-// floats over the conversation: the pane lives in the dock beside it.
-
 export type WorkFocus = { number?: number; nonce: number };
 
 const SECTION = "flex items-center gap-2 px-2 pb-1 pt-3 text-caption font-medium text-faint";
@@ -34,7 +29,6 @@ function PullRequestDetail({ pr, now, onFix, onOpenGithub, onRetry, retrying }: 
 }) {
   const ordered = orderChecks(pr.checkDetails);
   const failing = pr.state === "open" && chatPrStatus(pr).phase === "failing";
-  // The banner already says GitHub didn't answer; the detail only adds to it.
   const staleReason = pr.error ? friendlyError(pr.error, "") : "";
   return <div data-work-pr-detail className="mb-2 ml-[1.15rem] border-l border-border pl-3">
     {pr.stale && <div role="status" className="my-1.5 flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5 text-caption text-muted-foreground">
@@ -56,8 +50,6 @@ function PullRequestDetail({ pr, now, onFix, onOpenGithub, onRetry, retrying }: 
             {check.logUrl && <a href={check.logUrl} target="_blank" rel="noreferrer" aria-label={`Logs for ${check.name}`} className={cn("inline-flex w-[2.6rem] shrink-0 items-center justify-end gap-0.5 rounded px-1 text-caption transition-colors hover:bg-accent hover:text-foreground", tone === "failed" ? "text-destructive" : "text-muted-foreground opacity-0 group-hover/check:opacity-100 focus-visible:opacity-100")}>
               Logs <ArrowUpRight size={10} aria-hidden="true" />
             </a>}
-            {/* Every row keeps the Logs slot, so the workflow column lines up
-                whether or not a check has a log yet. */}
             {!check.logUrl && <span className="w-[2.6rem] shrink-0" aria-hidden="true" />}
           </li>;
         })}
@@ -113,8 +105,6 @@ function PullRequestRow({ pr, open, onToggle, rowRef, ...detail }: {
   </li>;
 }
 
-/** Where a person's Stop of one task stands. `since` is the refusal the row
- *  already showed when Stop was pressed, so only a newer one reads as failed. */
 type TaskStop = { phase: "stopping"; since: string } | { phase: "failed"; reason: string };
 
 function TaskRow({ task, harness, open, onToggle, stop, onStop }: {
@@ -123,7 +113,6 @@ function TaskRow({ task, harness, open, onToggle, stop, onStop }: {
   open: boolean;
   onToggle: () => void;
   stop?: TaskStop;
-  /** Without it the row has no Stop. */
   onStop?: () => void;
 }) {
   const stopping = stop?.phase === "stopping";
@@ -147,7 +136,6 @@ function TaskRow({ task, harness, open, onToggle, stop, onStop }: {
             {stopping ? "Stopping" : task.kind === "watching" ? "Watching" : "Running"}{!stopping && task.detail ? <span className="font-mono"> · {task.detail}</span> : null}
           </span>}
       </span></RowButton></Tip>
-      {/* A sibling of the row, never inside it: pressing Stop must not open the row. */}
       {onStop && <Button
         variant="ghost"
         size="2xs"
@@ -157,7 +145,6 @@ function TaskRow({ task, harness, open, onToggle, stop, onStop }: {
         onClick={onStop}
       ><Square size={10} aria-hidden="true" />Stop</Button>}
     </div>
-    {/* Opens in place, like a PR's detail: the pane is for reading, not motion. */}
     {open && <div data-work-task-output className="mb-2 ml-[1.15rem] select-text rounded-md border border-border bg-code px-3 py-2 font-mono text-caption leading-relaxed">
       {task.outputTail.length > 0
         ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-muted-foreground">{task.outputTail.join("\n")}</pre>
@@ -169,17 +156,8 @@ function TaskRow({ task, harness, open, onToggle, stop, onStop }: {
   </li>;
 }
 
-/**
- * The Stop state of every task in the pane. A Stop reads "Stopping" until the
- * row leaves (the provider reported the exit) or a refusal arrives: the call's
- * own error, or the reason the provider gave on the task's row. A refusal
- * stays until the person presses Stop again, so a later progress line cannot
- * erase it. Nothing here ever claims a stop the provider did not report.
- */
 function useTaskStops(tasks: BackgroundTaskView[], onStopTask?: (task: BackgroundTaskView) => Promise<StopBackgroundTaskResult>) {
   const [stops, setStops] = useState<Record<string, TaskStop>>({});
-  // A refusal the provider reported since Stop was pressed turns the row to
-  // failed. Adjusted during render, so the row never draws "Stopping" over it.
   const refused = tasks.filter(task => {
     const stop = stops[task.key];
     return stop?.phase === "stopping" && task.stopFailure && task.stopFailure.at !== stop.since;
@@ -204,22 +182,18 @@ function useTaskStops(tasks: BackgroundTaskView[], onStopTask?: (task: Backgroun
 }
 
 export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onAttach, onRetry, onFix, onOpenGithub, onEscape, onStopTask, openPullRequest }: {
-  /** The chat overview, drawn above the pull requests and background work. */
   overview?: ReactNode;
   openPullRequest?: ReactNode;
   prs: SessionPullRequest[];
   tasks: BackgroundTaskView[];
   harness?: string | null;
   refreshing: boolean;
-  /** Set by the shelf: open the pane on this PR. The nonce makes a repeat click count. */
   focus?: WorkFocus;
   onAttach: (reference: string) => Promise<unknown>;
   onRetry: () => void;
   onFix?: (pr: SessionPullRequest) => void;
   onOpenGithub?: (number: number, tab: "conversation" | "checks") => void;
-  /** Escape hands focus back to whoever opened the pane. */
   onEscape?: () => void;
-  /** Stop one background task. Without it the rows have no Stop. */
   onStopTask?: (task: BackgroundTaskView) => Promise<StopBackgroundTaskResult>;
 }) {
   const ordered = orderPullRequests(prs);
@@ -230,14 +204,10 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
   const stops = useTaskStops(tasks, onStopTask);
   const stoppable = tasks.filter(task => stops.stateOf(task)?.phase !== "stopping");
 
-  // A shelf click names the PR to show: open it, bring it into view, focus it.
-  // Without a number (several PRs) the worst one leads the list already.
   useEffect(() => {
     if (!focus) return;
     const target = focus.number !== undefined ? ordered.find(pr => pr.number === focus.number) : ordered[0];
     if (!target) return;
-    // The pane often mounts with the request, so this opens the row in the
-    // same pass that scrolls it into view and focuses it.
     // oxlint-disable-next-line react/set-state-in-effect -- a one-shot request from the shelf, handled once per nonce
     setOpenPr(chatPrKey(target));
     requestAnimationFrame(() => {
@@ -245,7 +215,6 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
       row?.scrollIntoView?.({ block: "nearest" });
       row?.focus({ preventScroll: true });
     });
-    // Only a new request moves the pane; a refetch of the same list must not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.nonce]);
 
@@ -264,7 +233,6 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
     </div>}
     <section aria-label="Pull requests">
       {(!empty || overview) && <h3 className={SECTION}>Pull requests<span className="tabular-nums">{ordered.length || ""}</span></h3>}
-      {/* Under the overview, "Nothing running" would contradict a chat that is working: say what lands here instead. */}
       {empty && overview && <p className="px-2 pb-1 text-meta leading-relaxed text-faint">Pull requests this chat opens and work its agent leaves running show up here.</p>}
       {ordered.length > 0 && <ul className="grid gap-px">
         {ordered.map(pr => {
@@ -288,7 +256,6 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
     {tasks.length > 0 && <section aria-label="In the background">
       <div className="flex items-center justify-between gap-2 pr-1">
         <h3 className={SECTION}>In the background<span className="tabular-nums">{tasks.length}</span></h3>
-        {/* One request per task: each refusal lands on its own row. */}
         {stops.stop && tasks.length > 1 && <Button variant="ghost" size="2xs" className="mt-2" disabled={!stoppable.length} onClick={() => stoppable.forEach(stops.stop!)}>Stop all</Button>}
       </div>
       <ul className="grid gap-px">
@@ -306,8 +273,6 @@ export function WorkPane({ overview, prs, tasks, harness, refreshing, focus, onA
   </div>;
 }
 
-
-/** The pane for the open chat, reading its background work itself. */
 export function ChatWorkPane({ sessionId, ...props }: Omit<Parameters<typeof WorkPane>[0], "tasks"> & { sessionId: string }) {
   const { tasks } = useBackgroundTasks(sessionId);
   return <WorkPane tasks={tasks} onStopTask={task => bridgeApi.stopBackgroundTask(sessionId, task.itemId ?? task.key)} {...props} />;

@@ -17,8 +17,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "Explicit harness; omitted resolves the configured orchestrator."
+      ]
     },
     "model": {
       "type": [

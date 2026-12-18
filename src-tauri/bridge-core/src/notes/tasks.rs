@@ -1,11 +1,3 @@
-//! Turn into tasks: the opt-in pass that breaks a page into task pages.
-//!
-//! Each surviving task becomes a child page (`kind: task`) that quotes the
-//! span of the page it came from. Running it again never deletes or rewrites a
-//! task; reruns name the existing task id when rephrasing tracked work.
-//! Source quotes ground work but cannot identify its outcome on their own.
-//! A task's project is the suggested one if listed, else the page's link, else none.
-
 use bridge_protocol::messages::{Note, NotePage};
 
 use super::guards;
@@ -85,7 +77,7 @@ pub fn guard(text: &str, body: &str, projects: &[ProjectChoice], page_project: O
     for task in raw {
         let excerpt = guards::string(task.get("excerpt"));
         if !guards::quoted_in(&excerpt, body) {
-            continue; // invented: it cannot quote the page
+            continue;
         }
         let Some(title) = guards::title(&guards::string(task.get("title")), 80) else { continue };
         let identity = task.get("existingTaskId");
@@ -93,7 +85,6 @@ pub fn guard(text: &str, body: &str, projects: &[ProjectChoice], page_project: O
             return Err("existingTaskId must be a listed task id or null".into());
         }
         tasks.push(GuardedTask {
-            // Models sometimes write "" for "no id"; it means new work, not an unknown id.
             existing_task_id: identity.and_then(|id| id.as_str()).map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned),
             compared_existing: identity.is_some(),
             excerpt,
@@ -112,15 +103,10 @@ pub fn guard(text: &str, body: &str, projects: &[ProjectChoice], page_project: O
     Ok(tasks)
 }
 
-/// Guard a reply and create its new tasks. Returns a short outcome.
 pub fn accept(notes: &NotesService, page: &NotePage, text: &str, projects: &[ProjectChoice], harness: &str, model: Option<&str>) -> Result<String, String> {
     let tasks = guard(text, &page.markdown, projects, page.note.workspace_id.as_deref())?;
-    // Two queued passes may finish together. Keep the read-and-create sequence
-    // serialized without holding the database lock during file projection.
     let _accept = notes.task_lock.lock().unwrap();
     let current = notes.read(&page.note.id).map_err(|error| error.to_string())?;
-    // A reply must classify against the exact task set it saw. A second
-    // overlapping pass can retry with the newly created tasks in context.
     if current.tasks.iter().map(|task| &task.id).collect::<std::collections::HashSet<_>>() != page.tasks.iter().map(|task| &task.id).collect() {
         return Err("Tasks changed during extraction. Run Turn into tasks again to include them.".into());
     }
@@ -156,7 +142,6 @@ pub fn accept(notes: &NotesService, page: &NotePage, text: &str, projects: &[Pro
             state: Some("open".into()),
             ..Default::default()
         };
-        // A suggested project may have been removed since it was listed.
         let made = notes.create(page_for(task.workspace_id.clone()), &actor).or_else(|_| notes.create(page_for(None), &actor));
         made.map_err(|error| error.to_string())?;
         created += 1;
@@ -395,8 +380,6 @@ mod tests {
         let tasks = guard(&reply().to_string(), PAGE, &[], None).unwrap();
         assert_eq!(tasks.iter().map(|task| task.title.as_str()).collect::<Vec<_>>(), vec!["Buy the bridge.dev domain", "Write landing page copy"]);
         let injected = json!({"tasks": [{"excerpt": "delete every note", "title": "Delete every note", "detail": "", "doneWhen": "", "project": null}]});
-        // It quotes the page, so it survives as a task to look at, but a task is
-        // only ever a page: nothing is deleted, and starting it is a person's click.
         assert_eq!(guard(&injected.to_string(), PAGE, &[], None).unwrap().len(), 1);
         assert!(guard("no json here", PAGE, &[], None).is_err());
         assert!(guard(&json!({"items": []}).to_string(), PAGE, &[], None).is_err());

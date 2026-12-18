@@ -1,32 +1,11 @@
 #!/usr/bin/env node
-// Watches the SQLite schemas Bridge imports from other coding tools.
-//
-// Bridge reads T3 Code's, Superset's and Orca's databases and gates each on
-// `Versions { oldest, newest_checked }` in that tool's store.rs: the newest
-// schema version Bridge was checked against with a real fixture. A newer
-// database is still read while everything Bridge reads is there, so upstream
-// moving on is not an outage, but someone has to read the new migrations and
-// move `newest_checked`. This script compares each tool's newest upstream
-// version with the one Bridge checked and keeps one GitHub issue open while
-// they differ (.github/workflows/import-schema-drift.yml, weekly).
-//
-// Conductor is not watched: its source is not public.
-//
-//   node scripts/import-schema-drift.mjs              open or update the issue
-//   node scripts/import-schema-drift.mjs --dry-run    print it, write nothing
-//   node scripts/import-schema-drift.mjs --root dir   read store.rs from another checkout
-//
-// GITHUB_TOKEN (optional for reads, required for writes) and
-// GITHUB_REPOSITORY come from the environment. DRY_RUN=true is --dry-run.
 
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Hidden marker that identifies the issue this script owns. */
 export const MARKER = '<!-- import-schema-drift -->';
 
-/** Label on that issue; the open-issue lookup filters on it. */
 export const LABEL = 'import-schema-drift';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -37,12 +16,6 @@ const T3_STORE = 'src-tauri/bridge-core/src/t3code_import/store.rs';
 const SUPERSET_STORE = 'src-tauri/bridge-core/src/superset_import/store.rs';
 const ORCA_STORE = 'src-tauri/bridge-core/src/orca_import/store.rs';
 
-/**
- * Every database Bridge imports that has public upstream source.
- *
- * `versions` and `tables` name the Rust constants in `store`; the upstream
- * block says where the tool records its newest schema version.
- */
 export const WATCHED = [
   {
     id: 't3code',
@@ -108,13 +81,9 @@ export const WATCHED = [
   },
 ];
 
-/** "T3 Code", "Superset host.db". */
 export function displayName(watch) {
   return watch.database ? `${watch.tool} ${watch.database}` : watch.tool;
 }
-
-// ---------------------------------------------------------------------------
-// What Bridge checked: the constants in store.rs.
 
 function stripRustComments(source) {
   return String(source).replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, '');
@@ -128,11 +97,6 @@ function rustInt(digits, where) {
   return value;
 }
 
-/**
- * `pub const NAME: Versions = Versions { oldest: 5, newest_checked: 119 };`
- * → `{ oldest, newest_checked }`. Throws, naming the file and constant, when
- * the constant is missing or has another shape, so a rename fails loudly.
- */
 export function parseVersions(source, constant, file = 'store.rs') {
   const pattern = new RegExp(
     `${PUB_CONST}${constant}\\s*:\\s*(?:[\\w:]+::)?Versions\\s*=\\s*(?:[\\w:]+::)?Versions\\s*\\{([^}]*)\\}`,
@@ -156,7 +120,6 @@ export function parseVersions(source, constant, file = 'store.rs') {
   return versions;
 }
 
-/** `pub const NAME: &[&str] = &["a", "b"];` → `["a", "b"]`. Throws like parseVersions. */
 export function parseTables(source, constant, file = 'store.rs') {
   const pattern = new RegExp(
     `${PUB_CONST}${constant}\\s*:\\s*&(?:'static\\s+)?\\[\\s*&(?:'static\\s+)?str\\s*\\]\\s*=\\s*&\\[([^\\]]*)\\]`,
@@ -168,7 +131,6 @@ export function parseTables(source, constant, file = 'store.rs') {
   return tables;
 }
 
-/** Read every watched database's checked versions and allowed tables. */
 export function readChecked(root = DEFAULT_ROOT, watched = WATCHED) {
   const sources = new Map();
   const source = (file) => {
@@ -191,9 +153,6 @@ export function readChecked(root = DEFAULT_ROOT, watched = WATCHED) {
   return checked;
 }
 
-// ---------------------------------------------------------------------------
-// Which tables a migration touches.
-
 const QUOTED = String.raw`[\`"\[]?[A-Za-z_][\w$]*[\`"\]]?`;
 const TABLE = String.raw`(?:${QUOTED}\.)?[\`"\[]?([A-Za-z_][\w$]*)[\`"\]]?`;
 const OPS = ['create', 'rename', 'alter', 'drop', 'index', 'trigger', 'insert', 'update', 'delete'];
@@ -214,8 +173,6 @@ const STATEMENTS = [
 ].map(([op, source]) => [op, new RegExp(source, 'gi')]);
 const NOT_TABLES = new Set(['if', 'not', 'exists', 'select', 'set', 'values', 'on', 'from', 'where']);
 
-// Drops SQL and JavaScript comments (line and block), which name tables in
-// prose. Drizzle's `--> statement-breakpoint` goes with them.
 export function stripComments(source) {
   return String(source)
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
@@ -223,14 +180,6 @@ export function stripComments(source) {
     .replace(/--[^\n]*/g, ' ');
 }
 
-/**
- * The tables a migration's SQL changes, from a T3 Code migration (Effect
- * `sql` templates in TypeScript) or a drizzle `.sql` file. Drizzle rebuilds a
- * table as `__new_<name>`, so that prefix folds into the table it replaces.
- * Reads (`SELECT ... FROM`, `PRAGMA table_info`) are not changes.
- *
- * @returns {{ table: string, ops: string[] }[]} sorted by table
- */
 export function tableChanges(source) {
   const text = stripComments(source);
   const found = new Map();
@@ -245,13 +194,6 @@ export function tableChanges(source) {
   return [...found.keys()].sort().map((table) => ({ table, ops: OPS.filter((op) => found.get(table).has(op)) }));
 }
 
-// ---------------------------------------------------------------------------
-// Upstream heads.
-
-/**
- * T3 Code's migrations from a GitHub directory listing: `NNN_Name.ts` files,
- * not tests, not folders. Sorted by number.
- */
 export function t3Migrations(listing) {
   if (!Array.isArray(listing)) throw new Error('T3 Code: the migrations directory listing is not a list');
   const migrations = [];
@@ -259,7 +201,6 @@ export function t3Migrations(listing) {
     const name = String(entry?.name ?? '');
     if (entry?.type !== 'file' || /\.(?:test|spec|d)\.ts$/.test(name)) continue;
     if (!/^\d+_/.test(name)) continue;
-    // The name goes into an issue agents act on: only the shape T3 Code uses.
     const match = /^(\d+)_[A-Za-z0-9_]+\.ts$/.exec(name);
     if (!match) throw new Error(`T3 Code: migration file ${JSON.stringify(name)} is not named NNN_Name.ts`);
     migrations.push({ version: Number(match[1]), label: name.slice(0, -'.ts'.length), path: entry.path });
@@ -268,10 +209,6 @@ export function t3Migrations(listing) {
   return migrations.sort((a, b) => a.version - b.version);
 }
 
-/**
- * A drizzle journal's migrations. `when` is the version: drizzle writes it to
- * `__drizzle_migrations.created_at`, which Bridge compares.
- */
 export function drizzleMigrations(journal, where = '_journal.json') {
   const entries = journal?.entries;
   if (!Array.isArray(entries) || !entries.length) throw new Error(`${where}: no \`entries\``);
@@ -280,7 +217,6 @@ export function drizzleMigrations(journal, where = '_journal.json') {
       if (!Number.isSafeInteger(entry?.when) || typeof entry?.tag !== 'string') {
         throw new Error(`${where}: an entry has no numeric \`when\` or string \`tag\``);
       }
-      // The tag goes into a fetch path and an issue agents act on: only the shape drizzle writes.
       if (!/^\d{4}_[a-z0-9_]+$/.test(entry.tag)) {
         throw new Error(`${where}: migration tag ${JSON.stringify(entry.tag)} is not NNNN_name`);
       }
@@ -289,7 +225,6 @@ export function drizzleMigrations(journal, where = '_journal.json') {
     .sort((a, b) => a.version - b.version);
 }
 
-/** `export const NAME = 3` in TypeScript → 3. Throws when it is missing. */
 export function parseTsConstant(source, constant, where) {
   const match = new RegExp(`\\bexport\\s+const\\s+${constant}\\s*(?::\\s*[\\w.]+\\s*)?=\\s*(\\d[\\d_]*)\\b`).exec(
     String(source),
@@ -298,10 +233,6 @@ export function parseTsConstant(source, constant, where) {
   return rustInt(match[1], `${where}: ${constant}`);
 }
 
-/**
- * Look one database up upstream, at the default branch's current commit.
- * New migrations (newer than `checked`) are fetched so their tables are known.
- */
 export async function observe(watch, checked, client) {
   const { repo } = watch.upstream;
   const newest = checked.versions.newest_checked;
@@ -376,7 +307,6 @@ export async function observe(watch, checked, client) {
       checkedLabel: String(newest),
       checkedShort: `v${newest}`,
       source: { path, url: blob(path), constant },
-      // Orca keeps no per-migration list, only the newest version.
       migrations: null,
     };
   }
@@ -384,18 +314,8 @@ export async function observe(watch, checked, client) {
   throw new Error(`${watch.id}: unknown upstream kind ${watch.upstream.kind}`);
 }
 
-// ---------------------------------------------------------------------------
-// Drift.
-
 const unique = (values) => [...new Set(values)];
 
-/**
- * Which databases moved past what Bridge checked. An upstream that is older
- * than what Bridge checked (a revert, or Bridge checked a branch) is not
- * drift; it comes back as a note.
- *
- * @returns {{ drifts: object[], notes: string[] }}
- */
 export function compare(observations) {
   const drifts = [];
   const notes = [];
@@ -444,23 +364,17 @@ export function compare(observations) {
       migrations,
       readsTouched,
       newTables,
-      // null when upstream has no per-migration list to read.
       touchesReads: migrations === null ? null : readsTouched.length > 0,
     });
   }
   return { drifts, notes };
 }
 
-// ---------------------------------------------------------------------------
-// The issue.
-
 const TITLE_MAX = 250;
 const code = (text) => `\`${text}\``;
 const shortSha = (sha) => String(sha).slice(0, 9);
-/** 1792467855578 → `1_792_467_855_578`, as store.rs writes it. */
 const rustNumber = (value) => (value >= 10_000 ? String(value).replace(/\B(?=(\d{3})+$)/g, '_') : String(value));
 
-/** `chore(import): T3 Code moved to migration 120, Bridge checked 119`. */
 export function issueTitle(drifts) {
   if (!drifts.length) throw new Error('issueTitle: no drift');
   let title;
@@ -604,7 +518,6 @@ function summaryRows(drifts) {
   return rows;
 }
 
-/** The issue body: the repository's two-audience format (docs/issue-format.md). */
 export function issueBody(drifts) {
   if (!drifts.length) throw new Error('issueBody: no drift');
   const allowlists = unique(drifts.map((d) => code(d.watch.tables)));
@@ -645,14 +558,6 @@ export function issueBody(drifts) {
   ].join('\n');
 }
 
-// ---------------------------------------------------------------------------
-// GitHub.
-
-/**
- * A small GitHub REST client. `fetch` is injectable so tests run offline.
- * Any non-2xx answer (other than the ones a call says it tolerates) throws
- * with the method, path and status.
- */
 export function github({ token, fetch: fetchImpl = globalThis.fetch, api = 'https://api.github.com' } = {}) {
   async function request(method, path, { body, accept = 'application/vnd.github+json', tolerate = [] } = {}) {
     const headers = {
@@ -678,7 +583,6 @@ export function github({ token, fetch: fetchImpl = globalThis.fetch, api = 'http
       try {
         message = JSON.parse(text).message ?? message;
       } catch {
-        // Not JSON: keep the raw text.
       }
       throw new Error(`GitHub ${method} ${path} failed: ${response.status} ${message}`.trim());
     }
@@ -711,7 +615,6 @@ export function github({ token, fetch: fetchImpl = globalThis.fetch, api = 'http
       return json('GET', `/repos/${repo}/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`);
     },
     createLabel(repo, label) {
-      // 422: it already exists.
       return request('POST', `/repos/${repo}/labels`, { body: label, tolerate: [422] });
     },
     createIssue(repo, issue) {
@@ -723,7 +626,6 @@ export function github({ token, fetch: fetchImpl = globalThis.fetch, api = 'http
   };
 }
 
-/** The open issue this script owns, if any: labeled and carrying the marker. */
 export async function findIssue(client, repo) {
   const issues = await client.openIssues(repo, LABEL);
   return (
@@ -733,7 +635,6 @@ export async function findIssue(client, repo) {
   );
 }
 
-/** Update the open drift issue, or open one. Returns what it did. */
 export async function syncIssue(client, repo, { title, body }) {
   const existing = await findIssue(client, repo);
   if (existing) {
@@ -750,9 +651,6 @@ export async function syncIssue(client, repo, { title, body }) {
   return { action: 'created', number: created?.number };
 }
 
-// ---------------------------------------------------------------------------
-// CLI.
-
 export function parseArgs(argv, env = {}) {
   const args = { dryRun: /^(?:true|1)$/i.test(env.DRY_RUN ?? ''), root: DEFAULT_ROOT };
   for (let index = 0; index < argv.length; index += 1) {
@@ -767,7 +665,6 @@ export function parseArgs(argv, env = {}) {
   return args;
 }
 
-/** Check every watched database and sync the issue. */
 export async function run({ root = DEFAULT_ROOT, client, repo, dryRun = false, log = console.log, watched = WATCHED }) {
   if (!dryRun && !repo) throw new Error('GITHUB_REPOSITORY is not set; pass --dry-run to only print the issue');
   if (!dryRun && !client.authenticated) throw new Error('GITHUB_TOKEN is not set; it is needed to open or update the issue');

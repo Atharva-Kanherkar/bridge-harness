@@ -6,20 +6,12 @@ import type { Attribution, RepositoryRow, TeamUsageFigures, TeamUsageRow } from 
 import { AppLink } from "./ui";
 import { fillOf, formatCost, formatCount, formatTokens, harnessName } from "./usage";
 
-/**
- * Parts shared by the Team usage and Repositories screens (#1433): the
- * attribution switch, the harness mix bar, the teams table, and the card and
- * section frames the other usage screens draw with.
- */
-
-/** The attribution in the address, so a link keeps it: `?by=current` or nothing. */
 export function attributionOf(search: string): Attribution {
   return new URLSearchParams(search).get("by") === "current" ? "current" : "recorded";
 }
 
 export const attributionQuery = (attribution: Attribution) => (attribution === "current" ? "?by=current" : "");
 
-/** Puts the attribution in the address without a navigation. */
 export function rememberAttribution(attribution: Attribution): void {
   window.history.replaceState(null, "", `${window.location.pathname}${attributionQuery(attribution)}`);
 }
@@ -29,7 +21,6 @@ export const teamHref = (orgId: string, teamId: string, attribution: Attribution
 
 export const repositoryHref = (orgId: string, repo: string) => `/${orgId}/repositories/${repo.split("/").map(encodeURIComponent).join("/")}`;
 
-/** Failed tool calls as a share of all of them, with the counts. */
 export function failureRate(row: Pick<RepositoryRow, "tool_calls" | "tool_failures">): string {
   const calls = row.tool_calls ?? 0;
   if (calls === 0) return "No tool calls";
@@ -74,7 +65,6 @@ export function Card({ label, value, note }: { label: string; value: string; not
   );
 }
 
-/** Each harness's share of sessions, as a bar, with the counts in words for screen readers. */
 export function HarnessMix({ harnesses }: { harnesses: TeamUsageFigures["harnesses"] }) {
   const total = harnesses.reduce((sum, row) => sum + row.sessions, 0);
   if (total === 0) return <span className="text-muted-foreground">None</span>;
@@ -125,11 +115,6 @@ function figureCells(row: TeamUsageFigures, seats: boolean) {
   );
 }
 
-/**
- * Teams as rows, child teams indented under their parent. `organization`
- * adds the whole organization as a last line. Seats show when the rows
- * carry them, which only org admins' do.
- */
 export function TeamTable({
   label,
   orgId,

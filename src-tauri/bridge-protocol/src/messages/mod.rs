@@ -1,26 +1,3 @@
-//! Typed method payloads, one module per method domain. Field names are
-//! camelCase on the wire, matching both the generated TypeScript and Tauri's
-//! invoke-argument conversion.
-//!
-//! **Every** method in the registry is contracted here: a method that takes
-//! arguments names a params struct, and a parameterless method is contracted
-//! *as* parameterless (`_` below) so a host can reject any payload sent to it.
-//! [`TYPED_METHODS`] is therefore total over [`MethodName::ALL`], and a test
-//! below fails the build if it ever stops being.
-//!
-//! Params structs first contracted in protocol 0.5 refuse unknown fields. The
-//! 19 params schemas published before 0.5 stay open until the next major
-//! version: minor payload-schema changes are additive, so a 0.5 server must
-//! continue to accept every document the 0.4 schemas allowed. Handshake
-//! acceptance can still declare a documented minimum-client boundary when an
-//! older client cannot safely represent new persisted behavior.
-//!
-//! Results are contracted wherever a wire DTO exists — including the
-//! aggregate `BridgeState` and `SessionForestSnapshot` trees. The remaining
-//! domain snapshots are **documented exceptions** in [`DEFERRED_RESULTS`],
-//! each naming the core type still to be mirrored; a method missing from both
-//! tables fails the coverage test below.
-
 mod account;
 mod agents;
 mod apps;
@@ -146,21 +123,12 @@ use serde_json::Value;
 
 use crate::methods::MethodName;
 
-/// A method's contracted payloads: its params type name and, when the result
-/// shape is the method's own rather than a shared snapshot, its result type
-/// name. Type names refer to exported types in this module, and the generated
-/// TypeScript `BridgeMethodParams`/`BridgeMethodResults` maps are built from
-/// this table.
 pub struct TypedMethod {
     pub method: MethodName,
-    /// The params type name, or `None` when the method takes no parameters —
-    /// that absence is itself contract (a validator rejects any params).
     pub params: Option<&'static str>,
     pub result: Option<&'static str>,
 }
 
-/// `_` means "no type here": no params, or a result this slice leaves
-/// uncontracted.
 macro_rules! payload_name {
     (_) => {
         None
@@ -181,9 +149,6 @@ macro_rules! push_payload_schema {
     };
 }
 
-/// The single table every payload artifact is derived from: `TYPED_METHODS` for
-/// the registry, [`payload_schemas`] for the JSON Schemas and TypeScript. A
-/// method cannot be contracted in one and forgotten in the other.
 macro_rules! typed_methods {
     ($(($method:ident, $params:tt, $result:tt)),* $(,)?) => {
         pub const TYPED_METHODS: &[TypedMethod] = &[$(
@@ -194,8 +159,6 @@ macro_rules! typed_methods {
             },
         )*];
 
-        /// JSON Schemas for every contracted payload type, in registry order
-        /// and deduplicated — `UnitResult` is the result of many methods.
         pub fn payload_schemas() -> Vec<(&'static str, Value)> {
             let mut schemas: Vec<(&'static str, Value)> = Vec::new();
             $(
@@ -216,20 +179,14 @@ fn push_payload(schemas: &mut Vec<(&'static str, Value)>, name: &'static str, sc
 }
 
 typed_methods![
-    // health
     (Health, _, HealthResult),
     (RefreshModelCatalogs, _, HealthResult),
     (PrepareAgentSetup, PrepareAgentSetupParams, AdapterDescriptor),
     (InstallCodexUpdate, _, UnitResult),
-    // state — the aggregate application snapshot
     (GetState, _, BridgeState),
-    // The same document without Bridge's own background runs: what the app shows.
     (GetAppState, _, BridgeState),
-    // What changed in that document since a revision the client holds.
     (GetAppStateDelta, GetAppStateDeltaParams, AppStateDelta),
-    // projects
     (AddProject, AddProjectParams, BridgeState),
-    // external harness import — explicit local discovery, preview, and commit
     (DiscoverExternalImport, DiscoverExternalImportParams, ExternalImportDiscovery),
     (PreviewExternalImport, PreviewExternalImportParams, ExternalImportPreview),
     (CommitExternalImport, CommitExternalImportParams, ExternalImportCommit),
@@ -238,7 +195,6 @@ typed_methods![
     (ImportStatus, _, ImportJobStatus),
     (ImportContinuation, ImportContinuationParams, ImportContinuation),
     (ContinueImportedChat, ContinueImportedChatParams, ContinuedImportedChat),
-    // github
     (GithubStatus, GithubStatusParams, GithubStatusResult),
     (GithubPullRequests, GithubPrsParams, GithubPullRequestsResult),
     (GithubPullRequest, GithubPrParams, GithubPullRequestResult),
@@ -262,14 +218,12 @@ typed_methods![
     (GithubSessionPrs, GithubSessionPrsParams, GithubSessionPrsResult),
     (GithubSidebarPrs, GithubSidebarPrsParams, GithubSidebarPrsResult),
     (GithubAttachPr, GithubAttachPrParams, GithubAttachPrResult),
-    // connectors — in-app surfaces over the harness's own MCP servers
     (ConnectorList, ConnectorListParams, ConnectorListResult),
     (ConnectorInbox, ConnectorInboxParams, ConnectorInboxResult),
     (ConnectorAct, ConnectorActParams, ConnectorActResult),
     (ConnectorDismiss, ConnectorDismissParams, ConnectorDismissResult),
     (ConnectorSetSettings, ConnectorSetSettingsParams, ConnectorSetSettingsResult),
     (ConnectorRefresh, ConnectorRefreshParams, ConnectorRefreshResult),
-    // workspaces
     (CreateWorkspace, CreateWorkspaceParams, BridgeState),
     (ConnectWorkspaceFolder, ConnectWorkspaceFolderParams, BridgeState),
     (CloneWorkspaceRepo, CloneWorkspaceRepoParams, BridgeState),
@@ -298,7 +252,6 @@ typed_methods![
     (CommitSessionChanges, CommitSessionChangesParams, CommitSessionChangesResult),
     (PreparePushSessionBranch, PreparePushSessionBranchParams, PreparePushSessionBranchResult),
     (PushSessionBranch, PushSessionBranchParams, PushSessionBranchResult),
-    // sessions
     (GetSession, GetSessionParams, GetSessionResult),
     (ListSessions, ListSessionsParams, ListSessionsResult),
     (GetSessionForest, GetSessionForestParams, SessionForestSnapshot),
@@ -360,7 +313,6 @@ typed_methods![
     (VoiceConfigGet, _, VoiceConfigResult),
     (VoiceConfigSet, VoiceConfigSetParams, VoiceConfigResult),
     (VoiceCloudKeySet, VoiceCloudKeySetParams, VoiceConfigResult),
-    // memory
     (SaveMemoryRecord, SaveMemoryRecordParams, MemoryRecord),
     (ListMemoryRecords, ListMemoryRecordsParams, ListMemoryRecordsResult),
     (DeleteMemoryRecord, DeleteMemoryRecordParams, MemoryRecord),
@@ -392,7 +344,6 @@ typed_methods![
     (GetCleanupSuggestions, _, MemoryCleanupSuggestions),
     (CleanUp, CleanUpParams, MemoryCleanUpResult),
     (GetTopics, _, MemoryTopics),
-    // taste
     (ListTasteRules, ListTasteRulesParams, ListTasteRulesResult),
     (GetTasteEvidence, GetTasteEvidenceParams, TasteEvidence),
     (AddTasteRule, AddTasteRuleParams, MemoryRecord),
@@ -401,10 +352,8 @@ typed_methods![
     (ImportTasteRules, ImportTasteRulesParams, ImportTasteRulesResult),
     (ListPermissionSuggestions, _, PermissionSuggestionList),
     (DismissPermissionSuggestion, DismissPermissionSuggestionParams, PermissionSuggestionList),
-    // approvals
     (ResolveApproval, ResolveApprovalParams, InteractionResolutionResult),
     (ResolveQuestion, ResolveQuestionParams, InteractionResolutionResult),
-    // attention
     (ListAttention, ListAttentionParams, ListAttentionResult),
     (MarkAttentionSeen, MarkAttentionSeenParams, MarkAttentionSeenResult),
     (MarkAttentionUnread, MarkAttentionUnreadParams, MarkAttentionUnreadResult),
@@ -413,10 +362,8 @@ typed_methods![
     (Post, PostParams, PostResult),
     (Wait, WaitParams, WaitResult),
     (DeliverQueuedInput, DeliverQueuedInputParams, DeliverQueuedInputResult),
-    // auth — provider sign-in
     (StartProviderLogin, StartProviderLoginParams, StartProviderLoginResult),
     (CancelProviderLogin, CancelProviderLoginParams, UnitResult),
-    // terminal
     (OpenTerminal, OpenTerminalParams, UnitResult),
     (WriteTerminal, WriteTerminalParams, UnitResult),
     (ResizeTerminal, ResizeTerminalParams, UnitResult),
@@ -431,35 +378,28 @@ typed_methods![
     (ReopenTerminal, ReopenTerminalParams, TerminalRecord),
     (DeleteTerminalHistory, DeleteTerminalHistoryParams, UnitResult),
     (SearchTerminalHistory, SearchTerminalHistoryParams, SearchTerminalHistoryResult),
-    // slash commands
     (ListSlashCommands, ListSlashCommandsParams, SlashCommandsResult),
     (ResolveSlashCommand, ResolveSlashCommandParams, SlashCommandResolveResult),
-    // completion / verification
     (CreateCompletionPlan, CreateCompletionPlanParams, CompletionSummary),
     (RecordCompletionCheck, RecordCompletionCheckParams, CompletionSummary),
     (ReverifySuperseded, ReverifySupersededParams, CompletionSummary),
     (WaiveCompletion, WaiveCompletionParams, CompletionSummary),
     (RegisterVerifierManifest, RegisterVerifierManifestParams, UnitResult),
     (VerifierCandidates, VerifierCandidatesParams, VerifierCandidatesResult),
-    // base-branch divergence
     (WorkspaceBaseDivergence, WorkspaceBaseDivergenceParams, BaseBranchDivergence),
     (SessionCheckoutDivergence, SessionCheckoutDivergenceParams, BaseBranchDivergence),
     (RefreshWorkspaceBase, RefreshWorkspaceBaseParams, BaseBranchDivergence),
-    // worker worktree adoption
     (PendingWorkerAdoptions, PendingWorkerAdoptionsParams, PendingWorkerAdoptionsResult),
     (AdoptWorkerWorktree, AdoptWorkerWorktreeParams, WorkerRepositoryBinding),
     (DiscardWorkerWorktree, DiscardWorkerWorktreeParams, WorkerRepositoryBinding),
-    // worktree inventory and retention
     (ListWorktrees, _, WorktreeInventoryResult),
     (WorktreeUsageReport, _, WorktreeUsage),
     (ReclaimWorktree, ReclaimWorktreeParams, WorktreeReclaimResult),
     (SweepWorktrees, _, WorktreeSweepResult),
-    // disk space across the whole Mac
     (StorageOverview, _, DiskOverview),
     (ScanDirectory, ScanDirectoryParams, DiskListing),
     (DeletePaths, DeletePathsParams, DiskDeleteResult),
     (EmptyTrash, _, EmptyTrashResult),
-    // apps: manifests in core, their state, pins and badges
     (ListApps, _, ListAppsResult),
     (SetAppPinned, SetAppPinnedParams, ListAppsResult),
     (SetAppEnabled, SetAppEnabledParams, ListAppsResult),
@@ -474,7 +414,6 @@ typed_methods![
     (OpenPersonalAppSurface, OpenPersonalAppSurfaceParams, PersonalAppSurfaceOpen),
     (OpenPageAppBlock, OpenPageAppBlockParams, PersonalAppSurfaceOpen),
     (ClosePersonalAppSurface, ClosePersonalAppSurfaceParams, ClosePersonalAppSurfaceResult),
-    // trails: one page per piece of work
     (ListTrails, ListTrailsParams, ListTrailsResult),
     (ReadTrail, ReadTrailParams, ReadTrailResult),
     (CreateTrail, CreateTrailParams, CreateTrailResult),
@@ -496,8 +435,6 @@ typed_methods![
     (ApproveFactoryBlueprint, BlueprintApproveParams, BlueprintApproveResult),
     (ResolveFactoryDecision, DecisionResolveParams, DecisionResolveResult),
     (PreflightFactorySandboxes, SandboxPreflightParams, SandboxPreflightResult),
-    // notes
-    // outgoing: drafted messages for a person or a place
     (ListOutgoing, ListOutgoingParams, ListOutgoingResult),
     (UpdateOutgoing, UpdateOutgoingParams, UpdateOutgoingResult),
     (CopyOutgoing, CopyOutgoingParams, CopyOutgoingResult),
@@ -527,14 +464,12 @@ typed_methods![
     (SaveView, SaveViewParams, NoteDatabaseView),
     (DeleteView, DeleteViewParams, UnitResult),
     (QueryDatabase, QueryDatabaseParams, DatabaseQueryResult),
-    // notes: live co-editing and comments on synced pages (A7, A8)
     (SetActivePage, SetActivePageParams, ActivePage),
     (ListPageComments, ListPageCommentsParams, PageComments),
     (AddPageComment, AddPageCommentParams, PageComments),
     (ResolvePageComment, ResolvePageCommentParams, PageComments),
     (DispatchCommentToAgent, DispatchCommentToAgentParams, PageComments),
     (DecideCommentDispatch, DecideCommentDispatchParams, PageComments),
-    // artifacts: shared pages (stubs until each slice of epic #1455 lands)
     (PublishArtifact, PublishArtifactParams, PublishArtifactResult),
     (ShareArtifact, ShareArtifactParams, Artifact),
     (UnpublishArtifact, UnpublishArtifactParams, Artifact),
@@ -575,13 +510,11 @@ typed_methods![
     (SaveWorkerSettings, SaveWorkerSettingsParams, WorkerSettings),
     (GetChatDefaults, GetChatDefaultsParams, ChatDefaultsView),
     (SaveChatDefaults, SaveChatDefaultsParams, ChatDefaultsView),
-    // account: who is signed in to Bridge itself
     (AccountStatus, _, AccountStatus),
     (BeginAccountSignIn, _, BeginAccountSignIn),
     (CancelAccountSignIn, _, AccountStatus),
     (SignOutAccount, _, AccountStatus),
     (TelemetryStatus, _, TeamTelemetryStatus),
-    // sync: Bridge Cloud sync, off until the person turns a collection on
     (SyncStatus, _, SyncStatus),
     (SetSyncCollection, SetSyncCollectionParams, SyncStatus),
     (RunSyncNow, _, SyncStatus),
@@ -641,7 +574,6 @@ typed_methods![
     (SaveChatSearchSettings, SaveChatSearchSettingsParams, ChatSearchSettings),
     (ListArchivedChats, ListArchivedChatsParams, ArchivedChatsResult),
     (UnarchiveChat, UnarchiveChatParams, UnitResult),
-    // token and cost usage
     (UsageSummary, SummaryParams, UsageSummaryResult),
     (ListUsagePriceOverrides, _, ListUsagePriceOverridesResult),
     (SetUsagePriceOverride, SetPriceOverrideParams, ListUsagePriceOverridesResult),
@@ -666,23 +598,19 @@ typed_methods![
     (RefreshUsageOverview, _, UsageOverviewSnapshot),
     (GetMenuBarSettings, _, MenuBarSettings),
     (SaveMenuBarSettings, SaveMenuBarSettingsParams, MenuBarSettings),
-    // routing
     (GetRouterPreferences, GetRouterPreferencesParams, RouterPreferences),
     (UpdateRouterPreferences, UpdateRouterPreferencesParams, RouterPreferences),
     (RollbackRoutingPolicy, RollbackRoutingPolicyParams, _),
     (GetRoutingEvaluations, GetRoutingEvaluationsParams, RoutingEvaluationsResult),
     (GetEvaluationSettings, GetEvaluationSettingsParams, RoutingEvaluationSettings),
     (UpdateEvaluationSettings, UpdateEvaluationSettingsParams, RoutingEvaluationSettings),
-    // model profiles
     (GetModelSetup, _, _),
     (RecommendedModelProfiles, _, RecommendedModelProfilesResult),
     (SaveModelProfiles, SaveModelProfilesParams, _),
     (ResetModelProfiles, _, _),
-    // inline composer suggestions
     (GetSuggestionSettings, _, SuggestionSettingsSnapshot),
     (SaveSuggestionSettings, SaveSuggestionSettingsParams, SuggestionSettingsSnapshot),
     (SuggestCompletion, SuggestCompletionParams, SuggestCompletionResult),
-    // Bridge Everywhere: autocomplete in every app, Ask, and work sessions
     (GetEverywhereSettings, _, EverywhereSettingsSnapshot),
     (SaveEverywhereSettings, SaveEverywhereSettingsParams, EverywhereSettingsSnapshot),
     (EverywhereComplete, EverywhereCompleteParams, EverywhereCompleteResult),
@@ -693,7 +621,6 @@ typed_methods![
     (DeleteEverywhereHistory, DeleteEverywhereHistoryParams, DeleteEverywhereHistoryResult),
     (GetEverywhereOverview, _, EverywhereOverview),
     (ListEverywhereConnectors, ListEverywhereConnectorsParams, ListEverywhereConnectorsResult),
-    // configuration
     (GetConfigState, _, ConfigState),
     (SaveHarnessConfig, SaveHarnessConfigParams, ConfigState),
     (ResetHarnessConfig, ResetHarnessConfigParams, ConfigState),
@@ -713,7 +640,6 @@ typed_methods![
     (ResetPromptSection, ResetPromptSectionParams, PromptSectionMutationResult),
     (RestorePromptRevision, RestorePromptRevisionParams, PromptSectionMutationResult),
     (PreviewCompiledPrompt, PreviewCompiledPromptParams, CompiledPromptPreviewResult),
-    // adaptive learning
     (GetLearningState, GetLearningStateParams, _),
     (RunLearning, RunLearningParams, _),
     (CancelLearningRun, CancelLearningRunParams, _),
@@ -722,7 +648,6 @@ typed_methods![
     (GetLearningTriggerInstructions, GetLearningTriggerInstructionsParams, LearningTriggerInstructionsResult),
     (EnableLearningTrigger, EnableLearningTriggerParams, UnitResult),
     (ApproveLearningRun, ApproveLearningRunParams, _),
-    // browser bridge
     (BrowserBridgeState, _, _),
     (BrowserFrame, BrowserFrameParams, BrowserFrameResult),
     (InstallBrowserNativeHost, _, InstallBrowserNativeHostResult),
@@ -735,7 +660,6 @@ typed_methods![
     (BrowserSkills, _, BrowserSkillsResult),
     (ConfigureRemoteBrowser, ConfigureRemoteBrowserParams, UnitResult),
     (StartRemoteBrowser, StartRemoteBrowserParams, _),
-    // browser clones
     (RequestClone, RequestCloneParams, CloneStateResult),
     (CloneState, CloneStateParams, CloneStateResult),
     (TakeoverClone, TakeoverCloneParams, UnitResult),
@@ -746,12 +670,9 @@ typed_methods![
     (ReadCloneSettings, _, CloneSettingsSnapshot),
     (WriteCloneSettings, WriteCloneSettingsParams, CloneSettingsSnapshot),
     (CloneRequests, _, CloneRequestsResult),
-    // API keys
     (ListApiKeys, _, ApiKeysSnapshot),
     (SaveApiKey, SaveApiKeyParams, ApiKeysSnapshot),
     (ForgetApiKey, ForgetApiKeyParams, ApiKeysSnapshot),
-    // marketplace
-    // agents — whether an agent's runtime is installed at all
     (ListManagedAgents, _, ManagedAgentList),
     (InspectManagedAgent, InspectManagedAgentParams, ManagedAgentInspection),
     (InstallManagedAgent, InstallManagedAgentParams, ManagedAgentOperationResult),
@@ -765,7 +686,6 @@ typed_methods![
     (MarketplaceCatalog, _, _),
     (MarketplaceAppAuthStates, _, _),
     (MarketplaceAction, MarketplaceActionParams, _),
-    // work
     (GetWorkBoard, _, WorkBoard),
     (WorkTaskAction, TaskActionParams, UnitResult),
     (WorkTaskPin, TaskPinParams, UnitResult),
@@ -776,16 +696,13 @@ typed_methods![
     (WorkBriefingOptions, _, WorkBriefingOptions),
     (RunWorkBriefing, RunBriefingParams, WorkBriefReceipt),
     (CancelWorkBriefing, _, WorkBriefReceipt),
-    // skills
     (SkillCatalog, _, _),
     (SkillSuggestions, SkillSuggestionsParams, _),
     (PreviewSkillChange, PreviewSkillChangeParams, _),
     (ExecuteSkillChange, ExecuteSkillChangeParams, _),
-    // automations
     (AutomationCatalog, _, _),
     (SaveAutomation, SaveAutomationParams, _),
     (ExecuteAutomationAction, ExecuteAutomationActionParams, _),
-    // workflows
     (ListWorkflows, _, WorkflowList),
     (GetWorkflow, GetWorkflowParams, WorkflowSnapshot),
     (SaveWorkflow, SaveWorkflowParams, SaveWorkflowResult),
@@ -809,7 +726,6 @@ typed_methods![
     (PreviewWorkflowTrigger, PreviewWorkflowTriggerParams, WorkflowTriggerPreview),
     (ListWorkflowTemplates, _, WorkflowTemplateList),
     (RefreshWorkflowConnectors, _, WorkflowOptions),
-    // reviews
     (StartReview, StartReviewParams, ReviewJobResult),
     (ListReviews, ListReviewsParams, ReviewJobList),
     (ReviewOverview, ReviewOverviewParams, ReviewOverview),
@@ -821,7 +737,6 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
-    // bench
     (BenchCandidates, BenchCandidatesParams, BenchCandidates),
     (BenchEstimate, BenchEstimateParams, BenchEstimate),
     (StartBench, StartBenchParams, BenchRunResult),
@@ -829,18 +744,11 @@ typed_methods![
     (BenchRun, BenchRunParams, BenchRunDetail),
     (BenchResult, BenchResultParams, BenchResultDetail),
     (ListBenchRuns, ListBenchRunsParams, BenchRunList),
-    // devices
     (ListDevices, _, DeviceList),
     (OpenDevice, OpenDeviceParams, DeviceStream),
     (ShutDownDevice, ShutDownDeviceParams, DeviceShutDown),
 ];
 
-/// The documented exceptions to result typing: every method whose result is
-/// deliberately not yet contracted, with the core type a future slice must
-/// mirror. The registry publishes these as `resultDeferred`, so non-TypeScript
-/// clients can tell "intentionally untyped, shape is this named core DTO"
-/// apart from "someone forgot". A method appearing in neither this table nor
-/// with a typed result fails the coverage test.
 pub const DEFERRED_RESULTS: &[(MethodName, &str)] = &[
     (MethodName::RollbackRoutingPolicy, "bridge_core::learning_job::LearningState"),
     (MethodName::GetModelSetup, "bridge_core::model_profiles::ModelSetupState"),
@@ -868,8 +776,6 @@ pub const DEFERRED_RESULTS: &[(MethodName, &str)] = &[
 ];
 
 impl TypedMethod {
-    /// The contract's entry for a method. Total over [`MethodName::ALL`], so
-    /// callers that already hold a `MethodName` never handle a `None`.
     pub fn for_method(method: MethodName) -> &'static TypedMethod {
         TYPED_METHODS
             .iter()
@@ -877,9 +783,6 @@ impl TypedMethod {
             .expect("every method is contracted; the coverage test guarantees it")
     }
 
-    /// The wire field names a method's params object carries, sorted, or `None`
-    /// when the method is contracted parameterless. Hosts use this to check
-    /// their command signatures still match the contract.
     pub fn params_fields(method: MethodName) -> Option<Vec<String>> {
         Some(
             Self::params_schema_fields(method)?
@@ -889,9 +792,6 @@ impl TypedMethod {
         )
     }
 
-    /// The params fields a request must send: the schema's `required` list.
-    /// Every other field may be omitted, so a transport that takes flat
-    /// arguments must accept it as optional.
     pub fn params_required_fields(method: MethodName) -> Option<Vec<String>> {
         let name = TypedMethod::for_method(method).params?;
         let (_, schema) = payload_schemas()
@@ -910,9 +810,6 @@ impl TypedMethod {
         )
     }
 
-    /// The wire fields and JSON Schema fragments for a method's params,
-    /// sorted by field name. The shell's drift gate uses the fragments to
-    /// compare both argument names and their Rust/JSON types.
     pub fn params_schema_fields(method: MethodName) -> Option<Vec<(String, Value)>> {
         let typed = TypedMethod::for_method(method);
         let name = typed.params?;
@@ -1011,7 +908,6 @@ mod tests {
 
     #[test]
     fn parameterless_methods_are_contracted_as_such() {
-        // The absence is contract: a host must reject params sent to these.
         for method in [
             MethodName::Health,
             MethodName::GetState,
@@ -1039,8 +935,6 @@ mod tests {
 
     #[test]
     fn params_types_are_named_after_their_method() {
-        // A copy-paste in the table would otherwise point a method at another
-        // method's params and validate the wrong payload.
         for entry in TYPED_METHODS {
             let Some(params) = entry.params else { continue };
             let expected = format!(

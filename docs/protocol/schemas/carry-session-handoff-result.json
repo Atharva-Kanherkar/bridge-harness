@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
     "carried": {
-      "description": "Whether a handoff brief was appended; false means there was nothing to carry (empty or unknown sessions) and the target starts as usual.",
       "type": "boolean"
     }
   },

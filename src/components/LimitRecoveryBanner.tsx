@@ -7,13 +7,8 @@ import type { LimitRecoveryView } from "../protocol/generated/protocol";
 import { limitRecoveryNotice } from "../limitRecovery";
 import { Button } from "@/components/ui/button";
 
-/** How often the banner rereads its row while Bridge is waiting. The
- * countdown is minutes, and the row changes state on its own. */
 const POLL_MS = 30_000;
 
-/** The chat's usage-limit recovery: when Bridge will continue it, with
- * Resume now and Cancel, or why it could not. Rereads when the chat's status
- * changes, which is when a limit lands or a continue turn starts. */
 export function LimitRecoveryBanner({ sessionId, sessionStatus, adapters, onError }: {
   sessionId: string;
   sessionStatus: string;

@@ -15,16 +15,10 @@ import { TERMINAL_SCROLLBACK, type TerminalRecord } from "./types";
 export const TERMINAL_FONT = "Geist Mono Variable";
 export const TERMINAL_FONT_SIZE = 12;
 const FONT_FAMILY = `'${TERMINAL_FONT}', ui-monospace, SFMono-Regular, Menlo, monospace`;
-/** The same family list spelled differently: assigning it is how xterm is
- *  told to measure its cell again once a late font arrives. */
 const FONT_FAMILY_REMEASURE = FONT_FAMILY.replaceAll("'", '"');
 const FONT_SPEC = `${TERMINAL_FONT_SIZE}px "${TERMINAL_FONT}"`;
-/** How long a first open waits for the web font before measuring anyway. */
 const FONT_WAIT_MS = 1500;
 
-/** Resolves once the terminal font can be measured, or after a bound.
- *  xterm measures its cell once, at open: measured on the fallback font,
- *  every glyph then overlaps or gaps until the next resize. */
 export function terminalFontReady(): Promise<void> {
   const fonts = typeof document === "undefined" ? undefined : document.fonts;
   if (!fonts?.load) return Promise.resolve();
@@ -36,7 +30,6 @@ export function terminalFontReady(): Promise<void> {
 
 export type TerminalViewState = { restoring: boolean; error?: string };
 
-/** The React view currently showing an engine. */
 export type TerminalView = {
   record: (record: TerminalRecord) => void;
   state: (state: TerminalViewState) => void;
@@ -47,16 +40,9 @@ type Identity = Pick<TerminalRecord, "workspaceId" | "terminalId" | "generation"
 
 const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
 
-/** One live xterm bound to one terminal generation: the runtime checkpoint
- *  plus sequenced frames in, ordered input out, sized to whatever host it is
- *  attached to. It outlives a React remount (see `releaseTerminalEngine`), so
- *  splitting a pane or switching a shell tab never rebuilds the screen. */
 export class TerminalEngine {
   readonly terminal: Terminal;
   readonly search = new SearchAddon();
-  /** xterm's parent, and the element FitAddon measures. It never carries
-   *  padding: under border-box a padded parent reports its padding as room,
-   *  and the bottom row and right column of every TUI were drawn clipped. */
   readonly element: HTMLDivElement;
   readonly key: string;
   private readonly workspaceId: string;
@@ -98,8 +84,6 @@ export class TerminalEngine {
       allowProposedApi: true,
       theme: terminalTheme(),
       vtExtensions: { kittyKeyboard: true },
-      // Option-drag selects text even while a TUI has the mouse; without it a
-      // macOS user could never copy out of Claude Code, vim, or htop.
       macOptionClickForcesSelection: true,
     });
     this.terminal.loadAddon(this.fit);
@@ -113,8 +97,6 @@ export class TerminalEngine {
     const accepts = () => !this.replaying && this.status === "running";
     const listeners = [
       this.terminal.onData(data => { if (accepts()) this.input.send(data); }),
-      // X10 mouse reports (what macOS terminfo selects for ncurses apps) come
-      // only through here. Dropping them made clicks and the wheel dead.
       this.terminal.onBinary(data => { if (accepts()) this.input.send(data, true); }),
       this.search.onDidChangeResults(result => this.view?.matches(result.resultCount ? `${result.resultIndex + 1} / ${result.resultCount}` : "No matches")),
     ];
@@ -136,9 +118,6 @@ export class TerminalEngine {
       frame: async frame => {
         if (frame.rows && frame.cols) {
           this.terminal.resize(frame.cols, frame.rows);
-          // Another view (the dock, a Fleet pane) sized the PTY to itself.
-          // Forget the size this view last sent, so its next fit sends its
-          // own again instead of drawing locally at a size the PTY lacks.
           if (`${frame.cols}:${frame.rows}` !== this.lastSize) this.lastSize = "";
         }
         if (frame.data) await this.write(frame.data);
@@ -154,7 +133,6 @@ export class TerminalEngine {
     void this.connect();
   }
 
-  /** Show this engine through `view`; it is told the current state at once. */
   bind(view: TerminalView) {
     this.view = view;
     view.state(this.viewState);
@@ -176,7 +154,6 @@ export class TerminalEngine {
 
   retry() { void this.connect(); }
 
-  /** Refit on the next frame. Safe to call on every observer tick. */
   layout() {
     if (this.disposed) return;
     cancelAnimationFrame(this.frame);
@@ -204,8 +181,6 @@ export class TerminalEngine {
     this.view?.state(state);
   }
 
-  /** Show a failure under the terminal as one plain sentence; `fallback` says
-   *  what failed when the error's own words are not fit to read. */
   private report(error: unknown, fallback = "Lost the connection to this terminal.") {
     if (!this.disposed) this.setState({ ...this.viewState, error: friendlyError(error, fallback) });
   }
@@ -230,7 +205,6 @@ export class TerminalEngine {
     if (this.focused && this.opened) this.terminal.focus();
   }
 
-  // Install both listeners before requesting the snapshot boundary.
   private async connect() {
     if (this.unlisten.length) { await this.feed.recover(); return; }
     const { workspaceId, terminalId } = this;
@@ -252,14 +226,10 @@ export class TerminalEngine {
     this.opening = true;
     await terminalFontReady();
     this.opening = false;
-    // Hidden again while the font loaded: the next layout tries again.
     if (this.disposed || !this.element.isConnected || !this.element.clientWidth || !this.element.clientHeight) return;
     this.terminal.open(this.element);
     this.opened = true;
     this.gpu = attachWebgl(this.terminal, () => this.layout());
-    // The bound above can expire before a slow font arrives. Measured on the
-    // fallback font, the grid has too many rows for the pane and the bottom
-    // ones are drawn out of sight, so measure again when it lands.
     const fonts = document.fonts;
     if (fonts?.check && fonts.load && !fonts.check(FONT_SPEC)) {
       void fonts.load(FONT_SPEC).then(() => {
@@ -274,16 +244,11 @@ export class TerminalEngine {
 
   private fitNow() {
     if (this.disposed || !this.element.isConnected) return;
-    // A hidden host (a closed dock, a background shell tab) measures 0x0.
-    // FitAddon would answer 2x1, and xterm would reflow its whole history
-    // into two columns, so a hidden terminal is never resized.
     if (!this.element.clientWidth || !this.element.clientHeight) return;
     if (!this.opened) { void this.open(); return; }
     if (this.replaying) return;
     let size = this.fit.proposeDimensions();
     if (!size) {
-      // A cell measured while hidden is 0x0 and FitAddon refuses to propose.
-      // Resizing to the current size makes xterm measure again.
       this.terminal.resize(this.terminal.cols, this.terminal.rows);
       size = this.fit.proposeDimensions();
     }
@@ -293,7 +258,6 @@ export class TerminalEngine {
     const key = `${cols}:${rows}`;
     if (this.status === "running" && key !== this.lastSize) {
       this.lastSize = key;
-      // Keep only the latest pending dimensions during rapid dragging.
       this.pendingSize = { rows, cols };
       void this.flushResize();
     }
@@ -318,10 +282,6 @@ export function engineKey(identity: Pick<TerminalRecord, "workspaceId" | "termin
   return [identity.workspaceId, identity.terminalId, identity.generation].join("\u0000");
 }
 
-/** Engines whose view unmounted in this task. A split, a close, or a move
- *  changes the shape of the pane tree and React remounts every pane under it;
- *  the next mount of the same terminal generation adopts the parked engine
- *  instead of disposing xterm and replaying the checkpoint. */
 const parked = new Map<string, TerminalEngine>();
 
 export function acquireTerminalEngine(identity: Identity): TerminalEngine {
@@ -334,9 +294,6 @@ export function acquireTerminalEngine(identity: Identity): TerminalEngine {
   return new TerminalEngine(identity);
 }
 
-/** Park an engine its view no longer shows; it is disposed unless a view of
- *  the same terminal generation adopts it before the next task. Nothing is
- *  kept beyond that, so a hidden tab still holds no GPU context. */
 export function releaseTerminalEngine(engine: TerminalEngine) {
   engine.unbind();
   engine.detach();

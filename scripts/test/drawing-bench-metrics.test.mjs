@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { coverage, defects, readability, score } from "../drawing-bench/metrics.mjs";
 
-// Completed elements, shaped as Excalidraw leaves them after it completes a scene.
 const rect = (id, x, y, w = 160, h = 60, extra = {}) => ({ id, type: "rectangle", x, y, width: w, height: h, backgroundColor: "transparent", strokeColor: "#1e1e1e", ...extra });
 const label = (container, text, x, y, w, h = 25) => ({ id: `${container}~label`, type: "text", x, y, width: w, height: h, text, originalText: text, fontSize: 20, containerId: container });
 const arrow = (id, from, to, pts, extra = {}) => ({ id, type: "arrow", x: pts[0][0], y: pts[0][1], width: 0, height: 0, points: pts.map(([x, y]) => [x - pts[0][0], y - pts[0][1]]), startBinding: from && { elementId: from }, endBinding: to && { elementId: to }, ...extra });
@@ -68,7 +67,6 @@ test("defects already in the person's drawing are not charged to the agent", () 
 
 test("shapes are judged by their outlines, and words broken mid-word are caught", () => {
   const diamond = { id: "d", type: "diamond", x: 0, y: 0, width: 200, height: 100 };
-  // A label in the diamond's empty corner is not on it.
   const corner = { id: "t", type: "text", x: 2, y: 2, width: 30, height: 20, text: "Yes", originalText: "Yes", fontSize: 16 };
   assert.deepEqual(defects([diamond, corner]).filter(d => d.kind === "text_overlap"), []);
   const link = arrow("a", null, null, [[300, 300], [400, 300]]);

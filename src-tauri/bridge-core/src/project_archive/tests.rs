@@ -3,7 +3,6 @@ use crate::api;
 use std::path::{Path, PathBuf};
 
 fn git(cwd: &Path, args: &[&str]) {
-    // Through the counted constructor, like every git Bridge starts.
     let output = crate::git::git_command(cwd).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
@@ -16,14 +15,6 @@ struct Fixture {
     dirty: PathBuf,
 }
 
-/// Project `w` at a real repository, with:
-/// - `a`: a chat owning a clean worktree (reclaimable),
-/// - `b`: a chat owning a worktree with an untracked file (kept), and its
-///   worker `b-worker`,
-/// - `earlier`: a chat the person archived on their own before,
-/// - `brief`: a background run in the project.
-///
-/// Project `w2` holds `elsewhere`, which nothing here may touch.
 fn fixture() -> Fixture {
     let scratch = tempfile::tempdir().unwrap();
     let core = Arc::new(BridgeCore::for_tests(scratch.path()));
@@ -131,7 +122,6 @@ fn archiving_a_project_puts_its_chats_away_and_keeps_their_history() {
     let (workspaces, sessions) = visible(core);
     assert_eq!(workspaces, vec!["w2"]);
     assert_eq!(sessions, vec!["elsewhere"]);
-    // Nothing is deleted: every row is still there, and the project's own folder too.
     let sessions_after: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0)).unwrap();
     assert_eq!(sessions_after, sessions_before);
     assert!(fixture.repo.join("base.txt").exists());
@@ -228,7 +218,6 @@ fn restoring_one_chat_brings_its_project_back_without_its_siblings() {
     assert_eq!(workspaces, vec!["w", "w2"]);
     assert_eq!(sessions, vec!["a", "elsewhere"]);
     assert_eq!(archived(core, "a"), (None, None));
-    // The project is back, so restoring it now brings only what is still away.
     assert_eq!(unarchive_project(core, "w").unwrap().restored_chats, 1);
 }
 
@@ -261,7 +250,6 @@ fn an_imported_chat_filed_under_an_archived_project_brings_it_back() {
     archive_project(core, "w").unwrap();
     {
         let db = core.db.lock().unwrap();
-        // Filing an archived chat does not.
         restore_for_import(&db, "w2").unwrap();
         restore_for_import(&db, "w").unwrap();
     }

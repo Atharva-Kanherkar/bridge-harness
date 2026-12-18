@@ -5,7 +5,6 @@
     "ReviewFinding": {
       "properties": {
         "agreedBy": {
-          "description": "How many reviewers reported it (2 when a second opinion agreed).",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -14,7 +13,6 @@
           "type": "string"
         },
         "category": {
-          "description": "What the finding is about, as the reviewer tagged it: `security`, `correctness`, `error-handling`, `tests`, `performance`, `naming`, `docs`, `style` or `other`. Absent when it did not say.",
           "type": [
             "string",
             "null"
@@ -25,7 +23,6 @@
           "type": "number"
         },
         "decidedAt": {
-          "description": "When a person last decided. Absent while `pending`.",
           "type": [
             "string",
             "null"
@@ -44,7 +41,6 @@
           "type": "string"
         },
         "fixedInSha": {
-          "description": "The head of a later re-review that found this fixed.",
           "type": [
             "string",
             "null"
@@ -57,7 +53,6 @@
           ]
         },
         "hiddenReason": {
-          "description": "Set when the taste layer hid the finding because the person kept dropping ones like it, in their words (\"You dropped 4 like this, last on #212.\"). A hidden finding is still pending: it can be shown and decided like any other, and it is never posted without a decision.",
           "type": [
             "string",
             "null"
@@ -75,14 +70,12 @@
           "type": "integer"
         },
         "outsideDiff": {
-          "description": "True when its line falls outside the diff: it goes in the summary rather than inline.",
           "type": "boolean"
         },
         "passId": {
           "type": "string"
         },
         "passIds": {
-          "description": "The passes a merged finding came from, `pass_id`'s first. Empty unless two reviewers agreed on it.",
           "items": {
             "type": "string"
           },
@@ -98,7 +91,6 @@
           ]
         },
         "ruleIds": {
-          "description": "The person's taste rules the reviewer says shaped this finding.",
           "items": {
             "type": "string"
           },
@@ -141,7 +133,6 @@
       "type": "object"
     },
     "ReviewFindingDecision": {
-      "description": "What a person decided about a finding. Every decision is kept.",
       "enum": [
         "pending",
         "kept",
@@ -167,7 +158,6 @@
       "type": "string"
     }
   },
-  "description": "Every finding of the job, after the decisions.",
   "properties": {
     "findings": {
       "items": {

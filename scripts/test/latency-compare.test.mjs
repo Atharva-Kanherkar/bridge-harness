@@ -47,8 +47,6 @@ test("a single noisy round and exact-margin changes pass", () => {
 });
 
 test("stalled rounds on one side are not a regression", () => {
-  // Recorded on one commit: new_chat p95 of 12.98, 32.53, 12.72 ms for base
-  // and 12.66, 32.53, 31.84 ms for head. The median compared 12.98 to 31.84.
   const result = compare(
     [report({ newChat: 12.98 }), report({ newChat: 32.53 }), report({ newChat: 12.72 })],
     [report({ newChat: 12.66 }), report({ newChat: 32.53 }), report({ newChat: 31.84 })],

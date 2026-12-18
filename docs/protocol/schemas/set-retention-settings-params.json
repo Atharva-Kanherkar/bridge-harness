@@ -15,7 +15,6 @@
       "type": "integer"
     },
     "retireUnusedAfterDays": {
-      "description": "Absent or null: never retire unused memories.",
       "format": "int64",
       "type": [
         "integer",

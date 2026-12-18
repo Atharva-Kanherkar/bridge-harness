@@ -1,18 +1,3 @@
-//! The reviewer's output contract: what its final message must contain, how
-//! Bridge reads it, and how each finding is checked against the diff.
-//!
-//! The final message holds exactly one fenced `json` block:
-//!
-//! ```json
-//! {"summary":"…","findings":[{"path":"src/a.rs","line":42,"startLine":40,"side":"RIGHT",
-//!   "severity":"major","title":"…","body":"markdown","confidence":0.8}]}
-//! ```
-//!
-//! Reading is tolerant of prose around the block and strict on the fields
-//! inside it, so a parse error is something a repair turn can quote back.
-//! Validation never fails a pass: a finding whose path or lines are not in the
-//! diff moves out of the inline comments into the summary (`outside_diff`).
-
 use std::collections::{BTreeMap, HashSet};
 
 use bridge_protocol::messages::{ReviewSeverity, ReviewSide};
@@ -21,12 +6,9 @@ use sha2::{Digest, Sha256};
 
 use super::steps::DraftFinding;
 
-/// Findings kept per pass, the most severe and most confident first.
 pub const MAX_FINDINGS: usize = 50;
-/// Longest title kept; longer ones are cut at a character boundary.
 pub const MAX_TITLE_CHARS: usize = 120;
 
-/// The contract, as the prompt states it.
 pub const OUTPUT_CONTRACT: &str = r#"End your final message with exactly one fenced ```json block and nothing after it:
 
 ```json
@@ -52,7 +34,6 @@ pub struct RawReview {
     pub summary: String,
     #[serde(default)]
     pub findings: Vec<RawFinding>,
-    /// On a re-review, the earlier findings the new commits fixed.
     #[serde(default)]
     pub fixed: Vec<String>,
 }
@@ -74,12 +55,8 @@ pub struct RawFinding {
     pub body: String,
     #[serde(default = "middling", deserialize_with = "confidence")]
     pub confidence: f64,
-    /// Read leniently: anything not one of the known categories is dropped
-    /// in validation, so a model's own word never fails a pass.
     #[serde(default, deserialize_with = "loose_text")]
     pub category: Option<String>,
-    /// The taste rules that shaped the finding. Read leniently; only ids the
-    /// pass was given survive.
     #[serde(default, deserialize_with = "loose_ids")]
     pub rule_ids: Vec<String>,
 }
@@ -101,12 +78,10 @@ fn right() -> ReviewSide {
     ReviewSide::Right
 }
 
-/// A finding that gave no confidence is neither sure nor a guess.
 fn middling() -> f64 {
     0.5
 }
 
-/// A number, or a number written as text (`"42"`): models write both.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Numeric {
@@ -150,7 +125,6 @@ fn side<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ReviewSide,
     }
 }
 
-/// The contract's four severities, and the words models use for them.
 fn severity<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ReviewSeverity, D::Error> {
     let text = String::deserialize(deserializer)?;
     match text.trim().to_ascii_lowercase().as_str() {
@@ -162,16 +136,6 @@ fn severity<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ReviewS
     }
 }
 
-/// Read the review out of a final message.
-///
-/// The contract asks for one fenced `json` block, and that is what is read
-/// first. Models drift from it in harmless ways — a bare JSON object, a fence
-/// labelled `JSON` or nothing, an example block before the real one, a
-/// field the contract does not name — and a review lost to any of those is
-/// a review the person waited for and did not get. So every JSON object the
-/// message holds is a candidate, the last first, and the first that reads as
-/// a review wins. An error means no candidate did, worded so a repair turn
-/// can quote it back.
 pub fn parse(message: &str) -> Result<RawReview, String> {
     let mut candidates = fenced_blocks(message);
     if candidates.is_empty() {
@@ -200,14 +164,8 @@ pub fn parse(message: &str) -> Result<RawReview, String> {
     Err(mismatch.unwrap_or_else(|| "The final message has no fenced ```json block.".into()))
 }
 
-/// The bodies of every fence that could hold JSON (labelled `json`, or not
-/// labelled at all), in order. A fence still open when the message ends runs
-/// to its end.
 fn fenced_blocks(message: &str) -> Vec<&str> {
     let mut blocks = Vec::new();
-    // The open fence's marker, its length, where its body starts, and
-    // whether it can hold JSON. Every fence is tracked, so the end of a
-    // ```rust block is never read as the start of another.
     let mut open: Option<(char, usize, usize, bool)> = None;
     let mut offset = 0;
     for line in message.split_inclusive('\n') {
@@ -226,7 +184,6 @@ fn fenced_blocks(message: &str) -> Vec<&str> {
             }
             None => {
                 let at_start = trimmed.starts_with("```") || trimmed.starts_with("~~~");
-                // "Here it is: ```json" opens a block too.
                 let lower = trimmed.to_ascii_lowercase();
                 let trailing = ["```json", "~~~json"].iter().find_map(|fence| lower.ends_with(fence).then(|| trimmed.len() - fence.len()));
                 let Some(at) = (if at_start { Some(0) } else { trailing }) else { continue };
@@ -234,7 +191,6 @@ fn fenced_blocks(message: &str) -> Vec<&str> {
                 let length = trimmed[at..].chars().take_while(|character| *character == marker).count();
                 let info = trimmed[at + length..].trim().to_ascii_lowercase();
                 if at_start && info.contains(marker) {
-                    // A one-line span, ```like this```: not a block.
                     continue;
                 }
                 let json = info.is_empty() || matches!(info.as_str(), "json" | "jsonc" | "json5");
@@ -248,7 +204,6 @@ fn fenced_blocks(message: &str) -> Vec<&str> {
     blocks
 }
 
-/// Every top-level JSON object written straight into the message, in order.
 fn bare_objects(message: &str) -> Vec<&str> {
     let mut objects = Vec::new();
     let mut from = 0;
@@ -267,12 +222,10 @@ fn bare_objects(message: &str) -> Vec<&str> {
     objects
 }
 
-/// One hunk of one file, with the line numbers each side covers.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Hunk {
     pub old: Vec<u32>,
     pub new: Vec<u32>,
-    /// The hunk's text, header included: what a fingerprint hashes.
     pub text: String,
 }
 
@@ -284,7 +237,6 @@ impl Hunk {
         }
     }
 
-    /// One side's lines with their numbers, as the diff shows them.
     fn side_lines(&self, side: ReviewSide) -> Vec<(u32, &str)> {
         let numbers = match side {
             ReviewSide::Left => &self.old,
@@ -299,12 +251,6 @@ impl Hunk {
     }
 }
 
-/// Where the block closed on `line` opens, when `line` holds nothing but
-/// closing brackets (`}`, `});`) and the opening sits earlier in the same
-/// hunk. A reviewer that names a block's closing line means the block: Claude
-/// reports a bug in an `if` condition on the `if`'s closing brace (#1151).
-/// A continuation such as `} else {` belongs to the block it continues, so the
-/// start is the `if`, not the `else`.
 fn block_start(hunk: &Hunk, side: ReviewSide, line: u32) -> Option<u32> {
     let lines = hunk.side_lines(side);
     let at = lines.iter().position(|(number, _)| *number == line)?;
@@ -328,8 +274,6 @@ fn block_start(hunk: &Hunk, side: ReviewSide, line: u32) -> Option<u32> {
     None
 }
 
-/// An open hunk: what it holds so far, the next line on each side, and how
-/// many lines of each side its header said are still to come.
 struct OpenHunk {
     hunk: Hunk,
     old_line: u32,
@@ -338,12 +282,6 @@ struct OpenHunk {
     new_left: u32,
 }
 
-/// The hunks of every file in a unified diff, keyed by the file's path on the
-/// new side (the old side for a deletion).
-///
-/// A hunk runs for exactly the line counts its header gives, so a content line
-/// that looks like a header (a deleted `-- comment` reads `--- comment`) is
-/// still content. Headers are read only between hunks.
 pub fn hunks(patch: &str) -> BTreeMap<String, Vec<Hunk>> {
     let mut files: BTreeMap<String, Vec<Hunk>> = BTreeMap::new();
     let mut current: Option<String> = None;
@@ -370,7 +308,6 @@ pub fn hunks(patch: &str) -> BTreeMap<String, Vec<Hunk>> {
                         hunk.old_line += 1;
                         hunk.old_left = hunk.old_left.saturating_sub(1);
                     }
-                    // "\ No newline at end of file" belongs to the line before.
                     Some(b'\\') => {}
                     _ => {
                         hunk.hunk.old.push(hunk.old_line);
@@ -413,7 +350,6 @@ pub fn hunks(patch: &str) -> BTreeMap<String, Vec<Hunk>> {
     files
 }
 
-/// `a/src/x.rs` or `"a/sp\tace"` to `src/x.rs`; `/dev/null` to nothing.
 fn side_path(raw: &str, prefix: &str) -> Option<String> {
     let raw = raw.trim_end_matches('\t').trim();
     if raw == "/dev/null" {
@@ -423,8 +359,6 @@ fn side_path(raw: &str, prefix: &str) -> Option<String> {
     Some(unquoted.strip_prefix(prefix).unwrap_or(&unquoted).to_owned())
 }
 
-/// Git's C-style quoting: `\t`, `\n`, `\"`, `\\` and octal escapes, the
-/// octal ones being the bytes of a UTF-8 name (`\346\227\245` is `日`).
 fn unquote(quoted: &str) -> String {
     let mut bytes = Vec::with_capacity(quoted.len());
     let mut chars = quoted.chars().peekable();
@@ -465,7 +399,6 @@ fn unquote(quoted: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// `@@ -12,3 +14,5 @@` to (12, 3, 14, 5). A side without a count has one line.
 fn hunk_header(header: &str) -> Option<(u32, u32, u32, u32)> {
     let mut parts = header.split_whitespace().skip(1);
     let side = |part: Option<&str>, sign: char| -> Option<(u32, u32)> {
@@ -482,7 +415,6 @@ fn hunk_header(header: &str) -> Option<(u32, u32, u32, u32)> {
     Some((old_start, old_count, new_start, new_count))
 }
 
-/// A title for comparison: lowercase words, punctuation dropped.
 pub fn normalized(title: &str) -> String {
     title
         .to_lowercase()
@@ -492,7 +424,6 @@ pub fn normalized(title: &str) -> String {
         .join(" ")
 }
 
-/// `sha256(path + normalized title + hunk text)`, hex.
 pub fn fingerprint(path: &str, title: &str, hunk_text: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(path.as_bytes());
@@ -520,30 +451,20 @@ fn cut(title: &str) -> String {
     }
 }
 
-/// `raw` as one of [`crate::taste::signals::CATEGORIES`], if it is one.
 fn known_category(raw: &str) -> Option<&'static str> {
     let raw = raw.trim();
     crate::taste::signals::CATEGORIES.iter().copied().find(|known| known.eq_ignore_ascii_case(raw))
 }
 
-/// What a pass produced, checked against the diff.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Validated {
     pub summary: String,
-    /// Inline findings first, then those outside the diff; ranked within each.
     pub findings: Vec<DraftFinding>,
-    /// Findings dropped as repeats of one already kept.
     pub duplicates: usize,
-    /// Findings beyond [`MAX_FINDINGS`].
     pub over_limit: usize,
-    /// Earlier findings the reviewer says the new commits fixed, as given.
     pub fixed: Vec<String>,
 }
 
-/// Check a parsed review against the files that changed and the diff's
-/// hunks. A finding on a changed file whose lines all sit in one hunk on its
-/// side is inline; anything else is kept, marked `outside_diff`. A one-line
-/// finding on a block's closing line becomes a range over the block.
 pub fn validate(review: RawReview, changed: &HashSet<String>, hunks: &BTreeMap<String, Vec<Hunk>>) -> Validated {
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
@@ -592,7 +513,6 @@ pub fn validate(review: RawReview, changed: &HashSet<String>, hunks: &BTreeMap<S
     });
     let over_limit = kept.len().saturating_sub(MAX_FINDINGS);
     kept.truncate(MAX_FINDINGS);
-    // Inline first, so the review's comments lead and the rest follows.
     kept.sort_by_key(|finding| finding.outside_diff);
     Validated { summary: review.summary.trim().to_owned(), findings: kept, duplicates, over_limit, fixed: review.fixed }
 }

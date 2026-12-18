@@ -141,7 +141,6 @@ test('workspace layouts persist independently with bounded payloads', () => fixt
   } finally { reopened.dispose(); }
 }));
 
-
 test('UTF-8 pending at a checkpoint survives a history runtime restart', () => fixture(async (store, root) => {
   const bytes = Buffer.from('🌍');
   await store.increment('w:t', { generation: 'first', bytes: bytes.subarray(0, 2).toString('base64') });
@@ -156,7 +155,6 @@ test('UTF-8 pending at a checkpoint survives a history runtime restart', () => f
   } finally { reopened.dispose(); }
 }));
 
-// feat/terminal-history: testing/feat-terminal-history.md S1-S8.
 const lines = terminal => Array.from({ length: terminal.buffer.normal.length }, (_, row) => terminal.buffer.normal.getLine(row)?.translateToString(true) ?? '');
 
 test('S1 a kept restart writes below the old output; a plain create starts blank', () => fixture(async store => {
@@ -254,7 +252,7 @@ test('S8 search finds plain text in saved output with a snippet, one hit per ter
   await write(store, '$ cargo test\r\n\x1b[31mFAILED\x1b[0m tests::Bridge_History_Case\r\n');
   await store.update('w:t', { generation: 'first', status: 'exited' });
   await store.checkpoint('w:t', await store.ensure('w:t'));
-  await write(store, ''); // no-op on an ended generation
+  await write(store, '');
   await store.create('x:o', { ...record, workspaceId: 'x', terminalId: 'o' });
   await store.increment('x:o', { generation: 'first', bytes: Buffer.from('bridge_history_case again').toString('base64') });
   const hits = await store.search('BRIDGE_history');
@@ -268,7 +266,6 @@ test('S8 search finds plain text in saved output with a snippet, one hit per ter
   assert.deepEqual(await store.search('nothing like this'), []);
 }));
 
-// testing/fix-fleet-typed-agents.md S1, S2.
 const increment = (store, text) => store.increment('w:t', { generation: 'first', bytes: Buffer.from(text).toString('base64') });
 
 test('a write reports the last window title it set, also across a split escape', () => fixture(async store => {

@@ -1,22 +1,11 @@
-//! The pairing offer: what the Mac's QR code carries.
-//!
-//! `bridge-companion://pair?code=<base64url of the offer JSON, unpadded>`.
-//! The scheme is the one the iPhone app already registers, so a phone that
-//! updates from the SwiftUI app opens the new links. The old app's links say
-//! `v=1` and carry no `code`; they decode to [`OfferError::UnsupportedVersion`]
-//! so the phone can tell the person to update Bridge on the Mac.
-
 use crate::encoding::{b64_exact, b64url, b64url_bytes, b64url_exact, is_display_name, is_id};
 use crate::{LINK_VERSION, MAX_HANDSHAKE_TEXT_BYTES};
 use serde::{Deserialize, Serialize};
 
-/// Everything before the code in a pairing link.
 pub const LINK_PREFIX: &str = "bridge-companion://pair?code=";
 
-/// How long an unscanned offer, and a relay invite, stays valid.
 pub const OFFER_TTL_MS: u64 = 10 * 60 * 1000;
 
-/// Leeway for a Mac clock ahead of the phone's.
 pub const OFFER_CLOCK_SKEW_MS: u64 = 30 * 1000;
 
 const MAX_MAC_NAME_CHARS: usize = 100;
@@ -28,31 +17,21 @@ const MAX_URL_CHARS: usize = 200;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PairingOffer {
     pub v: u8,
-    /// The Mac's name as the phone shows it before the first connect.
     pub mac_name: String,
-    /// `ws://host:port` (or `wss://`), most likely to answer first.
     pub endpoints: Vec<String>,
-    /// The Mac's static X25519 public key, standard base64. The phone pins it.
     pub host_key: String,
-    /// The registry row this offer created on the Mac.
     pub device_id: String,
-    /// Single-use, 32 random bytes, base64url. The Mac stores only its hash.
     pub ticket: String,
-    /// Milliseconds since the epoch.
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RelayOffer>,
 }
 
-/// How to reach the Mac through Bridge Cloud when the LAN cannot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RelayOffer {
-    /// Canonical HTTPS origin of the relay.
     pub url: String,
-    /// 16 base64url characters naming the Mac on the relay.
     pub host_id: String,
-    /// Single-use, 32 random bytes, base64url.
     pub invite: String,
     pub expires_at: u64,
 }
@@ -74,17 +53,14 @@ pub enum OfferError {
 }
 
 impl PairingOffer {
-    /// The link to put in the QR code.
     pub fn to_link(&self) -> String {
         format!("{LINK_PREFIX}{}", b64url(self.to_json().as_bytes()))
     }
 
     fn to_json(&self) -> String {
-        // Serializing plain strings and integers cannot fail.
         serde_json::to_string(self).unwrap_or_default()
     }
 
-    /// Read a scanned link, a pasted link or a bare code, and check it.
     pub fn decode(input: &str, now_ms: u64) -> Result<PairingOffer, OfferError> {
         if input.len() > MAX_HANDSHAKE_TEXT_BYTES {
             return Err(OfferError::TooLarge);
@@ -93,8 +69,6 @@ impl PairingOffer {
         let json = b64url_bytes(code).ok_or(OfferError::NotAnOffer)?;
         let value: serde_json::Value =
             serde_json::from_slice(&json).map_err(|_| OfferError::NotAnOffer)?;
-        // Check the version before the shape, so a newer Mac's offer says
-        // "update", not "invalid".
         match value.get("v").and_then(serde_json::Value::as_u64) {
             Some(v) if v == u64::from(LINK_VERSION) => {}
             Some(v) => return Err(OfferError::UnsupportedVersion(v)),
@@ -106,7 +80,6 @@ impl PairingOffer {
         Ok(offer)
     }
 
-    /// Every field's rule, and that the offer is live at `now_ms`.
     pub fn validate(&self, now_ms: u64) -> Result<(), OfferError> {
         if self.v != LINK_VERSION {
             return Err(OfferError::UnsupportedVersion(u64::from(self.v)));
@@ -145,8 +118,6 @@ impl PairingOffer {
         Ok(())
     }
 
-    /// The pinned Mac key as bytes. `None` only for an offer that skipped
-    /// [`PairingOffer::validate`].
     pub fn host_key_bytes(&self) -> Option<[u8; 32]> {
         b64_exact::<32>(&self.host_key)
     }
@@ -162,8 +133,6 @@ fn check_expiry(expires_at: u64, now_ms: u64) -> Result<(), OfferError> {
     Ok(())
 }
 
-/// The code from `bridge-companion://pair?code=...`, or the input itself when
-/// it is a bare code.
 fn code_from_input(input: &str) -> Result<&str, OfferError> {
     const SCHEME: &str = "bridge-companion://";
     let Some(prefix) = input.get(..SCHEME.len()) else {
@@ -194,8 +163,6 @@ fn code_from_input(input: &str) -> Result<&str, OfferError> {
     }
 }
 
-/// `ws://host:port` or `wss://host:port`, with an optional trailing `/`.
-/// The host is a DNS name, an IPv4 address or a bracketed IPv6 address.
 fn is_endpoint(endpoint: &str) -> bool {
     if endpoint.len() > MAX_ENDPOINT_CHARS {
         return false;
@@ -229,7 +196,6 @@ fn is_endpoint(endpoint: &str) -> bool {
 }
 
 /// `https://host[:port]` exactly as an origin prints: lowercase host, no
-/// path, no trailing slash, no default port.
 fn is_https_origin(url: &str) -> bool {
     if url.len() > MAX_URL_CHARS {
         return false;
@@ -278,7 +244,6 @@ mod tests {
         let link = offer.to_link();
         assert!(link.starts_with(LINK_PREFIX));
         assert_eq!(PairingOffer::decode(&link, NOW), Ok(offer.clone()));
-        // A bare code and a link with surrounding whitespace decode too.
         let code = &link[LINK_PREFIX.len()..];
         assert_eq!(PairingOffer::decode(code, NOW), Ok(offer.clone()));
         assert_eq!(PairingOffer::decode(&format!("  {link}\n"), NOW), Ok(offer));

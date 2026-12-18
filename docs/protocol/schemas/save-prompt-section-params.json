@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "PromptTargetChoice": {
-      "description": "Which compiled prompt stack a Prompt Studio method operates on. Wire values equal the storage keys the core prompt model uses.",
       "enum": [
         "orchestrator",
         "worker:research",
@@ -32,7 +31,6 @@
       "$ref": "#/definitions/PromptTargetChoice"
     },
     "text": {
-      "description": "The replacement text; an empty override is refused — delete instead.",
       "type": "string"
     }
   },

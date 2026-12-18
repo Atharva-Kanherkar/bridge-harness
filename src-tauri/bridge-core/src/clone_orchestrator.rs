@@ -1,17 +1,3 @@
-//! The piece that makes the browser-clone scenario actually run: it ties the
-//! clone process (part 1), the leak guard (part 2), the cookie import and the
-//! agent tool (part 3) into one flow behind a small API.
-//!
-//! When an agent asks for a site and the person approves, [`CloneOrchestrator`]
-//! spawns a *guarded* clone, signs it in (import from the user's browser, or a
-//! login inside the clone), arms the guard's allow list and secrets, mints the
-//! agent's tool capability, and starts the lease clock. It also loads the code
-//! under test into the clone, hands back live frames, and destroys everything
-//! on takeover-less idle, lease expiry, task end, or quit.
-//!
-//! This is deliberately thin: every hard part already lives in the modules it
-//! composes. What was missing — and what issue #758 is — is the composition.
-
 use crate::browser_clone::{CloneError, CloneSupervisor, CookieSpec};
 use crate::browser_clone_signin::{import_cookies, Browser, ImportError};
 use crate::clone_browser_tool::CloneBrowserTool;
@@ -21,7 +7,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Sign-in source. Safari uses fresh sign-in without reading a cookie store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloneBrowser {
     Chrome,
@@ -39,17 +24,13 @@ impl CloneBrowser {
     }
 }
 
-/// How the clone gets signed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignInPath {
-    /// Copy the approved site's cookies from the user's browser.
     Import,
-    /// Read nothing; the person signs in inside the clone.
     SignInInside,
 }
 
-/// What the surface shows and the agent turn checks: no cookie values, ever.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CloneView {
     pub session_id: String,
@@ -68,19 +49,14 @@ pub enum CloneStatus {
     TakenOver,
 }
 
-/// Input the person sends to a clone they have taken over.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CloneInput {
-    /// A click at a point given as a fraction of the viewport (0..1), so the
-    /// dock's scaled frame maps straight onto the page.
     Click { x: f64, y: f64 },
     Scroll { x: f64, y: f64, delta_y: f64 },
     Type { text: String },
-    /// One of the keys a login form needs.
     Key { key: String },
 }
 
-/// CDP codes for the keys a sign-in needs. Anything else is refused.
 fn key_codes(key: &str) -> Option<(&'static str, i64, Option<&'static str>)> {
     Some(match key {
         "Enter" => ("Enter", 13, Some("\r")),
@@ -106,18 +82,11 @@ struct Active {
     status: CloneStatus,
     sign_in_path: SignInPath,
     expires_at: Instant,
-    /// The person approved the agent acting on this clone. Takeover pauses the
-    /// agent; handing back restores its actions only if this is set.
     actions_approved: bool,
-    /// The agent process the tool capability is bound to; read back only in the
-    /// end-to-end test's assertion today.
     #[cfg_attr(not(test), allow(dead_code))]
     runtime_pid: u32,
 }
 
-/// One clone per Bridge session. Composition only: the supervisor is guarded,
-/// so every clone it starts is launched behind the egress proxy with the
-/// request checker armed.
 pub struct CloneOrchestrator {
     supervisor: Arc<CloneSupervisor>,
     tool: Arc<CloneBrowserTool>,
@@ -126,7 +95,6 @@ pub struct CloneOrchestrator {
     cookie_importer: fn(Browser, &str, &[String]) -> Result<Vec<CookieSpec>, ImportError>,
 }
 
-// A startup error must clean up even before the clone reaches the active map.
 struct PendingClone<'a> {
     supervisor: &'a CloneSupervisor,
     id: Option<String>,
@@ -151,10 +119,6 @@ impl CloneOrchestrator {
         })
     }
 
-    /// Approve-and-go: spawn a guarded clone for `session_id`, sign it in, arm
-    /// the guard, mint the agent tool, and start the lease. `runtime_pid` is the
-    /// agent process the tool capability is bound to. Replaces any existing
-    /// clone for the session.
     pub fn request_clone(
         &self,
         session_id: &str,
@@ -169,7 +133,6 @@ impl CloneOrchestrator {
         self.request_clone_locked(session_id, domain, browser, path, ttl, runtime_pid, &[])
     }
 
-    /// A person explicitly starts a browser through the native UI.
     pub fn start_approved_clone(&self, session_id: &str, domain: &str, browser: CloneBrowser, path: SignInPath, ttl: Option<Duration>, runtime_pid: u32, vision: bool) -> Result<CloneView, CloneError> {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -184,7 +147,6 @@ impl CloneOrchestrator {
         &self, session_id: &str, domain: &str, browser: CloneBrowser,
         path: SignInPath, ttl: Option<Duration>, runtime_pid: u32, additional_domains: &[String],
     ) -> Result<CloneView, CloneError> {
-        // Safari never reads a cookie store, even if an older client asks for import.
         let path = if browser == CloneBrowser::Safari { SignInPath::SignInInside } else { path };
         let domain = normalize_domain(domain)
             .ok_or_else(|| CloneError::Launch("invalid approved domain".into()))?;
@@ -204,14 +166,11 @@ impl CloneOrchestrator {
             .clone_guard(&info.id)
             .ok_or_else(|| CloneError::Launch("clone is not guarded".into()))?;
 
-        // The clone may reach the approved site; nothing else.
         {
             let mut guard = guard.lock().unwrap_or_else(|p| p.into_inner());
             for host in &domains { guard.allow_host(host); }
         }
 
-        // Sign in. Import copies all explicitly approved domains' cookies from the user's
-        // browser; sign-in-inside reads nothing and the person logs in later.
         if path == SignInPath::Import {
             let cookies = (self.cookie_importer)(browser.signin().ok_or_else(|| CloneError::Launch("Safari cookie import is unavailable".into()))?, "Default", &domains).map_err(map_import)?;
             {
@@ -229,7 +188,6 @@ impl CloneOrchestrator {
             self.supervisor.page_call(&info.id, "Page.navigate", json!({"url":format!("https://{domain}")}))?;
             self.tool.pause(session_id);
         }
-        // Bind the agent tool to the agent's runtime process, not the clone.
         if self.tool.capability_context(session_id, &info.id, runtime_pid, &domain).is_none() {
             self.tool.revoke_browser(session_id);
             return Err(CloneError::Launch("browser tool unavailable".into()));
@@ -262,9 +220,6 @@ impl CloneOrchestrator {
         self.supervisor.load_session(clone_id, cookies)
     }
 
-    /// Load an unpacked extension — the code under test — into the clone. Uses
-    /// the Extensions.loadUnpacked CDP command the launch flag enables. Returns
-    /// the loaded extension id.
     pub fn load_extension(&self, session_id: &str, path: &str) -> Result<String, CloneError> {
         let clone_id = self.clone_id(session_id)?;
         let reply =
@@ -277,9 +232,6 @@ impl CloneOrchestrator {
             .to_owned())
     }
 
-    /// A fresh local frame of the clone, base64 PNG, for the dock's live
-    /// view. (Streaming screencast is a later optimization; a captured frame is
-    /// the same picture.)
     pub fn frame(&self, session_id: &str) -> Result<String, CloneError> {
         let clone_id = self.clone_id(session_id)?;
         let reply = self.supervisor.page_call(
@@ -297,9 +249,6 @@ impl CloneOrchestrator {
             })
     }
 
-    /// The agent tool wrapper for this session, re-minted so a resumed turn gets
-    /// a live capability. `None` when the session has no clone. This is what
-    /// `live_turn` injects into the agent's application context.
     pub fn capability_context(&self, session_id: &str, runtime_pid: u32) -> Option<String> {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -312,22 +261,16 @@ impl CloneOrchestrator {
             .capability_context(session_id, &clone_id, runtime_pid, &domain)
     }
 
-    /// The agent's "ask for a clone" capability, minted every turn (see
-    /// `live_turn`) so the agent can request one before any exists.
     pub fn request_capability_context(&self, session_id: &str, runtime_pid: u32) -> Option<String> {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
         self.tool.request_capability_context(session_id, runtime_pid)
     }
 
-    /// The domain a session's agent has asked for, waiting on the person. The
-    /// dock turns this into the Allow/Deny card.
     pub fn pending_request(&self, session_id: &str) -> Option<String> {
         self.tool.pending_request(session_id)
     }
 
-    /// The person allowed the agent's request: spawn the clone for the asked
-    /// domain (import the sign-in), and approve page actions on it.
     pub fn approve_request(&self, session_id: &str, request_id: &str, runtime_pid: u32, path: SignInPath, ttl: Option<Duration>, vision: bool, browser: CloneBrowser) -> Result<CloneView, CloneError> {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -350,7 +293,6 @@ impl CloneOrchestrator {
             }
         }
         self.tool.set_vision(session_id, vision);
-        // The person approved the agent acting, so page actions are allowed.
         if let Some(entry) = self.active.lock().unwrap_or_else(|p| p.into_inner()).get_mut(session_id) {
             entry.actions_approved = true;
         }
@@ -367,7 +309,6 @@ impl CloneOrchestrator {
         Ok(view)
     }
 
-    /// The person denied the request; drop it.
     pub fn deny_request(&self, session_id: &str, request_id: &str) -> Result<(), CloneError> {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -379,10 +320,8 @@ impl CloneOrchestrator {
 
     pub fn pending_requests(&self) -> Vec<bridge_protocol::messages::CloneRequest> { self.tool.pending_requests() }
 
-    /// Whether the session's agent can see screenshots of its clone.
     pub fn agent_vision(&self, session_id: &str) -> bool { self.tool.vision(session_id) }
 
-    /// Where the agent's pointer last landed, as viewport fractions.
     pub fn agent_pointer(&self, session_id: &str) -> Option<(f64, f64, &'static str, u64)> { self.tool.pointer(session_id) }
 
     pub fn pending_details(&self, session_id: &str) -> Option<crate::clone_browser_tool::PendingRequest> {
@@ -395,7 +334,6 @@ impl CloneOrchestrator {
         Some(view_of(session_id, entry, entry.expires_at.saturating_duration_since(Instant::now())))
     }
 
-    /// A fixed sign-in recovery notice for the person's Browser pane.
     pub fn sign_in_help(&self, session_id: &str) -> Option<&'static str> {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -404,8 +342,6 @@ impl CloneOrchestrator {
         self.tool.sign_in_help(&clone_id)
     }
 
-    /// The person takes control (to sign in, finish 2FA). The agent is paused:
-    /// its page actions are refused until the clone is handed back.
     pub fn take_over(&self, session_id: &str) {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -413,8 +349,6 @@ impl CloneOrchestrator {
         self.tool.pause(session_id);
     }
 
-    /// The person hands control back. The agent's page actions come back only
-    /// if the person had approved them.
     pub fn hand_back(&self, session_id: &str) {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -431,10 +365,6 @@ impl CloneOrchestrator {
         }
     }
 
-    /// Input from the person while they hold the clone (takeover): a click or
-    /// scroll at a point given as a fraction of the viewport, typed text, or one
-    /// of a small set of keys. Refused unless the clone is taken over, so this
-    /// can never become a side door for the agent.
     pub fn forward_input(&self, session_id: &str, input: CloneInput) -> Result<(), CloneError> {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -468,9 +398,6 @@ impl CloneOrchestrator {
                 )?;
             }
             CloneInput::Type { text } => {
-                // A burst substantial enough to be a credential (a password, or
-                // a card or account number) is kept from the agent; short
-                // bursts and common literals would scrub ordinary text.
                 if let Some(guard) = self
                     .supervisor
                     .clone_guard(&clone_id)
@@ -505,7 +432,6 @@ impl CloneOrchestrator {
         Ok(())
     }
 
-    /// Map a viewport fraction (0..1) onto CSS pixels of the page.
     fn viewport_point(&self, clone_id: &str, x: f64, y: f64) -> Result<(f64, f64), CloneError> {
         let metrics = self
             .supervisor
@@ -531,8 +457,6 @@ impl CloneOrchestrator {
         }
     }
 
-    /// Tear down the session's clone: kill the process, eject the RAM disk,
-    /// revoke the agent tool. Idempotent.
     pub fn destroy(&self, session_id: &str) {
         let operation = self.tool.session_operation(session_id);
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
@@ -557,8 +481,6 @@ impl CloneOrchestrator {
         self.tool.revoke_browser(session_id);
     }
 
-    /// Destroy every clone whose lease has run out. The host calls this on a
-    /// timer; it is also what a 30-minute default comes to.
     pub fn sweep_expired(&self) {
         let now = Instant::now();
         let expired: Vec<(String, String)> = self
@@ -625,8 +547,6 @@ fn normalize_domain(domain: &str) -> Option<String> {
     })).then_some(domain)
 }
 
-// Startup can fail after CDP has seen cookie values. Only forward known,
-// value-free import causes; raw browser error messages must stay off the tool.
 fn startup_error_message(error: &CloneError) -> String {
     if let CloneError::Launch(message) = error {
         for cause in [ImportError::Domain, ImportError::Store, ImportError::Keychain, ImportError::Decrypt] {
@@ -754,7 +674,6 @@ mod tests {
         assert_eq!(answer["previousBrowserDestroyed"], false);
         let request = request_via_helper(&tool, "s1", json!({"kind":"request","domain":"second.test"}));
         let next_id = request["requestId"].as_str().unwrap();
-        // Asking alone does not kill the existing browser.
         assert_eq!(orchestrator.view("s1").unwrap().clone_id, first.clone_id);
         let second = orchestrator.approve_request("s1", next_id, pid, SignInPath::SignInInside, None, true, CloneBrowser::Chrome).unwrap();
         assert_ne!(first.clone_id, second.clone_id);
@@ -951,9 +870,6 @@ mod tests {
         assert!(json.contains("\"minutes_left\":10"));
     }
 
-    // The whole path against a real browser: request → guarded clone → agent
-    // tool over its socket → extension under test loads → live frame → lease
-    // expiry destroys everything. Env-gated like the other live clone tests.
     #[cfg(target_os = "macos")]
     mod live {
         use super::*;
@@ -969,7 +885,6 @@ mod tests {
             CloneConfig::from_env().browser.or_else(discover_browser)
         }
 
-        /// A minimal unpacked extension whose service worker just has to load.
         fn write_extension(dir: &std::path::Path) -> String {
             let ext = dir.join("ext");
             std::fs::create_dir_all(&ext).unwrap();
@@ -982,15 +897,10 @@ mod tests {
             ext.to_string_lossy().into_owned()
         }
 
-        /// Call the agent tool the way the agent's command runner does: an HTTP
-        /// POST over the unix socket with the capability headers.
         fn tool_call(tool: &CloneBrowserTool, session: &str, body: &str) -> (String, String) {
             call_script(tool, session, &format!("clone-browser-{session}"), body)
         }
 
-        /// Drive the tool the way the agent's command runner does, reading the
-        /// token from the named wrapper script (the drive tool or the request
-        /// tool) the tool wrote for this session.
         fn call_script(
             tool: &CloneBrowserTool,
             session: &str,
@@ -1033,41 +943,32 @@ mod tests {
                     ..CloneConfig::default()
                 },
             );
-            // A short base dir: the tool's unix socket path must clear SUN_LEN
-            // (~104 bytes on macOS), which a deep tempdir path would blow.
             let tool_dir = std::path::PathBuf::from("/tmp").join(format!("bct-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&tool_dir);
             let tool = CloneBrowserTool::new(Arc::clone(&supervisor), tool_dir.clone()).unwrap();
             let orchestrator = CloneOrchestrator::new(Arc::clone(&supervisor), Arc::clone(&tool));
 
-            // The agent tool binds to this process; the test is the "runtime".
             let session = "session-live";
-            // Sign-in-inside so the test needs no real Keychain or cookies.
             let view = orchestrator
                 .request_clone(session, "127.0.0.1", CloneBrowser::Chrome, SignInPath::SignInInside, Some(Duration::from_millis(400)), std::process::id())
                 .expect("a guarded clone comes up and is signed in");
             assert_eq!(view.domain, "127.0.0.1");
             assert!(orchestrator.runtime_pid(session).is_some());
 
-            // The code under test loads into the clone.
             let ext_path = write_extension(dir.path());
             let ext_id = orchestrator.load_extension(session, &ext_path).expect("the extension loads");
             assert!(!ext_id.is_empty(), "loadUnpacked returned no id");
 
             orchestrator.hand_back(session);
-            // The agent drives it through its real tool socket: a read command
-            // returns, an out-of-contract one is refused.
             let (ok_status, ok_body) = tool_call(&tool, session, r#"{"kind":"inspect"}"#);
             assert!(ok_status.contains("200"), "{ok_status} {ok_body}");
             assert!(ok_body.contains("\"ok\":true"), "{ok_body}");
             let (bad_status, _) = tool_call(&tool, session, r#"{"kind":"cookie"}"#);
             assert!(bad_status.contains("403"), "an unknown kind was not refused: {bad_status}");
 
-            // The person can see a live frame.
             let frame = orchestrator.frame(session).expect("a frame");
             assert!(frame.len() > 100, "empty frame");
 
-            // The lease runs out and everything is torn down.
             std::thread::sleep(Duration::from_millis(500));
             orchestrator.sweep_expired();
             assert!(orchestrator.view(session).is_none(), "the clone outlived its lease");
@@ -1092,9 +993,6 @@ mod tests {
             (dir, supervisor, tool, orchestrator)
         }
 
-        /// Real Chrome accepts both approved sessions and sends the primary
-        /// session through the guard. All cookies are synthetic; no Keychain
-        /// or user profile is read.
         #[test]
         fn approved_multi_host_sessions_work_in_a_real_browser() {
             if browser().is_none() { return }
@@ -1146,9 +1044,6 @@ mod tests {
             assert!(supervisor.clone_guard(&view.clone_id).is_none());
         }
 
-        /// The whole agent-driven lifecycle: the agent asks Bridge for a clone,
-        /// the person approves, the agent then acts (a mutating command that was
-        /// refused before approval now succeeds), and it is destroyed.
         #[test]
         fn the_agent_asks_the_person_approves_and_the_agent_acts() {
             if browser().is_none() { return }
@@ -1156,40 +1051,31 @@ mod tests {
             let session = "sess-loop";
             let pid = std::process::id();
 
-            // Turn 1: the agent is offered the "ask for a clone" capability and uses it.
             let ask = orchestrator.request_capability_context(session, pid).expect("ask capability");
             assert!(ask.contains("request"));
             let (status, _) = call_script(&tool, session, &format!("clone-request-{session}"), r#"{"kind":"request","domain":"127.0.0.1"}"#);
             assert!(status.contains("200"), "the request was refused: {status}");
 
-            // Bridge now shows the person a pending request; no clone yet.
             assert_eq!(orchestrator.pending_request(session).as_deref(), Some("127.0.0.1"));
             assert!(orchestrator.view(session).is_none(), "a clone existed before approval");
 
-            // The person approves. The clone is built and the agent gets its tool.
             orchestrator.approve_request(session, &orchestrator.pending_details(session).unwrap().id, pid, SignInPath::SignInInside, None, true, CloneBrowser::Chrome).expect("approve builds the clone");
             orchestrator.hand_back(session);
             assert!(orchestrator.view(session).is_some(), "no clone after approval");
             assert!(orchestrator.pending_request(session).is_none(), "the request outlived approval");
 
-            // The agent now acts: a mutating command (scroll) that was refused
-            // before approval succeeds now.
             let (act_status, act_body) = tool_call(&tool, session, r#"{"kind":"scroll","x":10,"y":10,"deltaY":100}"#);
             assert!(act_status.contains("200"), "the approved agent could not act: {act_status} {act_body}");
 
-            // Destroy tears it down and revokes the agent's access.
             orchestrator.destroy(session);
             assert!(orchestrator.view(session).is_none());
         }
 
-        /// A mutating command is refused until the person approves.
         #[test]
         fn the_agent_cannot_act_before_approval() {
             if browser().is_none() { return }
             let (_dir, _supervisor, tool, orchestrator) = build();
             let session = "sess-noact";
-            // A clone exists (say from a prior approval path) but this session's
-            // actions are not approved: request one directly without approving.
             orchestrator
                 .request_clone(session, "127.0.0.1", CloneBrowser::Chrome, SignInPath::SignInInside, Some(Duration::from_secs(60)), std::process::id())
                 .unwrap();
@@ -1201,8 +1087,6 @@ mod tests {
             orchestrator.destroy(session);
         }
 
-        /// Two chats each get their own clone at the same time; destroying one
-        /// leaves the other running.
         #[test]
         fn two_sessions_run_independent_clones_at_once() {
             if browser().is_none() { return }
@@ -1218,15 +1102,12 @@ mod tests {
             orchestrator.destroy("chat-b");
         }
 
-        /// The person takes over and types a login; input is refused until they
-        /// do, and the agent's actions are paused while they hold it.
         #[test]
         fn the_person_takes_over_and_types_into_the_clone() {
             if browser().is_none() { return }
             let (_dir, supervisor, tool, orchestrator) = build();
             let session = "sess-typing";
             let pid = std::process::id();
-            // Go through the real request -> approve flow so actions are approved.
             orchestrator.request_capability_context(session, pid).unwrap();
             call_script(&tool, session, &format!("clone-request-{session}"), r#"{"kind":"request","domain":"127.0.0.1"}"#);
             orchestrator.approve_request(session, &orchestrator.pending_details(session).unwrap().id, pid, SignInPath::SignInInside, None, true, CloneBrowser::Chrome).unwrap();
@@ -1237,11 +1118,9 @@ mod tests {
                 .unwrap();
             std::thread::sleep(Duration::from_millis(400));
 
-            // Before takeover: the person's input is refused, and the agent can act.
             assert!(orchestrator.forward_input(session, CloneInput::Type { text: "x".into() }).is_err());
             assert!(tool_call(&tool, session, r#"{"kind":"scroll","x":1,"y":1,"deltaY":5}"#).0.contains("200"));
 
-            // Take over: the agent is paused, and the person can type.
             orchestrator.take_over(session);
             assert!(tool_call(&tool, session, r#"{"kind":"scroll","x":1,"y":1,"deltaY":5}"#).0.contains("403"), "the agent kept acting during takeover");
             orchestrator.forward_input(session, CloneInput::Click { x: 0.5, y: 0.5 }).unwrap();
@@ -1250,10 +1129,8 @@ mod tests {
                 .page_call(&clone_id, "Runtime.evaluate", json!({ "expression": "document.getElementById('u').value", "returnByValue": true }))
                 .unwrap();
             assert_eq!(value["result"]["value"].as_str(), Some("hunter2"), "the person's typing did not land");
-            // A card number typed by hand is a credential even though it is all digits.
             orchestrator.forward_input(session, CloneInput::Type { text: "4111111111111111".into() }).unwrap();
 
-            // Hand back: the agent's actions return (they were approved).
             orchestrator.hand_back(session);
             assert!(tool_call(&tool, session, r#"{"kind":"scroll","x":1,"y":1,"deltaY":5}"#).0.contains("200"), "the agent did not get control back");
             let (status, page) = tool_call(&tool, session, r#"{"kind":"read_page"}"#);
@@ -1262,10 +1139,6 @@ mod tests {
             orchestrator.destroy(session);
         }
 
-        /// The agent has full control of an approved clone: it sees the page
-        /// (a screenshot in CSS pixels, a ref-addressed outline), clicks by ref,
-        /// types, fills a select and a checkbox, presses keys, and runs page
-        /// script. Turning vision off withholds screenshots and nothing else.
         #[test]
         fn the_agent_sees_and_fully_drives_an_approved_clone() {
             use base64::Engine as _;
@@ -1288,7 +1161,6 @@ mod tests {
                 serde_json::from_str::<Value>(&reply).unwrap()
             };
 
-            // It sees: a real PNG whose pixels are the page's CSS pixels.
             let shot = call(r#"{"kind":"screenshot"}"#);
             let png = std::fs::read(shot["path"].as_str().unwrap()).expect("the screenshot file exists");
             assert_eq!(&png[1..4], b"PNG");
@@ -1296,7 +1168,6 @@ mod tests {
             assert_eq!(f64::from(dimension(16)), shot["width"].as_f64().unwrap(), "png width is not css width");
             assert_eq!(f64::from(dimension(20)), shot["height"].as_f64().unwrap(), "png height is not css height");
 
-            // It reads a ref-addressed outline, not a per-character tree.
             let outline = call(r#"{"kind":"read_page"}"#)["result"].as_str().unwrap().to_owned();
             assert!(outline.contains(r#"heading"#) || outline.contains(r#"h1 "Checkout""#), "{outline}");
             let reference = |needle: &str| outline.lines().find(|line| line.contains(needle))
@@ -1304,7 +1175,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("{needle} not in {outline}"));
             let (email, select, agree, pay) = (reference("input:text"), reference("select"), reference("\"Agree\""), reference("button \"Pay\""));
 
-            // It acts: click to focus, type, fill, check, press a key, click by ref.
             call(&format!(r#"{{"kind":"click","ref":"{email}"}}"#));
             call(r#"{"kind":"type","text":"a@b.co"}"#);
             call(&format!(r#"{{"kind":"form_input","ref":"{select}","value":"Blue"}}"#));
@@ -1317,7 +1187,6 @@ mod tests {
             assert_eq!(state["result"]["agree"], true);
             assert!(state["result"]["keys"].as_str().unwrap().contains("Enter"), "{state}");
 
-            // The person's dock can draw where the agent last acted.
             let (px, py, action, age_ms) = orchestrator.agent_pointer(session).expect("a click leaves a pointer");
             assert_eq!(action, "click");
             assert!((0.0..=1.0).contains(&px) && (0.0..=1.0).contains(&py), "pointer outside the viewport: {px},{py}");
@@ -1326,7 +1195,6 @@ mod tests {
             let (hx, hy, action, _) = orchestrator.agent_pointer(session).unwrap();
             assert_eq!((hx, hy, action), (0.0, 0.0, "hover"));
 
-            // Vision off withholds screenshots only.
             tool.set_vision(session, false);
             assert!(tool_call(&tool, session, r#"{"kind":"screenshot"}"#).0.contains("403"), "a blind clone returned a screenshot");
             call(r#"{"kind":"read_page","filter":"interactive"}"#);
@@ -1336,7 +1204,6 @@ mod tests {
             assert!(!std::path::Path::new(shot["path"].as_str().unwrap()).exists(), "the screenshot outlived its clone");
         }
 
-        /// A clone whose lease has run out is swept away.
         #[test]
         fn an_expired_lease_is_swept() {
             if browser().is_none() { return }

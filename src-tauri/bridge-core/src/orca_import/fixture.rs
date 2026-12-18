@@ -1,9 +1,3 @@
-//! An Orca data folder for tests, on the real schemas Orca 1.4.271 wrote
-//! (`testing/fixtures/import/orca/1.4.271/`). Rows are shaped as Orca writes
-//! them. Every place Bridge must never read holds a canary: profile
-//! documents other than the allowed ones, record fields Bridge does not
-//! select, a worker's environment, and the secret files themselves.
-
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -15,7 +9,6 @@ pub fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/import/orca").join(VERSION)
 }
 
-/// `agent-session-domain`, `orchestration` or `profile-state`.
 pub fn schema(name: &str) -> String {
     std::fs::read_to_string(fixtures_dir().join(format!("{name}.sql"))).unwrap()
 }
@@ -28,7 +21,6 @@ fn create(path: &Path, name: &str) -> Connection {
     conn
 }
 
-/// The native session a chat's last handle names.
 #[derive(Debug, Clone, Copy)]
 pub enum Handle<'a> {
     Claude(&'a str),
@@ -46,18 +38,15 @@ impl Handle<'_> {
     }
 }
 
-/// A chat as a test describes it.
 #[derive(Debug, Clone)]
 pub struct ChatRow<'a> {
     pub id: &'a str,
     pub agent: &'a str,
-    /// `location.workspaceId`: a worktree id, `folder:<id>`, or anything.
     pub workspace: String,
     pub launch: Option<&'a Path>,
     pub host: &'a str,
     pub title: Option<&'a str>,
     pub renamed: bool,
-    /// Older links first; the last is the session.
     pub handles: Vec<Handle<'a>>,
     pub account_home: Option<(&'a str, &'a Path)>,
     pub created_ms: i64,
@@ -82,7 +71,6 @@ impl Default for ChatRow<'_> {
     }
 }
 
-/// `<repo id>::<path>`.
 pub fn worktree_id(repo: &str, path: &Path) -> String {
     format!("{repo}::{}", path.to_string_lossy())
 }
@@ -94,7 +82,6 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// An Orca data folder at `base`, with the default profile.
     pub fn at(base: &Path) -> Self {
         let chats = create(&base.join(super::store::CHAT_DB), "agent-session-domain");
         let runs = create(&base.join(super::store::ORCHESTRATION_DB), "orchestration");
@@ -114,7 +101,6 @@ impl Fixture {
         std::fs::write(self.base.join(super::store::PROFILE_INDEX), index.to_string()).unwrap();
     }
 
-    /// The profile index with a name for each profile: `(id, name)`.
     pub fn named_profiles(&self, profiles: &[(&str, &str)]) {
         let profiles: Vec<Value> = profiles
             .iter()
@@ -124,9 +110,6 @@ impl Fixture {
         std::fs::write(self.base.join(super::store::PROFILE_INDEX), index.to_string()).unwrap();
     }
 
-    /// `sidebar.json`'s documents with `{HOME}` made `home`: nested groups,
-    /// repositories with their groups and order, worktrees with theirs, and
-    /// folder workspaces. Returns them, as written.
     pub fn sidebar(&self, profile: &str, home: &Path) -> Value {
         let raw = std::fs::read_to_string(fixtures_dir().join("sidebar.json")).unwrap().replace("{HOME}", &home.to_string_lossy());
         let documents: Value = serde_json::from_str(&raw).unwrap();
@@ -140,7 +123,6 @@ impl Fixture {
         self.base.join("profiles").join(profile).join(super::store::PROFILE_DB)
     }
 
-    /// A profile's state, with canaries in documents Bridge must not read.
     pub fn profile(&self, profile: &str) -> Connection {
         let path = self.profile_path(profile);
         if path.is_file() {
@@ -163,8 +145,6 @@ impl Fixture {
         conn
     }
 
-    /// Files and folders Bridge never opens, each holding the canary and
-    /// made unreadable.
     fn secret_files(&self) {
         use std::os::unix::fs::PermissionsExt;
         let plant = |path: PathBuf| {
@@ -192,7 +172,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// Repositories: `(id, path)`.
     pub fn repos(&self, profile: &str, repos: &[(&str, &Path)]) {
         let rows: Vec<Value> = repos
             .iter()
@@ -206,7 +185,6 @@ impl Fixture {
         self.set_document(profile, "repos", &Value::Array(rows), 1);
     }
 
-    /// `worktreeMeta` as one document: `(id, display name, archived)`.
     pub fn worktree_meta(&self, profile: &str, rows: &[(String, &str, bool)]) {
         let mut map = serde_json::Map::new();
         for (id, name, archived) in rows {
@@ -219,8 +197,6 @@ impl Fixture {
         self.set_document(profile, "worktreeMeta", &Value::Object(map), 7);
     }
 
-    /// `worktreeMeta` split into parts, current when `revision` is the
-    /// document's.
     pub fn worktree_parts(&self, profile: &str, rows: &[(String, &str, bool)], revision: i64) {
         let conn = self.profile(profile);
         conn.execute(
@@ -281,7 +257,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// Journal rows for a chat at `epoch`, which becomes its current one.
     pub fn items(&self, session: &str, epoch: &str, payloads: &[Value]) {
         self.chats
             .execute(
@@ -292,7 +267,6 @@ impl Fixture {
         self.items_at(session, epoch, payloads, false);
     }
 
-    /// Journal rows at an epoch, without making it current.
     pub fn items_at(&self, session: &str, epoch: &str, payloads: &[Value], hidden: bool) {
         for (index, payload) in payloads.iter().enumerate() {
             let id = payload.get("itemId").and_then(Value::as_str).unwrap().to_owned();
@@ -331,7 +305,6 @@ impl Fixture {
             .unwrap();
     }
 
-    /// A worker in a terminal; `session` is what Orca captured, if anything.
     pub fn terminal_worker(&self, run: &str, dispatch: &str, agent: &str, session: Option<&str>) {
         self.runs
             .execute(
@@ -356,9 +329,6 @@ impl Fixture {
     }
 }
 
-/// Journal payloads, as Orca writes them.
-/// A Claude Code transcript run in a terminal in `cwd`, as Claude Code
-/// writes it (`terminal-session.jsonl`).
 pub fn terminal_session(session: &str, cwd: &Path) -> String {
     std::fs::read_to_string(fixtures_dir().join("terminal-session.jsonl"))
         .unwrap()
@@ -384,7 +354,6 @@ pub fn status(id: &str, text: &str) -> Value {
     json!({ "itemId": id, "revision": 0, "body": { "kind": "status", "text": text } })
 }
 
-/// A subagent's message, which belongs to its own transcript.
 pub fn subagent(id: &str, text: &str) -> Value {
     let mut payload = message(id, "assistant", text, 1_795_419_170_000);
     payload["agentId"] = json!("agent-1");

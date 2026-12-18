@@ -3,22 +3,18 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { harnessLabel } from "../utils";
 
-/** Harnesses Bridge launches in their own keep-nothing mode. Any other harness
- *  may still keep its own transcript of the chat. */
 const KEEPS_NOTHING = new Set(["claude", "codex", "opencode", "pi"]);
 
 export function harnessKeepsNothing(harness: string): boolean {
   return KEEPS_NOTHING.has(harness);
 }
 
-/** The mark an incognito chat carries in its toolbar and in the sidebar. */
 export function IncognitoBadge() {
   return <Badge variant="muted" size="sm" data-incognito-badge="">
     <EyeOff className="size-3" strokeWidth={1.75} aria-hidden="true" />Incognito
   </Badge>;
 }
 
-/** What the harness itself keeps of an incognito chat. */
 function harnessKeepsLine(harness: string): string {
   const name = harnessLabel(harness);
   return harnessKeepsNothing(harness)
@@ -26,8 +22,6 @@ function harnessKeepsLine(harness: string): string {
     : `${name} may save a transcript.`;
 }
 
-/** The new-chat page while an incognito draft is open: what incognito means,
- *  and the way back to an ordinary chat. */
 export function IncognitoIntro({ harness, onLeave, disabled }: {
   harness: string;
   onLeave: () => void;
@@ -45,7 +39,6 @@ export function IncognitoIntro({ harness, onLeave, disabled }: {
   </div>;
 }
 
-/** Above an incognito chat's transcript: what is kept, and the way to end it. */
 export function IncognitoNotice({ harness, onEnd, busy }: {
   harness: string;
   onEnd: () => void;

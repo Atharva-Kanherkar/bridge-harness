@@ -1,18 +1,3 @@
-//! The startup prompt for a damaged `bridge.db`.
-//!
-//! When the host that owns the data directory finds the database damaged
-//! (see `bridge_core::database_recovery`), the app does not stop at a lone
-//! Quit. It shows the same native dialog it uses for any startup failure,
-//! with three choices: quit (the default button), restore the newest good
-//! history snapshot, or start fresh. With no restorable snapshot the choices
-//! are quit and start fresh. Either recovery keeps the damaged files beside the new
-//! database under a `.damaged-` name; nothing is deleted.
-//!
-//! The host that found the damage recovers it. A daemon client starts
-//! `bridged` once more with `--recover-database <choice>`; the embedded
-//! host recovers in-process under the data directory lease it already
-//! holds. Nothing here touches the database files itself.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -28,17 +13,11 @@ const RESTORE_LABEL: &str = "Restore snapshot";
 const START_FRESH_LABEL: &str = "Start fresh";
 const QUIT_LABEL: &str = "Quit";
 
-/// The host that found the damage, and so the one that recovers it.
 pub(crate) enum RecoveryHost {
-    /// `bridged` exited with the damaged-database code; it recovers when
-    /// started once with `--recover-database`.
     Daemon,
-    /// The in-process runtime. It keeps the data directory lease it booted
-    /// under, so recovery and the next boot run as the same owner.
     Embedded(DataDirLease),
 }
 
-/// Everything needed to ask a person and then start the host again.
 pub(crate) struct DamagedStart {
     pub data: PathBuf,
     pub extension_path: PathBuf,
@@ -46,16 +25,11 @@ pub(crate) struct DamagedStart {
     pub recover_with: RecoveryHost,
 }
 
-/// Show the recovery prompt. Called once, at `RunEvent::Ready`, with the
-/// host slot still empty. The snapshot lookup reads and hashes whole files,
-/// so it runs on its own thread; the dialog plugin then shows the dialog on
-/// the main thread.
 pub(crate) fn show(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart) {
     let worker_app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("database-recovery-prompt".into())
         .spawn(move || {
-            // Read-only: verifies checksums and opens candidates immutably.
             let found = Found {
                 snapshot_created_at: database_recovery::restorable_snapshot(&start.data)
                     .map(|snapshot| snapshot.created_at),
@@ -69,12 +43,9 @@ pub(crate) fn show(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: Damaged
     }
 }
 
-/// What the prompt found in the data directory before asking.
 struct Found {
     snapshot_created_at: Option<String>,
-    /// An earlier recovery stopped before it finished.
     interrupted: bool,
-    /// The newest snapshot folder an earlier recovery set aside.
     kept_folder: Option<PathBuf>,
 }
 
@@ -105,9 +76,6 @@ fn ask(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart, found
         });
 }
 
-/// Recover and start the host off the main thread, then reload the window
-/// so the webview reads the recovered history. Any failure ends at today's
-/// "Bridge could not start" dialog.
 fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart, choice: RecoveryChoice) {
     let worker_app = app.clone();
     if STATUS_APP.set(app.clone()).is_err() {
@@ -121,7 +89,6 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
             set_status(RecoveryStatus::Idle);
             let (mode, kept) = match started {
                 Ok(Some(started)) => started,
-                // Quit was asked for while the recovery ran; it has finished.
                 Ok(None) => {
                     worker_app.exit(0);
                     return;
@@ -143,8 +110,6 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
                 HostMode::Failed(message) => Some(message.clone()),
                 _ => None,
             };
-            // The slot stays empty until here: setup left it unset for the
-            // prompt, and only this one recovery thread fills it.
             if host.set(mode).is_err() {
                 eprintln!("bridge: the desktop host was already set; keeping it");
             }
@@ -176,9 +141,6 @@ fn spawn_recovery(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedS
     }
 }
 
-/// The started host and what the recovery kept from undoing a stopped one.
-/// `None` when the app was asked to quit while an in-process recovery ran:
-/// the recovery has finished (or rolled back) and the app should now quit.
 fn recover_and_start(
     app: &AppHandle,
     start: DamagedStart,
@@ -187,8 +149,6 @@ fn recover_and_start(
     let DamagedStart { data, extension_path, recover_with, .. } = start;
     match recover_with {
         RecoveryHost::Daemon => {
-            // bridged names what it kept in its log; read only what this
-            // start writes.
             let log = data.join(crate::daemon_host::DAEMON_LOG_FILE);
             let offset = log_length(&log);
             let runtime = crate::start_daemon_host(app.clone(), data, extension_path, Some(choice))
@@ -199,7 +159,6 @@ fn recover_and_start(
         RecoveryHost::Embedded(lease) => {
             let recovered = {
                 let _held = EMBEDDED_RECOVERY.hold();
-                // A panic must not skip a quit held off meanwhile.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     database_recovery::recover(&data, &lease, choice)
                 }))
@@ -229,14 +188,10 @@ fn recover_and_start(
     }
 }
 
-/// Where a running recovery stands, for the window title and for invokes
-/// refused while the host is not up yet. The window has no other startup
-/// status to show it in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryStatus {
     Idle = 0,
     Recovering = 1,
-    /// Past the launcher's patience: still running, never stopped.
     Slow = 2,
 }
 
@@ -247,7 +202,6 @@ fn current_status() -> RecoveryStatus {
     status_from(STATUS.load(Ordering::SeqCst))
 }
 
-/// The status `set_status` stored as `value`.
 fn status_from(value: u8) -> RecoveryStatus {
     match value {
         1 => RecoveryStatus::Recovering,
@@ -256,7 +210,6 @@ fn status_from(value: u8) -> RecoveryStatus {
     }
 }
 
-/// The main window's title for `status`.
 fn window_title(status: RecoveryStatus) -> &'static str {
     match status {
         RecoveryStatus::Idle => "Bridge",
@@ -265,7 +218,6 @@ fn window_title(status: RecoveryStatus) -> &'static str {
     }
 }
 
-/// What an invoke that arrives before the host is up is told.
 pub(crate) fn not_ready_message() -> &'static str {
     not_ready_text(current_status())
 }
@@ -280,15 +232,11 @@ fn not_ready_text(status: RecoveryStatus) -> &'static str {
     }
 }
 
-/// Record `status` and show it in the main window's title. Without a window
-/// (tests, or before `spawn_recovery` registered the app) only the status
-/// changes; the daemon log keeps its own line either way.
 pub(crate) fn set_status(status: RecoveryStatus) {
     STATUS.store(status as u8, Ordering::SeqCst);
     show_status(status);
 }
 
-/// Show `status` in the main window's title, when there is a window.
 fn show_status(status: RecoveryStatus) {
     let Some(app) = STATUS_APP.get() else {
         return;
@@ -306,8 +254,6 @@ fn show_status(status: RecoveryStatus) {
     }
 }
 
-/// The launcher's deadline passed while `bridged` recovers. One step, so a
-/// recovery that has just ended is never marked slow.
 pub(crate) fn report_still_recovering() {
     let slow = STATUS
         .compare_exchange(
@@ -322,13 +268,9 @@ pub(crate) fn report_still_recovering() {
     }
 }
 
-/// Held by the tests that set the shared status, so they do not see each
-/// other's values.
 #[cfg(test)]
 pub(crate) static STATUS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// What the recovery kept from undoing a stopped one, for a dialog after
-/// the window reloads. `None` when it kept nothing.
 fn kept_message(kept: &[PathBuf]) -> Option<String> {
     if kept.is_empty() {
         return None;
@@ -342,13 +284,10 @@ fn kept_message(kept: &[PathBuf]) -> Option<String> {
     ))
 }
 
-/// The log's length now, so the lines a recovering daemon writes can be read
-/// from there.
 fn log_length(log: &Path) -> u64 {
     std::fs::metadata(log).map(|metadata| metadata.len()).unwrap_or(0)
 }
 
-/// The log from `offset` on (from its start when it was rotated since).
 fn log_since(log: &Path, offset: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(log) else {
@@ -362,9 +301,6 @@ fn log_since(log: &Path, offset: u64) -> String {
     String::from_utf8_lossy(&contents).into_owned()
 }
 
-/// Holds off quitting while the embedded host recovers in this process. A
-/// quit asked for meanwhile is remembered and carried out once the recovery
-/// has finished or rolled back, so Cmd-Q never ends it midway.
 pub(crate) struct ExitGuard {
     recovering: AtomicBool,
     quit_requested: AtomicBool,
@@ -372,7 +308,6 @@ pub(crate) struct ExitGuard {
 
 pub(crate) static EMBEDDED_RECOVERY: ExitGuard = ExitGuard::new();
 
-/// Clears the guard when the recovery ends, even by a panic.
 pub(crate) struct Held<'a>(&'a ExitGuard);
 
 impl Drop for Held<'_> {
@@ -392,8 +327,6 @@ impl ExitGuard {
         Held(self)
     }
 
-    /// For `RunEvent::ExitRequested`: true means prevent this exit, because
-    /// a recovery is running; the quit happens when it ends.
     pub(crate) fn should_prevent_exit(&self) -> bool {
         if self.recovering.load(Ordering::SeqCst) {
             self.quit_requested.store(true, Ordering::SeqCst);
@@ -402,17 +335,10 @@ impl ExitGuard {
         false
     }
 
-    /// Whether a quit was held off during the recovery that just ended.
     pub(crate) fn take_quit_request(&self) -> bool {
         self.quit_requested.swap(false, Ordering::SeqCst)
     }
 
-    /// For `RunEvent::Exit`: block until no recovery runs. On macOS, Quit
-    /// from the app menu, Cmd-Q and the Dock end the app through
-    /// `applicationWillTerminate`, which sends `Exit` without an
-    /// `ExitRequested` that could be prevented, and the process ends right
-    /// after `Exit` returns. Waiting here lets the recovery finish or roll
-    /// back first.
     pub(crate) fn wait_for_recovery(&self) {
         while self.recovering.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -420,14 +346,12 @@ impl ExitGuard {
     }
 }
 
-/// The snapshot's time in the person's own time zone.
 fn snapshot_date(created_at: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(created_at)
         .map(|at| at.with_timezone(&chrono::Local).format("%-d %B %Y at %H:%M").to_string())
         .unwrap_or_else(|_| created_at.to_owned())
 }
 
-/// What the prompt says about the data directory.
 struct Situation<'a> {
     snapshot_date: Option<&'a str>,
     interrupted: bool,
@@ -471,10 +395,6 @@ fn prompt_message(detail: &str, situation: &Situation<'_>, log: Option<&Path>) -
     message
 }
 
-/// Quit is always the first button. On macOS the dialog plugin (through
-/// `rfd`) adds buttons in the order given, and `NSAlert` makes the first one
-/// the default, so Return quits. No button is titled "Cancel", so Escape
-/// picks nothing. Every click comes back as `Custom(<label>)`.
 fn prompt_buttons(can_restore: bool) -> MessageDialogButtons {
     if can_restore {
         MessageDialogButtons::YesNoCancelCustom(
@@ -487,7 +407,6 @@ fn prompt_buttons(can_restore: bool) -> MessageDialogButtons {
     }
 }
 
-/// The labels in the order the dialog shows them; the first is the default.
 #[cfg(test)]
 fn button_labels(buttons: &MessageDialogButtons) -> Vec<&str> {
     match buttons {
@@ -500,8 +419,6 @@ fn button_labels(buttons: &MessageDialogButtons) -> Vec<&str> {
     }
 }
 
-/// What a dialog answer means. Only a button's own label counts; anything
-/// else is Quit, the safe answer, which changes nothing.
 fn choice_for(result: &MessageDialogResult, can_restore: bool) -> Option<RecoveryChoice> {
     match result {
         MessageDialogResult::Custom(label) if label == RESTORE_LABEL && can_restore => {
@@ -522,8 +439,6 @@ mod tests {
         assert_eq!(choice_for(&custom(RESTORE_LABEL), true), Some(RecoveryChoice::RestoreSnapshot));
         assert_eq!(choice_for(&custom(START_FRESH_LABEL), true), Some(RecoveryChoice::StartFresh));
         assert_eq!(choice_for(&custom(QUIT_LABEL), true), None);
-        // Positional answers are never read as a choice: Yes would be the
-        // first button, which is Quit.
         for positional in [
             MessageDialogResult::Yes,
             MessageDialogResult::No,
@@ -533,7 +448,6 @@ mod tests {
             assert_eq!(choice_for(&positional, true), None);
             assert_eq!(choice_for(&positional, false), None);
         }
-        // No snapshot: restore is never chosen, whatever comes back.
         assert_eq!(choice_for(&custom(RESTORE_LABEL), false), None);
         assert_eq!(choice_for(&custom(START_FRESH_LABEL), false), Some(RecoveryChoice::StartFresh));
         assert_eq!(choice_for(&custom("anything"), true), None);
@@ -545,8 +459,6 @@ mod tests {
             let buttons = prompt_buttons(can_restore);
             let labels = button_labels(&buttons);
             assert_eq!(labels.first(), Some(&QUIT_LABEL), "{labels:?}");
-            // The plugin answers a click on the button at a position with
-            // Custom(label at that position): the first one changes nothing.
             assert_eq!(choice_for(&MessageDialogResult::Custom(labels[0].into()), can_restore), None);
             assert!(!labels.contains(&"Cancel"), "Escape must not pick a button: {labels:?}");
         }
@@ -610,8 +522,6 @@ mod tests {
         assert!(!guard.should_prevent_exit(), "a panic does not leave quitting blocked");
     }
 
-    /// Quit from the app menu or the Dock never asks first: the exit itself
-    /// waits until the recovery has ended.
     #[test]
     fn an_exit_that_never_asked_waits_for_an_embedded_recovery() {
         let guard = ExitGuard::new();
@@ -639,8 +549,6 @@ mod tests {
         assert_eq!(snapshot_date("not a date"), "not a date");
     }
 
-    /// Past the launcher's patience a running recovery is marked slow; a
-    /// status that is not "recovering" is left as it is.
     #[test]
     fn a_recovery_past_the_launchers_patience_is_marked_slow() {
         let _lock = STATUS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -658,7 +566,6 @@ mod tests {
             assert_eq!(status_from(status as u8), status);
         }
         assert_eq!(status_from(u8::MAX), RecoveryStatus::Idle, "an unknown value is idle");
-        // Other tests move the shared status, so only its shape is checked.
         let refused = not_ready_message();
         assert!(
             [RecoveryStatus::Idle, RecoveryStatus::Recovering, RecoveryStatus::Slow]
@@ -693,7 +600,6 @@ mod tests {
         std::io::Write::write_all(&mut file, now.as_bytes()).unwrap();
         let kept = database_recovery::kept_paths_in_log(&log_since(&log, offset));
         assert_eq!(kept, [PathBuf::from("/data/bridge.db.failed-recovery-2")]);
-        // A long boot log before the line (past 1 MiB) is still read through.
         let filler = "bridged: booting\n".repeat(70_000);
         std::io::Write::write_all(&mut file, filler.as_bytes()).unwrap();
         let late = format!("{}/data/bridge.db-wal.failed-recovery-2\n", database_recovery::KEPT_LINE_PREFIX);
@@ -704,7 +610,6 @@ mod tests {
             "a line after {} bytes of other output",
             filler.len()
         );
-        // A log rotated since is read from its start.
         std::fs::write(&log, &now).unwrap();
         assert_eq!(database_recovery::kept_paths_in_log(&log_since(&log, 10_000)).len(), 1);
 

@@ -1,7 +1,5 @@
 @import "tailwindcss";
 
-/* Omarchy mode (header toggle; see app/lib/omarchySkin.ts). The palette is set at runtime from
- * the theme files through the app's own token table, so only shape and type live here. */
 @custom-variant omarchy (&:where([data-skin="omarchy"], [data-skin="omarchy"] *));
 
 :root {
@@ -13,9 +11,6 @@
   --foreground: #e4e4e4;
   --body: #c9c9c9;
   --muted-foreground: #8b8b8b;
-  /* The two dim greys diverge from the app palette on purpose: on #000 the app's #6b6b6b is
-   * 3.94:1 and #4a4a4a is 2.37:1. Marketing copy has to clear WCAG 1.4.3 (4.5:1 for text) and
-   * 1.4.11 (3:1 for meaningful non-text), so the site uses #777777 (4.69:1) and #5f5f5f (3.29:1). */
   --faint: #777777;
   --faint-2: #5f5f5f;
   --border: #1e1e1e;
@@ -47,8 +42,6 @@
   --cursor-facet-lightest: #ededed;
 }
 
-/* Omarchy is monospace everywhere and square: Hyprland ships `rounding = 0`, omarchy.org has no
- * radius. Pills (`rounded-full`) keep their shape. */
 [data-skin="omarchy"] {
   --skin-font: var(--font-jetbrains), ui-monospace, monospace;
   --radius-xs: 0px;
@@ -142,7 +135,6 @@
   }
 }
 
-/* Load-time entrance for above-the-fold content. Staggered with --i. */
 @utility enter {
   animation: rise 800ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   animation-delay: calc(var(--i, 0) * 110ms);
@@ -151,7 +143,6 @@
   }
 }
 
-/* Scroll-driven reveal. Content is fully visible where scroll timelines are unsupported. */
 @utility reveal {
   @supports (animation-timeline: view()) {
     @media (prefers-reduced-motion: no-preference) {
@@ -162,15 +153,11 @@
   }
 }
 
-/* Hero backdrop: hairline paths that trace themselves once on load. `--len` is the path
- * length, `--i` staggers the branches. */
 @utility bg-dots {
   background-image: radial-gradient(circle, color-mix(in srgb, var(--color-foreground) 22%, transparent) 1px, transparent 1.5px);
   background-size: 22px 22px;
 }
 
-/* The lattice as a stencil. Two mask layers intersect: the dot grid, and a soft circle at
- * the pointer — so a gradient laid underneath shows through only the dots near the cursor. */
 @utility dot-spot {
   -webkit-mask-image: radial-gradient(circle, black 1px, transparent 1.5px),
     radial-gradient(260px 260px at var(--mx) var(--my), black 0%, transparent 70%);
@@ -207,9 +194,6 @@
   color: var(--color-faint);
 }
 
-/* Keyframes the components reference by name. They live outside `@theme` on purpose:
- * Tailwind only emits a themed keyframe when a utility references it, so a keyframe used
- * from hand-written CSS has to be declared here or it never reaches the stylesheet. */
 @keyframes rise {
   from {
     opacity: 0;
@@ -421,4 +405,3 @@
     border-radius: 0.5rem;
   }
 }
-

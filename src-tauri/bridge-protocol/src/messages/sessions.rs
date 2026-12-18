@@ -1,5 +1,3 @@
-//! The sessions domain: the session forest, live turns, and durable replay.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,95 +10,61 @@ use super::state::{BridgeState, Session};
 pub const DEFAULT_REPLAY_EVENT_LIMIT: u32 = 500;
 pub const MAX_REPLAY_EVENT_LIMIT: u32 = 1_000;
 
-/// Default and maximum page size for `sessions/list_sessions`.
 pub const DEFAULT_LIST_SESSIONS_LIMIT: u32 = 50;
 pub const MAX_LIST_SESSIONS_LIMIT: u32 = 200;
 
-/// Fetch one session by id, including Bridge's own background runs and
-/// archived chats that `state/get_app_state` omits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetSessionParams {
     pub session_id: String,
 }
 
-/// The session as stored, or null when no session has that id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSessionResult {
     pub session: Option<Session>,
 }
 
-/// Page through sessions, optionally filtered to one `kind` (for example a
-/// background run kind omitted from `state/get_app_state`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListSessionsParams {
-    /// Filter to sessions whose `kind` matches this value. Absent lists every
-    /// kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// The `nextCursor` of the previous page. Absent reads the first page. A
-    /// cursor that does not parse, or belongs to a different filter, is
-    /// refused rather than read as the first page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// Sessions per page, clamped to 1..=[`MAX_LIST_SESSIONS_LIMIT`]. Absent
-    /// defaults to [`DEFAULT_LIST_SESSIONS_LIMIT`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
-    /// Include archived sessions. Absent or false returns unarchived rows only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_archived: Option<bool>,
 }
 
-/// One page of sessions returned by `sessions/list_sessions`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListSessionsResult {
     pub sessions: Vec<Session>,
-    /// Every session matching the filter, not just this page.
     pub total: JsSafeI64,
-    /// Pass back as `cursor` for the next page. Absent on the last page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
 
-/// Hard cap on the segments returned by `sessions/get_context_breakdown`.
-/// Ordering is deterministic, so truncation is stable across recomputes.
 pub const MAX_CONTEXT_BREAKDOWN_SEGMENTS: u32 = 64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSessionForestParams {
     pub session_id: String,
-    /// How many of the active branch's newest entries to return, clamped to
-    /// 1..=1500. Omitted means 1500. A client opening a long chat asks for a
-    /// small first page to paint at once, then for the full window.
-    /// `entryWindow.returned` and `entryWindow.total` describe what came back.
-    /// A daemon that predates this field ignores it and returns the full
-    /// window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
 
-/// Default and maximum page size for `sessions/get_earlier_entries`.
 pub const DEFAULT_EARLIER_ENTRIES_LIMIT: u32 = 400;
 pub const MAX_EARLIER_ENTRIES_LIMIT: u32 = 1_500;
 
-/// The page of a chat just older than an entry the client already holds.
-///
-/// A snapshot carries only the newest 1,500 entries of the active branch. A
-/// reader scrolling past them asks for the entries before the oldest one it
-/// holds, and keeps asking with the oldest of each page. The walk follows that
-/// entry's own parents, so a sibling branch never slips into the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetEarlierEntriesParams {
     pub session_id: String,
-    /// The oldest entry the client holds. The page ends at its parent.
     pub before_entry_id: String,
-    /// How many entries to return, clamped to 1..=1500. Omitted means 400.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1_500))]
     pub limit: Option<u32>,
@@ -109,12 +73,8 @@ pub struct GetEarlierEntriesParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetEarlierEntriesResult {
-    /// Oldest first, ending at the parent of `beforeEntryId`. Empty when that
-    /// entry is a root or is not in the session.
     pub entries: Vec<SessionEntry>,
-    /// Whether the oldest entry returned still has a parent: one more page.
     pub has_more: bool,
-    /// How many payloads were shortened to fit the frame, as in a snapshot.
     pub trimmed_payloads: JsSafeI64,
 }
 
@@ -124,12 +84,6 @@ pub struct GetSessionForestDigestParams {
     pub session_id: String,
 }
 
-/// `sessions/get_session_forest_digest`'s result: an opaque change token for
-/// one session's forest. Equal digests mean the snapshot would be unchanged;
-/// clients compare tokens instead of fetching and stringifying complete
-/// histories every poll. External state the store cannot see (repository
-/// divergence) is not covered — poll a full snapshot at a low cadence for
-/// that.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionForestDigestResult {
@@ -148,18 +102,12 @@ pub struct GetContextBreakdownDigestParams {
     pub session_id: String,
 }
 
-/// `sessions/get_context_breakdown_digest`'s result: an opaque change token
-/// for one session's context breakdown. Equal digests mean the breakdown
-/// would be unchanged; the token covers prompt compilations, prompt-section
-/// revisions, adapter context observations, and active-branch changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdownDigestResult {
     pub digest: String,
 }
 
-/// Where a breakdown segment's numbers come from. Every segment names its
-/// source so clients never have to guess attribution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ContextBreakdownOrigin {
@@ -168,9 +116,6 @@ pub enum ContextBreakdownOrigin {
     AdapterInventory,
 }
 
-/// Availability of one segment, mirroring the adapter inventory provenance
-/// vocabulary. `unavailable` segments carry a reason and contribute nothing
-/// to totals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ContextBreakdownState {
@@ -180,7 +125,6 @@ pub enum ContextBreakdownState {
     Unavailable,
 }
 
-/// One bounded, source-labelled slice of a session's context.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdownSegment {
@@ -189,10 +133,8 @@ pub struct ContextBreakdownSegment {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
     pub state: ContextBreakdownState,
-    /// Estimation method when `state` is `estimated`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
-    /// Why nothing could be observed when `state` is `unavailable`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,12 +143,9 @@ pub struct ContextBreakdownSegment {
     pub bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
-    /// True when a value was clamped to the observation bounds upstream.
     pub capped: bool,
 }
 
-/// Sums over available segments only. A unit is `None` when no available
-/// segment observed it — absence is preserved instead of zero-filling.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdownTotals {
@@ -216,14 +155,9 @@ pub struct ContextBreakdownTotals {
     pub bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<i64>,
-    /// How many returned segments are `unavailable` — segments, not distinct
-    /// sources: one silent source contributes one entry per class it covers.
     pub unavailable_sources: u32,
 }
 
-/// The projected conversation state behind the breakdown, computed from
-/// `SessionForest::active_branch` followed by `ContextProjector`. This is
-/// compacted context, not the uncompacted active token estimate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdownConversation {
@@ -240,8 +174,6 @@ pub struct ContextBreakdownConversation {
     pub restoration_boundary_entry_id: Option<String>,
 }
 
-/// Change since the previous valid compaction snapshot on the active branch.
-/// `null` on the result when no valid compaction exists yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdownDelta {
@@ -255,10 +187,6 @@ pub struct ContextBreakdownDelta {
     pub growth_tokens: i64,
 }
 
-/// `sessions/get_context_breakdown`'s result: a capped, stably ordered
-/// breakdown merging conversation projection, Bridge prompt accounting, and
-/// live adapter context observations. Every segment preserves its source and
-/// availability state; nothing is fabricated when a source cannot report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdownResult {
@@ -277,19 +205,14 @@ pub struct GetContextWindowsParams {
     pub session_id: String,
 }
 
-/// How a window reading's numbers were obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ContextReadingState {
-    /// The provider stated used and window tokens.
     Reported,
-    /// The harness counted its own window.
     Measured,
-    /// At least one figure is Bridge's own (a catalog window size).
     Estimated,
 }
 
-/// Where a window sits in the agent tree of the requested chat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ContextWindowRole {
@@ -298,9 +221,6 @@ pub enum ContextWindowRole {
     Worker,
 }
 
-/// The classification Claude Code gives each `/context` row: `used` content
-/// occupies the window, `free` is headroom, `buffer` is the compaction
-/// reserve, `deferred` tool schemas sit outside the window until loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ContextSegmentKind {
@@ -310,9 +230,6 @@ pub enum ContextSegmentKind {
     Deferred,
 }
 
-/// Who shrinks this window when it fills: the harness (Claude, Codex and
-/// OpenCode compact their own live context) or Bridge (agent-protocol
-/// harnesses with no compaction of their own).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ContextCompactionOwner {
@@ -328,8 +245,6 @@ pub struct ContextWindowSegment {
     pub kind: ContextSegmentKind,
 }
 
-/// One of the largest things in the window: a tool's results or an MCP
-/// server's tool schemas.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextWindowConsumer {
@@ -338,8 +253,6 @@ pub struct ContextWindowConsumer {
     pub detail: Option<String>,
 }
 
-/// Turns left before the window reaches its compaction point at the recent
-/// growth rate. Always an estimate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextWindowForecast {
@@ -358,16 +271,13 @@ pub struct ContextWindowReading {
     pub source: String,
     pub observed_at: String,
     pub turn_id: Option<String>,
-    /// Where the harness auto-compacts, when it says.
     pub auto_compact_tokens: Option<i64>,
     pub compaction_owner: ContextCompactionOwner,
-    /// Largest first; empty when the harness does not split its window.
     pub segments: Vec<ContextWindowSegment>,
     pub consumers: Vec<ContextWindowConsumer>,
     pub forecast: Option<ContextWindowForecast>,
 }
 
-/// One live window in the chat's agent tree.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextWindow {
@@ -379,14 +289,10 @@ pub struct ContextWindow {
     pub model: Option<String>,
     pub status: String,
     pub depth: i64,
-    /// The newest reading of the window as it is now; `null` when there is
-    /// none, with `unavailableReason` saying why. Never a zero.
     pub current: Option<ContextWindowReading>,
     pub unavailable_reason: Option<String>,
 }
 
-/// The last reading of a window this chat has since replaced (a model switch
-/// or a fresh provider thread).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EarlierContextWindow {
@@ -399,7 +305,6 @@ pub struct EarlierContextWindow {
     pub observed_at: String,
 }
 
-/// What Bridge itself put in the window: its compiled prompt sections.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextBridgeContribution {
@@ -408,8 +313,6 @@ pub struct ContextBridgeContribution {
     pub method: Option<String>,
 }
 
-/// `sessions/get_context_windows`'s result: every live window in the chat's
-/// agent tree, the chat's replaced windows, and Bridge's own share.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextWindowsResult {
@@ -423,7 +326,6 @@ pub struct ContextWindowsResult {
 #[serde(rename_all = "camelCase")]
 pub struct ActivateSessionEntryParams {
     pub session_id: String,
-    /// The forest entry to become the conversation head; files are not changed.
     pub entry_id: String,
 }
 
@@ -435,16 +337,12 @@ pub struct CreateChatParams {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// What the chat is for. `storage` adds the Storage page's brief to its
-    /// system prompt; absent is an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
-    /// Start the chat in Auto mode (plan-approval gate before execution).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
 }
 
-/// Create a direct chat with an exact identity result for concurrent clients.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateChatIdParams {
@@ -455,7 +353,6 @@ pub struct CreateChatIdParams {
     pub title: Option<String>,
 }
 
-/// The identity committed by this creation, unaffected by concurrent clients.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateChatIdResult {
@@ -483,9 +380,6 @@ pub struct CreateAsideChatResult {
     pub fidelity: String,
 }
 
-/// `sessions/fork_session`'s request: branch a session's conversation at an
-/// entry into a new, independent session that begins with the parent's
-/// history up to that point. The parent is never modified.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ForkSessionParams {
@@ -493,20 +387,13 @@ pub struct ForkSessionParams {
     pub entry_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Inherits the parent's harness when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessId>,
-    /// Inherits the parent's model when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// `"shared"` — both sessions work the same repo path (default).
-    /// `"new"` — the fork gets its own Git worktree and branch.
     pub worktree_policy: String,
 }
 
-/// `sessions/fork_session`'s result: app state (the sidebar can pick the fork
-/// up immediately), the exact committed fork id, and the fork's own forest
-/// snapshot so the UI can switch to it in one round trip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ForkSessionResult {
@@ -516,23 +403,12 @@ pub struct ForkSessionResult {
     pub fidelity: String,
 }
 
-/// `sessions/resolve_reference`'s request: turn a session id, a forest entry
-/// id, a `brio_…` public alias, or an `@session:…` mention into a typed
-/// descriptor the UI can render as a chip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolveReferenceParams {
     pub id: String,
 }
 
-/// The typed answer. `Unknown` is the single shape for both "this id belongs
-/// to nothing" and "this id exists but you may not see it" — resolution never
-/// leaks existence across the authorization boundary.
-/// `rename_all` on a tagged enum renames the *variants*, never the fields
-/// inside struct variants, and schemars 0.8 does not understand serde's
-/// `rename_all_fields`. So each multi-word field is renamed explicitly —
-/// otherwise this is the one snake_case shape on an all-camelCase wire, and
-/// the generated schema and the serialized payload disagree silently.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename_all = "snake_case")]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -581,26 +457,18 @@ pub enum ResolveReferenceResult {
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorkspaceSessionParams {
     pub workspace_id: String,
-    /// Create the session in an isolated Git worktree (requires a connected
-    /// repository).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub create_worktree: Option<bool>,
-    /// Omitted keeps the existing orchestrator behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<WorkspaceSessionKind>,
-    /// Selected provider for a direct workspace chat. Ignored for orchestrators.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessId>,
-    /// Selected model for a direct workspace chat. Ignored for orchestrators.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Start the session in Auto mode (plan-approval gate before execution).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
 }
 
-/// The session kind chosen when a workspace chat is created. Fixed for the
-/// session's lifetime: every later turn reads it from the stored row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceSessionKind {
@@ -608,8 +476,6 @@ pub enum WorkspaceSessionKind {
     Direct,
 }
 
-/// Proposed plan and structured goal specification produced by an Auto mode
-/// chat before any mutating work begins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoPlanProposal {
@@ -621,8 +487,6 @@ pub struct AutoPlanProposal {
     pub execution_mode: WorkspaceSessionKind,
 }
 
-/// `sessions/approve_auto_plan`: approve the active proposed plan for an Auto
-/// mode chat and transition it to an unattended run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApproveAutoPlanParams {
@@ -630,8 +494,6 @@ pub struct ApproveAutoPlanParams {
     pub plan_id: String,
 }
 
-/// `sessions/revise_auto_plan`: request changes to the active proposed plan in
-/// an Auto mode chat, producing a new revision awaiting approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviseAutoPlanParams {
@@ -642,15 +504,12 @@ pub struct ReviseAutoPlanParams {
     pub goal_spec: Option<super::auto::AutoGoalSpec>,
 }
 
-/// `sessions/cancel_auto_run`: cancel an active Auto mode chat run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CancelAutoRunParams {
     pub session_id: String,
 }
 
-/// Response returned by Auto plan lifecycle mutations (`approve_auto_plan`,
-/// `revise_auto_plan`, `cancel_auto_run`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoRunActionResult {
@@ -664,23 +523,12 @@ pub struct AutoRunActionResult {
 pub struct UpdateChatModelParams {
     pub session_id: String,
     pub harness: HarnessId,
-    /// Explicit model id; omitted selects the harness's default for the
-    /// chat's tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Provider-specific thinking level, validated against the selected model.
-    /// Omitted preserves the current value when the target model supports it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The extra Claude or Codex account to sign in with, by its id in the
-    /// harness's `advanced.accounts`; the harness id is the user's own login.
-    /// Omitted keeps the chat's account on the same harness and uses the
-    /// user's own login on another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// A speed tier id from the selected model's `speedTiers`, or `standard`
-    /// for the provider's standard speed. Omitted keeps the current speed when
-    /// the target model offers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
 }
@@ -688,17 +536,13 @@ pub struct UpdateChatModelParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CarrySessionHandoffParams {
-    /// The chat receiving the projected context (usually a brand-new one).
     pub target_session_id: String,
-    /// The chat whose stored history is projected into the brief.
     pub source_session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CarrySessionHandoffResult {
-    /// Whether a handoff brief was appended; false means there was nothing to
-    /// carry (empty or unknown sessions) and the target starts as usual.
     pub carried: bool,
 }
 
@@ -706,25 +550,15 @@ pub struct CarrySessionHandoffResult {
 #[serde(rename_all = "camelCase")]
 pub struct ReplaySessionEventsParams {
     pub session_id: String,
-    /// The last durable sequence the client has seen; events strictly after
-    /// this cursor are returned in order, with no gaps and no duplicates.
-    /// An unreadable stored row returns an `entry.invalid` event at that row's
-    /// original sequence. Delivering it advances the cursor normally; its data
-    /// contains `entryId`, `originalKind`, `sequence`, and a safe `reason`.
     #[schemars(range(min = 0))]
     pub after_sequence: i64,
-    /// Maximum number of events to return. Omitted requests use 500; the
-    /// server rejects values outside 1..=1000.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1_000))]
     pub limit: Option<u32>,
-    /// Return the newest `limit` durable events, still ordered oldest to
-    /// newest. Intended for bounded activity surfaces, not cursor recovery.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail: Option<bool>,
 }
 
-/// Structured provider data accepted by normalized events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum StructuredJson {
@@ -732,8 +566,6 @@ pub enum StructuredJson {
     Array(Vec<Value>),
 }
 
-/// The durable event wire shape returned by session replay. This mirrors the
-/// core `AgentEvent` DTO without making the protocol crate depend on core.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaySessionEvent {
@@ -760,7 +592,6 @@ pub struct ReplaySessionEventsResult(pub Vec<ReplaySessionEvent>);
 #[serde(rename_all = "camelCase")]
 pub struct StartSessionParams {
     pub workspace_id: String,
-    /// Explicit harness; omitted resolves the configured orchestrator.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessId>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -773,31 +604,22 @@ pub struct StartChatParams {
     pub session_id: String,
 }
 
-/// `sessions/start_chat_session`: the chat to start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartChatSessionParams {
     pub session_id: String,
 }
 
-/// What the app reads after `sessions/start_chat_session`: the one chat that
-/// started, without the aggregate state.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StartChatSessionResult {
     pub session: Session,
 }
 
-/// `sessions/record_client_latency`: what one send cost as the person saw it,
-/// measured in the webview: milliseconds from the Send click to each boundary
-/// it crossed (each request answered, the first frame, the first output
-/// painted). The daemon cannot see any of these, so they arrive here and land
-/// in the latency ledger beside its own rows. Durations and names only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordClientLatencyParams {
     pub session_id: String,
-    /// `new_chat` when the click created the chat, `send` otherwise.
     pub flow: String,
     pub steps: Vec<ClientLatencyStep>,
 }
@@ -823,34 +645,20 @@ pub struct SendTurnParams {
     pub text: String,
 }
 
-/// One image a user attached to a submitted turn.
-///
-/// Images travel as base64 in-band rather than by path: the clipboard source
-/// may never have touched the filesystem, and the wire stays provider-neutral
-/// — each adapter decides what the pair becomes (Anthropic image content
-/// blocks for Claude). Bytes are transport payload, so secret interception and
-/// `@file` context never see them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnImage {
-    /// RFC 2046 media type, e.g. `image/png`.
     pub media_type: String,
-    /// Raw base64 of the encoded image, without the data-URI prefix.
     pub base64_data: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubmitInputParams {
-    /// Absent preserves legacy interrupt behavior. Explicit Steer uses native
-    /// steering, or interrupts the turn and runs the guidance next where the
-    /// provider has none; Queue waits for the phase boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_turn_input: Option<ActiveTurnInput>,
     pub session_id: String,
     pub text: String,
-    /// Image attachments pasted or otherwise added in the composer. Absent
-    /// (or `None`) means none: older clients omit it and stay on plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<TurnImage>>,
 }
@@ -859,18 +667,11 @@ pub struct SubmitInputParams {
 #[serde(rename_all = "camelCase")]
 pub enum ActiveTurnInput { Steer, Queue }
 
-/// What Bridge did with submitted user input. These three modes are the whole
-/// contract: a client that receives anything else is talking to a server it
-/// does not understand, so the enum is closed rather than tolerant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum InputDisposition {
-    /// Nothing was running; the input started a normal turn.
     StartedNewTurn,
-    /// A turn was running and the provider took the input natively.
     SteeredActiveTurn,
-    /// A turn was running and the provider cannot take input mid-turn, so the
-    /// input is durably queued for delivery at the next phase boundary.
     QueuedForPhaseBoundary,
 }
 
@@ -884,11 +685,6 @@ impl InputDisposition {
     }
 }
 
-/// `sessions/submit_input`'s result. The disposition is what the client renders;
-/// `queuedInputId` names the durable row so the optimistic message can be
-/// reconciled with its delivery, and the interceptions mirror
-/// `sessions/prepare_turn` so a steered or queued message reports replaced
-/// secrets exactly like a new turn does.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitInputResult {
@@ -898,9 +694,6 @@ pub struct SubmitInputResult {
     pub interceptions: Vec<SecretInterception>,
 }
 
-/// `sessions/dispatch_agent_shortcut` accepts only identity and user intent.
-/// Role, model, effort, write scope, and policy are deliberately absent: the
-/// host re-resolves all of them from persisted configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DispatchAgentShortcutParams {
@@ -917,8 +710,6 @@ pub enum AgentShortcutDisposition {
     AwaitingApproval,
 }
 
-/// The reservation outcome the composer can render without asking an
-/// orchestrator to interpret a worker lifecycle event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchAgentShortcutResult {
@@ -943,31 +734,19 @@ pub struct InterruptTurnParams {
     pub session_id: String,
 }
 
-/// `sessions/run_shell_command` — run what the person typed after `!` in the
-/// chat composer, in the chat's folder.
-///
-/// The person's own command, the way Claude Code's CLI runs `!git status`: it
-/// never starts or steers a turn. The run is recorded in the chat as
-/// `command.started` / `command.completed` with `data.origin = "person"`,
-/// streams live-only `command.output_delta` frames, and its output rides in
-/// front of the next message the provider receives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunShellCommandParams {
     pub session_id: String,
-    /// The command line, without the leading `!`.
     pub command: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunShellCommandResult {
-    /// The item id the run's command events carry.
     pub item_id: String,
 }
 
-/// `sessions/stop_shell_command` — stop a running `!` command and everything
-/// it started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StopShellCommandParams {
@@ -978,43 +757,25 @@ pub struct StopShellCommandParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StopShellCommandResult {
-    /// False when no run of that id was going: it had already ended.
     pub stopped: bool,
 }
 
-/// `sessions/stop_background_task`: stop one process an agent left running
-/// in the background (a test run, a dev server, a watcher) through the
-/// provider's own call.
-///
-/// The person's action: it starts no turn, sends the agent nothing and leaves
-/// the chat's runtime and other tasks running. The task's row ends when the
-/// provider reports the process ended, never on this result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StopBackgroundTaskParams {
     pub session_id: String,
-    /// The task's own item id, as its `tool.*` or `command.*` events carry it.
     pub item_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StopBackgroundTaskResult {
-    /// True when the provider took the request. False when the task had
-    /// already ended, so there was nothing to stop.
     pub stopped: bool,
 }
 
-/// `sessions/retry_worker_task` — re-dispatch a finished worker's objective
-/// because the user asked for it.
-///
-/// The counterpart to the automatic retry Bridge no longer takes on its own: the
-/// worker's failure now reaches the user with its real cause, and this is the
-/// action offered alongside it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RetryWorkerTaskParams {
-    /// The worker whose objective should run again.
     pub child_session_id: String,
 }
 
@@ -1027,32 +788,22 @@ pub struct CompactSessionParams {
 pub const DEFAULT_RECALL_HIT_LIMIT: u32 = 20;
 pub const MAX_RECALL_HIT_LIMIT: u32 = 50;
 
-/// FTS5 recall over `session_entries`. `sessionId` is required; there is no
-/// workspace-wide search on this method.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchSessionEntriesParams {
     pub session_id: String,
     pub query: String,
-    /// Omitted requests use 20; the server rejects values outside 1..=50.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 50))]
     pub limit: Option<u32>,
-    /// How many ranked hits to skip. The next page of a long forest; omitted
-    /// requests start at the first hit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
 }
 
-/// Which part of the forest `sessions/export_session_transcript` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptExportScope {
-    /// Only the entries on the head's active branch — the conversation as it
-    /// currently reads.
     ActiveBranch,
-    /// Every entry of the session, abandoned branches included — what actually
-    /// happened rather than what is currently shown.
     Forest,
 }
 
@@ -1062,30 +813,18 @@ impl Default for TranscriptExportScope {
     }
 }
 
-/// Write one session's durable record out as newline-delimited JSON.
-///
-/// The export is a file, never an inline string: a long session is megabytes,
-/// and a result that large belongs on disk rather than in a JSON-RPC frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExportSessionTranscriptParams {
     pub session_id: String,
-    /// Omitted requests export the whole forest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<TranscriptExportScope>,
-    /// Whether to include the hidden control entries — turn boundaries, usage
-    /// and plan updates. Omitted requests include them: they are the part of
-    /// the record the rendered transcript cannot show.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_hidden: Option<bool>,
-    /// An absolute path to write. Omitted requests land under the data
-    /// directory's `exports/`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination_path: Option<String>,
 }
 
-/// Mirrors `bridge_core::transcript_export::TranscriptExport` — where the file
-/// landed and enough about it to verify the write without reopening it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSessionTranscriptResult {
@@ -1096,8 +835,6 @@ pub struct ExportSessionTranscriptResult {
     pub line_count: JsSafeU64,
     pub entry_count: JsSafeU64,
     pub bytes: JsSafeU64,
-    /// `sha256:<hex>` over the entry lines only, so the digest is stable
-    /// against the export timestamp in the header.
     pub digest: String,
     pub exported_at: String,
 }
@@ -1118,13 +855,8 @@ pub struct SearchSessionEntriesResult {
     pub session_id: String,
     pub query: String,
     pub hits: Vec<SessionRecallHit>,
-    /// Where this page started, echoed so a caller paging through a long
-    /// forest does not have to remember what it asked for.
     #[serde(default)]
     pub offset: u32,
-    /// Whether a further page exists. Answered by asking the database for one
-    /// more row than the page needs, so it is a fact rather than the guess
-    /// "the page came back full".
     #[serde(default)]
     pub has_more: bool,
 }
@@ -1132,40 +864,25 @@ pub struct SearchSessionEntriesResult {
 pub const DEFAULT_CHAT_SEARCH_LIMIT: u32 = 4;
 pub const MAX_CHAT_SEARCH_LIMIT: u32 = 8;
 
-/// Find a chat from a vague memory, across every top-level chat.
-///
-/// Unlike `sessions/search_session_entries` this is not scoped to one
-/// session: it is the one place Bridge searches across chats, and it only
-/// ever returns chats, never entry bodies. Without `deep` it never calls a
-/// model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchChatsParams {
     pub query: String,
-    /// Omitted requests return 4; the server rejects values outside 1..=8.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 8))]
     pub limit: Option<u32>,
-    /// Allow the model stage when the index alone is unsure. Omitted or false
-    /// requests are index-only and never spend a token.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deep: bool,
 }
 
-/// Which stage of the search funnel produced the result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatSearchStage {
-    /// The index alone: no model was asked.
     Index,
-    /// The model re-ranked the index's candidates.
     Model,
-    /// The model was asked but ran out of budget or failed, so these are the
-    /// index's candidates.
     IndexFallback,
 }
 
-/// One chat the search thinks you meant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSearchHit {
@@ -1177,12 +894,9 @@ pub struct ChatSearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_title: Option<String>,
     pub last_active_at: String,
-    /// Matching entries in this chat, from the bounded candidate set.
     pub match_count: u32,
-    /// At most 160 characters around the best match.
     pub snippet: String,
     pub score: f64,
-    /// Why this chat was suggested: the model's reason, or the index's.
     pub why: String,
     pub archived: bool,
     pub ended: bool,
@@ -1194,36 +908,23 @@ pub struct SearchChatsResult {
     pub query: String,
     pub hits: Vec<ChatSearchHit>,
     pub stage: ChatSearchStage,
-    /// The index's own verdict: its top hit is clear enough that the model
-    /// stage would add nothing.
     pub confident: bool,
-    /// Whether a deep request would run the model stage for this query: the
-    /// index is unsure, deep search is on, and a model is available.
     pub deep_available: bool,
-    /// Why deep search is not available, or what stopped it early.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Terms the index actually searched, after parsing.
     pub terms: Vec<String>,
     pub elapsed_ms: u32,
-    /// Model tokens spent (input + output); zero for index-only results.
     pub model_tokens: u32,
     pub tool_calls: u32,
 }
 
-/// Mirrors `bridge_core::secret_interception::SecretInterception` — one
-/// secret replaced by a broker reference before the turn left the machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretInterception {
-    /// The broker reference substituted into the text; the secret itself
-    /// never crosses the wire.
     pub reference: String,
     pub detector: String,
 }
 
-/// `sessions/prepare_turn`'s result. Mirrors
-/// `bridge_core::secret_interception::SanitizedTurn`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SanitizedTurn {
@@ -1538,8 +1239,6 @@ mod tests {
             assert_eq!(serde_json::to_value(disposition).unwrap(), json!(wire));
             assert_eq!(disposition.as_str(), wire);
         }
-        // A client must not be able to invent a fourth mode, and the server
-        // must not be able to ship one without regenerating the contract.
         assert!(serde_json::from_value::<InputDisposition>(json!("queued")).is_err());
         assert!(serde_json::from_value::<InputDisposition>(json!("started_new_turn")).is_err());
 
@@ -1573,18 +1272,12 @@ mod tests {
 
     #[test]
     fn params_reject_payloads_missing_their_required_fields() {
-        // A validator (or the future compat adapter) must not accept an
-        // empty object where the contract names required fields.
         assert!(serde_json::from_value::<GetSessionForestParams>(json!({})).is_err());
         assert!(
             serde_json::from_value::<ActivateSessionEntryParams>(json!({"sessionId": "s"}))
                 .is_err()
         );
         assert!(serde_json::from_value::<CreateChatParams>(json!({})).is_err());
-        // `cursor` is a well-formed agent id — a real ACP registry entry — so
-        // it parses. Whether Bridge can *run* it is an adapter-registry
-        // question answered later, with an error naming the harness. Only a
-        // malformed id fails here.
         assert!(serde_json::from_value::<CreateChatParams>(json!({"harness": "cursor"})).is_ok());
         assert!(
             serde_json::from_value::<CreateChatParams>(json!({"harness": "Cursor"})).is_err(),
@@ -1617,9 +1310,6 @@ mod tests {
             serde_json::from_value::<SubmitInputParams>(json!({"sessionId": "s"})).is_err(),
             "text is required"
         );
-        // Attachment-less submits stay valid without the new field, and an
-        // explicit empty list is interchangeable with absence — both mean
-        // plain text.
         let no_attachments =
             serde_json::from_value::<SubmitInputParams>(json!({"sessionId": "s", "text": "hi"}))
                 .expect("older clients omit attachments");

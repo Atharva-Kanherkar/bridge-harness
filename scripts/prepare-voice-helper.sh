@@ -1,7 +1,4 @@
 #!/bin/sh
-# Build the isolated local-dictation helper and stage it as a Tauri external
-# binary. The helper dynamically loads only a separately verified runtime;
-# compiling it never downloads an engine or model.
 set -eu
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

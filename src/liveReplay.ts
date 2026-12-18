@@ -1,20 +1,6 @@
 import type { AgentEvent } from "./types";
 
-/**
- * Gap-free live history for the webview.
- *
- * The live channel is bounded and notify-only: when a connection lags, the
- * daemon drops frames and owes a `stream-lagged` marker. The forest poll was
- * the only thing that ever put those frames back, and on a long session that
- * is a multi-megabyte snapshot taking seconds. Under load it fell behind far
- * enough that four finished replies never appeared. Durable frames carry a
- * per-session sequence, so a hole is visible the moment the next frame
- * arrives, and `replay_session_events` returns exactly the missing range in
- * one small page. This tracks one cursor per session and fills holes from it.
- */
-
 export const REPLAY_PAGE_SIZE = 500;
-/** Sessions replayed on a lag marker, most recently active first. */
 export const LAG_REPLAY_SESSIONS = 8;
 const MAX_TRACKED_SESSIONS = 256;
 
@@ -24,19 +10,13 @@ export interface LiveReplayDeps {
 }
 
 export interface LiveReplay {
-  /** Every live frame, in arrival order. Starts a replay when one skips ahead. */
   observe(event: AgentEvent): void;
-  /** The newest sequence a durable snapshot already holds for a session. */
   seed(sessionId: string, sequence: number): void;
-  /** The live channel dropped frames: replay recent sessions from their cursors. */
   lagged(): void;
-  /** Settles once no replay is in flight. For tests. */
   idle(): Promise<void>;
 }
 
 export function createLiveReplay({ replay, deliver }: LiveReplayDeps): LiveReplay {
-  // Insertion order is recency: `touch` re-inserts, so the tail is the most
-  // recently active session and eviction takes the head.
   const cursors = new Map<string, number>();
   const running = new Map<string, Promise<void>>();
   const again = new Set<string>();
@@ -71,8 +51,6 @@ export function createLiveReplay({ replay, deliver }: LiveReplayDeps): LiveRepla
           await fill(sessionId);
         } while (again.has(sessionId));
       } catch {
-        // Best effort, like the forest poll: the next gap or lag marker
-        // retries, and the forest still converges on its own.
         again.delete(sessionId);
       } finally {
         running.delete(sessionId);
@@ -87,9 +65,6 @@ export function createLiveReplay({ replay, deliver }: LiveReplayDeps): LiveRepla
       const cursor = cursors.get(event.sessionId);
       if (cursor === undefined) { touch(event.sessionId, event.sequence); return; }
       if (event.sequence <= cursor) return;
-      // Contiguous: advance. A hole: leave the cursor where it is so the
-      // replay starts from the last frame actually seen; it advances the
-      // cursor past this frame when it lands.
       if (event.sequence === cursor + 1 && !running.has(event.sessionId)) touch(event.sessionId, event.sequence);
       else request(event.sessionId);
     },

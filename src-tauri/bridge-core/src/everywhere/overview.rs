@@ -1,6 +1,3 @@
-//! The dashboard's numbers, from the local database only: no model call and
-//! no connector probe, so opening Settings costs nothing.
-
 use std::collections::BTreeMap;
 
 use bridge_protocol::messages::{
@@ -17,7 +14,6 @@ use crate::BridgeError;
 pub const RECENT_ASSISTS: usize = 10;
 const PREVIEW_CHARS: usize = 140;
 
-/// Counts over a set of assists.
 pub fn stats(assists: &[AssistRow]) -> EverywhereStats {
     let mut stats = EverywhereStats::default();
     let mut latencies: Vec<u32> = Vec::new();
@@ -31,7 +27,6 @@ pub fn stats(assists: &[AssistRow]) -> EverywhereStats {
             EverywhereAssistKind::Ask => stats.asked += 1,
             EverywhereAssistKind::Continue => {
                 if assist.suggestion_chars == 0 {
-                    // Nothing reached the caret.
                     continue;
                 }
                 stats.suggested += 1;
@@ -72,7 +67,6 @@ fn median(values: &mut [u32]) -> Option<u32> {
     })
 }
 
-/// The start of the person's local day, in UTC.
 pub fn local_day_start(now: DateTime<Utc>) -> DateTime<Utc> {
     let local = now.with_timezone(&Local);
     let midnight = local.date_naive().and_time(NaiveTime::MIN);
@@ -87,15 +81,12 @@ fn recent(row: &AssistRow) -> EverywhereRecentAssist {
         app_name: row.app_name.clone(),
         bundle_id: row.bundle_id.clone(),
         outcome: row.outcome,
-        // Text the capture level did not allow is not kept, so there is
-        // nothing to preview: the dashboard says so instead.
         preview: if row.text_kept { context::cap_words(row.suggestion.trim(), PREVIEW_CHARS) } else { String::new() },
         sources: row.sources.clone(),
         latency_ms: row.latency_ms,
     }
 }
 
-/// Apps with a rule or seen in front, with their effective access.
 pub fn known_apps(db: &Connection, settings: &EverywhereSettings) -> Result<Vec<EverywhereKnownApp>, BridgeError> {
     let mut apps: BTreeMap<String, EverywhereKnownApp> = BTreeMap::new();
     for (bundle_id, name, last_seen_at) in store::apps(db)? {
@@ -121,7 +112,6 @@ pub fn known_apps(db: &Connection, settings: &EverywhereSettings) -> Result<Vec<
     Ok(list)
 }
 
-/// The dashboard. `day_start` is the start of the person's day in UTC.
 pub fn overview(
     db: &Connection,
     settings: &EverywhereSettings,
@@ -212,7 +202,6 @@ mod tests {
         assert_eq!((got.written, got.asked), (1, 1));
         assert_eq!(got.chars_accepted, 310);
         assert_eq!(got.acceptance_rate_bps, Some(5_000));
-        // 200, 300, 400, 500, 600, 2000, 3000 → 500.
         assert_eq!(got.median_latency_ms, Some(500));
         assert_eq!(stats(&[]), EverywhereStats::default());
         assert_eq!(median(&mut [1, 3]), Some(2));

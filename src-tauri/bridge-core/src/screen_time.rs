@@ -1,31 +1,3 @@
-//! Screen Time: how much of the day Bridge took, and how much work the agents
-//! did in it. Contract: `testing/feat-usage-screen-time.md`.
-//!
-//! Both kinds of time are stored as whole minutes, so recording one twice
-//! changes nothing and two windows never double count.
-//!
-//! - **Your time** comes from the webview: it reports, through
-//!   `usage/record_presence`, each minute the window was focused, visible and
-//!   in use. Nothing can recover it after the fact, so it starts at zero.
-//! - **Agent time** comes from the session forest: a trigger notes the minute
-//!   of every entry a chat writes, except the person's own messages. Within a
-//!   chat, a gap of up to `GAP_FILL_MINUTES` silent minutes still counts, so a
-//!   long quiet tool run is not lost. Chats add up: two chats working through
-//!   the same minute are two minutes of agent work.
-//!
-//! The range is also split by project, pull request, local hour and harness.
-//! Contract: `testing/feat-screen-time-breakdown.md`. Your time per project
-//! comes from the chat the webview reports open during each minute
-//! (`human_activity_chats`, migration 100); agent time per project from the
-//! chat's workspace; pull requests from `session_pull_requests`.
-//!
-//! Entries written before this existed are counted by a backfill. A full scan
-//! of `session_entries` reads every payload page (the timestamp is stored
-//! after the payload) and took 33 s on a 7.9 GB history, so it never runs on
-//! boot and never reads under the core mutex: it starts the first time the
-//! Time tab asks, reads through its own read-only connection in rowid
-//! batches, and only takes the core connection for each short write.
-
 use crate::{BridgeCore, BridgeError};
 use bridge_protocol::messages as wire;
 use chrono::{DateTime, NaiveDate, Timelike, Utc};
@@ -36,32 +8,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-/// Silent minutes inside one chat that still count as working.
 pub const GAP_FILL_MINUTES: i64 = 2;
-/// The most minutes one `usage/record_presence` call may carry: one day.
 pub const MAX_PRESENCE_MINUTES: usize = 1_440;
-/// How far back a reported minute is still accepted.
 const PRESENCE_MAX_AGE_MINUTES: i64 = 7 * 1_440;
-/// The longest range `usage/screen_time` answers.
 pub const MAX_RANGE_DAYS: i64 = 92;
-/// The longest chat id `usage/record_presence` accepts.
 const MAX_CHAT_ID_CHARS: usize = 128;
-/// Pull requests listed under `recent`.
 pub const RECENT_PULL_REQUESTS: usize = 6;
-/// What a chat with no project is called.
 pub const NO_PROJECT: &str = "No project";
-/// Session entries read per backfill batch.
 const BACKFILL_BATCH: i64 = 20_000;
-/// Pause between backfill batches, so a running chat's writes interleave.
 const BACKFILL_PAUSE: Duration = Duration::from_millis(50);
 
-/// Session kinds that are the person's own work: chats, orchestrators and
-/// their workers, and harness subagents. Briefings, suggestions, extraction,
-/// connector runs, chat search and imported history never count.
 const COUNTED_KINDS_SQL: &str =
     "(s.kind IS NULL OR s.kind IN ('direct', 'orchestrator', 'harness_subagent'))";
 
-/// Migration 88: both minute tables, the backfill cursor, and the trigger.
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS human_activity_minutes (
@@ -90,8 +49,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Migration 100: which chat was open during a minute of your time. One chat
-/// per minute; the first one stored keeps it.
 pub fn install_chat_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS human_activity_chats (
@@ -102,10 +59,6 @@ pub fn install_chat_store(transaction: &Transaction<'_>) -> Result<(), BridgeErr
     Ok(())
 }
 
-/// Stores the minutes the person was active, and the chat open in some of
-/// them. Minutes after `now_minute` or older than a week are dropped; a chat
-/// minute is kept only when the same minute is accepted from `minutes`.
-/// Returns how many minutes were new.
 pub fn record_presence(db: &Connection, minutes: &[i64], chats: &[wire::PresenceChat], now_minute: i64) -> Result<i64, BridgeError> {
     if minutes.len() > MAX_PRESENCE_MINUTES {
         return Err(BridgeError::Invalid(format!(
@@ -178,15 +131,12 @@ impl Range {
         self.local(minute).map(|at| at.date_naive())
     }
 
-    /// The local day and hour of `minute` when its day is in the range.
     fn place(&self, minute: i64) -> Option<(NaiveDate, usize)> {
         let at = self.local(minute)?;
         let day = at.date_naive();
         (self.since..=self.until).contains(&day).then(|| (day, at.hour() as usize))
     }
 
-    /// A UTC envelope around the range, a day wider on each side than any
-    /// zone offset; the exact test is `local_day`.
     fn coarse_minutes(&self) -> (i64, i64) {
         let start = self.since.pred_opt().and_then(|day| day.pred_opt()).unwrap_or(self.since);
         let end = self.until.succ_opt().and_then(|day| day.succ_opt()).unwrap_or(self.until);
@@ -195,7 +145,6 @@ impl Range {
     }
 }
 
-/// One project's running figures for the range.
 #[derive(Default)]
 struct ProjectTally {
     name: String,
@@ -205,7 +154,6 @@ struct ProjectTally {
     pull_requests: i64,
 }
 
-/// Figures per project, keyed by project id (`None` for no project).
 #[derive(Default)]
 struct Projects(BTreeMap<Option<String>, ProjectTally>);
 
@@ -246,7 +194,6 @@ impl Projects {
     }
 }
 
-/// The chat an agent minute belongs to, as far as the breakdown cares.
 struct AgentChat {
     id: String,
     harness: String,
@@ -255,14 +202,10 @@ struct AgentChat {
     project_name: Option<String>,
 }
 
-/// Everything the range is split into, filled by one pass over each source.
 struct Tally {
-    /// Per local day: your seconds, agent seconds. Dense over the range.
     days: BTreeMap<NaiveDate, (i64, i64)>,
-    /// Per local hour: your seconds, agent seconds.
     hours: [(i64, i64); 24],
     projects: Projects,
-    /// Per harness: agent seconds, top-level chats.
     harnesses: BTreeMap<String, (i64, i64)>,
 }
 
@@ -280,8 +223,6 @@ impl Tally {
         Self { days, hours: [(0, 0); 24], projects: Projects::default(), harnesses: BTreeMap::new() }
     }
 
-    /// Your minutes: per day and hour, and per project where a chat was open.
-    /// Returns the all-time count and the first minute.
     fn count_yours(&mut self, db: &Connection, range: &Range) -> Result<(i64, Option<i64>), BridgeError> {
         let totals = db.query_row("SELECT COUNT(*), MIN(minute) FROM human_activity_minutes", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let (low, high) = range.coarse_minutes();
@@ -294,7 +235,6 @@ impl Tally {
                 self.hours[hour].0 += 60;
             }
         }
-        // Any chat counts here, whatever its kind: it is where you were looking.
         let mut statement = db.prepare(
             "SELECT c.minute, p.id, p.name FROM human_activity_chats c
              JOIN human_activity_minutes m ON m.minute = c.minute
@@ -312,8 +252,6 @@ impl Tally {
         Ok(totals)
     }
 
-    /// Agent minutes: per day, hour, project and harness, and top-level chats
-    /// that worked in the range. Returns the all-time count and the first minute.
     fn count_agents(&mut self, db: &Connection, range: &Range) -> Result<(i64, Option<i64>), BridgeError> {
         let (low, high) = range.coarse_minutes();
         let mut agent_minutes = 0_i64;
@@ -346,8 +284,6 @@ impl Tally {
     }
 }
 
-/// The Time tab's figures: one entry per day in the range, the all-time
-/// totals, and the range split by project, pull request, hour and harness.
 pub fn screen_time(db: &Connection, params: &wire::ScreenTimeParams) -> Result<wire::UsageScreenTimeResult, BridgeError> {
     let range = Range::parse(params)?;
     let mut tally = Tally::new(&range);
@@ -400,9 +336,6 @@ pub fn screen_time(db: &Connection, params: &wire::ScreenTimeParams) -> Result<w
     })
 }
 
-/// Calls `visit` once per counted agent minute with the chat it belongs to,
-/// gaps of up to `GAP_FILL_MINUTES` inside one chat filled in. Minutes come
-/// grouped by chat, oldest first.
 fn for_each_agent_minute(db: &Connection, mut visit: impl FnMut(&AgentChat, i64)) -> Result<(), BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT a.session_id, a.minute, s.harness, s.parent_session_id IS NULL, p.id, p.name
@@ -447,7 +380,6 @@ fn for_each_agent_minute(db: &Connection, mut visit: impl FnMut(&AgentChat, i64)
     Ok(())
 }
 
-/// One pull request, merged from every chat row that links it.
 struct PullRequestTally {
     repo: String,
     number: i64,
@@ -469,9 +401,6 @@ fn pull_request_state(state: Option<&str>) -> wire::ScreenTimePullRequestState {
     }
 }
 
-/// Pull requests agents opened (`gh pr create` in a chat) on a local day in
-/// the range, one per repository and number. The opened day and project come
-/// from the earliest link; title, URL and state from the latest fetch.
 fn pull_requests(db: &Connection, range: &Range, projects: &mut Projects) -> Result<wire::ScreenTimePullRequests, BridgeError> {
     let mut statement = db.prepare(
         "SELECT r.repo_host, r.repo_owner, r.repo_name, r.number,
@@ -572,8 +501,6 @@ fn read_state(db: &Connection) -> Result<(i64, i64), BridgeError> {
     Ok(db.query_row("SELECT cursor, end_rowid FROM screen_time_backfill WHERE id = 1", [], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
-/// Reads up to `limit` entries after `cursor` (never past `end`) and returns
-/// their distinct `(session, minute)` pairs with the cursor to resume from.
 pub fn read_batch(reader: &Connection, cursor: i64, end: i64, limit: i64) -> Result<(BTreeSet<(String, i64)>, i64), BridgeError> {
     let mut statement = reader.prepare_cached(
         "SELECT rowid, session_id, CAST(strftime('%s', created_at) AS INTEGER) / 60
@@ -596,8 +523,6 @@ pub fn read_batch(reader: &Connection, cursor: i64, end: i64, limit: i64) -> Res
     Ok((pairs, if read < limit { end } else { last }))
 }
 
-/// Stores one batch and moves the cursor in one transaction, only if the
-/// cursor is still where the batch started, so a second runner cannot rewind it.
 pub fn store_batch(db: &mut Connection, from: i64, pairs: &BTreeSet<(String, i64)>, next: i64) -> Result<(), BridgeError> {
     let transaction = db.transaction()?;
     if read_state(&transaction)?.0 != from {
@@ -614,8 +539,6 @@ pub fn store_batch(db: &mut Connection, from: i64, pairs: &BTreeSet<(String, i64
     Ok(())
 }
 
-/// Runs the backfill to completion: reads through `reader` with no lock held,
-/// and takes `writer` only to read the cursor and to store each batch.
 pub fn run_backfill(reader: &Connection, writer: &crate::runtime::DbLock, limit: i64, pause: Duration) -> Result<(), BridgeError> {
     let lock = || writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
@@ -637,8 +560,6 @@ fn running() -> &'static Mutex<HashSet<PathBuf>> {
     RUNNING.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-/// Starts the backfill on its own thread unless one is already running for
-/// this database. Returns at once.
 pub fn ensure_backfill(core: &Arc<BridgeCore>) {
     let path = core.database_path.clone();
     if !running().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.clone()) {
@@ -695,7 +616,6 @@ mod tests {
         db.execute("INSERT INTO sessions(id, kind) VALUES (?1, ?2)", params![id, kind]).unwrap();
     }
 
-    /// A project with one workspace of the same id.
     fn project(db: &Connection, id: &str, name: &str) {
         db.execute("INSERT INTO projects(id, name) VALUES (?1, ?2)", params![id, name]).unwrap();
         db.execute("INSERT INTO workspaces(id, project_id) VALUES (?1, ?1)", params![id]).unwrap();
@@ -709,7 +629,6 @@ mod tests {
         .unwrap();
     }
 
-    /// One `session_pull_requests` row on `github.com/<repo>`.
     #[allow(clippy::too_many_arguments)]
     fn pull_request(db: &Connection, session: &str, repo: &str, number: i64, attribution: &str, state: Option<&str>, created_at: &str, fetched_at: Option<&str>) {
         let (owner, name) = repo.split_once('/').unwrap();
@@ -722,8 +641,6 @@ mod tests {
         .unwrap();
     }
 
-    /// `offset` minutes after `BASE`, alternating the two timestamp shapes
-    /// the forest writes (`Z` with millis, `+00:00` with micros).
     fn at(offset: i64, seconds: u32) -> String {
         let base = DateTime::parse_from_rfc3339(BASE).unwrap().with_timezone(&Utc);
         let instant = base + chrono::Duration::minutes(offset) + chrono::Duration::seconds(i64::from(seconds));
@@ -783,9 +700,7 @@ mod tests {
         let db = fresh();
         session(&db, "chat", None);
         entry(&db, "chat", "turn.started", &at(0, 0));
-        // 1 and 2 are silent: filled.
         entry(&db, "chat", "tool.completed", &at(3, 0));
-        // 4, 5 and 6 are silent: idle.
         entry(&db, "chat", "assistant.message", &at(7, 0));
         assert_eq!(agent_minutes(&db), 4 + 1);
     }
@@ -819,7 +734,6 @@ mod tests {
     fn minutes_land_on_the_local_day_their_start_falls_in() {
         let db = fresh();
         session(&db, "chat", Some("direct"));
-        // 14:59Z is 23:59 in Tokyo on the 20th; 15:00Z is 00:00 on the 21st.
         entry(&db, "chat", "assistant.message", "2026-11-20T14:59:30Z");
         entry(&db, "chat", "assistant.message", "2026-11-20T15:00:10Z");
         let now = DateTime::parse_from_rfc3339("2026-11-20T15:00:00Z").unwrap().timestamp() / 60;
@@ -834,7 +748,6 @@ mod tests {
         assert_eq!(result.time_zone, "Asia/Tokyo");
         assert_eq!(result.all_time.human_since_day.as_deref(), Some("2026-11-20"));
         assert_eq!(result.all_time.agent_since_day.as_deref(), Some("2026-11-20"));
-        // UTC puts both on the 20th.
         let utc = ask(&db, "2026-11-20", "2026-11-21", None);
         assert_eq!(utc.days[0].human_seconds, 120);
         assert_eq!(utc.days[1].human_seconds, 0);
@@ -884,8 +797,6 @@ mod tests {
         assert!(!refuse("2026-08-21", "2026-11-20", Some("  ")));
     }
 
-    /// Entries from before migration 88 have no trigger rows; the backfill
-    /// must write exactly what the trigger would have, and resume after a stop.
     #[test]
     fn the_backfill_counts_old_entries_exactly_like_the_trigger_and_resumes() {
         let dir = tempfile::tempdir().unwrap();
@@ -907,7 +818,6 @@ mod tests {
         assert_eq!(ask(&old, "2026-11-20", "2026-11-20", None).agent_history, wire::ScreenTimeAgentHistory::Counting);
         assert_eq!(agent_minutes(&old), 0);
 
-        // The same history written after the trigger exists.
         let live = fresh();
         history(&live);
         let pairs = |db: &Connection| -> Vec<(String, i64)> {
@@ -924,7 +834,6 @@ mod tests {
         let (first, next) = read_batch(&reader, cursor, end, 3).unwrap();
         assert!(next < end, "a full batch stops short of the end");
         store_batch(&mut old, cursor, &first, next).unwrap();
-        // A stale runner holding the old cursor cannot rewind or double write.
         store_batch(&mut old, cursor, &first, next).unwrap();
         assert_eq!(read_state(&old).unwrap().0, next);
         assert_eq!(ask(&old, "2026-11-20", "2026-11-20", None).agent_history, wire::ScreenTimeAgentHistory::Counting);
@@ -936,7 +845,6 @@ mod tests {
         assert_eq!(agent_minutes(&old), agent_minutes(&live));
         assert_eq!(ask(&old, "2026-11-20", "2026-11-20", None).agent_history, wire::ScreenTimeAgentHistory::Complete);
 
-        // New entries after the migration come from the trigger, not the backfill.
         entry(&old, "chat", "assistant.message", &at(31, 0));
         assert_eq!(agent_minutes(&old), agent_minutes(&live) + 1);
     }
@@ -960,18 +868,15 @@ mod tests {
         chat(&db, "loose", "direct", "opencode", Some("loose"), None);
         chat(&db, "nowhere", "direct", "claude", None, None);
         chat(&db, "brief", "briefing", "claude", Some("p-kairo"), None);
-        // a: 0..=3 with 1 and 2 filled (4 minutes); worker: 2 minutes.
         entry(&db, "a", "assistant.message", &at(0, 0));
         entry(&db, "a", "tool.completed", &at(3, 0));
         entry(&db, "worker", "assistant.message", &at(5, 0));
         entry(&db, "worker", "assistant.message", &at(6, 0));
-        // k: two minutes three silent minutes apart, no fill.
         entry(&db, "k", "assistant.message", &at(0, 0));
         entry(&db, "k", "assistant.message", &at(4, 0));
         entry(&db, "loose", "assistant.message", &at(0, 0));
         entry(&db, "nowhere", "assistant.message", &at(0, 0));
         entry(&db, "brief", "assistant.message", &at(0, 0));
-        // Outside the range: counts all-time, not per project.
         entry(&db, "k", "assistant.message", "2026-10-01T09:00:00Z");
 
         let result = ask(&db, "2026-11-20", "2026-11-20", None);
@@ -1002,7 +907,6 @@ mod tests {
         let minutes = [now - 4, now - 3, now - 2, now - 1];
         let chats = [place_chat("a", &[now - 4, now - 3, now - 9]), place_chat("b", &[now - 2])];
         assert_eq!(record_presence(&db, &minutes, &chats, now).unwrap(), 4);
-        // A second window cannot move a minute to another chat.
         record_presence(&db, &[now - 4], &[place_chat("b", &[now - 4])], now).unwrap();
         let stored: i64 = db.query_row("SELECT COUNT(*) FROM human_activity_chats", [], |row| row.get(0)).unwrap();
         assert_eq!(stored, 3, "now - 9 was not among the accepted minutes");
@@ -1035,13 +939,11 @@ mod tests {
         project(&db, "q", "kairo");
         chat(&db, "a", "direct", "claude", Some("p"), None);
         chat(&db, "b", "direct", "codex", Some("q"), None);
-        // #1 is linked from two chats: opened by a (earliest), latest fetch says merged.
         pull_request(&db, "a", "me/bridge", 1, "toolCompletion", Some("open"), "2026-11-20T09:00:00Z", Some("2026-11-20T09:05:00Z"));
         pull_request(&db, "b", "me/bridge", 1, "toolCompletion", Some("merged"), "2026-11-20T11:00:00.123456+00:00", Some("2026-11-20T12:00:00Z"));
         pull_request(&db, "a", "me/bridge", 2, "toolCompletion", Some("closed"), "2026-11-20T10:00:00Z", None);
         pull_request(&db, "b", "me/kairo", 7, "toolCompletion", None, "2026-11-20T13:00:00Z", None);
         pull_request(&db, "b", "me/kairo", 8, "toolCompletion", Some("open"), "2026-11-20T14:00:00Z", Some("2026-11-20T14:00:00Z"));
-        // Attached by hand, outside the range, or with a broken snapshot.
         pull_request(&db, "a", "me/bridge", 3, "manual", Some("merged"), "2026-11-20T10:00:00Z", None);
         pull_request(&db, "a", "me/bridge", 4, "toolCompletion", Some("merged"), "2026-11-19T23:59:00Z", None);
         db.execute("UPDATE session_pull_requests SET snapshot = 'not json' WHERE number = 8", []).unwrap();
@@ -1067,7 +969,6 @@ mod tests {
         let per_project: Vec<(&str, i64)> = result.projects.iter().map(|project| (project.name.as_str(), project.pull_requests)).collect();
         assert_eq!(per_project, vec![("harness", 2), ("kairo", 2)], "#1 belongs to the chat that opened it");
 
-        // In Tokyo, #4 (23:59Z on the 19th) lands on the 20th.
         let tokyo = ask(&db, "2026-11-20", "2026-11-20", Some("Asia/Tokyo"));
         assert!(tokyo.pull_requests.recent.iter().any(|pr| pr.number == 4));
     }
@@ -1091,7 +992,6 @@ mod tests {
     fn hours_are_local_and_always_twenty_four() {
         let db = fresh();
         chat(&db, "a", "direct", "claude", None, None);
-        // 10:00Z is 19:00 in Tokyo.
         entry(&db, "a", "assistant.message", &at(0, 0));
         record_presence(&db, &[base_minute(), base_minute() + 61], &[], base_minute() + 61).unwrap();
         let tokyo = ask(&db, "2026-11-20", "2026-11-20", Some("Asia/Tokyo"));

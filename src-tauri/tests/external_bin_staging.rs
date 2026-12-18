@@ -1,10 +1,3 @@
-//! Every declared sidecar is staged, not just the one build.rs used to name.
-//!
-//! The build script runs before this test compiles, so asserting on the
-//! staged files here asserts on exactly the state `tauri_build::build()`
-//! validated. On a checkout whose daemon prepare script has never run, the
-//! `bridged` placeholder is the one that is missing.
-
 use serde_json::Value;
 use std::path::Path;
 

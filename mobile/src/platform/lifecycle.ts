@@ -1,6 +1,3 @@
-// The app's lifecycle into the connections: background pauses them, the
-// foreground resumes them, and a network change wakes them.
-
 import * as Network from 'expo-network'
 import { useEffect } from 'react'
 import { AppState } from 'react-native'
@@ -12,8 +9,6 @@ export function useAppLifecycle(registry: HostRegistry): void {
     const app = AppState.addEventListener('change', (state) => {
       registry.setForeground(state !== 'background')
     })
-    // The first event reports the network as it already is; every later one
-    // that leaves the phone connected is a change worth a fresh look.
     let first = true
     let network: { remove: () => void } | null = null
     try {

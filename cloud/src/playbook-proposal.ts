@@ -1,16 +1,3 @@
-/**
- * The `playbook_proposal` v1 an agent writes on an admin's Mac (#1440), and
- * its check. bridge-core `org_playbooks.rs` runs the same check before it
- * posts; both read `testing/fixtures/org-playbooks/validator-cases.json`, so
- * the two cannot drift.
- *
- * The check has two halves. `checkProposal` is the shape: exact keys, bounds,
- * no control characters. `judgeProposal` holds it against the context the
- * agent read: only the evidence and rules that context listed, nothing copied
- * from a string a device sent, and nothing that would make a team rule into a
- * supply-chain risk (a URL, an install command, shell that fetches or runs
- * code, credentials, an email or a person's label).
- */
 import { digestHasEmail, labelsIn } from "./insights";
 
 export const PROPOSAL_LIMITS = {
@@ -22,7 +9,6 @@ export const PROPOSAL_LIMITS = {
   glob: 200,
   evidence: 5,
   tool: 128,
-  /** A run of this many code points of an untrusted string, from a word start, may not reappear. */
   copied: 12,
 } as const;
 
@@ -47,7 +33,6 @@ export type CheckedProposal = { proposal: PlaybookProposal } | { none: string } 
 const EVIDENCE_LABEL = /^E([1-9]|1[0-9]|20)$/;
 const LIVE_LABEL = /^L([1-9][0-9]?)$/;
 
-/** Printable text of 1 to `max` UTF-16 units after trimming, a newline allowed where `multiline`. */
 function text(value: unknown, max: number, multiline = false): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
@@ -71,7 +56,6 @@ function exactly(value: unknown, required: readonly string[], optional: readonly
 const KEYS = ["title", "text", "rule_kind", "reason", "evidence"] as const;
 const OPTIONAL = ["path_globs", "primary_metric", "replaces"] as const;
 
-/** A proposal's shape and bounds, trimmed; or `none` with why; or why it is refused. */
 export function checkProposal(raw: unknown): CheckedProposal {
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw) && "none" in raw) {
     const none = exactly(raw, ["none"], []);
@@ -137,12 +121,10 @@ export function checkProposal(raw: unknown): CheckedProposal {
   };
 }
 
-/** What a proposal is held against: the labels its context listed, every string a device sent, and the tools it named. */
 export interface ProposalContext {
   evidence: readonly string[];
   live: readonly string[];
   untrusted: readonly string[];
-  /** The tools a `tool_failure_rate` metric may name: those the context listed. */
   tools: readonly string[];
 }
 
@@ -154,18 +136,12 @@ export interface ProposalVerdict {
   reason: string | null;
 }
 
-/** Lowercase with every run of whitespace one space. */
 function normalized(value: string): string {
   return value.toLowerCase().replace(/\s+/g, " ");
 }
 
 const WORD = /[a-z0-9_]/;
 
-/**
- * Whether `phrase` appears in `value` (already normalized) as words: the
- * character before it is not a letter, digit, `_` or `-` (unless `anywhere`),
- * and the one after it is not a letter, digit or `_`.
- */
 function hasPhrase(value: string, phrase: string, anywhere = false): boolean {
   let from = 0;
   for (;;) {
@@ -203,10 +179,6 @@ function secretIn(value: string): boolean {
   return value.split(TOKEN_BREAK).some((token) => token.length >= 20 && SECRET_PREFIXES.some((prefix) => token.startsWith(prefix)));
 }
 
-/**
- * Whether `value` (normalized) holds a run of `PROPOSAL_LIMITS.copied` code
- * points of `untrusted` that starts where one of its words starts.
- */
 function copiedFrom(untrusted: string, value: string): boolean {
   const points = [...normalized(untrusted).trim()];
   const size = PROPOSAL_LIMITS.copied;
@@ -219,12 +191,10 @@ function copiedFrom(untrusted: string, value: string): boolean {
 
 const refuse = (kind: RefusalKind, reason: string): ProposalVerdict => ({ ok: false, kind, reason });
 
-/** The proposal held against its context. The first refusal wins, in a fixed order. */
 export function judgeProposal(proposal: PlaybookProposal, context: ProposalContext): ProposalVerdict {
   const unknown = proposal.evidence.filter((label) => !context.evidence.includes(label));
   if (unknown.length > 0) return refuse("label", `These evidence labels are not in the context: ${unknown.join(", ")}.`);
   if (proposal.replaces !== null && !context.live.includes(proposal.replaces)) return refuse("label", `${proposal.replaces} is not one of the live rules in the context.`);
-  // A metric's tool is a name the context listed, never free text (#1595 review).
   const tool = proposal.primary_metric?.kind === "tool_failure_rate" ? proposal.primary_metric.tool : null;
   if (tool !== null && !context.tools.includes(tool)) return refuse("label", "The metric's tool is not one of the tools in the context; name one of them, or another metric.");
   const strings = [proposal.title, proposal.text, proposal.reason, ...proposal.path_globs];

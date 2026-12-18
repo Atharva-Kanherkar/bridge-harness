@@ -1,9 +1,3 @@
-//! Agent replies on raw bytes through the Factory's prototype and Blueprint
-//! parsers. Parsing never panics, and whatever is accepted is self-consistent:
-//! its SHA-256 is the hash of its canonical JSON, the canonical JSON parses
-//! back to the same document and hash, task keys are unique and valid, every
-//! dependency names another task, the graph has no cycle, and the rendered
-//! page names every task and the hash.
 #![no_main]
 
 use std::collections::HashSet;
@@ -52,8 +46,6 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else { return };
     check_blueprint(text);
     check_prototype(text);
-    // The same bytes as the body of a well-formed block, so the JSON layer
-    // gets most of the inputs rather than the fence scanner.
     check_blueprint(&format!("Plan:\n```{BLUEPRINT_FENCE}\n{text}\n```\n"));
     check_prototype(&format!("```{PROTOTYPE_FENCE}\n{text}\n```"));
 });

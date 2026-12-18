@@ -49,10 +49,8 @@ fn a_push_to_the_task_branch_parses_and_passes() {
     let updates = parse_ref_updates(&body).unwrap().unwrap();
     assert_eq!(updates, vec![RefUpdate { old: A.into(), new: B.into(), name: "refs/heads/factory/run-1/task-a".into() }]);
     assert_eq!(check_ref_updates(&updates, &branch()), Ok(()));
-    // Creating the branch (old = zeros) is a push, not a delete.
     let create = parse_ref_updates(&push(&[format!("{ZERO} {B} refs/heads/factory/run-1/task-a")])).unwrap().unwrap();
     assert_eq!(check_ref_updates(&create, &branch()), Ok(()));
-    // SHA-256 repositories use 64-hex ids.
     let long = format!("{} {} refs/heads/factory/run-1/task-a", "a".repeat(64), "b".repeat(64));
     assert!(parse_ref_updates(&push(&[long])).unwrap().is_some());
 }
@@ -94,7 +92,6 @@ fn malformed_or_endless_command_lists_are_refused() {
         let body = [pkt(&line), b"0000".to_vec()].concat();
         assert_eq!(parse_ref_updates(&body).unwrap_err().code(), "malformed_push", "{line:?}");
     }
-    // Capabilities only on the first command.
     let body = [
         pkt(&format!("{A} {B} refs/heads/factory/run-1/task-a\0caps\n")),
         pkt(&format!("{A} {B} refs/heads/factory/run-1/task-a\0caps\n")),
@@ -102,18 +99,14 @@ fn malformed_or_endless_command_lists_are_refused() {
     ]
     .concat();
     assert_eq!(parse_ref_updates(&body).unwrap_err().code(), "malformed_push");
-    // A delim packet has no place in a push.
     assert_eq!(parse_ref_updates(b"0001").unwrap_err().code(), "malformed_push");
-    // Not finished yet: more bytes needed, not a refusal.
     let unfinished = pkt(&format!("{A} {B} refs/heads/factory/run-1/task-a\0caps\n"));
     assert_eq!(parse_ref_updates(&unfinished).unwrap(), None);
     assert_eq!(parse_ref_updates(&unfinished[..10]).unwrap(), None);
-    // ...but a list that never ends within the limit is refused.
     let shallow = pkt(&format!("shallow {A}\n"));
     let endless: Vec<u8> = std::iter::repeat_n(shallow, MAX_COMMAND_BYTES / 50 + 10).flatten().collect();
     assert!(endless.len() > MAX_COMMAND_BYTES);
     assert_eq!(parse_ref_updates(&endless).unwrap_err().code(), "malformed_push");
-    // Exactly at the limit is still fine: unfinished, or ended there.
     let (short, long) = (pkt(&format!("shallow {A}\n")), pkt(&format!("shallow {}\n", "c".repeat(64))));
     let longs = (0..short.len()).find(|n| (MAX_COMMAND_BYTES - n * long.len()) % short.len() == 0).unwrap();
     let shorts = (MAX_COMMAND_BYTES - longs * long.len()) / short.len();
@@ -124,16 +117,13 @@ fn malformed_or_endless_command_lists_are_refused() {
     assert_eq!(at_limit.len(), MAX_COMMAND_BYTES);
     assert_eq!(parse_ref_updates(&at_limit).unwrap(), None);
     assert_eq!(parse_ref_updates(&[at_limit, b"0000".to_vec()].concat()).unwrap(), Some(vec![]));
-    // ...but one that runs past the limit before it ends is refused.
     let ended_late = [endless.clone(), b"0000".to_vec()].concat();
     assert_eq!(parse_ref_updates(&ended_late).unwrap_err().code(), "malformed_push");
     let mut unfinished_big = vec![b'0'; MAX_COMMAND_BYTES + 1];
     unfinished_big[..4].copy_from_slice(b"fff0");
     assert_eq!(parse_ref_updates(&unfinished_big[..4]).unwrap(), None);
-    // The most refs a push may carry fit within the byte limit...
     let most: Vec<String> = (0..MAX_REF_UPDATES).map(|_| format!("{A} {B} refs/heads/factory/run-1/task-a")).collect();
     assert_eq!(parse_ref_updates(&push(&most)).unwrap().unwrap().len(), MAX_REF_UPDATES);
-    // ...and one more is too many.
     let many: Vec<String> = (0..=MAX_REF_UPDATES).map(|_| format!("{A} {B} refs/heads/factory/run-1/task-a")).collect();
     assert_eq!(parse_ref_updates(&push(&many)).unwrap_err().code(), "malformed_push");
 }

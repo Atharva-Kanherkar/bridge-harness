@@ -66,8 +66,6 @@
       role: roleOf(element),
       name: rawText,
       tag: element.tagName.toLowerCase(),
-      // Form values are private by default. Labels and surrounding semantic
-      // text are enough for agent targeting without copying user-entered data.
       value: "value" in element ? (kind ? "[redacted]" : null) : null,
       disabled: "disabled" in element ? Boolean(element.disabled) : false,
       sensitiveKind: kind,
@@ -192,8 +190,6 @@
         [node, ...node.querySelectorAll("*")].forEach(element => { const id = ids.get(element); if (id) removedIds.add(id); });
       });
     });
-    // One callback can contain hundreds of records from a single render.
-    // Invalidate once per batch so busy pages cannot flood the service worker.
     chrome.runtime.sendMessage({ type: "bridge-dom-dirty" }).catch(() => {});
   });
   observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });

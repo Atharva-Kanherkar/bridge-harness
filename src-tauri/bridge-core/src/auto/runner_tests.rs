@@ -276,7 +276,6 @@ impl SandboxProvider for FakeSandboxProvider {
 
         let repo = task.local_repo.clone().expect("local_repo");
         let base_sha = run_local_git(&repo, &["rev-parse", &task.base_ref])?;
-        // Create or switch to the task branch inside the repo.
         let refname = format!("refs/heads/{}", task.branch.as_str());
         let exists = run_local_git(&repo, &["rev-parse", "--verify", &refname]).is_ok();
         if exists {
@@ -677,7 +676,6 @@ fn orchestrator_e2e_delegates_steps_and_opens_pr() {
 #[test]
 fn agent_reported_failure_and_missing_manifest_still_complete_and_open_pr() {
     let dir = tempfile::tempdir().unwrap();
-    // Case A: agent reports failed status.
     let (repo_a, bare_a, _) = init_git_repo_with_remote(&dir.path().join("a"));
     let repo_a_clone = repo_a.clone();
     let exec_fail = DirectExecutor::with_hook(move |_ctx| {
@@ -715,7 +713,6 @@ fn agent_reported_failure_and_missing_manifest_still_complete_and_open_pr() {
     assert!(out_a.delivered_pr.is_some());
     assert!(pulls_a.created.lock().unwrap()[0].1.contains("`reported failed`"));
 
-    // Case B: missing manifest -> not_provided, still completes and opens PR.
     let (repo_b, bare_b, _) = init_git_repo_with_remote(&dir.path().join("b"));
     let repo_b_clone = repo_b.clone();
     let exec_missing = DirectExecutor::with_hook(move |_ctx| {
@@ -938,7 +935,6 @@ fn cancel_stops_execution_tears_down_vm_and_releases_lock() {
     entered.wait();
     assert!(registry.is_active("s-cancel"));
     assert!(registry.cancel("s-cancel"));
-    // Duplicate cancel is a no-op and lock stays held until the unwinding run returns.
     assert!(!registry.cancel("s-cancel"));
     assert!(registry.is_active("s-cancel"));
     assert!(registry.acquire("s-cancel", "r-overlap").is_err());
@@ -948,7 +944,6 @@ fn cancel_stops_execution_tears_down_vm_and_releases_lock() {
     let outcome = handle.join().unwrap().unwrap();
     assert_eq!(outcome.status, AutoRunStatus::Cancelled);
     assert!(outcome.delivered_pr.is_none());
-    // Teardown ran exactly once (idempotent between cancel callback and RAII guard).
     assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
     assert!(!registry.is_active("s-cancel"));
 }
@@ -977,7 +972,6 @@ fn cancel_with_events_triggers_active_sandbox_cancellation() {
     auto_run::cancel_with_events(&core, "s-ev").unwrap();
     assert!(torn_down.load(Ordering::SeqCst));
     assert!(guard.is_cancelled());
-    // Lock stays active until the owning AutoRunGuard drops.
     assert!(core.auto_runs.is_active("s-ev"));
     drop(guard);
     assert!(!core.auto_runs.is_active("s-ev"));
@@ -1029,7 +1023,6 @@ fn local_only_goals_bootstrap_local_git_repo_without_pushing() {
             registry_lookup: None,
             resume_from: None,
             db: None,
-            // Even if delivery is passed, local-only repo must NEVER push.
             delivery: Some(RemoteDeliveryConfig {
                 slug,
                 base_branch: "main".into(),
@@ -1139,7 +1132,6 @@ fn run_lock_prevents_concurrent_duplicate_runs_and_releases_on_drop() {
     let g1 = registry.acquire("s1", "r1").unwrap();
     let dup = registry.acquire("s1", "r2").err().expect("must fail");
     assert_eq!(dup.code(), "auto.run_already_active");
-    // Different session is unaffected.
     let _other = registry.acquire("s2", "r3").unwrap();
     drop(g1);
     assert!(!registry.is_active("s1"));
@@ -1172,7 +1164,6 @@ fn workflow_changes_refused_unless_explicitly_allowed() {
     assert_eq!(err.code(), "workflow_change");
     assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
 
-    // Retry with allow_workflow_changes = true succeeds.
     run_local_git(&repo, &["checkout", "main"]).unwrap();
     let repo_clone2 = repo.clone();
     let exec_ok = DirectExecutor::with_hook(move |_ctx| {
@@ -1514,7 +1505,6 @@ fn resume_force_with_lease_rejects_moved_remote_branch() {
     )
     .unwrap();
 
-    // Advance the remote branch independently to simulate a collaborator push.
     let other = dir.path().join("other");
     run_local_git(dir.path(), &["clone", bare.to_string_lossy().as_ref(), "other"]).unwrap();
     run_local_git(&other, &["config", "user.name", "Other"]).unwrap();
@@ -1592,4 +1582,3 @@ fn unsupported_snapshot_stores_none_and_git_exclude_runs() {
         "expected .bridge/ git exclude command, saw {execs:?}"
     );
 }
-

@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
     "announced": {
-      "description": "How many previously unseen items this cycle announced.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"

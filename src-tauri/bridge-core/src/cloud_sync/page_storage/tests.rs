@@ -1,6 +1,3 @@
-//! Block storage calls against a scripted Bridge Cloud: the paths and bodies
-//! `cloud/src/page-storage.ts` reads, and its refusals in protocol terms.
-
 use std::collections::VecDeque;
 
 use super::super::client::CallError;

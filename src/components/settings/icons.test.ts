@@ -2,12 +2,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// Settings shares the Lucide icon family used by the rest of Bridge.
-//
-// Listed by module rather than by glob, because these files are the Settings
-// screen: the rail, the kit, the nine pages, and the four components the pages
-// compose.
-
 const SETTINGS_MODULES = [
   "src/components/SettingsScreen.tsx",
   "src/components/PromptStudio.tsx",
@@ -26,7 +20,6 @@ function settingsKitFiles(): string[] {
 
 describe("Settings icons", () => {
   it("watches every module the Settings screen is made of", () => {
-    // The list is the gate; this is the check that the list found the kit.
     const kit = settingsKitFiles();
     expect(kit.length).toBeGreaterThan(5);
     expect(kit).toContain("src/components/settings/kit.tsx");
@@ -40,8 +33,6 @@ describe("Settings icons", () => {
   });
 
   it("uses no native select and no native checkbox in its source", () => {
-    // The DOM-level assertion lives in SettingsScreen.test.tsx; this one catches
-    // a control added to a branch no test happens to render.
     const offenders = [...SETTINGS_MODULES, ...settingsKitFiles()]
       .filter(path => {
         const source = readFileSync(path, "utf8");

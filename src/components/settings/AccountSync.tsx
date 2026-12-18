@@ -1,7 +1,3 @@
-// What Bridge Cloud holds for the signed-in person: which collections sync,
-// which Macs are signed in, and the way to delete it all. Rendered by the
-// Account page only while sync is available. Deleting cloud data never
-// changes this Mac.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridgeApi } from "../../api";
 import { Button } from "@/components/ui/button";
@@ -51,7 +47,6 @@ function ownerDescription(owner: CloudOwner, all: CloudOwner[]): string {
   return `${scope} · ${role}`;
 }
 
-/** What a company that manages the account can and cannot do, in plain words. */
 function ManagedNotice({ notice, busy, failure, onAcknowledge }: {
   notice: SyncManagedNotice;
   busy: boolean;
@@ -78,7 +73,6 @@ function ManagedNotice({ notice, busy, failure, onAcknowledge }: {
   </SettingsGroup>;
 }
 
-/** What each telemetry level adds, from Usage (1) to Transcripts (4). */
 export const TELEMETRY_LEVELS: { name: string; records: string }[] = [
   { name: "Usage", records: "Sessions, turns, tokens, cost, models, harness, plan limit readings, active minutes and repository names." },
   { name: "Activity", records: "The names of the tools, MCP servers, skills and subagents your agents use, with outcome and duration, your approvals, linked PRs, and why a turn failed (sign-in, plan limit, provider error), never the error's text." },
@@ -86,7 +80,6 @@ export const TELEMETRY_LEVELS: { name: string; records: string }[] = [
   { name: "Transcripts", records: "Agent replies and tool input and output, with secrets stripped on this Mac first and size capped." },
 ];
 
-/** One line: who records what, and where. */
 export function telemetryLine(telemetry: SyncTelemetry): string {
   const name = telemetry.organizationName;
   if (telemetry.level <= 0) return `${name} does not record your agent work.`;
@@ -97,7 +90,6 @@ export function telemetryLine(telemetry: SyncTelemetry): string {
   return `${name} records: Usage everywhere; ${names.slice(1).join(", ")} in ${repositories.join(", ")}`;
 }
 
-/** What the company that manages the account records of its agent work. Read only. */
 function AgentTelemetry({ telemetry, busy, failure, onAcknowledge }: {
   telemetry: SyncTelemetry;
   busy: boolean;
@@ -167,14 +159,9 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [telemetryFailure, setTelemetryFailure] = useState<string>();
   const alive = useRef(true);
 
-  // Status, devices, and owners each have a ticket, taken when an operation
-  // starts: an answer is kept only if nothing newer of the same kind started
-  // since.
   const statusTicket = useRef(0);
   const devicesTicket = useRef(0);
   const ownersTicket = useRef(0);
-  // Devices and owners contact Bridge Cloud (and register this Mac if unseen),
-  // so they stay unread while every collection is off until the person asks.
   const devicesRequested = useRef(false);
   const shouldReadDevices = useRef(false);
   const ownersRequested = useRef(false);
@@ -230,7 +217,6 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   useEffect(() => {
     alive.current = true;
     const offs: (() => void)[] = [];
-    // Read once the hints are wired, so a change between the two is not missed.
     const listen = (subscribe: (handler: () => void) => Promise<() => void>) => subscribe(read).then(
       unlisten => { if (alive.current) offs.push(unlisten); else unlisten(); },
       () => undefined,

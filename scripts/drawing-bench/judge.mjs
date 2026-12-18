@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// A blind second opinion on the drawing bench: a model looks at two renders of
-// the same request, in random order and without knowing which is which, and
-// scores both. Run score.mjs on both directories first (it writes the PNGs).
-//
-//   node scripts/drawing-bench/judge.mjs <dir A> <dir B> [--model claude-opus-5-5]
-//
-// Uses the `claude` CLI. Results go to <dir B>/judge.json and are printed.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

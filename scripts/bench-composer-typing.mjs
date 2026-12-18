@@ -1,18 +1,5 @@
 #!/usr/bin/env node
-// Times keystrokes in the chat composer under load, in headless Chrome.
-//
-//   bun run build && bunx vite preview --port 4173 --strictPort &
 //   node scripts/bench-composer-typing.mjs [--url http://127.0.0.1:4173] [--load chats:40,running:6,turns:300] [--chars 60] [--gap 80] [--profile out.cpuprofile]
-//
-// It opens the browser mock with `?mockLoad=...` (src/api.ts: a sidebar of
-// chats, several streaming, a long transcript in "Load chat 1"), opens that
-// chat, and types `--chars` characters `--gap` ms apart through the browser's
-// real input pipeline. Each keystroke's latency is the Event Timing API's
-// duration for its interaction: from the key press to the next paint. It
-// prints p50, p95 and max per run as JSON. Use a production build: React's
-// development build is several times slower and measures the wrong thing.
-// `--profile` also saves a CPU profile of the typing, for Chrome DevTools;
-// build with `--minify false` to keep the function names readable.
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -60,7 +47,7 @@ async function connect(port) {
         });
         return { send, close: () => socket.close() };
       }
-    } catch { /* not up yet */ }
+    } catch { }
     await sleep(200);
   }
   throw new Error(`Chrome did not open a debugging port on ${port}`);
@@ -99,12 +86,10 @@ async function main() {
     await send("Page.navigate", { url: `${options.url}/?mockLoad=${options.load}` });
     await waitFor(`document.readyState === "complete" && !!document.querySelector("textarea")`, "the app");
     await sleep(800);
-    // First boot asks for chat defaults; take the recommended ones.
     await evaluate(`[...document.querySelectorAll("button")].find(b => b.textContent === "Use recommended defaults")?.click(), true`);
     await waitFor(`[...document.querySelectorAll("button")].some(b => (b.dataset.tip ?? b.textContent ?? "").includes("Load chat 1"))`, "the load chats in the sidebar");
     await evaluate(`[...document.querySelectorAll("button")].find(b => (b.dataset.tip ?? b.textContent ?? "").includes("Load chat 1")).click(), true`);
     await waitFor(`[...document.querySelectorAll("textarea")].some(t => /^(Message Bridge|Send a follow-up)/.test(t.placeholder))`, "the chat composer");
-    // Let the long transcript paint and settle before typing.
     await sleep(2_500);
     await evaluate(`(() => {
       const field = [...document.querySelectorAll("textarea")].find(t => /^(Message Bridge|Send a follow-up)/.test(t.placeholder));
@@ -157,8 +142,6 @@ async function main() {
       return { value: field.value, sync: window.__typing.sync, slow: [...window.__typing.interactions.values()], count: window.__typing.count, longTasks: window.__typing.longTasks, longTaskMs: Math.round(window.__typing.longTaskMs) };
     })()`);
     if (result.value !== typed) throw new Error(`the composer holds ${JSON.stringify(result.value)}, expected ${JSON.stringify(typed)}`);
-    // Interactions under 16 ms never reach the observer; count them as 16, the
-    // threshold, so the quantiles cover every keystroke.
     const durations = result.slow.map(entry => entry.duration);
     const samples = [...durations, ...Array.from({ length: Math.max(0, result.count - durations.length) }, () => 16)];
     const mean = key => result.slow.length ? Math.round(result.slow.reduce((sum, entry) => sum + entry[key], 0) / result.slow.length * 10) / 10 : null;

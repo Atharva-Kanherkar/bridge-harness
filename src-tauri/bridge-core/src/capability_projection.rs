@@ -1,9 +1,3 @@
-//! Canonical capability roots shared by adapters and user-facing discovery.
-//!
-//! Providers support overlapping compatibility roots. Keeping this matrix here
-//! prevents installation, slash expansion, and worker launch from disagreeing
-//! about what is available.
-
 use crate::BridgeError;
 use serde::Serialize;
 use std::{
@@ -94,7 +88,6 @@ pub fn skill_install_root_with_environment(
     environment: &CapabilityEnvironment,
 ) -> PathBuf {
     match harness {
-        // skills@1.5.19 uses the Agent Skills standard root for Codex.
         CapabilityHarness::Codex => home.join(".agents/skills"),
         CapabilityHarness::Claude => user_config_root(harness, home, environment).join("skills"),
         CapabilityHarness::OpenCode => user_config_root(harness, home, environment).join("skills"),
@@ -204,8 +197,6 @@ pub fn configured_capability_summary(
     configured_capability_summary_with_environment(harness, home, project, &CapabilityEnvironment::from_process())
 }
 
-/// [`configured_capability_summary`] for an agent started with `environment`,
-/// such as an account's own config folder.
 pub fn configured_capability_summary_with_environment(
     harness: CapabilityHarness,
     home: &Path,

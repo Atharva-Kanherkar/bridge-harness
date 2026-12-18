@@ -1,7 +1,5 @@
 import SwiftUI
 
-// A bar for every recorded day. Choosing a bar reads that day out beneath it;
-// choosing it again returns to today. Primitives only, to keep macOS 12.
 struct DailyUsageView: View {
     let usage: UsageOverview
     let showCost: Bool
@@ -58,7 +56,6 @@ struct DailyUsageView: View {
     private func dayLabel(_ day: UsageDay) -> String {
         "\(shortDay(day.day)): \(costChart ? moneyLabel(metric(day)) : countLabel(metric(day)) + " tokens")"
     }
-    // Today until a day is picked, so the line never needs a second row.
     private var caption: String {
         let values = usageSummaryValues(selected?.usage ?? usage.today, showTokens: showTokens, showCost: showCost)
         return "\(selected.map { shortDay($0.day) } ?? "Today") · \(values)"
@@ -71,8 +68,6 @@ struct DailyUsageView: View {
     }
 }
 
-/// "2026-12-09" as "Dec 9". Days arrive as local calendar dates, so no zone
-/// may move them; anything else is shown as it came.
 func shortDay(_ day: String) -> String {
     let parts = day.split(separator: "-").compactMap { Int($0) }
     let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

@@ -6,7 +6,6 @@ import type { InteractionResolutionResult } from "../protocol/generated/protocol
 import { Button } from "@/components/ui/button";
 import { friendlyError } from "../errors";
 
-
 function text(data: Record<string, unknown>, key: string): string {
   return typeof data[key] === "string" ? data[key] : "";
 }
@@ -21,8 +20,6 @@ function outcomeCopy(status: string): string {
   return "This proposal has been resolved.";
 }
 
-/** Host-authored snapshots are shown literally: rendering either prompt as
- * Markdown would let the proposed instructions disguise the bytes reviewed. */
 export function PromptMutationApprovalCard({ item, onResolve }: {
   item: ConversationItem;
   onResolve: (eventId: number, decision: ApprovalDecision, optionId?: string) => Promise<InteractionResolutionResult | void> | void;

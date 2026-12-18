@@ -5,10 +5,6 @@ import { RadioGroup as RadioGroupPrimitive } from "@base-ui/react/radio-group";
 import type React from "react";
 import { cn } from "@/lib/utils";
 
-/**
- * One choice from a short list, all visible. Each Radio sits in a label with
- * its words. The group draws nothing: lay the options out in a child element.
- */
 export function RadioGroup({
   className,
   ...props

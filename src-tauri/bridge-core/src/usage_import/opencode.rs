@@ -1,18 +1,3 @@
-//! OpenCode: `~/.local/share/opencode/opencode.db`.
-//!
-//! Assistant messages store their metadata as JSON in `message.data`:
-//! `tokens`, `cost`, `modelID`, `providerID`, and timestamps. Message text
-//! lives in a separate `part` table that this importer never touches. The
-//! database is opened read-only; the cursor is the `(time_updated, id)`
-//! high-water mark, so an edited message is seen again by its id and
-//! upserted, replacing whatever was imported from it earlier (e.g. a
-//! preliminary row seen before the assistant turn finished).
-//!
-//! OpenCode 2.x writes new history to `session_message` (sessions in
-//! `session_v2`) and leaves `message` as it was. It migrates 1.x history
-//! across under the same ids, so the 2.x pass skips any id `message` still
-//! holds; every message is read once, from the table that wrote it.
-
 use super::scan::{finish_source, persist_records};
 use super::{
     json_count, location_fingerprint, microusd_from_usd, millis_to_rfc3339, ParsedUsage, SourceEnv,
@@ -58,17 +43,12 @@ pub fn discover(env: &SourceEnv) -> DiscoveredAnalyticsSource {
 pub struct OpenCodeCursor {
     pub time_updated: i64,
     pub id: String,
-    /// The same high-water mark over 2.x's `session_message`. Absent from
-    /// cursors saved before 2.x was read, which then start it from zero.
     #[serde(default)]
     pub v2_time_updated: i64,
     #[serde(default)]
     pub v2_id: String,
 }
 
-/// Opens the database without ever writing to it. A plain read-only open
-/// works while the WAL's shared-memory file exists; when it does not,
-/// `immutable=1` reads the main file as-is.
 pub(crate) fn open_read_only(path: &Path) -> Result<Connection, BridgeError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     match Connection::open_with_flags(path, flags) {
@@ -181,9 +161,6 @@ fn query_rows(
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// 1.x rows first, then 2.x rows with whatever budget is left. Either table
-/// may be absent: an old install never had `session_message`, and a future
-/// one may drop `message`.
 fn read_rows(
     history: &Connection,
     cursor: &OpenCodeCursor,
@@ -233,8 +210,6 @@ fn read_rows(
     Ok((rows, v2_rows))
 }
 
-/// A 2.x assistant message names its model as `{id, providerID}` and counts
-/// tokens without cache in `input`; restated in 1.x terms it parses the same.
 fn parse_v2_message(row: &MessageRow) -> Option<ParsedUsage> {
     let data: Value = serde_json::from_str(&row.data).ok()?;
     let tokens = crate::opencode_v2::inclusive_tokens(data.get("tokens").filter(|t| t.is_object())?);
@@ -344,8 +319,6 @@ pub(crate) mod fixtures {
     use rusqlite::{params, Connection};
     use std::path::Path;
 
-    /// Builds a database with OpenCode's `session` and `message` tables and
-    /// nothing else the importer would need.
     pub fn create_db(path: &Path) -> Connection {
         let db = Connection::open(path).unwrap();
         db.execute_batch(
@@ -357,7 +330,6 @@ pub(crate) mod fixtures {
         db
     }
 
-    /// Adds 2.x's `session_v2` and `session_message` beside the 1.x tables.
     pub fn add_v2_tables(db: &Connection) {
         db.execute_batch(
             "CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, parent_id text, slug text NOT NULL, directory text NOT NULL, title text, version text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
@@ -498,7 +470,6 @@ mod tests {
         .unwrap();
         let legacy = assistant_data("kimi", "opencode-go", 10, 5, 0, 0, 0, 0.1, 1_000);
         insert_message(&db, "msg_old", "ses_old", 1_000, &legacy);
-        // Migrated from 1.x under the same id: already read from `message`.
         insert_v2_message(&db, "msg_old", "ses_old", "assistant", 1_000, "{}");
         insert_v2_message(&db, "msg_user", "ses_kid", "user", 2_000, r#"{"text":"SECRET PROMPT"}"#);
         insert_v2_message(

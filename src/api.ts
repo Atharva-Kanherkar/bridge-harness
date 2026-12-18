@@ -183,13 +183,9 @@ import { recommendedProfileDrafts } from "./modelProfiles";
 import { mockDeckForest, mockDeckWorkers } from "./mockWorkerFanOut";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-/** The browser's daemon connection, when this tab has one. Never in Tauri. */
 const webDaemon = () => (isTauri() ? null : activeWebDaemon());
-/** A real backend answers: the desktop shell, or a daemon over WebSocket.
- *  Without one, everything below serves mock data. */
 const hasBackend = () => isTauri() || webDaemon() !== null;
 const REVIEWS_NEED_DESKTOP = "Reviewing pull requests requires the Bridge desktop app.";
-// Browser preview's review job settings: the host's defaults, kept in memory.
 export const emptyReviewOverview = (): ReviewOverview => ({
   jobs: [],
   stats: {
@@ -203,17 +199,12 @@ export const emptyReviewOverview = (): ReviewOverview => ({
 });
 let mockReviewJobSettings: ReviewJobSettings = { defaultHarnesses: [], fallbackHarnesses: [], maxConcurrentReviews: 2, postMode: "draft", maxReviewWorktrees: 8, handoff: "off" };
 export type BackendMode = "tauri" | "web" | "mock";
-/** Which transport this window is on, for the few surfaces outside api.ts
- *  that behave differently per host (folder pickers, polls, the demo shell). */
 export const backendMode = (): BackendMode => (isTauri() ? "tauri" : webDaemon() ? "web" : "mock");
 let mockMenuBarSettings: MenuBarSettings = {
   schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, antigravityEnabled: false, selectedProvider: "codex", opencodeWorkspace: null, displayMode: "remaining", quotaWindow: "auto",
   showAccount: true, showTokens: true, showCost: true, refreshSeconds: 300,
 };
 
-// Mock-mode provider overviews so the chat's usage dot has something to draw
-// under `bun run dev`: a Codex account with a quiet session window and a busy
-// weekly one, and a Claude read that failed. Fresh at call time by design.
 let mockResetsRedeemed = false;
 function mockResetCredits(now: number): UsageResetCredits | undefined {
   const scenario = new URLSearchParams(window.location.search).get("resetMock") ?? "present";
@@ -256,16 +247,10 @@ function mockProviderUsageOverviews(): ProviderUsageOverviews {
   };
 }
 
-// The typed protocol boundary. Every Tauri round-trip goes through these two
-// helpers, so params, results, and event names all come from the generated
-// contract: renaming a wire field breaks `bun run check`, not a user session.
 const COMMAND_BY_METHOD = Object.fromEntries(
   BRIDGE_METHODS.map(entry => [entry.method, entry.command]),
 ) as Record<BridgeMethod, string>;
 
-// Match daemon_host.rs's connection partitions. Sending the whole UI fan-out
-// at once exhausted its 24-job limit; slow GitHub calls also need to stay out
-// of the lanes used by settings, sessions, and health.
 const generalInvokes = createInvokeQueue(4);
 const githubInvokes = createInvokeQueue(2);
 
@@ -276,10 +261,7 @@ function call<M extends BridgeMethod>(
   const enqueue = method.startsWith("github/") ? githubInvokes : generalInvokes;
   const web = webDaemon();
   if (web) return enqueue(() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>);
-  // The one place the desktop learns whether the daemon is reachable: an
-  // "unreachable" failure raises the banner, the next answered call clears it.
   return enqueue(async () => {
-    // A failure from a call that began before newer proof of a live link is stale.
     const stamp = daemonCallStamp();
     let result: unknown;
     try {
@@ -288,48 +270,33 @@ function call<M extends BridgeMethod>(
       reportDaemonCallFailure(error, stamp);
       throw error;
     }
-    // Outside the try: reporting can never turn an answered call into a rejection.
     reportDaemonCallSuccess();
     return result;
   }) as Promise<BridgeMethodResults[M]>;
 }
 
-/** The app state, read as changes since the last document this window holds:
- *  a state read follows every `state-changed`, and most change one chat. */
 const readAppState = createAppStateReader(
   since => call("state/get_app_state_delta", since ? { since } : {}),
   () => call("state/get_app_state"),
   isMissingMethod,
 );
 
-/** A prewarm answer, with `unsupported` set when the host has no such method. */
 export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
 
 const MISSING_METHOD = /method_not_found|unknown method|unknown command|not found/i;
 
-/** Whether a rejection says the host does not have the method. */
 function isMissingMethod(error: unknown): boolean {
   return MISSING_METHOD.test(errorMessage(error));
 }
 
-/** How often the desktop asks the daemon a cheap question while it is shown as unreachable. */
 const RECONNECT_PROBE_MS = 5_000;
 
-/**
- * Keeps the daemon connection state current for the banner; returns the stop function.
- * Browser tab: follows the client's own status. Desktop: the host sends reconciliation
- * events once it re-attaches (`daemon_host.rs` `emit_reconciliation`), and while the state
- * is "reconnecting" a health read every few seconds clears it even when the person does
- * nothing. Mock mode has no daemon and stays connected.
- */
 export function watchDaemonConnection(): () => void {
   const web = webDaemon();
   if (web) return web.onStatus(reportWebDaemonStatus);
   if (!isTauri()) return () => undefined;
   const offs = (["state-changed", "adapters-changed", "stream-lagged"] as const)
     .map(name => subscribe(name, reportDaemonReattached));
-  // During an outage a probe waits about ten seconds for the link before it fails
-  // (`CALL_LINK_WAIT`), longer than the interval, so never start one on top of another.
   let probing = false;
   const timer = window.setInterval(() => {
     if (probing || getDaemonConnection() !== "reconnecting") return;
@@ -348,12 +315,6 @@ const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) =
   return listen<T>(notification, event => handler(event.payload));
 };
 
-/**
- * Presentation hints the desktop shell relays between its windows (main,
- * meter, menu bar). A browser tab is one window, so the same hints go through
- * a local bus instead: the surface that refreshed still tells the rest of the
- * page, and nothing reaches for a Tauri API that is not there.
- */
 const localShellBus = new EventTarget();
 async function shellEmit(name: string, payload?: unknown): Promise<void> {
   if (!isTauri()) {
@@ -370,39 +331,23 @@ function shellListen<T>(name: string, handler: (payload: T) => void): Promise<Un
   return Promise.resolve(() => localShellBus.removeEventListener(name, relay));
 }
 
-/**
- * Shell-to-webview transport for the live agent stream, deliberately not a
- * protocol notification: `bridged` still speaks `agent-event`, one frame per
- * notification, and the daemon contract is unchanged. The Tauri shell batches
- * a flush window's worth of those into one message under this name
- * (`src-tauri/src/agent_batch.rs`), and `onAgentEvent` unpacks it.
- */
 const AGENT_EVENT_BATCH = "agent-event-batch";
 
-/** Adapt a contract `UnitResult` (null) to the `Promise<void>` the app uses. */
 const unit = (result: Promise<null>): Promise<void> => result.then(() => undefined);
 const now = new Date().toISOString();
 const stateListeners = new Set<() => void>();
 const memoryListeners = new Set<(payload: MemoryChangedPayload) => void>();
-// Mock app preferences: the core's record, held in memory for browser mode.
 let mockAppPreferences: AppPreferences = { revision: 0, values: {} };
 const appPreferenceListeners = new Set<() => void>();
 export type VoiceTranscriptPayload = VoiceTranscriptEvent;
 type GithubChecksChangedPayload = { workspaceId: string; number: number };
 const githubCiListeners = new Set<(payload: GithubCiFinishedPayload) => void>();
 const sessionPrListeners = new Set<(payload: { sessionId: string }) => void>();
-// Browser-mode stand-in for the daemon's global `agent-event` fan-out. Every
-// surface that renders live turns (the aside panel above all — its optimistic
-// pending rows reconcile only against this stream) subscribes here outside
-// Tauri, so mock turns must be delivered, not just persisted to mock state.
 const agentListeners = new Set<(event: AgentEvent) => void>();
 const mockRouterPreferences = new Map<string, RouterPreferences>();
 const mockVerifierManifests = new Map<string, VerifierManifest>();
 let mockModelSetup: ModelSetupState = { complete: false, activeVersion: null, profiles: [] };
-// Items a mock "Share" moved into the shared set, as `harness:kind:name`.
 const mockAdopted = new Set<string>();
-/** Browser-mode stand-in for `config/get_shared_capabilities`: a demo set and
- *  one item only on each of the agent's accounts. */
 function mockSharedCapabilities(harness: string): SharedCapabilities {
   const codex = harness === "codex";
   const home = codex ? "~/.codex" : "~/.claude";
@@ -470,20 +415,13 @@ let mockLearningState: LearningState = {
   rollbackTargetVersion: null,
 };
 
-// Prompt Studio browser-mode state: overrides keyed "target:sectionId" with
-// an append-only revision list per key. Default texts are demo stand-ins, not
-// the real Rust defaults.
 type MockPromptRevision = PromptRevisionView;
 const mockPromptSections = new Map<string, { state: PromptSectionStatePayload; revisions: MockPromptRevision[] }>();
 let nextMockPromptRevisionId = 1;
-const MOCK_PROMPT_MAX_DEPTH = 1; // delegation::DEFAULT_MAX_DEPTH
-// prompt_studio::MAX_REVISIONS_IN_VIEW — the mock mirrors the native
-// bounded history window so views cannot grow without limit.
+const MOCK_PROMPT_MAX_DEPTH = 1;
 const MOCK_PROMPT_MAX_REVISIONS_IN_VIEW = 50;
 const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length;
 
-/// The patch the mock transcript's edit carries. Two hunks, so the dev preview
-/// shows the first inline and folds the second behind the fold bar.
 const MOCK_PATCH = [
   "@@ -18,8 +18,11 @@ export class TokenStore {",
   "   async read(scope: Scope): Promise<Token | null> {",
@@ -583,8 +521,6 @@ function mockPromptMutation(
   return { revision, stack: mockPromptStack(target, depth) };
 }
 
-/** Settings-wide reset deletes every override but appends a reset revision per
- * touched key, exactly like the native path's append_reset_all_revisions. */
 function mockPromptResetAll() {
   for (const [key, record] of [...mockPromptSections.entries()]) {
     if (record.state.state === "default") continue;
@@ -602,7 +538,6 @@ function mockPromptResetAll() {
 
 async function mockPromptPreview(target: PromptTargetChoice, depth?: number): Promise<CompiledPromptPreviewResult> {
   const stack = mockPromptStack(target, depth);
-  // Same envelope shape the real compiler serializes: sorted stable keys.
   const stableSections = Object.fromEntries(stack.sections.filter(section => section.effectiveText != null && section.effectiveText.trim() !== "").map(section => [section.id, section.effectiveText]));
   const envelope = JSON.stringify({ schemaVersion: 1, role: mockPromptCompilerRole(target), stableSections, toolSchemas: {}, projectRules: {} });
   const stablePrefix = `<bridge-stable-prompt schema="1">\n${envelope}\n</bridge-stable-prompt>`;
@@ -612,7 +547,6 @@ async function mockPromptPreview(target: PromptTargetChoice, depth?: number): Pr
     ["codex", "no app-server method returns Codex's own base agent instructions"],
     ["opencode", "OpenCode's session API has no endpoint for its provider base system prompt"],
   ].map(([adapter, detail]) => ({ layer: "provider_base", adapter, source: "unavailable", bytes: null, detail }));
-  // Real digest over the exact envelope bytes — no invented hashes.
   const prefixBytes = utf8Bytes(stablePrefix);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stablePrefix));
   const prefixHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -640,13 +574,6 @@ let mockBrowserBridge: BrowserBridgeSnapshot = {
   promptInjectionSignals: [], pendingApproval: null, audit: [], debugEvents: [], siteMetrics: [], remoteProvider: null,
 };
 
-// ── Browser clones: MOCK ONLY ────────────────────────────────────────────────
-// No wire method exposes clones yet. The dock surface ships first, against this
-// in-memory fixture; the protocol method and live-turn capability injection are
-// a follow-up. Nothing here reaches Tauri: outside the desktop app the surface
-// runs on this fixture, and inside it every read says "no clone" and every
-// action refuses, so a shipped build never draws an invented clone. A wireframe
-// stands in for the live frame, so the mock carries no page content.
 const mockCloneFrame = (domain: string) => `data:image/svg+xml;utf8,${encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400"><rect width="640" height="400" fill="rgb(245,245,244)"/><rect x="200" y="70" width="240" height="250" rx="12" fill="rgb(255,255,255)" stroke="rgb(214,211,209)"/><text x="320" y="112" text-anchor="middle" font-family="sans-serif" font-size="16" fill="rgb(68,64,60)">Sign in to ${domain}</text><rect x="224" y="136" width="192" height="32" rx="6" fill="rgb(245,245,244)"/><rect x="224" y="182" width="192" height="32" rx="6" fill="rgb(245,245,244)"/><rect x="224" y="240" width="192" height="32" rx="6" fill="rgb(68,64,60)"/></svg>`,
 )}`;
@@ -656,8 +583,6 @@ const noClone = (status: BrowserCloneSnapshot["status"] = "none"): BrowserCloneS
 });
 const defaultCloneSettings = (): CloneSettings => ({ defaultSignInPath: "import", ttlMinutes: 30, agentVision: true });
 const cloneUnavailable = () => new Error("Browser clones are not connected to the runtime in this build yet.");
-// The runtime's CloneSnapshot carries no cookie value; map it to what the dock
-// surface renders. `null` (no clone for this session) becomes the empty state.
 const cloneSnapshotFromWire = (wire: WireCloneSnapshot | null): BrowserCloneSnapshot => {
   if (!wire) return noClone();
   return {
@@ -680,9 +605,6 @@ const cloneSnapshotFromWire = (wire: WireCloneSnapshot | null): BrowserCloneSnap
     agentPointer: wire.agentPointer ? { x: wire.agentPointer.x, y: wire.agentPointer.y, action: wire.agentPointer.action, at: Date.now() - wire.agentPointer.ageMs } : null,
   };
 };
-// Starts on a login wall, the state a clone spends its interesting time in, so
-// the surface's whole supervision loop (take over, hand back, destroy) is
-// exercisable without the desktop app.
 let mockBrowserClone: BrowserCloneSnapshot = {
   status: "waiting_for_you", cloneId: "mock-clone-1", domain: "example.com", signInPath: "sign_in_inside",
   waitingReason: "Sign in and finish two-factor, then hand the clone back.",
@@ -711,9 +633,6 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     { id: "session-2", workspaceId: "demo-2", harness: "codex", label: "Orchestrator", status: "ready", startedAt: now, endedAt: null, contextPercent: 12, usagePercent: 8, metricSource: "reported", providerSessionId: "mock-thread-2", activeTurnId: null, model: "gpt-5.6-luna", requestedTier: "fast", effort: null, parentSessionId: null, depth: 0, restorationMode: "fresh", continuationFidelity: "native", kind: "orchestrator" },
     { id: "session-2w", workspaceId: "demo-2", harness: "opencode", label: "Docs · fast", title: "Sidebar running section", status: "working", startedAt: now, endedAt: null, contextPercent: 7, usagePercent: 3, metricSource: "reported", providerSessionId: "mock-opencode-2w", activeTurnId: "mock-turn-2w", model: "opencode/space-bunny-free", requestedTier: "fast", effort: null, parentSessionId: "session-2", depth: 1, restorationMode: "native", continuationFidelity: "native", kind: "worker" },
     ...mockDeckWorkers(now),
-    // A chat Bridge closed mid-turn, so the cut-off marker and its Continue
-    // button are reachable in the browser mock. It sits in its own workspace,
-    // started an hour back, so it never becomes the chat the app opens on.
     { id: "session-interrupted", workspaceId: "demo-3", harness: "claude", label: "Orchestrator", title: "Write the event ledger migration", status: "stopped", stopReason: "interrupted", startedAt: new Date(Date.parse(now) - 3_600_000).toISOString(), endedAt: now, contextPercent: 17, usagePercent: 9, metricSource: "reported", providerSessionId: "mock-claude-interrupted", activeTurnId: null, model: "fable", requestedTier: "strong", effort: "high", parentSessionId: null, depth: 0, restorationMode: "native", continuationFidelity: "native", kind: "orchestrator" },
   ],
   events: [
@@ -732,10 +651,6 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(9, "session-1w2", "message.completed", { itemId: "assistant-1w2", role: "assistant", status: "completed", text: "All 42 auth tests pass. Token store migration verified." }),
     agentEvent(10, "session-1", "delegation.result", { itemId: "result-1w2", role: "system", status: "completed", title: "Worker result", text: "[worker result] Verification · strong (STRONG TIER, runtime GPT Sol, effort xhigh) finished:\n\nAll 42 auth tests pass. Token store migration verified.", data: { childSessionId: "session-1w2", delivered: true, status: "completed" } }),
     agentEvent(11, "session-1", "delegation.result", { itemId: "result-1w", role: "system", status: "completed", title: "Worker result", text: "[worker result] Implementation · strong (STRONG TIER, runtime Fable, effort high) finished:\n\nAuth module refactored to the new token store.", data: { childSessionId: "session-1w", delivered: true } }),
-    // A second turn, so the demo carries the things the transcript pane exists
-    // to show: a turn boundary with its stamped ordinal, a thought, a tool
-    // call that failed, and the turn's usage. Without one of each, mock mode
-    // renders an observability surface with nothing to observe.
     agentEvent(12, "session-1", "turn.started", { status: "inProgress", data: { turnIndex: 1 } }),
     agentEvent(13, "session-1", "message.completed", { itemId: "user-2", role: "user", status: "completed", text: "Run the full suite before we land this." }),
     agentEvent(14, "session-1", "reasoning.completed", { itemId: "thought-1", status: "completed", text: "The migration touched the refresh path, so the auth suite is the one that actually exercises it. Running that before the whole tree." }),
@@ -743,45 +658,30 @@ let mockState: BridgeState & { agentEvents: AgentEvent[] } = {
     agentEvent(16, "session-1", "usage.updated", { status: "completed", data: { input_tokens: 18432, output_tokens: 611, cache_read_tokens: 16384, reasoning_tokens: 240, context_percent: 9 } }),
     agentEvent(17, "session-1", "message.completed", { itemId: "assistant-2", role: "assistant", status: "completed", text: "One test fails: the old token still verifies after a rotate. Looking at the store now." }),
     agentEvent(18, "session-1", "turn.completed", { status: "completed" }),
-    // A worker mid-edit, so the Agents pane has live steps in the browser mock.
     agentEvent(19, "session-1w", "tool.completed", { itemId: "tool-1w-read", status: "completed", title: "Read store.rs", data: { type: "readFile", path: "src/auth/store.rs" } }),
     agentEvent(20, "session-1w", "command.completed", { itemId: "tool-1w-rg", status: "completed", title: "rg family_id src/auth", data: { type: "commandExecution", command: "rg family_id src/auth", exitCode: 0, durationMs: 180 } }),
     agentEvent(21, "session-1w", "file_change.completed", { itemId: "tool-1w-client", status: "completed", title: "client.ts", data: { path: "src/auth/client.ts", additions: 4, deletions: 1, durationMs: 300 } }),
     agentEvent(22, "session-1w", "file_change.started", { itemId: "tool-1w-store", status: "inProgress", title: "store.rs", data: { path: "src/auth/store.rs", additions: 18, deletions: 6 } }),
     agentEvent(23, "session-2w", "tool.completed", { itemId: "tool-2w-read", status: "completed", title: "Read shell.md", data: { type: "readFile", path: "docs/deck/shell.md" } }),
     agentEvent(24, "session-2w", "file_change.started", { itemId: "tool-2w-edit", status: "inProgress", title: "shell.md", data: { path: "docs/deck/shell.md", additions: 12, deletions: 3 } }),
-    // The cut-off chat: a turn that started, edited one file and never finished.
     agentEvent(25, "session-interrupted", "message.completed", { itemId: "user-cut-off", role: "user", status: "completed", text: "Write the migration that adds the event ledger table, then backfill it." }),
     agentEvent(26, "session-interrupted", "message.completed", { itemId: "assistant-cut-off", role: "assistant", status: "completed", text: "Adding the table first, then the backfill in batches of 500." }),
     agentEvent(27, "session-interrupted", "file_change.completed", { itemId: "tool-cut-off", status: "completed", title: "ledger.sql", data: { path: "migrations/ledger.sql", additions: 24, deletions: 0 } })
   ]
 };
 
-/**
- * `?mockFirstRun` starts the browser mock as a new install: no projects,
- * workspaces, chats or events, and model setup not done, so the setup wizard
- * shows first and the first-run guide after it. Every folder connected then is
- * a Git repository. With `?mockFirstRun=plain` the default demo folder is a
- * plain folder and any other folder is a repository, so both paths can be seen.
- * A turn in this scenario records one file change, and a chat's changes are
- * only what its turns recorded.
- */
 function mockFirstRunScenario(): "repository" | "plain" | null {
   if (typeof location === "undefined") return null;
   const params = new URLSearchParams(location.search);
   if (!params.has("mockFirstRun")) return null;
   return params.get("mockFirstRun") === "plain" ? "plain" : "repository";
 }
-/** The folder mock mode's folder picker answers with. */
 export const MOCK_DEMO_FOLDER = "/Users/you/Developer/project";
-/** A second demo folder, for "Choose another folder". */
 export const MOCK_OTHER_DEMO_FOLDER = "/Users/you/Developer/another-project";
 if (mockFirstRunScenario()) {
   mockState = { projects: [], workspaces: [], sessions: [], events: [], agentEvents: [] };
-  // A new install has no groups either.
   resetMockProjectLayout({ groups: [], places: [] });
 }
-
 
 function agentEvent(id: number, sessionId: string, kind: string, fields: Partial<AgentEvent> = {}): AgentEvent {
   return { id, sessionId, sequence: id, protocolVersion: 1, kind: asWireKind(kind), itemId: null, role: null, status: null, title: null, text: null, data: {}, providerMeta: { adapter: "fake" }, createdAt: new Date().toISOString(), ...fields };
@@ -795,8 +695,6 @@ const MOCK_SPEND: [string, string, number[]][] = [
   ["Codex", "--chart-2", [0.07, 0.09, 0.06, 0.1, 0.08, 0.21, 0.09]],
   ["OpenCode", "--chart-3", [0.02, 0.01, 0.03, 0.02, 0.01, 0.05, 0.02]],
 ];
-/** A page the way an agent writes one for `html_render`: inline SVG, theme
- *  variables only, no background of its own. */
 function mockSpendPage(): string {
   const width = 640, height = 220, left = 40, bottom = 24, top = 8, max = 0.8;
   const step = (width - left) / MOCK_SPEND_DAYS.length, bar = step * 0.56;
@@ -823,7 +721,6 @@ svg{display:block;width:100%;height:auto}svg text{fill:var(--muted-foreground);f
 <div class="legend">${legend}</div><p>Sep 25 to Oct 1, at API rates, from the usage ledger.</p></body></html>`;
 }
 const MOCK_HTML_RENDER = { html: mockSpendPage(), title: "Daily spend by harness", height: 290 };
-/** One timed turn of the session-1 demo, between the drafted reply and the app turns. */
 const retryTurnAt = (entry: SessionEntry, seconds: number): SessionEntry => ({ ...entry, createdAt: new Date(Date.parse(now) + seconds * 1000).toISOString() });
 const RETRY_PATCHES = {
   policy: [
@@ -921,42 +818,21 @@ const demoEntries: SessionEntry[] = [
   forestEntry("entry-5b", "session-1", 7, "compaction", { schemaVersion: 1, summary: "Workers own isolated paths", firstRetainedEntryId: "entry-6b", tokensBefore: 9200, filesTouched: ["src-tauri/src/lib.rs"], reason: "phase_boundary", sourceAgent: "session-1" }, "entry-4b"),
   forestEntry("entry-6b", "session-1", 8, "branch.summary", { summary: "Selected isolated-worker branch" }, "entry-5b"),
   forestEntry("entry-7b", "session-1", 9, "worker.result", { status: "completed", summary: "Lifecycle implementation verified", decisions: ["Keep SQLite authoritative"], tests: ["130 Rust tests"] }, "entry-6b"),
-  // A pending write-scope approval: the normal cold-start state, carrying the
-  // machine-readable reason and its remediation.
   forestEntry("entry-8b", "session-1", 10, "approval.requested", { status: "pending", approvalType: "delegation_path_scope", approvalId: "delegation-path-scope:mock-turn-1:src/**", title: "Approve delegation write scope", objective: "Render Mermaid, math, and sandboxed HTML inline in chat", reason: "owned_path_provenance_required", remediation: "these write paths were proposed by the agent and were not explicitly authorized. Approve once for this turn, narrow the paths, or delegate read-only. A user message line of the form `Write scope: src/**` authorizes a scope without a card.", requestedOwnedPaths: ["src/components/**", "src/index.css"], writeMode: "isolated", role: "implementation" }, "entry-7b"),
-  // A background worker blocked on its own in-session approval, mirrored here
-  // because its card renders on a conversation nobody is looking at.
   forestEntry("entry-9b", "session-1", 11, "delegation.blocked", { role: "system", status: "waiting", title: "Implementation · strong needs your approval", text: "Run bun install to add the renderer dependencies?", data: { childBlocked: true, childSessionId: "session-1w", label: "Implementation · strong", objective: "Render Mermaid, math, and sandboxed HTML inline in chat", command: "bun install", cwd: "/tmp/bridge/worker-1w", ownedPaths: ["src/components/**"], orchestratorNotified: true } }, "entry-8b"),
-  // A workspace far behind its base branch, with the counts and the choice.
   forestEntry("entry-10b", "session-1", 12, "workspace.stale_base", { role: "system", status: "warning", title: "Workspace is 67 commits behind origin/main", text: "this workspace is 67 commit(s) behind and 1 ahead of origin/main, measured against a freshly fetched ref; that ref's newest commit is 0 day(s) old", data: { staleBase: true, phase: "workspace_open", choices: ["refresh", "continue"], divergence: { baseRef: "origin/main", baseCommit: "90ce51c", head: "2b43aaad9b36", branch: "bridge/task", ahead: 1, behind: 67, refAgeSeconds: 3600, fetchAttempted: true, fetched: true, dirty: false, unavailableReason: null } } }, "entry-9b"),
-  // A read, a diff-bearing edit and a command that reports its exit code, so
-  // `bun run dev` exercises the inline patch, the hunk fold bar, the "Explored"
-  // group label and the exit chip — not only the shapes that predate them.
   forestEntry("entry-11b", "session-1", 13, "tool.completed", { status: "completed", title: "Read tokenStore.ts", data: { type: "readFile", path: "src/auth/tokenStore.ts" } }, "entry-10b"),
   forestEntry("entry-12b", "session-1", 14, "file_change.completed", { status: "completed", title: "tokenStore.ts", data: { path: "src/auth/tokenStore.ts", additions: 9, deletions: 4, durationMs: 400, patch: MOCK_PATCH } }, "entry-11b"),
   forestEntry("entry-13b", "session-1", 15, "command.completed", { status: "completed", title: "bun test src/auth", data: { type: "commandExecution", command: "bun test src/auth", exitCode: 0, durationMs: 2400, aggregatedOutput: "bun test v1.1.34\n\n 42 pass\n 0 fail\nRan 42 tests across 6 files. [2.41s]" } }, "entry-12b"),
-  // Checks, so the dev mock shows the Verifying-style rows a build or test run
-  // draws: a passing cargo suite and a vite build.
   forestEntry("entry-13c", "session-1", 16, "command.completed", { status: "completed", title: "cargo test -p bridge-core", data: { type: "commandExecution", command: "cargo test -p bridge-core", exitCode: 0, durationMs: 48200, aggregatedOutput: "running 216 tests\n...\ntest result: ok. 216 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.10s" } }, "entry-13b"),
   forestEntry("entry-13d", "session-1", 17, "command.completed", { status: "completed", title: "bun run build", data: { type: "commandExecution", command: "bun run build", exitCode: 0, durationMs: 7100, aggregatedOutput: "vite v5.4.0 building for production...\n✓ 2143 modules transformed.\n✓ built in 6.76s" } }, "entry-13c"),
-  // The harness's own boundary, beside Bridge's `compaction` above. Two
-  // different facts on purpose: this one is the provider's context actually
-  // shrinking, that one is Bridge saving a summary for a later cold start.
   forestEntry("entry-14b", "session-1", 18, "context.compacted", { status: "completed", title: "Context compacted", data: { harness: "codex", trigger: "auto", preTokens: 184000, postTokens: 22500 } }, "entry-13d"),
-  // A page shown by Bridge's own `html_render` tool, so `bun run dev` shows a
-  // visual reply the way a Claude chat delivers it.
   forestEntry("entry-15b", "session-1", 19, "user.message", { text: "Chart what this week cost, by harness. Where did the spike come from?", itemId: "user-visual" }, "entry-14b"),
   forestEntry("entry-16b", "session-1", 20, "tool.completed", { status: "completed", title: "mcp__bridge__html_render", data: { type: "tool_use", name: "mcp__bridge__html_render", input: MOCK_HTML_RENDER, aggregatedOutput: "Shown to the reader above your reply as \"Daily spend by harness\" (290px tall). Do not mention or describe the page; reply with only what it does not already say." } }, "entry-15b"),
   forestEntry("entry-17b", "session-1", 21, "assistant.message", { text: "The spike is Sep 30, at roughly three times the daily average, and most of it is Claude: one long refactor that compacted twice." }, "entry-16b"),
-  // A message drafted by Bridge's own `outgoing_draft` tool, so `bun run dev`
-  // shows the Outgoing card the way a Claude chat delivers it.
   forestEntry("entry-18b", "session-1", 22, "user.message", { text: "Tell #dev in the deploy thread that staging is done and I'll watch errors before promoting.", itemId: "user-outgoing" }, "entry-17b"),
   forestEntry("entry-19b", "session-1", 23, "tool.completed", { status: "completed", title: "mcp__bridge__outgoing_draft", data: { type: "tool_use", name: "mcp__bridge__outgoing_draft", input: { to: { slack: { channel: "#dev", thread: "https://acme.slack.com/archives/C01/p1730000000" } }, body: "Deploy to staging is done \u2014 all checks green.", reason: "tell #dev the staging deploy finished" }, aggregatedOutput: JSON.stringify({ id: MOCK_OUTGOING_ID, state: "draft", destination: "Slack \u00b7 #dev \u00b7 thread" }) } }, "entry-18b"),
   forestEntry("entry-20b", "session-1", 24, "assistant.message", { text: "Drafted a reply for the #dev deploy thread. Edit or copy it from the card." }, "entry-19b"),
-  // A settled turn that edits four files across three folders, one of them
-  // twice and one of them new, then answers: `bun run dev` shows the turn's
-  // changes card and the turn line under its reply. Timed, so the card's
-  // caption and the Worked for header have a real span to agree on.
   ...MOCK_RETRY_TURN,
   forestEntry("entry-raw", "session-1", 34, "provider.unknown", { method: "provider/debug", raw: { trace: "collapsed" } }, "entry-retry-reply"),
   forestEntry("entry-app-user", "session-1", 35, "user.message", { text: "Build me a small app to find and message a teammate on Slack.", itemId: "user-app" }, "entry-raw"),
@@ -964,12 +840,7 @@ const demoEntries: SessionEntry[] = [
   forestEntry("entry-app-open-user", "session-1", 37, "user.message", { text: "Message Ada that the preview is ready.", itemId: "user-app-open" }, "entry-app-draft"),
   forestEntry("entry-app-open", "session-1", 38, "tool.completed", { status: "completed", title: "mcp__bridge__apps_open", data: { type: "tool_use", name: "mcp__bridge__apps_open", input: { app_id: "slack-dm" }, aggregatedOutput: JSON.stringify({ openId: MOCK_APP_OPEN_ID, contentHash: MOCK_APP_HASH }) } }, "entry-app-open-user")
 ];
-// Seed memory for the mock host: a spread the Memory surface can actually
-// render — pinned + accepted + proposed records, a supersession lineage, a
-// conflict group, and a tombstone. `bun run dev` and component tests read this.
-/** Core's page size for memory lists (`MAX_MEMORY_LIST_LIMIT`). */
 export const MEMORY_PAGE_SIZE = 50;
-/** Where a memory list page starts, from the previous page's `nextCursor`. */
 export interface MemoryPageRequest { cursor?: string; limit?: number }
 
 const MOCK_QUEUE_BODIES = [
@@ -1000,7 +871,6 @@ const MOCK_AGENT_REPLIES = [
   "The full suite passed. I'm bringing the branch onto current main and running the final checks there.",
 ];
 const mockKeptMemories = new Set<string>();
-/** Core compares a pin with its chat's transcript; the mock knows its own. */
 const mockCleanupSuggestions = (): MemoryCleanupSuggestion[] => mockMemoryRecords
   .filter(record => record.status === "active" && !mockKeptMemories.has(record.id) && MOCK_AGENT_REPLIES.includes(record.body))
   .map(record => ({ record: structuredClone(record), reason: "agent_reply" }));
@@ -1012,18 +882,14 @@ const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_b1e2", "Accent color for the app is orange.", "decision", "superseded", "user_explicit", { confidenceBps: 4200, conflictGroup: "design-direction", createdAt: "2026-08-10T09:00:00Z", validTo: "2026-08-21T09:00:00Z" }),
   memRecord("mem_a5aa", "No loud accents in chrome — orange and purple were rejected for the resting surface.", "constraint", "active", "user_explicit", { confidenceBps: 9000, conflictGroup: "design-direction", supersedes: "mem_b1e2", createdAt: "2026-08-21T09:00:00Z" }),
   memRecord("mem_c1f3", "Uses bun (not npm) for this repo's install, dev, test, and build scripts.", "fact", "active", "model_proposal", { confidenceBps: 7400, rationale: "observed across 6 sessions" }),
-  // An update from reconcile: approving it supersedes mem_c1f3.
   memRecord("mem_u1c3", "Uses bun for this repo's scripts and pnpm only for the docs site.", "fact", "proposed", "model_proposal", { confidenceBps: 8200, rationale: "[e41] Changed tooling", supersedes: "mem_c1f3" }),
   memRecord("mem_p1a8", "Read-only workers need an injected GH_TOKEN — the sandbox blocks the keychain.", "fact", "proposed", "model_proposal", { confidenceBps: 7100, rationale: "run 8821 · seen in 3 sessions" }),
   memRecord("mem_p2b5", "Prefers vitest -t filters over whole-file runs while triaging.", "preference", "proposed", "model_proposal", { confidenceBps: 6200, rationale: "run 8813" }),
   memRecord("mem_p3c7", "Check the upstream tracker before deep-diving a security-hunt candidate.", "constraint", "proposed", "agent_proposal", { rationale: "The person said to keep this for every future hunt." }),
-  // Agent replies an old "Remember this" saved whole, which the clean-up finds.
   ...MOCK_AGENT_REPLIES.map((body, index) => memRecord(`mem_j${index}`, body, "preference", "active", "user_explicit", { createdAt: `2026-08-0${index + 1}T09:00:00Z` })),
   memRecord("mem_d1c9", "Sprint-scoped: land the onboarding picker before Friday.", "constraint", "deleted", "model_proposal", { confidenceBps: 3000, createdAt: "2026-08-05T09:00:00Z", validTo: "2026-08-18T09:00:00Z" }),
   memRecord("mem_r1e4", "Keeps the staging database on Postgres 15 until the upgrade lands.", "fact", "expired", "model_proposal", { confidenceBps: 7800, rationale: "retired after 90 days unused", createdAt: "2026-05-02T09:00:00Z", validTo: "2026-08-20T09:00:00Z" }),
   memRecord("mem_r2b8", "Reviews land on Tuesdays and Thursdays.", "decision", "expired", "model_proposal", { confidenceBps: 8100, createdAt: "2026-04-14T09:00:00Z", validTo: "2026-08-12T09:00:00Z" }),
-  // A long review queue, so mock mode shows the paged Review tab the way a
-  // real account with months of extraction does.
   ...Array.from({ length: 135 }, (_, index) => memRecord(
     `mem_q${String(index).padStart(3, "0")}`,
     MOCK_QUEUE_BODIES[index % MOCK_QUEUE_BODIES.length],
@@ -1034,8 +900,6 @@ const mockMemoryRecords: MemoryRecord[] = [
   )),
 ];
 
-// Deterministic packet-injection audit over the recall-eligible ids — the mock
-// stand-in for `memory_retrieval_audits`. Feeds the recall stats.
 const RECALL_ELIGIBLE = ["mem_a1c4", "mem_a2f7", "mem_a3b0", "mem_a4d9", "mem_a5aa", "mem_c1f3"];
 function buildMockAudit(ids: string[]): PacketInjection[] {
   const audit: PacketInjection[] = [];
@@ -1057,7 +921,6 @@ const mockActivityLog: MemoryActivityEntry[] = [
   { source: "extraction", status: "completed", applied: 1, refused: 0, at: daysAgo(6) },
 ];
 let mockMemoryInsights: MemoryInsightsResult = { status: "empty" };
-/** A night's report for mock mode: a merge, an expiry, an approval and a rejection. */
 const mockDreamRecord = (id: string, body: string, status: string, extra: { kind?: string; pin?: boolean; expiresAt?: string } = {}) =>
   ({ id, body, status, kind: extra.kind ?? "preference", pin: extra.pin ?? false, ...(extra.expiresAt ? { expiresAt: extra.expiresAt } : {}) });
 const mockDreams: Record<string, MemoryDreamReport> = {
@@ -1080,7 +943,6 @@ const mockDreams: Record<string, MemoryDreamReport> = {
 };
 let mockConsolidationMode = "propose";
 let mockDreamHour = 3;
-/** Mark changes undone in mock mode and keep the Activity tally in step. */
 function mockUndo(runId: string, indexes: number[]): MemoryDreamUndoResult {
   const report = mockDreams[runId];
   if (!report) throw new Error(`No dream has the id '${runId}'.`);
@@ -1101,14 +963,11 @@ let mockExtractionSettings: MemoryExtractionSettings = {
   mode: "propose",
   lastRun: { status: "completed", proposalCount: 2, knownCount: 3, observedTokens: 4180, spendMicrousd: 2100, updatedAt: daysAgo(0.1) },
 };
-/** Like the ledger: approving an update supersedes the memory it replaces. */
 function mockSupersedeTarget(record: MemoryRecord) {
   const target = record.supersedes ? mockMemoryRecords.find(item => item.id === record.supersedes && item.status === "active") : undefined;
   if (target) target.status = "superseded";
 }
 let mockMemoryModelPin: MemoryModelChoice | undefined;
-/** Like the host: the pin, then the new-chat default, then the standard
- * choice, skipping any harness that cannot run a tool-free turn. */
 function mockMemoryModel(): MemoryModelSettings {
   const skipped: SkippedMemoryModel[] = [];
   const consider = (harness: string, model: string | null | undefined, source: MemoryModelSource) => {
@@ -1187,9 +1046,6 @@ const mockPendingAdoption: WorkerRepositoryBinding = {
   detail: null, createdAt: now, updatedAt: now,
 };
 
-// Three shapes worth seeing without the desktop app: one collectable, one that
-// nothing may touch because its work is unadopted, and one a developer made by
-// hand that Bridge reports but never reclaims.
 let mockWorktrees: WorktreeInventoryEntry[] = [
   {
     id: "wt-1", kind: "worker", repoRoot: "/tmp/bridge/session-supervisor",
@@ -1224,9 +1080,6 @@ let mockWorktrees: WorktreeInventoryEntry[] = [
     createdAt: now, lastUsedAt: now, idleSeconds: 2 * 3_600,
   },
 ];
-// Usage roll-up for the browser host: three harnesses over the last week, with
-// one unpriced Codex model so the screen's provenance notes have something to
-// say, and one imported source that is only partially covered.
 const mockUsagePricing: UsagePricingStatus = { status: "bundled", source: "litellm", snapshotDate: "2026-08-30", fetchedAt: null, knownModels: 259, overrides: 0 };
 let mockPriceOverrides: UsagePriceOverride[] = [];
 function mockUsageBucket(day: string, harness: string, model: string, scale: number, costSource: UsageBucket["costSource"] = "model_priced"): UsageBucket {
@@ -1296,9 +1149,6 @@ const mockMeterRegistry: MeterRegistry = {
   nominalIntervalSeconds: 300,
   attribution: "Meter math ported from steipete/CodexBar (MIT)",
 };
-// Browser-mode stand-in for the Time tab: deterministic days (lighter at
-// weekends, agents two to four times your time), plus whatever this tab's
-// own tracker reported today. Never shown inside Tauri.
 const mockPresenceMinutes = new Set<number>();
 function mockScreenTime(params: ScreenTimeParams): UsageScreenTimeResult {
   const shift = (day: string, delta: number) => {
@@ -1318,8 +1168,6 @@ function mockScreenTime(params: ScreenTimeParams): UsageScreenTimeResult {
   if (today) today.humanSeconds += mockPresenceMinutes.size * 60;
   const humanSeconds = days.reduce((sum, day) => sum + day.humanSeconds, 0);
   const agentSeconds = days.reduce((sum, day) => sum + day.agentSeconds, 0);
-  // Split the range across projects and harnesses by fixed shares, rounded
-  // to whole minutes, the remainder on the first.
   const split = (total: number, shares: number[]) => {
     const parts = shares.map(share => Math.floor((total / 60) * share) * 60);
     parts[0] += total - parts.reduce((sum, part) => sum + part, 0);
@@ -1373,12 +1221,8 @@ function mockScreenTime(params: ScreenTimeParams): UsageScreenTimeResult {
   };
 }
 
-// Browser-mode stand-in for the Insights tab: the shape a real run returns,
-// with figures that exercise every chart. Never shown inside Tauri.
 let mockInsights: UsageInsightsResult | null = null;
 function mockUsageInsights(params: InsightsParams): UsageInsightsResult {
-  // Like the daemon: without `refresh` this only reads, and a fresh install
-  // has nothing to read.
   if (!params.refresh) return mockInsights ? structuredClone(mockInsights) : { status: "empty", windowDays: params.windowDays };
   const days = Array.from({ length: Math.min(params.windowDays, 30) }, (_, index) => {
     const at = new Date(Date.now() - (Math.min(params.windowDays, 30) - 1 - index) * 86_400_000);
@@ -1425,8 +1269,6 @@ function mockUsageInsights(params: InsightsParams): UsageInsightsResult {
   return structuredClone(mockInsights);
 }
 
-// Storage mocks: a believable home folder, so `bun run dev` and the page's
-// tests exercise drilling in, protected rows, and deletion.
 const MOCK_HOME = "/Users/demo";
 const GB = 1_000_000_000;
 const mockDiskEntry = (parent: string, name: string, sizeBytes: number, kind = "directory", protectedReason: string | null = null): DiskEntry => ({
@@ -1467,7 +1309,6 @@ const mockSuggestionSizes: Array<[string, string, string, string, string, string
   ["app-caches", "App caches", "caches", "Library/Caches", "review", "Every app's cache. Apps rebuild them, though a few sign you out."],
   ["downloads", "Downloads", "files", "Downloads", "review", "Installers and files you downloaded."],
 ];
-/** Folders the guard lets go only one item at a time. */
 const MOCK_WHOLE_FOLDER_ONLY: Record<string, string> = { downloads: STANDARD, "app-caches": "macOS and apps expect this folder to exist. Delete what is inside it instead." };
 const mockTrashedSuggestions = new Set<string>();
 const MOCK_SUGGESTION_BYTES: Record<string, number> = { "xcode-derived-data": 23.5 * GB, simulators: 14.2 * GB, docker: 31 * GB, npm: 3.3 * GB, "xdg-cache": 9.2 * GB, "app-caches": 12.8 * GB, downloads: 18.4 * GB };
@@ -1493,27 +1334,21 @@ const mockWorktreeUsage: WorktreeUsage = {
   ],
 };
 
-/** A demo chat's live workers need runtime rows, or its Agents pane is empty. */
 function mockChildRuntimes(sessionId: string): SessionForestSnapshot["workerRuntimes"] {
   return mockState.sessions
     .filter(item => item.parentSessionId === sessionId && item.kind === "worker")
     .map(item => ({ sessionId: item.id, parentSessionId: sessionId, lifecycleState: item.status === "working" ? "working" : "completed", taskFamily: "documentation", compatibilityKey: "demo", resultStatus: "pending", retryCount: 0, warmUntil: null, worktreePath: `/tmp/bridge/${item.id}`, worktreeBranch: `bridge/${item.id}`, lastResult: null, lastActivityAt: now, progressSummary: "editing docs/deck/shell.md", updatedAt: now }));
 }
-/** An opened worker's own runtime row, as its parent's forest carries it, so the worker's pane can show the result it reported. */
 function mockOwnRuntime(session: BridgeState["sessions"][number] | undefined): SessionForestSnapshot["workerRuntimes"] {
   const parent = session?.parentSessionId ? mockForests[session.parentSessionId] : undefined;
   return parent?.workerRuntimes.filter(runtime => runtime.sessionId === session?.id) ?? [];
 }
-/** The mock backend's `limit`: the newest entries, with the window it
- * reports, exactly as the daemon pages them. */
 function mockForestPage(forest: SessionForestSnapshot, limit?: number): SessionForestSnapshot {
   if (limit === undefined || forest.entries.length <= limit) return forest;
   const entries = forest.entries.slice(-Math.max(1, limit));
   return { ...forest, entries, entryWindow: { ...forest.entryWindow, returned: entries.length } };
 }
 
-/** The mock backend's earlier page: the entries just before one, on its own
- * branch, oldest first, exactly as the daemon walks them. */
 export function mockEarlierEntries(entries: readonly SessionEntry[], beforeEntryId: string, limit = 400): EarlierEntries {
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const page: SessionEntry[] = [];
@@ -1534,14 +1369,6 @@ function mockForest(sessionId: string): SessionForestSnapshot {
   mockForests[sessionId] = created;
   return structuredClone(created);
 }
-/**
- * `?mockLoad` starts the browser mock the way a heavy day looks: a sidebar of
- * chats, several of them streaming at once, and a long transcript in the
- * first one ("Load chat 1"). `scripts/bench-composer-typing.mjs` types into it
- * to time keystrokes. `?mockLoad=chats:60,running:8,turns:400` overrides the
- * defaults. `running` counts the other chats that stream; `live:1` makes the
- * long chat stream too, as when a follow-up is typed during its reply.
- */
 export type MockLoad = { chats: number; running: number; turns: number; live: number };
 export function parseMockLoad(search: string): MockLoad | null {
   const params = new URLSearchParams(search);
@@ -1583,7 +1410,6 @@ function applyMockLoad(load: MockLoad) {
     branch: `bridge/load-${index + 1}`, path: `/Users/you/Developer/load/${index + 1}`, status: "ready" as const, dirtyFiles: index,
     additions: 10 * index, deletions: index, createdAt: now,
   }));
-  // Newest first, so "Load chat 1" heads the sidebar.
   const startedAt = (index: number) => new Date(Date.now() + 60_000 - index * 60_000).toISOString();
   const streams = (index: number) => index === 0 ? load.live === 1 : index <= load.running;
   const sessions: BridgeState["sessions"] = Array.from({ length: load.chats }, (_, index) => {
@@ -1599,7 +1425,6 @@ function applyMockLoad(load: MockLoad) {
   mockState.projects.push(project);
   mockState.workspaces.push(...workspaces);
   mockState.sessions.push(...sessions);
-  // The long chat's history, as the forest the daemon would return.
   const sessionId = "load-1";
   const entries: SessionEntry[] = [];
   for (let turn = 0; turn < load.turns; turn += 1) {
@@ -1609,8 +1434,6 @@ function applyMockLoad(load: MockLoad) {
   }
   const forest = mockForest(sessionId);
   mockForests[sessionId] = { ...forest, entries, leaves: entries.slice(-1), head: { ...forest.head!, activeEntryId: entries.at(-1)?.id ?? forest.head!.activeEntryId }, entryWindow: { returned: entries.length, total: entries.length, trimmedPayloads: 0 } };
-  // Each running chat streams a reply at about twenty frames a second, with a
-  // tool call every couple of seconds: what a live turn sends.
   const streaming = sessions.filter((_, index) => streams(index));
   if (typeof window === "undefined" || streaming.length === 0) return;
   let tick = 0;
@@ -1633,11 +1456,6 @@ if (mockLoad) applyMockLoad(mockLoad);
 
 let mockChatSearchSettings: ChatSearchSettings = { deepSearch: true, model: null };
 
-/**
- * The mock funnel: every word must appear in a top-level demo chat's title,
- * workspace, or messages. Good enough for `bun run dev` to exercise both the
- * index-only card list and the "searching deeper" state.
- */
 async function mockSearchChats(query: string, options: { limit?: number; deep?: boolean }): Promise<SearchChatsResult> {
   const terms = query.toLowerCase().split(/[^a-z0-9]+/).filter(term => term.length > 1);
   const limit = options.limit ?? 4;
@@ -1688,8 +1506,6 @@ async function mockSearchChats(query: string, options: { limit?: number; deep?: 
     toolCalls: 1,
   };
 }
-/** Mock windows derived from the mock agent tree, so the Context pane and
- *  ring have something honest to draw outside Tauri. */
 function mockContextWindows(sessionId: string): ContextWindowsResult {
   const tree: BridgeState["sessions"] = [];
   const visit = (id: string, depth: number) => {
@@ -1773,8 +1589,6 @@ function mockContextBreakdown(sessionId: string): ContextBreakdownResult {
 }
 function snapshot() { return structuredClone(mockState); }
 
-/** Mock project archive: each archived project with the chats (and their
- *  workers) its archive put away, kept so Restore can bring them back. */
 let mockArchivedProjects: { workspace: BridgeState["workspaces"][number]; archivedAt: string; chats: number; sessions: BridgeState["sessions"] }[] = [];
 function emitState() { stateListeners.forEach(listener => listener()); }
 function emitMemoryChanged(scopeKey: string) { memoryListeners.forEach(listener => listener({ scopeKey })); }
@@ -1782,17 +1596,12 @@ const mockAutoPlans = new Map<string, AutoPlanProposal>();
 
 function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent> = {}) {
   const event = agentEvent(nextEventId++, sessionId, kind, fields);
-  // After the stored history too, as the core's log is: a demo chat's forest
-  // runs past its seeded frames, and a message sent into it belongs at the end.
   const stored = mockForests[sessionId]?.entries.map(entry => entry.sequence) ?? [];
   event.sequence = Math.max(0, ...mockState.agentEvents.filter(item => item.sessionId === sessionId).map(item => item.sequence), ...stored) + 1;
   mockState.agentEvents.push(event);
-  // Cloned per listener so no subscriber can mutate the stored row or another
-  // subscriber's copy — the same isolation a wire round-trip gives.
   agentListeners.forEach(listener => listener(structuredClone(event)));
 }
 
-/** Mock `!` runs: one at a time per chat, settled after a short beat. */
 const mockShellRuns = new Map<string, { itemId: string; command: string; timer: ReturnType<typeof setTimeout> }>();
 
 function mockRunShellCommand(sessionId: string, typed: string): RunShellCommandResult {
@@ -1827,8 +1636,6 @@ function mockStopShellCommand(sessionId: string, itemId: string): boolean {
   return true;
 }
 
-/** Mock process Stop: the open task's latest snapshot ends as `stopped` a
- *  beat later, the way a provider reports the exit after accepting the call. */
 const mockStoppingTasks = new Set<string>();
 
 function mockStopBackgroundTask(sessionId: string, itemId: string): boolean {
@@ -1916,13 +1723,9 @@ function saveMockProfiles(profiles: ModelProfileDraft[]): ModelSetupState {
   return structuredClone(mockModelSetup);
 }
 
-// Legacy task-action fixtures are separate from the empty browser activity feed.
 const workBoardObserved = (secondsAgo: number): string =>
   new Date(Date.now() - secondsAgo * 1000).toISOString();
 
-/// Suggested-work rows the browser fallback can act on, so the task half of the board is
-/// developable without the desktop app. Mutable on purpose: an action has to visibly do
-/// something or the affordance cannot be exercised.
 const mockWorkTasks: WorkTask[] = [
   {
     id: "task-v1:slack-work-1",
@@ -1968,9 +1771,6 @@ const mockWorkTasks: WorkTask[] = [
   },
 ];
 
-// Work settings for the browser fallback. Starts unconfigured, the fresh-install
-// state, and flips to configured when the mock write runs — so the Settings
-// surface's whole round-trip is exercisable without the desktop app.
 let mockWorkSettings: WorkSettingsSnapshot = {
   configured: false,
   settings: {
@@ -1983,8 +1783,6 @@ let mockWorkSettings: WorkSettingsSnapshot = {
   },
 };
 
-// Suggestion (inline typeahead) settings for the browser fallback. Off by
-// default, same as a fresh install's stored default.
 let mockSuggestionSettings: SuggestionSettingsSnapshot = {
   configured: false,
   settings: { enabled: false, provider: "claude", model: "haiku" },
@@ -2026,11 +1824,6 @@ function browserWorkBoard(): WorkBoard {
       : { state: "not_configured", detail: null },
   };
 }
-
-// ── Connector surface mocks ─────────────────────────────────────────────────
-// What `bun run dev` and the component tests see. Synthetic on purpose: the
-// real surface reads a live account, and a fixture that quoted one would put a
-// stranger's message in this repository. Shapes match the wire contract exactly.
 
 function mockConnectorList(): ConnectorListResult {
   return {
@@ -2126,8 +1919,6 @@ const mockConnectorItems: ConnectorInboxItem[] = [
     kind: "threadReply",
     text: "the dock pane spacing looks right to me now, shipping it",
     receivedAt: new Date(Date.now() - 21 * 60_000).toISOString(),
-    // Deliberately un-carded: this is what a notification looks like while its
-    // render run is still in flight, and what it stays as if that run fails.
     state: "pending",
   }),
 ];
@@ -2137,13 +1928,6 @@ const connectorCardListeners = new Set<(payload: ConnectorCardReadyPayload) => v
 const connectorResolvedListeners = new Set<(payload: ConnectorItemResolvedPayload) => void>();
 const connectorInboxListeners = new Set<(payload: { family: string }) => void>();
 
-/**
- * Replay one arrival in mock mode so `bun run dev` shows the actual sequence —
- * a toast in Bridge's own wording, then the harness-rendered headline replacing
- * it in place a beat later. Without this, mock mode could only ever show the
- * resting state, and the part of the feature most worth reviewing is the part
- * that happens when nobody asked for it.
- */
 let mockArrivalScheduled = false;
 function scheduleMockConnectorArrival(): void {
   if (mockArrivalScheduled || typeof window === "undefined") return;
@@ -2196,9 +1980,6 @@ function mockConnectorAct(itemKey: string, action: ConnectorActionRequest, appro
   const item = mockConnectorItems.find(candidate => candidate.itemKey === itemKey);
   if (!item) return { status: "refused", reason: "that message is no longer in the inbox" };
   if (item.state === "resolved") return { status: "refused", reason: "this message has already been dealt with" };
-  // The same two-call shape as the host: an undecided call is refused and hands
-  // back the effect, so the mock exercises the real approval flow rather than
-  // letting the UI shortcut it.
   if (approved === undefined) {
     const destination = item.kind === "directMessage" || item.channelLabel === item.author
       ? item.author
@@ -2222,8 +2003,6 @@ function mockConnectorDismiss(itemKey: string): ConnectorDismissResult {
   return { dismissed: true };
 }
 
-/// The default reviewer instructions the mock reports; the real text lives in
-/// `bridge_core::reviewer_settings` and reaches the UI through the result.
 let mockLimitRecovery: LimitRecoverySettings = { mode: "off", backup: null };
 const MOCK_REVIEWER_PROMPT = "Review pull request #{number} in this repository and post a concise, constructive review as a comment. Do not approve, merge, request changes, or close the PR.";
 
@@ -2234,11 +2013,9 @@ function mockNotifyView(sessionId?: string): DelegationNotifySettingsView {
   return { level: sessionOverride ?? mockNotifyGlobal, globalLevel: mockNotifyGlobal, sessionOverride };
 }
 
-/** The Rust default: no stored row means on. */
 const MOCK_EARLY_COMPACTION_DEFAULT = true;
 let mockEarlyCompactionGlobal = MOCK_EARLY_COMPACTION_DEFAULT;
 const mockEarlyCompactionOptOuts = new Set<string>();
-/** The Rust rule covers a top-level direct chat of each harness. The host decides the scope. */
 function mockEarlyCompactionEligible(sessionId: string): boolean {
   const chat = mockState.sessions.find(item => item.id === sessionId);
   return chat !== undefined && chat.kind === "direct" && !chat.parentSessionId && !chat.depth;
@@ -2249,9 +2026,6 @@ function mockEarlyCompactionView(sessionId?: string): EarlyCompactionSettings {
   return { enabled: mockEarlyCompactionGlobal && !sessionOptedOut, globalEnabled: mockEarlyCompactionGlobal, sessionOptedOut, sessionEligible };
 }
 
-// Workflows in mock mode: an in-memory store that follows the Rust rules the
-// screens depend on (a revision per save, approval cleared by any widening,
-// a stale revision refused). Validation proper is Rust's.
 const mockWorkflowOptions: WorkflowOptions = {
   harnesses: [
     { id: "claude", label: "Claude Code", available: true, connectorsAllowed: true, connectorsReason: null, worktreeAllowed: true, defaultModel: "haiku",
@@ -2282,12 +2056,10 @@ const mockWorkflowDefinition: WorkflowDefinition = {
   notify: { onSuccess: false },
 };
 
-/** The largest export the import reads, as Rust's `MAX_IMPORT_BYTES`. */
 export const MAX_WORKFLOW_IMPORT_BYTES = 2 * 1024 * 1024;
 export const WORKFLOW_IMPORT_TOO_LARGE = "This file is larger than 2 MiB. Export fewer workflows at a time and import each file.";
 const NOT_AN_EXPORT = "This isn't an n8n or Zapier export. Export the workflow as JSON from n8n, or your Zaps from Zapier's settings, and try again.";
 
-/** Mock mode cannot translate: one draft per workflow, named, with a note. */
 function mockWorkflowImport(content: string, projectId: string | null): WorkflowImportResult {
   let parsed: unknown;
   try {
@@ -2324,8 +2096,6 @@ let mockWorkflows: Workflow[] = [{
   createdAt: "2026-10-27T09:00:00Z", updatedAt: "2026-10-27T09:00:00Z",
 }];
 
-// Mock mode's `workflows/run_changed`, so the sidebar count follows mark-read
-// the way it does against the daemon.
 const mockWorkflowRunListeners = new Set<(payload: { run: WorkflowRun }) => void>();
 let mockWorkflowRuns: WorkflowRun[] = [{
   id: "run-morning-1", workflowId: "wf-morning-brief", revisionId: "wf-morning-brief-r1", triggerKind: "schedule", missedSlots: 0,
@@ -2333,7 +2103,6 @@ let mockWorkflowRuns: WorkflowRun[] = [{
   sessionId: null, quotaUnknown: false, costMicrousd: 40000, tokens: 18200, unread: true,
   scheduledFor: "2026-10-28T03:30:00.000Z", startedAt: "2026-10-28T03:30:02.000Z", finishedAt: "2026-10-28T03:31:14.000Z", createdAt: "2026-10-28T03:30:01.000Z",
 }];
-// A run waiting on a write, so the run view shows its transcript and a card.
 mockWorkflowRuns.unshift({
   id: "run-morning-2", workflowId: "wf-morning-brief", revisionId: "wf-morning-brief-r1", triggerKind: "manual", missedSlots: 0,
   dryRun: false, status: "waiting_approval", failureCode: null, summary: null, sessionId: "wf-run-session", quotaUnknown: false,
@@ -2347,8 +2116,6 @@ mockState.agentEvents.push(
   agentEvent(9004, "wf-run-session", "assistant.message", { role: "assistant", text: "Three mentions need replies. I drafted a note to #team to say I'm on it." }),
   agentEvent(9005, "wf-run-session", "permission.requested", { status: "pending", title: "Use claude_ai_Slack · slack_send_message?", data: { tool_name: "mcp__claude_ai_Slack__slack_send_message", tool_input: { channel: "#team", text: "On it: replying to the three threads this morning." } } }),
 );
-// A multi-step workflow: Claude reads Slack, Codex fixes the code in a
-// worktree, Claude files what changed in Linear. Its run is on step 2.
 mockWorkflows.push({
   id: "wf-slack-fixes", enabled: true, disabledReason: null, revisionId: "wf-slack-fixes-r1", revision: 1,
   approved: true, approvedAt: "2026-10-29T09:00:00Z", createdAt: "2026-10-29T09:00:00Z", updatedAt: "2026-10-29T09:00:00Z",
@@ -2383,9 +2150,6 @@ mockState.agentEvents.push(
   agentEvent(9103, "wf-steps-codex", "command.started", { data: { toolName: "rg -n 'lastRow' src/export" } }),
   agentEvent(9104, "wf-steps-codex", "assistant.message", { role: "assistant", text: "Found it: the export loop stops one row early. Fixing it and adding a test." }),
 );
-// A workflow the Engineering team shares: read-only for this member, off and
-// unapproved until they approve it for themselves. Its last run could not
-// confirm the membership, so `bun run dev` shows that failure too.
 mockWorkflows.push({
   id: "wf-team-standup", enabled: false, disabledReason: "synced", revisionId: "wf-team-standup-r1", revision: 1,
   approved: false, approvedAt: null, approvedByMe: false, myAlwaysAllow: [],
@@ -2404,11 +2168,8 @@ mockWorkflowRuns.unshift({
   startedAt: null, finishedAt: "2026-10-30T09:05:00.000Z", createdAt: "2026-10-30T09:05:00.000Z",
 });
 
-/** Which team copy each of the person's own workflows became, by team, as `shared_from` does. */
 const mockSharedFrom = new Map<string, string>();
 
-/** Mock mode's `workflows/share_workflow`: only into a team the person can
- *  write, and sharing again updates that team's copy instead of adding one. */
 function mockShareWorkflow(workflowId: string, teamOwnerId: string): ShareWorkflowResult {
   const source = mockRequireWorkflow(workflowId);
   if (source.owner) throw new Error("Only your own workflows can be shared with a team.");
@@ -2437,7 +2198,6 @@ function mockShareWorkflow(workflowId: string, teamOwnerId: string): ShareWorkfl
   return { workflowId: id, teamOwnerId: team.id, teamName: team.name };
 }
 
-/** What the mock apps' badges count, from the other mocks, with core's rules. */
 function mockBadgeCounts(): MockBadgeCounts {
   return {
     workflows: mockWorkflowRuns.filter(run => run.status === "waiting_approval" || (run.unread && run.status !== "running" && run.status !== "queued")).length,
@@ -2448,7 +2208,6 @@ function mockBadgeCounts(): MockBadgeCounts {
 
 let mockWorkflowSettings: WorkflowSettingsSnapshot = { configured: false, settings: { paused: false, quotaReservePercent: 25, maxConcurrentRuns: 2 } };
 
-/** The mock's mirror of `workflows::widens`. */
 function mockWorkflowWidens(previous: WorkflowDefinition, next: WorkflowDefinition): boolean {
   if (previous.projectId !== next.projectId) return true;
   if (previous.steps.map(step => step.harness).join("\n") !== next.steps.map(step => step.harness).join("\n")) return true;
@@ -2462,7 +2221,6 @@ function mockWorkflowWidens(previous: WorkflowDefinition, next: WorkflowDefiniti
     const old = (previous.grants ?? []).find(candidate => candidate.server === grant.server);
     return !old || (grant.read && !old.read) || (grant.write === "ask" && old.write === "never");
   });
-  // "Always allow" is a person's grant, never part of the definition: it does not widen.
   return grantWidens;
 }
 
@@ -2485,7 +2243,6 @@ function mockWorkflowSummary(workflow: Workflow): WorkflowSummary {
   };
 }
 
-/** Mock mode's previews: a week of plausible events, so the editor can show them. */
 function mockTriggerPreview(trigger: WorkflowTrigger): WorkflowTriggerPreview {
   if (trigger.kind !== "event") return { supported: false, reason: "Only an event trigger has a preview", windowDays: 7, matches: 0, samples: [], note: null };
   const github = trigger.event.startsWith("github_");
@@ -2500,7 +2257,6 @@ function mockTriggerPreview(trigger: WorkflowTrigger): WorkflowTriggerPreview {
   return { supported: true, reason: null, windowDays: 7, matches, samples: Array.from({ length: Math.min(matches, 3) }, (_, index) => sample(index)), note: null };
 }
 
-/** Mock mode's templates, from the mock connectors. */
 function mockTemplates(): WorkflowTemplate[] {
   const connected = (word: string) => mockWorkflowOptions.servers.find(server => server.id.toLowerCase().includes(word));
   const make = (id: string, name: string, description: string, app: string | null, trigger: WorkflowTrigger, instructions: string, needsProject = false): WorkflowTemplate => {
@@ -2512,7 +2268,6 @@ function mockTemplates(): WorkflowTemplate[] {
         files: needsProject ? "worktree" : "none", notify: { onSuccess: true }, steps: [{ harness: "claude", model: "haiku", instructions }] },
     };
   };
-  // Offered to org owners and admins only; the mock person is one.
   const orgDigest: WorkflowTemplate = {
     id: "weekly-org-digest", name: "Weekly org digest", description: "Every Monday at 9:00, a written insight on Acme's agent usage, sent to its digest channels.",
     needs: [], missing: [], needsProject: false, ready: true,
@@ -2566,7 +2321,6 @@ export const mockWorkflowApi = {
     mockWorkflows = mockWorkflows.map(workflow => workflow.id === workflowId ? next : workflow);
     return { workflow: structuredClone(next) };
   },
-  // Take back one of the person's "always allow" grants: no revision, approval kept.
   revokeAlwaysAllow(workflowId: string, toolIdentity: string): WorkflowSnapshot {
     const current = mockRequireWorkflow(workflowId);
     const next = { ...current, myAlwaysAllow: (current.myAlwaysAllow ?? []).filter(identity => identity !== toolIdentity) };
@@ -2579,14 +2333,11 @@ export const mockWorkflowApi = {
     return { workflow: structuredClone(next) };
   },
   remove(workflowId: string): void {
-    // A team's workflow is deleted for the team, by a person who may write it.
     const workflow = mockRequireWorkflow(workflowId);
     if (workflow.owner && workflow.readOnly !== false) throw new Error("This workflow is shared by a team, so it cannot be deleted here. Turn it off, or leave the team.");
     mockWorkflows = mockWorkflows.filter(workflow => workflow.id !== workflowId);
     mockWorkflowRuns = mockWorkflowRuns.filter(run => run.workflowId !== workflowId);
   },
-  // Mock mode has no runner, so a run settles the way the desktop app's does
-  // without one: failed, with the reason.
   run(workflowId: string, requestId: string, dryRun: boolean): RunWorkflowResult {
     const workflow = mockRequireWorkflow(workflowId);
     if (!workflow.enabled) throw new Error(`${workflow.definition.name} cannot run: it is turned off`);
@@ -2611,7 +2362,6 @@ export const mockWorkflowApi = {
 let mockImportJob: ImportJob | null = null;
 const mockImportListeners = new Set<(job: ImportJob) => void>();
 
-/** Mock mode: a 24-file import that finishes in a few seconds. */
 function startMockImport(tool: string): ImportJob {
   if (mockImportJob?.status === "running") return mockImportJob;
   const now = new Date().toISOString();
@@ -2629,7 +2379,6 @@ function startMockImport(tool: string): ImportJob {
   return job;
 }
 
-/** Mock-mode tools: Claude Code, Codex and OpenCode found with history, and every ADE Bridge imports from found too. */
 function mockImportSources(): ImportSourcesDetection {
   return {
     detectedAt: new Date().toISOString(),
@@ -2646,70 +2395,46 @@ function mockImportSources(): ImportSourcesDetection {
 }
 
 export const bridgeApi = {
-  /** Who is signed in to Bridge itself. No method here carries a token: the
-   *  host keeps the session, and the webview only learns who it belongs to. */
   accountStatus: async (): Promise<AccountStatus> => hasBackend() ? call("account/account_status") : mockAccountStatus(),
-  /** Starts a sign-in and answers the page to open in the system browser. */
   beginAccountSignIn: async (): Promise<BeginAccountSignIn> => hasBackend() ? call("account/begin_account_sign_in") : mockBeginAccountSignIn(),
   cancelAccountSignIn: async (): Promise<AccountStatus> => hasBackend() ? call("account/cancel_account_sign_in") : mockCancelAccountSignIn(),
   signOutAccount: async (): Promise<AccountStatus> => hasBackend() ? call("account/sign_out_account") : mockSignOutAccount(),
-  /** What this Mac sends of the person's agent work to the organization that
-   *  manages them, and how the uploads are going. */
   telemetryStatus: async (): Promise<TeamTelemetryStatus> => hasBackend() ? call("account/telemetry_status") : mockTelemetryStatus(),
-  /** Refetch hint: read `accountStatus` again. Carries nothing. */
   onAccountChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("account/changed", () => handler());
     return onMockAccountChanged(handler);
   },
-  /** What Bridge Cloud sync is doing, per collection. */
   syncStatus: async (): Promise<SyncStatus> => hasBackend() ? call("sync/sync_status") : mockSyncStatus(),
   setSyncCollection: async (collection: string, enabled: boolean): Promise<SyncStatus> => hasBackend() ? call("sync/set_sync_collection", { collection, enabled }) : mockSetSyncCollection(collection, enabled),
-  /** The person read that their company manages their cloud copy; sync resumes. */
   acknowledgeManagedNotice: async (): Promise<SyncStatus> => hasBackend() ? call("sync/acknowledge_managed_notice") : mockAcknowledgeManagedNotice(),
-  /** The person read what their company now records of their agent work. */
   acknowledgeTelemetryNotice: async (): Promise<SyncStatus> => hasBackend() ? call("sync/acknowledge_telemetry_notice") : mockAcknowledgeTelemetryNotice(),
   listSyncDevices: async (): Promise<SyncDevices> => hasBackend() ? call("sync/list_sync_devices") : mockListSyncDevices(),
   revokeSyncDevice: async (deviceId: string): Promise<SyncDevices> => hasBackend() ? call("sync/revoke_sync_device", { deviceId }) : mockRevokeSyncDevice(deviceId),
-  /** Deletes what Bridge Cloud holds. Nothing on this Mac changes. */
   deleteCloudData: async (): Promise<SyncStatus> => hasBackend() ? call("sync/delete_cloud_data") : mockDeleteCloudData(),
-  /** Organizations and teams the signed-in person belongs to. */
   listCloudOwners: async (): Promise<CloudOwners> => hasBackend() ? call("sync/list_cloud_owners") : mockListCloudOwners(),
   leaveCloudOwner: async (ownerId: string): Promise<CloudOwners> => hasBackend() ? call("sync/leave_cloud_owner", { ownerId }) : mockLeaveCloudOwner(ownerId),
   shareTasteRule: async (recordId: string, teamOwnerId: string): Promise<ShareTasteRuleResult> => hasBackend() ? call("sync/share_taste_rule", { recordId, teamOwnerId }) : mockShareTasteRule(recordId, teamOwnerId),
-  /** Propose a rule to a team or the organization for an admin to decide (#1440). */
   proposePlaybook: async (params: ProposePlaybookParams): Promise<Playbook> => hasBackend() ? call("sync/propose_playbook", params) : mockProposePlaybook(params),
   listMyPlaybooks: async (orgId: string): Promise<MyPlaybooks> => hasBackend() ? call("sync/list_my_playbooks", { orgId }) : mockListMyPlaybooks(),
-  /** Proposals chats drafted on this Mac, waiting for the person to send or discard. */
   listPlaybookDrafts: async (): Promise<PlaybookDrafts> => hasBackend() ? call("sync/list_playbook_drafts") : mockListPlaybookDrafts(),
   resolvePlaybookDraft: async (params: ResolvePlaybookDraftParams): Promise<ResolvePlaybookDraftResult> => hasBackend() ? call("sync/resolve_playbook_draft", params) : mockResolvePlaybookDraft(params),
-  /** An admin's agent drafts one rule for a team from its last 28 days (#1440): minutes, one or two hidden turns. */
   draftOrgPlaybook: async (params: DraftOrgPlaybookParams): Promise<UsageDraftOrgPlaybookResult> => hasBackend() ? call("usage/draft_org_playbook", params) : mockDraftOrgPlaybook(params),
-  /** The person's paired iPhones and this Mac's forwarding switches. Asks Bridge Cloud; signed out it answers at once. */
   listCompanions: async (): Promise<CompanionList> => hasBackend() ? call("companion/list_companions") : mockListCompanions(),
-  /** A single-use pairing link (valid ten minutes) and its QR code. */
   beginCompanionPairing: async (): Promise<CompanionPairing> => hasBackend() ? call("companion/begin_companion_pairing") : mockBeginCompanionPairing(),
   removeCompanion: async (companionId: string): Promise<CompanionList> => hasBackend() ? call("companion/remove_companion", { companionId }) : mockRemoveCompanion(companionId),
-  /** Local only: what this Mac forwards. */
   saveCompanionSettings: async (settings: CompanionSettings): Promise<CompanionSettings> => hasBackend() ? call("companion/save_companion_settings", { settings }) : mockSaveCompanionSettings(settings),
   sendCompanionTest: async (): Promise<CompanionTestResult> => hasBackend() ? call("companion/send_companion_test") : mockSendCompanionTest(),
-  /** The phone listener on this Mac's network, its addresses and the paired phones. */
   phoneLinkStatus: async (): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/phone_link_status") : mockPhoneLinkStatus(),
   savePhoneLinkSettings: async (settings: PhoneLinkSettings): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/save_phone_link_settings", { settings }) : mockSavePhoneLinkSettings(settings),
-  /** A single-use pairing link (valid ten minutes) and its QR code. Replaces the previous one. */
   createPhoneOffer: async (): Promise<PhoneOffer> => hasBackend() ? call("phone/create_phone_offer") : mockCreatePhoneOffer(),
-  /** Withdraw a code nobody has used yet, so it stops working now. */
   cancelPhoneOffer: async (deviceId: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/cancel_phone_offer", { deviceId }) : mockCancelPhoneOffer(deviceId),
   renamePhoneDevice: async (deviceId: string, name: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/rename_phone_device", { deviceId, name }) : mockRenamePhoneDevice(deviceId, name),
   revokePhoneDevice: async (deviceId: string): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/revoke_phone_device", { deviceId }) : mockRevokePhoneDevice(deviceId),
-  /** A new key for this Mac: every phone must pair again. */
   resetPhoneLink: async (): Promise<PhoneLinkStatus> => hasBackend() ? call("phone/reset_phone_link") : mockResetPhoneLink(),
-  /** Refetch hint: read `syncStatus` and `listSyncDevices` again. Carries nothing. */
   onSyncChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("sync/changed", () => handler());
     return onMockSyncChanged(handler);
   },
-  /** The app preferences record (theme, skin, transcript display). The core
-   *  keeps it so a chat or another window can change it; see `appPreferences.ts`. */
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
   saveAppPreferences: async (values: AppPreferenceValues): Promise<AppPreferences> => {
     if (hasBackend()) return call("config/save_app_preferences", { values });
@@ -2720,7 +2445,6 @@ export const bridgeApi = {
     }
     return mockAppPreferences;
   },
-  /** Refetch hint: the record moved, whoever moved it. Carries no values. */
   onAppPreferencesChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("config/app_preferences_changed", () => handler());
     appPreferenceListeners.add(handler);
@@ -2729,14 +2453,12 @@ export const bridgeApi = {
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),
   saveChatDefaults: async (params: SaveChatDefaultsParams): Promise<ChatDefaultsView> => {
     if (hasBackend()) return call("config/save_chat_defaults", params);
-    // Like the host: an unpinned memory model follows the new-chat model.
     const result = mockSaveDefaults(mockState,params); emitState(); emitMemoryChanged("account:local"); return result;
   },
   resolveChatSettings: async (params: ResolveChatSettingsParams): Promise<ResolvedChatSettings> => hasBackend() ? call("sessions/resolve_chat_settings", params) : Promise.resolve(mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params)),
   createConfiguredChat: async (params: CreateConfiguredChatParams): Promise<ConfiguredChatResult> => {
     if (hasBackend()) return call("sessions/create_configured_chat", params);
     const settings = mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params);
-    // The host's own refusal, so the mock never starts what the app cannot.
     if (params.incognito && (params.workspaceId || params.autoMode || settings.target.kind !== "direct" || settings.createWorktree)) throw new Error("Incognito chats are direct chats outside a project, with no agent, Auto mode or worktree");
     const id=crypto.randomUUID();
     if (params.toolSelection) mockSaveFirstToolChoice(id,settings.model,params.toolSelection);
@@ -2745,7 +2467,6 @@ export const bridgeApi = {
   },
   createConfiguredChatSession: async (params: CreateConfiguredChatSessionParams): Promise<ConfiguredChatSessionResult> => {
     if (hasBackend()) return call("sessions/create_configured_chat_session", params);
-    // Mock mode issues no reservations, so a reserved id never reaches it.
     const { reservedId: _reservedId, ...legacyParams } = params;
     const legacy = await bridgeApi.createConfiguredChat(legacyParams);
     const session = legacy.state.sessions.find(item => item.id === legacy.sessionId);
@@ -2765,12 +2486,6 @@ export const bridgeApi = {
     const next={revision:current.revision+1,settings:{...current.settings,access:params.access,activeTurnInput:params.activeTurnInput}};
     mockSessionSettings.set(params.sessionId,next);emitState();return structuredClone(next);
   },
-  /**
-   * Start the Claude harness for a new chat draft while the person types. A
-   * missed prewarm is a cold launch, never an error: mock mode, a failure, and
-   * a host without the method all resolve `skipped`. `unsupported` marks the
-   * last, so a caller can stop asking for the life of the connection.
-   */
   prewarmChat: async (params: PrewarmChatParams): Promise<PrewarmChatAnswer> => {
     if (!hasBackend()) return { outcome: "skipped", reason: "unavailable" };
     try {
@@ -2779,7 +2494,6 @@ export const bridgeApi = {
       return { outcome: "skipped", reason: "unavailable", ...(isMissingMethod(error) ? { unsupported: true } : {}) };
     }
   },
-  /** The draft closed: stop its warm process. Never throws; a cancel that did nothing says so. */
   cancelChatPrewarm: async (reservedId: string): Promise<CancelChatPrewarmResult> => {
     if (!hasBackend()) return { cancelled: false };
     try {
@@ -2788,9 +2502,7 @@ export const bridgeApi = {
       return { cancelled: false };
     }
   },
-  /** The tools of a chat, or of a draft with no chat yet. The read starts no process. */
   chatTools: async (params: GetChatToolsParams): Promise<GetChatToolsResult> => hasBackend() ? call("sessions/get_chat_tools", params) : Promise.resolve(mockChatTools(mockState, params)),
-  /** A refusal is a result, not an error: the old choice stays. A stale revision throws. */
   updateChatTools: async (params: UpdateChatToolsParams): Promise<UpdateChatToolsResult> => hasBackend() ? call("sessions/update_chat_tools", params) : Promise.resolve(mockUpdateChatTools(mockState, params)),
   installCodexUpdate: (): Promise<void> => hasBackend()
     ? unit(call("health/install_codex_update"))
@@ -2856,12 +2568,10 @@ export const bridgeApi = {
     if (selected.has("mock-history-2")) candidates.push(candidate("mock-history-2", { kind: "conversation", title: "Add a README for the discount fix", normalizedPayload: { messageCount: 6 }, diagnostics: [{ code: "excluded_attachment", severity: "warning", classification: "documented", message: "1 attachment: image too large or not an image; the message text was kept", recovery: null, sourceLabel: "projects/demo/session-2.jsonl" }] }));
     return Promise.resolve({ candidates });
   },
-  /** How an imported chat would continue, before the first send. */
   importContinuation: (sessionId: string): Promise<ImportContinuation> => {
     if (hasBackend()) return call("imports/import_continuation", { sessionId });
     return Promise.resolve({ mode: "history", reason: "Mock mode has no Claude Code sessions to resume." });
   },
-  /** Continue an imported chat in a new chat that branches from it. */
   continueImportedChat: async (sessionId: string): Promise<ContinuedImportedChat> => {
     if (hasBackend()) return call("imports/continue_imported_chat", { sessionId });
     const source = mockState.sessions.find(session => session.id === sessionId);
@@ -2874,7 +2584,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("imports/detect_import_sources");
     return Promise.resolve(mockImportSources());
   },
-  /** Import everything from one tool in the background; returns at once. */
   startImport: (tool: string): Promise<ImportJob> => {
     if (hasBackend()) return call("imports/start_import", { tool });
     return Promise.resolve(startMockImport(tool));
@@ -2883,7 +2592,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("imports/import_status");
     return Promise.resolve({ job: mockImportJob ?? undefined });
   },
-  /** A background import's progress after every batch, and its end. */
   onImportProgress: async (handler: (job: ImportJob) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<ImportJob>("imports/progress", handler);
     mockImportListeners.add(handler);
@@ -2909,7 +2617,6 @@ export const bridgeApi = {
   },
   connectorList: (refresh = false): Promise<ConnectorListResult> =>
     hasBackend() ? call("connectors/connector_list", { refresh }) : Promise.resolve(mockConnectorList()),
-  /** `viewing` only from the open Inbox: it keeps ingress polling (paid). */
   connectorInbox: (limit?: number, viewing = false): Promise<ConnectorInboxResult> =>
     hasBackend() ? call("connectors/connector_inbox", { limit: limit ?? null, viewing }) : Promise.resolve(mockConnectorInbox()),
   connectorAct: (itemKey: string, action: ConnectorActionRequest, approved?: boolean): Promise<ConnectorActResult> =>
@@ -2940,41 +2647,28 @@ export const bridgeApi = {
     hasBackend() ? call("github/github_repository", { workspaceId }) : Promise.resolve(mockGithubRepository()),
   githubMergeConfig: (workspaceId: string): Promise<GithubMergeConfigResult> =>
     hasBackend() ? call("github/github_merge_config", { workspaceId }) : Promise.resolve(mockGithubMergeConfig()),
-  /** One image or video from a GitHub body, fetched with the signed-in
-   *  account. Only for media the webview could not load on its own. */
   githubMedia: (workspaceId: string, url: string): Promise<GithubMediaResult> =>
     hasBackend() ? call("github/github_media", { workspaceId, url }) : mockGithubMedia(url),
-  /** Records the action server-side and issues a single-use approval. */
   prepareGithubAct: (workspaceId: string, action: GithubAction): Promise<GithubPrepareActResult> =>
     hasBackend() ? call("github/github_prepare_act", { workspaceId, action }) : Promise.resolve(mockPrepareGithubAct(workspaceId, action)),
-  /** Runs the stored action once; a missing, used or expired approval is declined. */
   executeGithubAct: (workspaceId: string, approvalId: string): Promise<GithubActResult> =>
     hasBackend() ? call("github/github_act", { workspaceId, approvalId }) : Promise.resolve(mockExecuteGithubAct(workspaceId, approvalId)),
-  /** Prepare then execute, so a component needs one call. */
   githubAct: async (workspaceId: string, action: GithubAction): Promise<GithubActResult> => {
     const { approvalId } = await bridgeApi.prepareGithubAct(workspaceId, action);
     return bridgeApi.executeGithubAct(workspaceId, approvalId);
   },
   githubReview: (workspaceId: string, number: number, harness: string, sessionId?: string): Promise<GithubReviewResult> =>
     hasBackend() ? call("github/github_review", { workspaceId, number, harness, sessionId }) : Promise.resolve(mockGithubReview(number, harness)),
-  // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
-  // preview has no runner and no GitHub, so it lists nothing and starts nothing
-  // rather than inventing a job.
   startReview: (params: { workspaceId: string; number: number; harnesses?: string[]; trigger?: ReviewTrigger }): Promise<ReviewJobResult> =>
     hasBackend()
       ? call("reviews/start_review", { workspaceId: params.workspaceId, number: params.number, harnesses: params.harnesses ?? null, trigger: params.trigger ?? null })
       : Promise.reject(new Error(REVIEWS_NEED_DESKTOP)),
   listReviews: (workspaceId: string, number?: number): Promise<ReviewJobList> =>
     hasBackend() ? call("reviews/list_reviews", { workspaceId, number: number ?? null }) : Promise.resolve({ jobs: [] }),
-  /** The Reviews dashboard: every review of the last `days` (all time when
-   *  absent), of one repository (`owner/name`) when given. The preview has no
-   *  reviews, so it answers with an empty overview. */
   reviewOverview: (days?: number, repository?: string): Promise<ReviewOverview> =>
     hasBackend()
       ? call("reviews/review_overview", { days: days ?? null, repository: repository ?? null })
       : Promise.resolve(emptyReviewOverview()),
-  /** What a review's passes did: Bridge's request, the reviewer's messages,
-   *  each tool and command. The preview has no reviewer, so it has none. */
   reviewActivity: (jobId: string): Promise<ReviewActivityList> =>
     hasBackend() ? call("reviews/review_activity", { jobId }) : Promise.resolve({ entries: [] }),
   onReviewActivity: (handler: (payload: { jobId: string; entry: ReviewActivityEntry }) => void): Promise<UnlistenFn> =>
@@ -2985,10 +2679,8 @@ export const bridgeApi = {
     hasBackend() ? call("reviews/cancel_review", { jobId }) : Promise.reject(new Error(`No review job ${jobId}`)),
   retryReview: (jobId: string): Promise<ReviewJobResult> =>
     hasBackend() ? call("reviews/retry_review", { jobId }) : Promise.reject(new Error(`No review job ${jobId}`)),
-  /** Keep, drop or edit findings of a drafted review, all or none. */
   decideReview: (jobId: string, decisions: ReviewFindingDecisionInput[]): Promise<ReviewFindingList> =>
     hasBackend() ? call("reviews/decide_review", { jobId, decisions }) : Promise.reject(new Error(`No review job ${jobId}`)),
-  /** Post a drafted review's kept and edited findings as one comment review. */
   postReview: (jobId: string): Promise<ReviewJobResult> =>
     hasBackend() ? call("reviews/post_review", { jobId }) : Promise.reject(new Error(`No review job ${jobId}`)),
   onReviewJobUpdated: (handler: (payload: { job: ReviewJob }) => void): Promise<UnlistenFn> =>
@@ -3006,41 +2698,28 @@ export const bridgeApi = {
     hasBackend() ? call("github/github_checkout", { workspaceId, number }) : Promise.resolve(mockGithubCheckout(workspaceId, number)),
   githubConnect: (workspaceId: string, remoteUrl: string): Promise<GithubConnectResult> =>
     hasBackend() ? call("github/github_connect", { workspaceId, remoteUrl }) : Promise.resolve(mockGithubConnect(remoteUrl)),
-  /** The PRs attached to one chat, newest first. `refresh` bypasses the short
-   * server caches — a reopened chat or a manual retry. */
   githubSessionPrs: (sessionId: string, refresh = false): Promise<GithubSessionPrsResult> =>
     hasBackend() ? call("github/github_session_prs", { sessionId, refresh }) : Promise.resolve(mockGithubSessionPrs(sessionId)),
-  /** Every chat's linked PRs for the chat list; snapshot-only unless `refresh`. */
   githubSidebarPrs: (refresh = false): Promise<GithubSidebarPrsResult> =>
     hasBackend() ? call("github/github_sidebar_prs", { refresh }) : Promise.resolve(mockGithubSidebarPrs()),
-  /** A chat's drafted messages, oldest first, discarded ones included. */
-  // Apps: core's manifests, their state on this Mac, pins and badges.
   listApps: async (): Promise<ListAppsResult> =>
     hasBackend() ? call("apps/list_apps") : mockListApps(mockBadgeCounts()),
   getPersonalAppDraft: async (params: GetPersonalAppDraftParams): Promise<PersonalAppDraft> =>
     hasBackend() ? call("apps/get_personal_app_draft", params) : mockGetPersonalAppDraft(params),
   getPersonalAppOpen: async (params: GetPersonalAppOpenParams): Promise<PersonalAppOpen> =>
     hasBackend() ? call("apps/get_personal_app_open", params) : mockGetPersonalAppOpen(params),
-  /** One call from an opened app; a write first returns `approvalRequired`. */
   callPersonalAppTool: async (params: CallPersonalAppToolParams): Promise<PersonalAppCallResult> =>
     hasBackend() ? call("apps/call_personal_app_tool", params) : mockCallPersonalAppTool(params),
-  /** The person opens one of their apps in its own pane. Only this UI calls it. */
   openPersonalAppSurface: async (appId: string): Promise<PersonalAppSurfaceOpen> =>
     hasBackend() ? call("apps/open_personal_app_surface", { appId }) : mockOpenPersonalAppSurface(appId),
-  /** The person's own app in one block of their page (A9). Close it with `closePersonalAppSurface`. */
   openPageAppBlock: async (params: OpenPageAppBlockParams): Promise<PersonalAppSurfaceOpen> =>
     hasBackend() ? call("apps/open_page_app_block", params) : mockOpenPersonalAppSurface(params.appId),
-  /** The pane closed: its open, and any write waiting in it, go. */
   closePersonalAppSurface: async (openId: string): Promise<ClosePersonalAppSurfaceResult> =>
     hasBackend() ? call("apps/close_personal_app_surface", { openId }) : mockClosePersonalAppSurface(openId),
   deletePersonalApp: async (id: string): Promise<ListPersonalAppsResult> =>
     hasBackend() ? call("apps/delete_personal_app", { id }) : mockDeletePersonalApp(id),
   previewPersonalAppTool: async (params: PreviewPersonalAppToolParams): Promise<unknown> =>
     hasBackend() ? call("apps/preview_personal_app_tool", params) : mockPreviewPersonalAppTool(params),
-  /** Whether a live app preview is isolated from the network, WebRTC
-   *  included, which CSP cannot block. Only the Mac app can switch WebRTC off
-   *  (see preview_isolation.rs); a browser tab cannot, so it is refused live
-   *  reads. Mock mode has only fake data. */
   isolateAppPreviews: async (): Promise<boolean> => {
     if (isTauri()) return invoke<boolean>("isolate_app_previews").then(value => value === true, () => false);
     return !hasBackend();
@@ -3051,8 +2730,6 @@ export const bridgeApi = {
     hasBackend() ? call("apps/set_app_pinned", { id, pinned }) : mockSetAppPinned(id, pinned, mockBadgeCounts()),
   setAppEnabled: async (id: string, enabled: boolean): Promise<ListAppsResult> =>
     hasBackend() ? call("apps/set_app_enabled", { id, enabled }) : mockSetAppEnabled(id, enabled, mockBadgeCounts()),
-  /** Refetch hint: an app was turned on or off or pinned, or a badge moved.
-   *  The mock fires it for its own badge sources too, as core does. */
   onAppsChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("apps/changed", () => handler());
     const relay = () => handler();
@@ -3062,7 +2739,6 @@ export const bridgeApi = {
     mockWorkflowRunListeners.add(relay);
     return () => { offApps(); offTrails(); memoryListeners.delete(relay); mockWorkflowRunListeners.delete(relay); };
   },
-  // Trails: one page per piece of work. Mock mode serves demo trails.
   listTrails: (includeArchived = false): Promise<ListTrailsResult> =>
     hasBackend() ? call("trails/list_trails", { includeArchived }) : Promise.resolve(mockListTrails(includeArchived)),
   readTrail: (trailId: string, refresh = false): Promise<ReadTrailResult> =>
@@ -3077,30 +2753,22 @@ export const bridgeApi = {
     hasBackend() ? call("trails/remove_trail_member", { trailId, member }) : Promise.resolve().then(() => mockRemoveTrailMember(trailId, member)),
   previewTrailBrief: (trailId: string): Promise<PreviewTrailBriefResult> =>
     hasBackend() ? call("trails/preview_trail_brief", { trailId }) : Promise.resolve().then(() => mockPreviewTrailBrief(trailId)),
-  /** What a person can put on the trail by hand, by kind, newest first. */
   listTrailCandidates: (trailId: string, kind: TrailMemberKind, query?: string): Promise<ListTrailCandidatesResult> =>
     hasBackend() ? call("trails/list_trail_candidates", { trailId, kind, query: query?.trim() || undefined }) : Promise.resolve().then(() => mockListTrailCandidates(trailId, kind, query)),
   carryTrailBrief: (trailId: string, sessionId: string, items: string[]): Promise<CarryTrailBriefResult> =>
     hasBackend() ? call("trails/carry_trail_brief", { trailId, sessionId, items }) : Promise.resolve().then(() => mockCarryTrailBrief(trailId, sessionId, items)),
   listOutgoing: (sessionId: string): Promise<ListOutgoingResult> =>
     hasBackend() ? call("outgoing/list_outgoing", { sessionId }) : Promise.resolve(mockListOutgoing(sessionId)),
-  /** Edit a draft and/or apply its fixable style rules, against the revision
-   * the editor saw. A stale revision is refused. */
   updateOutgoing: (id: string, revision: number, body?: string, applyFixes = false, attachments?: string[]): Promise<UpdateOutgoingResult> =>
     hasBackend() ? call("outgoing/update_outgoing", { id, revision, body, applyFixes, attachments }) : mockUpdateOutgoing(id, revision, body, applyFixes, attachments),
-  /** One image a draft carries, read and checked again by the core. */
   readOutgoingAttachment: (id: string, index: number): Promise<ReadOutgoingAttachmentResult> =>
     hasBackend() ? call("outgoing/read_outgoing_attachment", { id, index }) : mockReadOutgoingAttachment(id, index),
-  /** Review the exact send, then approve it once with the returned token. */
   sendOutgoing: (id: string, revision: number, approved?: boolean, approvalToken?: string): Promise<SendOutgoingResult> =>
     hasBackend() ? call("outgoing/send_outgoing", { id, revision, approved, approvalToken }) : mockSendOutgoing(id, revision, approved, approvalToken),
-  /** The rendered text to put on the clipboard; marks the draft copied. */
   copyOutgoing: (id: string, revision: number): Promise<CopyOutgoingResult> =>
     hasBackend() ? call("outgoing/copy_outgoing", { id, revision }) : mockCopyOutgoing(id, revision),
   discardOutgoing: (id: string): Promise<DiscardOutgoingResult> =>
     hasBackend() ? call("outgoing/discard_outgoing", { id }) : mockDiscardOutgoing(id),
-  /** Attach a chat to a PR by URL or number; verified server-side against the
-   * chat's workspace repository. */
   githubAttachPr: (sessionId: string, reference: string): Promise<GithubAttachPrResult> =>
     hasBackend() ? call("github/github_attach_pr", { sessionId, reference }) : mockGithubAttachPr(sessionId, reference),
   searchGithubRepos: (query: string): Promise<SearchGithubReposResult> =>
@@ -3145,9 +2813,6 @@ export const bridgeApi = {
   browserSkills: (): Promise<BrowserSkill[]> => hasBackend() ? call("browser/browser_skills") : Promise.resolve([]),
   configureRemoteBrowser: async (config: RemoteBrowserConfig | null): Promise<void> => { if (hasBackend()) return unit(call("browser/configure_remote_browser", { config })); mockBrowserBridge.remoteProvider = config; },
   startRemoteBrowser: (initialUrl: string): Promise<Record<string, unknown>> => hasBackend() ? call("browser/start_remote_browser", { initialUrl }) as Promise<Record<string, unknown>> : Promise.resolve({ id: "mock-remote", initialUrl }),
-  // Browser clones. In the desktop app these hit the real runtime through the
-  // `clones/*` wire methods; outside it (dev, tests) they drive the in-memory
-  // fixture above so the surface is exercisable without Tauri.
   browserCloneState: async (sessionId?: string): Promise<BrowserCloneSnapshot> => {
     if (hasBackend() && sessionId) return cloneSnapshotFromWire(await call("clones/clone_state", { sessionId }));
     return structuredClone(mockBrowserClone);
@@ -3169,8 +2834,6 @@ export const bridgeApi = {
     };
     return structuredClone(mockBrowserClone);
   },
-  // The person's input into a clone they have taken over (click, scroll, typing,
-  // a login key). Coordinates are a fraction of the viewport.
   cloneInput: async (sessionId: string, input: CloneInputEvent): Promise<void> => {
     if (hasBackend()) { await call("clones/clone_input", { sessionId, input }); return; }
   },
@@ -3191,8 +2854,6 @@ export const bridgeApi = {
     if (mockBrowserClone.pendingApproval?.id === approvalId) mockBrowserClone = { ...mockBrowserClone, pendingApproval: null, status: allow ? "acting" : "waiting_for_you" };
   },
   cloneRequests: async (): Promise<import("./protocol/generated/protocol").CloneRequest[]> => hasBackend() ? call("clones/clone_requests") : [],
-  // API keys the agent uses through Bridge without reading them. Nothing here
-  // ever returns a value; the mock keeps names and sites only.
   listApiKeys: async (): Promise<ApiKeysSnapshot> => hasBackend() ? call("keys/list_api_keys") : mockApiKeysSnapshot(),
   saveApiKey: async (params: SaveApiKeyParams): Promise<ApiKeysSnapshot> => {
     if (hasBackend()) return call("keys/save_api_key", params);
@@ -3216,8 +2877,6 @@ export const bridgeApi = {
     mockCloneSettings = { ...settings, defaultSignInPath: settings.defaultBrowser === "safari" ? "sign_in_inside" : settings.defaultSignInPath };
     return { connected: true, settings: { ...mockCloneSettings } };
   },
-  // The person answers an agent's clone request. Allow builds the clone and lets
-  // the agent act; deny drops it.
   resolveCloneRequest: async (sessionId: string, allow: boolean, requestId: string, settings: CloneSettings): Promise<BrowserCloneSnapshot> => {
     if (settings.defaultBrowser === "safari") settings = { ...settings, defaultSignInPath: "sign_in_inside" };
     if (hasBackend()) return cloneSnapshotFromWire(await call("clones/resolve_clone_request", { sessionId, allow, requestId, browser: settings.defaultBrowser ?? "chrome", signInPath: settings.defaultSignInPath, ttlMinutes: settings.ttlMinutes, agentVision: settings.agentVision ?? true }));
@@ -3249,8 +2908,6 @@ export const bridgeApi = {
     return consent.targets.map(provider => ({ provider, action: consent.action, success: true, message: `${consent.action} completed`, error: null }));
   },
   automationCatalog: (): Promise<AutomationCatalog> => hasBackend() ? call("automations/automation_catalog") as Promise<AutomationCatalog> : Promise.resolve(structuredClone(mockAutomations)),
-  // Workflows: repeatable jobs on the user's own harness. Validation, approval
-  // and widening are Rust's; the mock mirrors only what the screens rely on.
   listWorkflows: async (): Promise<WorkflowList> => {
     if (hasBackend()) return call("workflows/list_workflows");
     return mockWorkflowApi.list();
@@ -3275,20 +2932,15 @@ export const bridgeApi = {
     if (hasBackend()) return call("workflows/set_workflow_enabled", { workflowId, enabled });
     return mockWorkflowApi.setEnabled(workflowId, enabled);
   },
-  // Share one of the person's own, project-free workflows with a team. The
-  // team gets the definition only: no "always allow" grants, no approvals.
   shareWorkflow: async (workflowId: string, teamOwnerId: string): Promise<ShareWorkflowResult> => {
     if (hasBackend()) return call("workflows/share_workflow", { workflowId, teamOwnerId });
     return mockShareWorkflow(workflowId, teamOwnerId);
   },
-  // "Copy to personal": a new personal workflow from a (shared) workflow's
-  // current definition, approved by nobody.
   copyWorkflowToPersonal: async (workflowId: string): Promise<SaveWorkflowResult> => {
     if (hasBackend()) return call("workflows/copy_workflow_to_personal", { workflowId });
     const source = (await bridgeApi.getWorkflow(workflowId)).workflow;
     return bridgeApi.saveWorkflow(null, source.definition);
   },
-  // Take back one of the current person's "always allow" grants on a workflow.
   revokeAlwaysAllow: async (workflowId: string, toolIdentity: string): Promise<WorkflowSnapshot> => {
     if (hasBackend()) return call("workflows/revoke_always_allow", { workflowId, toolIdentity });
     return mockWorkflowApi.revokeAlwaysAllow(workflowId, toolIdentity);
@@ -3297,13 +2949,10 @@ export const bridgeApi = {
     if (hasBackend()) return call("workflows/workflow_options");
     return structuredClone(mockWorkflowOptions);
   },
-  // Run now. `requestId` makes a double click one run. A dry run may be
-  // tried on a past event from `previewWorkflowTrigger`.
   runWorkflow: async (workflowId: string, requestId: string, dryRun = false, event: WorkflowEventSample | null = null): Promise<RunWorkflowResult> => {
     if (hasBackend()) return call("workflows/run_workflow", event ? { workflowId, requestId, dryRun, event } : { workflowId, requestId, dryRun });
     return mockWorkflowApi.run(workflowId, requestId, dryRun);
   },
-  // What an event trigger would have done in the last week.
   previewWorkflowTrigger: async (trigger: WorkflowTrigger): Promise<WorkflowTriggerPreview> => {
     if (hasBackend()) return call("workflows/preview_workflow_trigger", { trigger });
     return mockTriggerPreview(trigger);
@@ -3312,7 +2961,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("workflows/list_workflow_templates");
     return { templates: mockTemplates() };
   },
-  // Ask Claude afresh which connectors it has, for the editor's Refresh.
   refreshWorkflowConnectors: async (): Promise<WorkflowOptions> => {
     if (hasBackend()) return call("workflows/refresh_workflow_connectors");
     return structuredClone(mockWorkflowOptions);
@@ -3338,8 +2986,6 @@ export const bridgeApi = {
     mockWorkflowSettings = { configured: true, settings: { ...settings } };
     return structuredClone(mockWorkflowSettings);
   },
-  // Draft a workflow from a sentence: a tool-less model turn, then Rust's own
-  // rules decide what survives. Nothing is saved.
   draftWorkflowFromText: async (text: string, projectId: string | null = null): Promise<WorkflowDraftResult> => {
     if (hasBackend()) return call("workflows/draft_workflow_from_text", { text, projectId });
     const definition = structuredClone(mockWorkflowDefinition);
@@ -3350,8 +2996,6 @@ export const bridgeApi = {
     definition.expectedResult = "";
     return { draft: { definition, notes: ["Drafting needs the desktop app, so this is your sentence as written. Fill in the rest below."] } };
   },
-  // Draft from an n8n or Zapier export: Rust translates it without a model
-  // and without reading its credentials. Nothing is saved.
   draftWorkflowFromImport: async (content: string, projectId: string | null = null): Promise<WorkflowImportResult> => {
     if (new TextEncoder().encode(content).length > MAX_WORKFLOW_IMPORT_BYTES) {
       throw new Error(WORKFLOW_IMPORT_TOO_LARGE);
@@ -3359,7 +3003,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("workflows/draft_workflow_from_import", { content, projectId });
     return mockWorkflowImport(content, projectId);
   },
-  // Draft from a chat: its first request, its agent, and the servers it used.
   draftWorkflowFromSession: async (sessionId: string): Promise<WorkflowDraftResult> => {
     if (hasBackend()) return call("workflows/draft_workflow_from_session", { sessionId });
     const session = mockState.sessions.find(candidate => candidate.id === sessionId);
@@ -3370,8 +3013,6 @@ export const bridgeApi = {
     definition.grants = [];
     return { draft: { definition, notes: [`Made from the chat "${definition.name}". Check the instructions read as a standing job, then set when it runs.`] } };
   },
-  // "Always allow for this workflow" on a run's pending card: answers the card
-  // and records the tool as this person's grant. No revision, no approval.
   alwaysAllowWorkflowTool: async (workflowId: string, sessionId: string, eventId: number, toolIdentity: string): Promise<AlwaysAllowToolResult> => {
     if (hasBackend()) return call("workflows/always_allow_tool", { workflowId, sessionId, eventId, toolIdentity });
     throw new Error("Approving a workflow run's tool requires the desktop app.");
@@ -3442,18 +3083,11 @@ export const bridgeApi = {
     if (action === "authenticate") entry.authenticationState = "connected";
     return { provider, pluginId, action, success: true, message: `${action} completed`, error: null };
   },
-  // ── agents: the managed runtime lifecycle ─────────────────────────────────
-  //
-  // Thin pass-throughs. Every question the UI asks — which copy would launch, is
-  // it Bridge's to remove — is answered by a field in these responses, so no
-  // ownership logic is reimplemented here.
   listManagedAgents: (): Promise<ManagedAgentList> =>
     hasBackend() ? call("agents/list_managed_agents") : Promise.resolve(structuredClone(mockManagedAgents)),
   inspectManagedAgent: (agentId: string): Promise<ManagedAgentInspection> => {
     if (hasBackend()) return call("agents/inspect_managed_agent", { agentId });
     const status = mockManagedAgents.agents.find(agent => agent.agentId === agentId);
-    // Reject rather than substituting another agent: silently answering about the
-    // wrong runtime is the kind of mock that hides a real bug.
     if (!status) return Promise.reject(new Error(`${agentId} is not a built-in agent`));
     return Promise.resolve({ status: structuredClone(status), receipt: null, externalRuntime: null });
   },
@@ -3464,10 +3098,6 @@ export const bridgeApi = {
   uninstallManagedAgent: (agentId: string): Promise<ManagedAgentOperationResult> =>
     hasBackend() ? call("agents/uninstall_managed_agent", { agentId }) : mockManagedOperation(agentId, "uninstall"),
 
-  // ── agents: the ACP Registry ───────────────────────────────────────────────
-  //
-  // Every snapshot also teaches the app the logos and names of installed
-  // registry agents, so a chat on one draws its mark everywhere.
   acpRegistry: (): Promise<AcpRegistrySnapshot> =>
     remembered(hasBackend() ? call("agents/acp_registry") : Promise.resolve(structuredClone(mockRegistry))),
   refreshAcpRegistry: (): Promise<AcpRegistrySnapshot> =>
@@ -3486,14 +3116,10 @@ export const bridgeApi = {
     const adapter = mockHealth.adapters.find(item => item.id === agentId);
     return adapter ? Promise.resolve(structuredClone(adapter)) : Promise.reject(new Error(`Unknown coding agent: ${agentId}`));
   },
-  // The app's own read: no background runs (connector polls, suggestions,
-  // briefings, workflows). `state/get_state` still answers other clients with them.
   state: (): Promise<BridgeState> => hasBackend() ? readAppState() : Promise.resolve(snapshot()),
-  /** Fetch one session by id on demand, including background runs omitted from `state()`. */
   getSession: (sessionId: string): Promise<WireSession | null> => hasBackend()
     ? call("sessions/get_session", { sessionId }).then(result => result.session ?? null)
     : Promise.resolve(structuredClone(mockState.sessions.find(item => item.id === sessionId) ?? null)),
-  /** Page through sessions newest-first, optionally narrowed to one `kind`. */
   listSessions: (params: ListSessionsParams = {}): Promise<ListSessionsResult> => {
     if (hasBackend()) return call("sessions/list_sessions", params);
     const filtered = [...mockState.sessions]
@@ -3513,26 +3139,20 @@ export const bridgeApi = {
   recommendedModelProfiles: (): Promise<ModelProfileDraft[]> => hasBackend() ? call("models/recommended_model_profiles") : Promise.resolve(recommendedProfileDrafts(mockHealth.adapters)),
   saveModelProfiles: (profiles: ModelProfileDraft[]): Promise<ModelSetupState> => hasBackend() ? call("models/save_model_profiles", { profiles }) as Promise<ModelSetupState> : Promise.resolve(saveMockProfiles(profiles)),
   resetModelProfiles: (): Promise<ModelSetupState> => hasBackend() ? call("models/reset_model_profiles") as Promise<ModelSetupState> : Promise.resolve(saveMockProfiles(recommendedProfileDrafts(mockHealth.adapters))),
-  // Token and cost usage. One summary per window; the screen never polls.
   usageSummary: (params: SummaryParams): Promise<UsageSummaryResult> =>
     hasBackend() ? call("usage/summary", params) : Promise.resolve(mockUsageSummary(params)),
-  // The Insights tab. Blocking while a harness turn runs; the stored report
-  // comes back at once when `refresh` is false.
   usageInsights: (params: InsightsParams): Promise<UsageInsightsResult> =>
     hasBackend() ? call("usage/insights", params) : new Promise(resolve => setTimeout(() => resolve(mockUsageInsights(params)), params.refresh ? 900 : 0)),
-  /** Org insights (#1437): one report on a scope's usage, written on this Mac and kept by Bridge Cloud. */
   runOrgInsight: (params: RunOrgInsightParams): Promise<UsageRunOrgInsightResult> =>
     hasBackend() ? call("usage/run_org_insight", params) : mockRunOrgInsight(params),
   listOrgInsights: async (params: ListOrgInsightsParams): Promise<UsageListOrgInsightsResult> =>
     hasBackend() ? call("usage/list_org_insights", params) : mockListOrgInsights(params),
-  /** Screen Time: the minutes you were active in this window, and which chat was open in them. Recording one twice stores it once. */
   recordPresence: (params: RecordPresenceParams): Promise<UsageRecordPresenceResult> => {
     if (hasBackend()) return call("usage/record_presence", params);
     const before = mockPresenceMinutes.size;
     for (const minute of params.minutes) mockPresenceMinutes.add(minute);
     return Promise.resolve({ recorded: mockPresenceMinutes.size - before });
   },
-  /** Screen Time: your time and agent time per local day, the all-time totals, and the range by project, pull request, hour and harness. */
   screenTime: (params: ScreenTimeParams): Promise<UsageScreenTimeResult> =>
     hasBackend() ? call("usage/screen_time", params) : Promise.resolve(mockScreenTime(params)),
   listUsagePriceOverrides: (): Promise<UsagePriceOverride[]> =>
@@ -3568,20 +3188,8 @@ export const bridgeApi = {
       sources: scanned.map(source => ({ sourceId: source.id, agent: source.agent, provider: source.provider, capability: source.capability, location: source.location, coverage: source.coverageState, recordsImported: source.agent === "codex" ? 122 : 0, recordsSkipped: 0, nextCursor: null, warning: source.capability === "unsupported" ? source.coverageReason : null })),
     });
   },
-  // ── meter: the CodexBar-style menu-bar companion ──────────────────────────
-  //
-  // Live windows ride the existing account-usage channel; these two calls only
-  // fetch the static provider registry and trigger a refresh. Pace math lives
-  // in `src/meter.ts`, ported from the same CodexBar sources as the Rust core.
   getMeterSnapshot: (): Promise<MeterRegistry> =>
     hasBackend() ? call("meter/get_meter_snapshot") : Promise.resolve(structuredClone(mockMeterRegistry)),
-  // Raising the main window is the shell's job, not the webview's. Going
-  // through `@tauri-apps/api/window` made this an ACL-gated IPC call that the
-  // capability file never granted, so every caller got `window.show not
-  // allowed` at the click. It also could not work from the meter panel, whose
-  // `getCurrentWindow()` is the panel, not `main`. The shell owns the handle
-  // and shows it natively, which needs no permission and targets the right
-  // window — same channel pattern as `notifyLayoutFullscreen`.
   revealMainWindow: async (): Promise<void> => {
     if (!isTauri()) return;
     const { emit } = await import("@tauri-apps/api/event");
@@ -3596,8 +3204,6 @@ export const bridgeApi = {
   saveMenuBarSettings: async (settings: MenuBarSettings): Promise<MenuBarSettings> => {
     if (!hasBackend()) { mockMenuBarSettings = structuredClone(settings); return structuredClone(settings); }
     const saved = await call("menu_bar/save_menu_bar_settings", { settings });
-    // Persistence already succeeded. A missed presentation hint must not
-    // misreport the save; the native host also re-reads preferences on its tick.
     await shellEmit("bridge-menu-bar-settings-changed");
     return saved;
   },
@@ -3651,9 +3257,6 @@ export const bridgeApi = {
     hasBackend() ? shellListen<UsageOverviewSnapshot>("bridge-usage-overview", handler) : Promise.resolve(() => undefined),
   onMenuBarSettings: (handler: () => void): Promise<UnlistenFn> => isTauri()
     ? listen("bridge-menu-bar-settings", handler) : Promise.resolve(() => undefined),
-  // Opening and closing the meter is window work, so the shell does it. Same
-  // channel pattern as `revealMainWindow`: the panel is positioned against the
-  // status item's rect, which only the tray handler knows.
   openMeterPanel: async (): Promise<void> => {
     if (!isTauri()) return;
     const { emit } = await import("@tauri-apps/api/event");
@@ -3664,39 +3267,27 @@ export const bridgeApi = {
     const { emit } = await import("@tauri-apps/api/event");
     await emit("bridge-meter-panel", "hide");
   },
-  // The desktop shell owns this channel (native tray menu/left-click), not the
-  // protocol — same exemption as MENU_COMMAND_EVENT in api.boundary.test.ts.
   onMeterTray: (handler: (action: "refresh") => void): Promise<UnlistenFn> => {
     if (!isTauri()) return Promise.resolve(() => undefined);
     return listen<string>("bridge-meter-tray", event => {
       if (event.payload === "refresh") handler(event.payload);
     });
   },
-  // The composer's inline typeahead. Off by default; `configured: false` is a
-  // fresh install reading defaults, same distinction Work's settings make.
   getSuggestionSettings: (): Promise<SuggestionSettingsSnapshot> =>
     hasBackend() ? call("models/get_suggestion_settings") : Promise.resolve(structuredClone(mockSuggestionSettings)),
-  // Validation is Rust's; this surface may pre-empt an obvious mistake, but a
-  // payload that bypasses it is refused server-side by the same rules.
   saveSuggestionSettings: (settings: SuggestionSettings): Promise<SuggestionSettingsSnapshot> => {
     if (hasBackend()) return call("models/save_suggestion_settings", { settings });
     mockSuggestionSettings = { configured: true, settings: structuredClone(settings) };
     return Promise.resolve(structuredClone(mockSuggestionSettings));
   },
-  // Bridge Everywhere. The settings, dashboard, connectors and history are
-  // protocol methods; the native layer (Accessibility, the practice field) is
-  // the Mac app's own, so a browser tab reports it unsupported.
   getEverywhereSettings: (): Promise<EverywhereSettingsSnapshot> =>
     hasBackend() ? call("everywhere/get_everywhere_settings") : Promise.resolve(mockEverywhereSettings()),
   saveEverywhereSettings: async (settings: EverywhereSettings): Promise<EverywhereSettingsSnapshot> => {
     if (!hasBackend()) return mockSaveEverywhereSettings(settings);
     const saved = await call("everywhere/save_everywhere_settings", { settings });
-    // The native layer rereads the settings on this hint. The save already
-    // succeeded, so a missed hint must not misreport it.
     await shellEmit("bridge-everywhere-settings-changed");
     return saved;
   },
-  /** Everywhere's settings changed outside this window, as when the edge handle pauses it. */
   onEverywhereSettingsChanged: (handler: () => void): Promise<UnlistenFn> =>
     hasBackend() ? shellListen("bridge-everywhere-settings-changed", () => handler()) : Promise.resolve(() => undefined),
   getEverywhereOverview: (): Promise<EverywhereOverview> =>
@@ -3713,18 +3304,13 @@ export const bridgeApi = {
     if (isTauri()) return invoke<EverywhereNativeStatus>("everywhere_native_status");
     return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
   },
-  /** Shows macOS's Accessibility prompt, and answers the status after it. */
   requestEverywhereAccess: async (): Promise<EverywhereNativeStatus> => {
     if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_access");
     return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
   },
-  /** A Bridge window with a text field to try Everywhere in. */
   openEverywherePractice: async (): Promise<void> => {
     if (isTauri()) await invoke<null>("open_everywhere_practice");
   },
-  // Ask the typeahead engine to continue the composer's current draft. The
-  // caller is expected to gate this on the setting being enabled and the
-  // draft being non-empty — this call does not re-check either for the mock.
   suggestCompletion: (text: string): Promise<SuggestCompletionResult> => {
     if (hasBackend()) return call("models/suggest_completion", { text });
     const suggestion = text.trim().endsWith("?") || text.length < 3 ? "" : " …";
@@ -3734,7 +3320,6 @@ export const bridgeApi = {
   saveHarnessConfig: (config: HarnessConfig): Promise<ConfigState> => {
     if (hasBackend()) return call("config/save_harness_config", { config });
     mockConfigState.harnesses = mockConfigState.harnesses.map(item => item.id === config.id ? { ...structuredClone(config), isOverride: true } : item);
-    // Like the host: every model picker lists Claude and Codex accounts.
     if (supportsAccounts(config.id)) emitState();
     return Promise.resolve(structuredClone(mockConfigState));
   },
@@ -3748,8 +3333,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("config/refresh_opencode_catalog", { directory: directory || null }) as Promise<OpenCodeCatalog>;
     return Promise.resolve(structuredClone(mockOpenCodeCatalog));
   },
-  /** `account` connects the key inside that extra OpenCode account's own
-   *  folder and returns its catalog; the user's own catalog is untouched. */
   setOpenCodeProviderApiKey: (providerId: string, apiKey: string, directory?: string, account?: string): Promise<OpenCodeCatalog> => {
     if (hasBackend()) return call("config/set_opencode_provider_api_key", { providerId, apiKey, directory: directory || null, ...(account ? { account } : {}) }) as Promise<OpenCodeCatalog>;
     void apiKey;
@@ -3757,8 +3340,6 @@ export const bridgeApi = {
     mockOpenCodeCatalog = { ...mockOpenCodeCatalog, providers: mockOpenCodeCatalog.providers.map(provider => provider.id === providerId ? { ...provider, connected: true } : provider) };
     return Promise.resolve(structuredClone(mockOpenCodeCatalog));
   },
-  /** Save an extra account's API key (Cursor). The host keeps it in the macOS
-   *  Keychain; it never enters the settings record. */
   setAccountApiKey: (harness: string, account: string, apiKey: string): Promise<ConfigState> => {
     if (hasBackend()) return call("config/set_account_api_key", { harness, account, apiKey });
     const config = mockConfigState.harnesses.find(item => item.id === harness);
@@ -3767,13 +3348,10 @@ export const bridgeApi = {
     if (!apiKey.trim()) return Promise.reject(new Error("The API key cannot be empty"));
     return Promise.resolve(structuredClone(mockConfigState));
   },
-  /** What every account of an agent shares, and what each has on its own.
-   *  The host only reads the disk for this. */
   getSharedCapabilities: (harness: string): Promise<SharedCapabilities> => {
     if (hasBackend()) return call("config/get_shared_capabilities", { harness });
     return Promise.resolve(mockSharedCapabilities(harness));
   },
-  /** Add an item only one account has to the set every account shares. */
   adoptSharedCapability: (harness: string, account: string, kind: SharedCapabilityKind, name: string): Promise<SharedCapabilities> => {
     if (hasBackend()) return call("config/adopt_shared_capability", { harness, account, kind, name });
     const view = mockSharedCapabilities(harness);
@@ -3819,10 +3397,7 @@ export const bridgeApi = {
     mockConfigState.harnesses = mockConfigState.harnesses.map(item => ({ ...item, enabled: true, defaultModel: null, effort: null, systemPrompt: "", advanced: {}, isOverride: false }));
     mockConfigState.agents = mockConfigState.agents.filter(item => item.isBuiltIn).map(item => ({ ...item, enabled: true, model: null, systemPrompt: "", isDefault: item.id === "bridge-orchestrator" }));
     mockConfigState.defaultAgentId = "bridge-orchestrator";
-    // Reset clears every configuration row on the real path, the policy included.
     mockConfigState.permissionPolicy = { autoApproveProviderPermissions: false, workerPromptProposalRoles: [], updatedAt: "" };
-    // Prompt-section overrides are configuration rows too: cleared, but their
-    // history survives as appended reset revisions.
     mockPromptResetAll();
     mockEarlyCompactionGlobal = MOCK_EARLY_COMPACTION_DEFAULT;
     mockEarlyCompactionOptOuts.clear();
@@ -3908,26 +3483,16 @@ export const bridgeApi = {
     mockRouterPreferences.set(workspaceId, structuredClone(preferences));
     return Promise.resolve(structuredClone(preferences));
   },
-  // `limit` asks for only the newest entries of the active branch: the page a
-  // long chat paints first, before its full window arrives.
   sessionForest: (sessionId: string, options: { limit?: number } = {}): Promise<SessionForestSnapshot> => hasBackend()
     ? call("sessions/get_session_forest", options.limit === undefined ? { sessionId } : { sessionId, limit: options.limit }) as Promise<SessionForestSnapshot>
     : Promise.resolve(mockForestPage(mockForest(sessionId), options.limit)),
-  /** The page of a chat just older than an entry it holds: how a reader
-   * scrolls past the snapshot's newest 1,500 entries. */
   earlierEntries: (sessionId: string, beforeEntryId: string, limit?: number): Promise<EarlierEntries> => hasBackend()
     ? call("sessions/get_earlier_entries", limit === undefined ? { sessionId, beforeEntryId } : { sessionId, beforeEntryId, limit }) as Promise<EarlierEntries>
     : Promise.resolve(mockEarlierEntries(mockForest(sessionId).entries, beforeEntryId, limit)),
-  // Tens of bytes per poll instead of the entire history; equal digests mean
-  // sessionForest would return unchanged store content.
   sessionForestDigest: (sessionId: string): Promise<string> => hasBackend() ? call("sessions/get_session_forest_digest", { sessionId }).then(result => result.digest) : Promise.resolve(`mock-${sessionId}`),
   contextBreakdown: (sessionId: string): Promise<ContextBreakdownResult> => hasBackend() ? call("sessions/get_context_breakdown", { sessionId }) : Promise.resolve(mockContextBreakdown(sessionId)),
-  // Same change-token contract as sessionForestDigest, scoped to breakdown
-  // inputs: compilations, config revisions, adapter observations, branch.
   contextWindows: (sessionId: string): Promise<ContextWindowsResult> => hasBackend() ? call("sessions/get_context_windows", { sessionId }) : Promise.resolve(mockContextWindows(sessionId)),
   contextBreakdownDigest: (sessionId: string): Promise<string> => hasBackend() ? call("sessions/get_context_breakdown_digest", { sessionId }).then(result => result.digest) : Promise.resolve(mockContextBreakdown(sessionId).digest),
-  /** Durable backfill of one session's event log — any session id, including a
-   * worker child's. Cursor semantics: pass the last sequence already held. */
   replaySessionEvents: (sessionId: string, afterSequence = 0, limit?: number, tail?: boolean): Promise<AgentEvent[]> => {
     if (hasBackend()) return call("sessions/replay_session_events", { sessionId, afterSequence, limit, tail }) as unknown as Promise<AgentEvent[]>;
     const all = mockState.agentEvents.filter(event => event.sessionId === sessionId && event.sequence > afterSequence).sort((a, b) => a.sequence - b.sequence);
@@ -3947,9 +3512,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("completion/waive_completion", { attemptId, checkIds, reason });
     const forest = Object.values(mockForests).find(item => item.completion?.attemptId === attemptId); if (!forest?.completion) throw new Error("Completion attempt not found"); const unresolved = forest.completion.checks.filter(check => check.required && check.status !== "passed").map(check => check.checkId); if (!unresolved.every(checkId => checkIds.includes(checkId))) throw new Error("Waiver must cover every unresolved required check"); forest.completion.verdict = "waived"; forest.completion.waiverReason = reason; return structuredClone(forest.completion);
   },
-  // Local state on a suggested task. None of these reaches a connector: marking a task
-  // done does not close the thread it came from, and dismissing it does not archive
-  // anything. They are notes Bridge makes to itself about something it read.
   workTaskAction: async (taskId: string, action: "done" | "snooze" | "dismiss" | "restore", snoozedUntil: string | null = null): Promise<void> => {
     if (hasBackend()) return unit(call("work/task_action", { taskId, action, snoozedUntil }));
     const task = mockWorkTasks.find(item => item.id === taskId);
@@ -3963,8 +3525,6 @@ export const bridgeApi = {
     if (task) task.pinned = pinned;
     return undefined;
   },
-  // Prepares a draft and returns. Sending is the user's move, which is why nothing here
-  // returns a turn id or a run.
   workTaskPrepareSession: async (taskId: string, harness: Harness, model: string | null): Promise<WorkTaskDraft> => {
     if (hasBackend()) return call("work/task_prepare_session", { taskId, harness, model });
     const task = mockWorkTasks.find(item => item.id === taskId);
@@ -3981,37 +3541,23 @@ export const bridgeApi = {
     if (!task?.evidenceTarget) throw new Error("This task has no evidence to open");
     return structuredClone(task.evidenceTarget);
   },
-  // The Work board. Read-only and store-only by construction on the Rust side, so
-  // this is the whole of what opening the Work screen does — no session is selected,
-  // no model starts, and nothing touches the network. The browser fallback below is
-  // what vitest and a `bun run dev` preview render, so the screen can be developed
-  // and tested without the desktop app.
   workBoard: async (): Promise<WorkBoard> => {
     if (hasBackend()) return call("work/get_work_board");
     return browserWorkBoard();
   },
-  // Work's configuration. `configured: false` is a fresh install reading defaults;
-  // `configured: true` with `briefing: null` is briefing explicitly switched off —
-  // the write path keeps those two states distinguishable.
   readWorkSettings: async (): Promise<WorkSettingsSnapshot> => {
     if (hasBackend()) return call("work/read_settings");
     return structuredClone(mockWorkSettings);
   },
-  // Validation is Rust's. The Settings surface may pre-empt an obvious mistake,
-  // but a payload that bypasses it is refused by the same rules server-side.
   writeWorkSettings: async (settings: WorkSettings): Promise<WorkSettingsSnapshot> => {
     if (hasBackend()) return call("work/write_settings", { settings });
     mockWorkSettings = { configured: true, settings: structuredClone(settings) };
     return structuredClone(mockWorkSettings);
   },
-  // Which harnesses passed the briefing conformance gate, why the others were
-  // refused, and the cheapest capable default model for each.
   workBriefingOptions: async (): Promise<WorkBriefingOptions> => {
     if (hasBackend()) return call("work/briefing_options");
     return structuredClone(mockBriefingOptions);
   },
-  // Trigger a briefing run. Returns a receipt immediately — a claimed run lands
-  // on the run row, and the board's suggestions.state is how the screen follows it.
   runWorkBriefing: async (trigger: "manual" | "focus" | "schedule"): Promise<WorkBriefReceipt> => {
     if (hasBackend()) return call("work/run_briefing", { trigger });
     if (!mockWorkSettings.configured || !mockWorkSettings.settings.briefing) {
@@ -4023,8 +3569,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("work/cancel_briefing");
     return { outcome: "refused", runId: null, code: "not_running", detail: "no briefing run is active" };
   },
-  // A workspace far behind its base branch produces changes and completion
-  // stamps against stale code; `refresh` is the explicit choice the warning offers.
   workspaceBaseDivergence: async (sessionId: string, fetch: boolean): Promise<BaseBranchDivergence> => {
     if (hasBackend()) return call("worktrees/workspace_base_divergence", { sessionId, fetch });
     const workspace = mockState.workspaces.find(item => item.id === mockState.sessions.find(session => session.id === sessionId)?.workspaceId);
@@ -4032,7 +3576,6 @@ export const bridgeApi = {
     if (workspace?.branch && pushed?.branch === workspace.branch) return { baseRef: `origin/${pushed.branch}`, baseCommit: pushed.head, head: mockChatHead, branch: pushed.branch, ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: workspace.dirtyFiles > 0, unavailableReason: null };
     return { baseRef: null, baseCommit: null, head: null, branch: null, ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: false, unavailableReason: "Base-branch comparison needs the desktop app" };
   },
-  /** Local tracking evidence for the chat checkout; never fetches or updates the work board. */
   sessionCheckoutDivergence: async (sessionId: string): Promise<BaseBranchDivergence> => {
     if (hasBackend()) return call("worktrees/session_checkout_divergence", { sessionId });
     const pushed = mockPushedHeads.get(sessionId);
@@ -4045,8 +3588,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("worktrees/refresh_workspace_base", { sessionId });
     throw new Error("Refreshing the workspace needs the desktop app");
   },
-  // Worker output that lives only in a child worktree has not reached the user's
-  // task checkout; adopting or discarding it is an explicit decision.
   pendingWorkerAdoptions: async (sessionId: string): Promise<WorkerRepositoryBinding[]> => {
     if (hasBackend()) return call("worktrees/pending_worker_adoptions", { sessionId });
     return sessionId === "session-1" ? [structuredClone(mockPendingAdoption)] : [];
@@ -4059,9 +3600,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("worktrees/discard_worker_worktree", { sessionId, reason });
     throw new Error("Discarding a worker worktree needs the desktop app");
   },
-  // Put one chat away and reclaim the checkout it owns — never its workspace's,
-  // which belongs to every other chat in it. History is kept; the conversation
-  // is simply no longer listed.
   archiveChat: async (sessionId: string): Promise<ArchiveChatResult> => {
     if (hasBackend()) return call("sessions/archive_chat", { sessionId });
     const owned = mockWorktrees.find(item => item.ownerSessionId === sessionId);
@@ -4131,7 +3669,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("config/get_early_compaction_settings", { sessionId: sessionId ?? null });
     return mockEarlyCompactionView(sessionId);
   },
-  /** A null `sessionId` sets the global switch. A chat can only opt out (`false`) or remove its opt-out (`null`). */
   saveEarlyCompactionSettings: async (sessionId: string | null, enabled: boolean | null): Promise<EarlyCompactionSettings> => {
     if (hasBackend()) return call("config/save_early_compaction_settings", { sessionId, enabled });
     if (sessionId === null) {
@@ -4165,40 +3702,29 @@ export const bridgeApi = {
     mockChatSearchSettings = { deepSearch: settings.deepSearch !== false, model };
     return structuredClone(mockChatSearchSettings);
   },
-  /** The chat list's pinned chats and manual order. */
   getChatLayout: async (): Promise<ChatLayout> =>
     hasBackend() ? call("sessions/get_chat_layout") : mockChatLayout(),
-  /** Pin, unpin or move chats; answers with the layout core kept. */
   arrangeChats: async (params: ArrangeChatsParams): Promise<ChatLayout> => {
     if (hasBackend()) return call("sessions/arrange_chats", params);
-    // Core's rule: only top-level chats a person can see hold a place.
     const chats = new Map(mockState.sessions.map(session => [session.id, session]));
     return mockArrangeChats(params, id => { const chat = chats.get(id); return !!chat && !chat.parentSessionId; });
   },
-  /** Refetch hint: a chat was pinned, unpinned or moved, in any window. */
   onChatLayoutChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("sessions/chat_layout_changed", () => handler());
     return onMockChatLayoutChanged(handler);
   },
-  /** The project groups and where each project, folder and checkout sits. */
   getProjectLayout: async (): Promise<ProjectLayout> =>
     hasBackend() ? call("workspaces/get_project_layout") : mockProjectLayout(),
-  /** A new group, at `index` among its container's children (or last). */
   createProjectGroup: async (params: CreateProjectGroupParams): Promise<CreateProjectGroupResult> =>
     hasBackend() ? call("workspaces/create_project_group", params) : mockCreateProjectGroup(params, projectWorld(mockState.projects, mockState.workspaces)),
-  /** Rename a group, or change its colour (empty clears it). */
   updateProjectGroup: async (params: UpdateProjectGroupParams): Promise<ProjectLayout> =>
     hasBackend() ? call("workspaces/update_project_group", params) : mockUpdateProjectGroup(params),
-  /** Delete a group; what was in it takes its place. Nothing else is deleted. */
   deleteProjectGroup: async (id: string): Promise<ProjectLayout> =>
     hasBackend() ? call("workspaces/delete_project_group", { id }) : mockDeleteProjectGroup(id, projectWorld(mockState.projects, mockState.workspaces)),
-  /** Put groups, projects, folders or checkouts first in a container. */
   arrangeProjects: async (params: ArrangeProjectsParams): Promise<ProjectLayout> =>
     hasBackend() ? call("workspaces/arrange_projects", params) : mockArrangeProjects(params, projectWorld(mockState.projects, mockState.workspaces)),
-  /** Fold or unfold a group, project or workspace. */
   setProjectCollapsed: async (params: SetProjectCollapsedParams): Promise<ProjectLayout> =>
     hasBackend() ? call("workspaces/set_project_collapsed", params) : mockSetProjectCollapsed(params, projectWorld(mockState.projects, mockState.workspaces)),
-  /** Refetch hint: the project layout changed, in any window. */
   onProjectLayoutChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("workspaces/project_layout_changed", () => handler());
     return onMockProjectLayoutChanged(handler);
@@ -4207,12 +3733,6 @@ export const bridgeApi = {
     if (hasBackend()) { await call("sessions/unarchive_chat", { sessionId }); return; }
     throw new Error("Unarchiving a chat needs the desktop app");
   },
-  // What the worktrees cost. Read-only on purpose: reclaiming is the
-  // retention sweep's decision, taken against a fresh safety classification,
-  // not something a client can ask for out of band.
-  // Disk space across the whole Mac. Listings never wait on a walk: sizes
-  // still being measured come back null with `measuring` set, and the page
-  // asks again.
   storageOverview: async (): Promise<DiskOverview> => {
     if (hasBackend()) return call("storage/storage_overview");
     return mockDiskOverview();
@@ -4250,8 +3770,6 @@ export const bridgeApi = {
     mockTrashEmpty = true;
     return { emptied: mockTrashEmpty, detail: null };
   },
-  // Bridge Notes. Every write goes through the core's one write path; the
-  // mock keeps the same shapes and merge rule in memory.
   listNotes: async (params: ListNotesParams = {}): Promise<NotesList> => {
     if (hasBackend()) return call("notes/list_notes", params);
     return mockListNotes(params);
@@ -4344,8 +3862,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("notes/save_notes_settings", params);
     return mockSaveNotesSettings(params);
   },
-  // Published pages (docs/artifacts.md A2). Signed out or without Bridge
-  // Cloud, these answer a plain-words error; the page list answers none.
   publishArtifact: async (params: { pageId: string; name?: string | null }): Promise<PublishArtifactResult> => {
     if (hasBackend()) return call("artifacts/publish_artifact", { pageId: params.pageId, name: params.name ?? null });
     const page = mockReadPage(params.pageId);
@@ -4377,8 +3893,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/unpublish_artifact", { artifactId });
     return mockUnpublishArtifact(artifactId);
   },
-  // Sharing (A3). A change that widens access asks the person first (D8):
-  // these run only from the share dialog, on the person's own click.
   shareArtifact: async (params: ShareArtifactParams): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/share_artifact", params);
     return mockShareArtifact(params);
@@ -4395,8 +3909,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/decide_artifact_access_request", params);
     return mockDecideArtifactAccessRequest(params);
   },
-  // An agent's sharing change that widens access (A6) waits for the person
-  // in a card; only these, called from that card, decide it.
   getAgentArtifactChange: async (id: string): Promise<AgentArtifactChange> => {
     if (hasBackend()) return call("artifacts/get_agent_artifact_change", { id });
     return mockGetAgentArtifactChange(id);
@@ -4405,8 +3917,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/decide_agent_artifact_change", { id, decision });
     return mockDecideAgentArtifactChange(id, decision);
   },
-  // Shared with me (A5): lists and readings come from Bridge Cloud and are
-  // never stored; a duplicate is a new page in my own space.
   listArtifacts: async (filter: "mine" | "shared_with_me", cursor?: string | null): Promise<ArtifactList> => {
     if (hasBackend()) return call("artifacts/list_artifacts", { filter, cursor: cursor ?? null, limit: 50 });
     return mockListArtifacts(filter);
@@ -4429,8 +3939,6 @@ export const bridgeApi = {
     const content = `> Duplicated from ${reading.title.replace(/[\r\n]+/g, " ").trim()}\n\n${reading.markdown}`;
     return { pageId: mockCreatePage({ title: reading.title.trim() || null, content }).id };
   },
-  // A page shared with me that I can edit (A5b) gets a copy on this Mac,
-  // synced one room at a time while it is open.
   syncSharedPage: async (artifactId: string): Promise<SharedPage> => {
     if (hasBackend()) return call("artifacts/sync_shared_page", { artifactId });
     return mockSyncSharedPage(artifactId);
@@ -4439,7 +3947,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/pin_shared_page", { pageId, pinned });
     return mockPinSharedPage(pageId, pinned);
   },
-  // An HTML block's state on a synced page (A9), kept in the page's room.
   getArtifactStorage: async (params: GetArtifactStorageParams): Promise<ArtifactStorageValue> => {
     if (hasBackend()) return call("artifacts/get_artifact_storage", params);
     return mockGetArtifactStorage(params);
@@ -4456,8 +3963,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/list_artifact_storage", params);
     return mockListArtifactStorage(params);
   },
-  // Other people's app blocks (A9): run only through this reader's own
-  // connection, after they approve the exact block.
   getArtifactAppConnection: async (params: GetArtifactAppConnectionParams): Promise<ArtifactAppConnection> => {
     if (hasBackend()) return call("artifacts/get_artifact_app_connection", params);
     return { kind: "notConnected", server: "demo" };
@@ -4478,7 +3983,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/copy_shared_page", { pageId });
     return mockCopySharedPage(pageId);
   },
-  /** A `bridge://a/` link clicked inside a browser tab, sent by the shell. */
   onBrowserArtifactLink: async (handler: (url: string) => void): Promise<UnlistenFn> => {
     if (isTauri()) return listen<string>("bridge-open-artifact", event => handler(event.payload));
     return () => {};
@@ -4495,8 +3999,6 @@ export const bridgeApi = {
     if (hasBackend()) return subscribe<NotePassProgressPayload>("notes/pass_progress", handler);
     return onMockNotesPassProgress(handler);
   },
-  // Live pages and comments (artifacts A7, A8). The core opens a page's live
-  // lane only for a synced page the person edits; the mock has none.
   setActivePage: async (params: SetActivePageParams): Promise<ActivePage> => {
     if (hasBackend()) return call("notes/set_active_page", params);
     return { pageId: params.pageId ?? null, live: "off" };
@@ -4537,14 +4039,10 @@ export const bridgeApi = {
     if (hasBackend()) return call("worktrees/worktree_usage");
     return structuredClone(mockWorktreeUsage);
   },
-  // A refusal is a result, not a thrown error: the caller renders "no, and
-  // here is why" next to the row it asked about.
   reclaimWorktree: async (worktreeId: string, force = false): Promise<WorktreeReclaimResult> => {
     if (hasBackend()) return call("worktrees/reclaim_worktree", { worktreeId, force });
     const entry = mockWorktrees.find(item => item.id === worktreeId);
     if (!entry) throw new Error(`no worktree ${worktreeId} is recorded`);
-    // Mirrors is_removable: force overrides only at_risk/unverifiable, never
-    // retained (external, live session, unadopted output).
     const forcible = force && (entry.disposition === "at_risk" || entry.disposition === "unverifiable");
     if (entry.disposition !== "reclaimable" && entry.disposition !== "pushed_unmerged" && !forcible) {
       return { reclaimed: false, bytesFreed: 0, disposition: entry.disposition ?? "retained", detail: entry.retainedReason };
@@ -4667,9 +4165,6 @@ export const bridgeApi = {
       status: "idle",
       activeTurnId: null,
       providerSessionId: null,
-      // A fork is a top-level conversation, not a delegated worker: the
-      // agent-tree fields stay as the source had them and the lineage goes in
-      // the fork fields. Mirrors `fork_session_records`.
       parentSessionId: null,
       depth: source.depth ?? 0,
       forkParentSessionId: sessionId,
@@ -4730,17 +4225,10 @@ export const bridgeApi = {
         snippet: String(entry.payload.text ?? entry.payload.summary ?? entry.payload.title ?? ""),
         createdAt: entry.createdAt,
       }));
-    // Page the mock the same way the server does, so the Show more affordance
-    // is exercised by `bun run dev` and not only by the desktop app.
     const size = limit ?? 20;
     const start = offset ?? 0;
     return { sessionId, query, hits: hits.slice(start, start + size), offset: start, hasMore: hits.length > start + size };
   },
-  /**
-   * Find a chat across every chat from what the user remembers. Index only
-   * unless `deep` is set; a deep call runs the model stage only when the
-   * index is unsure, and can take seconds.
-   */
   searchChats: async (query: string, options: { limit?: number; deep?: boolean } = {}): Promise<SearchChatsResult> => {
     if (hasBackend()) {
       return call("sessions/search_chats", {
@@ -4751,13 +4239,6 @@ export const bridgeApi = {
     }
     return mockSearchChats(query, options);
   },
-  /**
-   * Write one session's durable record out as JSONL.
-   *
-   * The result is a path, never the transcript itself: a long session is
-   * megabytes, and the point of the export is an artifact you can grep, diff
-   * and hand to something that is not Bridge.
-   */
   exportSessionTranscript: async (
     sessionId: string,
     options: { scope?: TranscriptExportScope; includeHidden?: boolean; destinationPath?: string } = {},
@@ -4770,9 +4251,6 @@ export const bridgeApi = {
         ...(options.destinationPath ? { destinationPath: options.destinationPath } : {}),
       });
     }
-    // Mock mode has no filesystem. Reporting a plausible path would be a lie a
-    // reader could only catch by going to look for the file, so say plainly
-    // that the export needs the desktop app.
     throw new Error("Exporting a transcript needs the desktop app; the browser preview has no session store to read.");
   },
   saveMemoryRecord: async (body: string, kind?: string | null, sessionId?: string | null): Promise<MemoryRecord> => {
@@ -4815,8 +4293,6 @@ export const bridgeApi = {
     if (wanted !== "active" && wanted !== "proposed" && wanted !== "expired") throw new Error(`Memory list can show active, proposed or expired records, not '${wanted}'.`);
     const limit = page.limit ?? MEMORY_PAGE_SIZE;
     if (limit < 1 || limit > MEMORY_PAGE_SIZE) throw new Error(`A memory page holds 1 to ${MEMORY_PAGE_SIZE} records.`);
-    // Core's order and keyset: newest change first, ties by id, and a cursor
-    // that names where the last page ended.
     const matching = mockMemoryRecords
       .filter(record => record.scopeKey === trimmed && record.status === wanted)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
@@ -4908,7 +4384,6 @@ export const bridgeApi = {
     const heldRecords = mockMemoryRecords.filter(item => item.status === "active").length;
     return { scopeKey: "account:local", mode: mockConsolidationMode, maxRecords: mockMemoryMaxRecords, heldRecords, allowRemoval: false, debounceSeconds: 600, dreamHour: mockDreamHour };
   },
-  /** Nightly cleanup on (`propose`) or `off`, and the local hour it dreams at. */
   updateConsolidationSettings: async (mode: string, dreamHour?: number): Promise<MemoryConsolidationSettings> => {
     if (hasBackend()) return call("memory/update_consolidation_settings", { mode, ...(dreamHour === undefined ? {} : { dreamHour }) });
     if (mode !== "off" && mode !== "propose") throw new Error(`Unknown consolidation mode '${mode}'. Use off or propose.`);
@@ -4918,7 +4393,6 @@ export const bridgeApi = {
     emitMemoryChanged("account:local");
     return bridgeApi.getConsolidationSettings();
   },
-  /** "Dream now": the host runs it on its next maintenance tick. */
   startDream: async (): Promise<MemoryDreamStarted> => {
     if (hasBackend()) return call("memory/start_dream");
     return { runId: "dream-mock", alreadyOpen: false };
@@ -4938,12 +4412,10 @@ export const bridgeApi = {
     const open = (mockDreams[runId]?.operations ?? []).filter(operation => !operation.undoneAt).map(operation => operation.index);
     return mockUndo(runId, open);
   },
-  /** Saved memories that may not be worth keeping. No model is called. */
   memoryCleanupSuggestions: async (): Promise<MemoryCleanupSuggestions> => {
     if (hasBackend()) return call("memory/get_cleanup_suggestions");
     return { scopeKey: "account:local", suggestions: mockCleanupSuggestions() };
   },
-  /** Move suggestions to Retired, or keep them so they are not suggested again. */
   cleanUpMemory: async (retire: string[], keep: string[]): Promise<MemoryCleanUpResult> => {
     if (hasBackend()) return call("memory/clean_up", { retire, keep });
     const suggested = new Set(mockCleanupSuggestions().map(entry => entry.record.id));
@@ -4958,7 +4430,6 @@ export const bridgeApi = {
     if (result.retired.length || result.kept.length) emitMemoryChanged("account:local");
     return result;
   },
-  /** How memory cleans itself up: proposal expiry, retiring unused memories, the queue's own cap. */
   getRetentionSettings: async (): Promise<MemoryRetentionSettings> => {
     if (hasBackend()) return call("memory/get_retention_settings");
     return mockRetentionSettings();
@@ -4971,7 +4442,6 @@ export const bridgeApi = {
     emitMemoryChanged("account:local");
     return mockRetentionSettings();
   },
-  /** A retired or expired memory comes back as a new active record that supersedes it. */
   restoreMemoryRecord: async (recordId: string): Promise<MemoryRecord> => {
     if (hasBackend()) return call("memory/restore_memory_record", { recordId });
     const old = mockMemoryRecords.find(item => item.id === recordId && item.status === "expired");
@@ -4988,7 +4458,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("memory/get_extraction_settings");
     return structuredClone(mockExtractionSettings);
   },
-  /** What an extraction runs on is the memory model (`setMemoryModel`). */
   updateExtractionSettings: async (mode: string): Promise<MemoryExtractionSettings> => {
     if (hasBackend()) return call("memory/update_extraction_settings", { mode });
     if (mode !== "remember" && mode !== "propose" && mode !== "auto_apply") {
@@ -4997,12 +4466,10 @@ export const bridgeApi = {
     mockExtractionSettings = { ...mockExtractionSettings, mode };
     return structuredClone(mockExtractionSettings);
   },
-  /** The one harness and model extraction, nightly cleanup and automatic approval run on. */
   getMemoryModel: async (): Promise<MemoryModelSettings> => {
     if (hasBackend()) return call("memory/get_memory_model");
     return mockMemoryModel();
   },
-  /** Both pin the memory model; neither clears the pin, so the new-chat model is used. */
   setMemoryModel: async (harness?: string | null, model?: string | null): Promise<MemoryModelSettings> => {
     if (hasBackend()) return call("memory/set_memory_model", { ...(harness ? { harness } : {}), ...(model ? { model } : {}) });
     if (Boolean(harness) !== Boolean(model)) throw new Error("Pin both a harness and a model, or neither to use your new-chat model.");
@@ -5022,8 +4489,6 @@ export const bridgeApi = {
   },
   getPacketAudit: async (sessionId: string): Promise<MemoryPacketAudit> => {
     if (hasBackend()) return call("memory/get_packet_audit", { sessionId });
-    // The mock packet is the active recall-eligible pins, so the transcript's
-    // "Recalled N memories" note is exercisable under `bun run dev`.
     const selected = mockMemoryRecords
       .filter(record => record.status === "active" && RECALL_ELIGIBLE.includes(record.id))
       .map(record => ({ recordId: record.id, body: record.body, kind: record.kind, reason: "explicit pin" }));
@@ -5050,9 +4515,6 @@ export const bridgeApi = {
     emitMemoryChanged(record.scopeKey);
     return structuredClone(record);
   },
-  // Memory read-only aggregations, folded from the retrieval audits and the run
-  // tables by the host. Display-only: they grant nothing and rank nothing. The
-  // mock host folds the deterministic audit above so the surface is exercisable.
   memoryRecallStats: async (scopeKey: string): Promise<MemoryRecallStats> => {
     const trimmed = scopeKey.trim();
     if (!trimmed) throw new Error("Memory scope is required; it cannot be empty or NULL");
@@ -5064,33 +4526,22 @@ export const bridgeApi = {
     if (hasBackend()) return (await call("memory/get_activity_log")).entries;
     return structuredClone(mockActivityLog);
   },
-  // Without `refresh` this reads the stored report; running the model is always
-  // an explicit action, because it sends memory text to the harness.
-  /** Taste rules in one status across every repository. The preview has
-   *  no reviews to learn from, so it has none. */
   listTasteRules: (status?: "active" | "proposed" | "paused" | "rejected" | "expired"): Promise<ListTasteRulesResult> =>
     hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: [] }),
-  /** The review decisions behind one taste rule, oldest first. */
   getTasteEvidence: (recordId: string): Promise<TasteEvidence> =>
     hasBackend() ? call("taste/get_taste_evidence", { recordId }) : Promise.resolve({ signals: [], swept: 0 }),
-  /** Pause, resume or pin a taste rule. */
   setTasteRuleState: (recordId: string, change: { state?: "active" | "paused"; pinned?: boolean }): Promise<MemoryRecord> =>
     hasBackend()
       ? call("taste/set_taste_rule_state", { recordId, state: change.state ?? null, pinned: change.pinned ?? null })
       : Promise.reject(new Error("Taste rules need the desktop app.")),
-  /** What writing a repository's rules into AGENTS.md, CLAUDE.md and
-   *  .cursor/BUGBOT.md would change (`write: false`), or write them. */
   exportTasteRules: (params: ExportTasteRulesParams): Promise<ExportTasteRulesResult> =>
     hasBackend() ? call("taste/export_taste_rules", params) : Promise.reject(new Error("Taste rules need the desktop app.")),
-  /** What reading those files back would change (`apply: false`), or apply it. */
   importTasteRules: (params: ImportTasteRulesParams): Promise<ImportTasteRulesResult> =>
     hasBackend() ? call("taste/import_taste_rules", params) : Promise.reject(new Error("Taste rules need the desktop app.")),
-  /** Tool requests you keep answering the same way. Suggestions only. */
   listPermissionSuggestions: (): Promise<PermissionSuggestionList> =>
     hasBackend() ? call("taste/list_permission_suggestions") : Promise.resolve({ suggestions: [] }),
   dismissPermissionSuggestion: (key: string): Promise<PermissionSuggestionList> =>
     hasBackend() ? call("taste/dismiss_permission_suggestion", { key }) : Promise.resolve({ suggestions: [] }),
-  /** A rule the person writes, active at once. */
   addTasteRule: (params: AddTasteRuleParams): Promise<MemoryRecord> =>
     hasBackend() ? call("taste/add_taste_rule", params) : Promise.reject(new Error("Taste rules need the desktop app.")),
   memoryInsights: (refresh: boolean): Promise<MemoryInsightsResult> => {
@@ -5183,8 +4634,6 @@ export const bridgeApi = {
     const cwd = createWorktree ? `/tmp/bridge/worktrees/${id}` : workspace?.path ?? null;
     mockState.sessions.push({ id, workspaceId, harness: kind === "direct" ? harness ?? "codex" : "codex", label: kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt: null, endedAt: null, contextPercent: null, usagePercent: null, metricSource: "estimated", providerSessionId: null, activeTurnId: null, model: kind === "direct" ? model ?? null : null, requestedTier: "fast", restorationMode: "fresh", continuationFidelity: "native", title: null, kind, cwd, ...(autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}) }); emitState(); return snapshot();
   },
-  /** `account` is an extra sign-in's id, or the harness id for the user's own
-   *  login; omitted keeps the chat's account on the same harness. */
   updateChatModel: async (sessionId: string, harness: Harness, model: string | null, effort?: string | null, account?: string, speed?: string): Promise<BridgeState> => {
     if (hasBackend()) return call("sessions/update_chat_model", { sessionId, harness, model, effort, ...(account === undefined ? {} : { account }), ...(speed === undefined ? {} : { speed }) });
     const session = mockState.sessions.find(item => item.id === sessionId);
@@ -5223,7 +4672,6 @@ export const bridgeApi = {
     const workspace = mockState.workspaces.find(item => item.id === workspaceId); if (workspace) { workspace.path = path; workspace.branch = "main"; }
     const firstRun = mockFirstRunScenario();
     if (workspace && firstRun) {
-      // The core links a repository to a project and accepts a plain folder without one.
       if (firstRun === "plain" && path === MOCK_DEMO_FOLDER) { workspace.projectId = null; workspace.branch = null; }
       else {
         const projectId = crypto.randomUUID();
@@ -5274,7 +4722,6 @@ export const bridgeApi = {
   sendTurn: async (sessionId: string, text: string): Promise<void> => {
     if (hasBackend()) return unit(call("sessions/send_turn", { sessionId, text }));
     const session = mockState.sessions.find(item => item.id === sessionId); if (!session) throw new Error("Structured adapter session is not running");
-    // A new turn ends the cut-off mark, as the store does.
     session.status = "working"; session.stopReason = null; session.activeTurnId = `mock-turn-${nextEventId}`;
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
     const assistantItemId = `assistant-${nextEventId}`;
@@ -5282,7 +4729,6 @@ export const bridgeApi = {
     if (mockFirstRunScenario()) appendAgent(sessionId, "file_change.completed", { itemId: `edit-${nextEventId}`, status: "completed", title: "README.md", data: { path: "README.md", additions: 3, deletions: 1, durationMs: 300, patch: MOCK_FIRST_RUN_PATCH } });
     appendAgent(sessionId, "message.completed", { itemId: assistantItemId, role: "assistant", status: "completed", text: "I’ll handle that through the normalized adapter layer. The GUI remains provider-neutral, and no agent TUI is rendered." });
     session.status = "ready"; session.activeTurnId = null;
-    // As the core does: an approved Auto run ends with its turn.
     if (session.autoMode && session.autoRunState === "running") {
       const proposal = mockAutoPlans.get(sessionId);
       const runId = `mock-run-${proposal?.planId ?? sessionId}`;
@@ -5297,14 +4743,8 @@ export const bridgeApi = {
       });
     }
     emitState();
-    // Core writes this row when a top-level chat's turn completes.
     if (!session.parentSessionId) pushMockAttention({ kind: "finished", sessionId, title: "Turn completed", body: `${session.title || session.label} · ${harnessLabel(session.harness)} finished its turn` });
   },
-  // The active-turn input contract. Unlike sendTurn this is safe to call while
-  // the agent is working: the preference chooses native steering or queueing,
-  // and the result says which happened. Attachments ride beside
-  // the text; a provider that cannot take them refuses explicitly, which is how
-  // the composer surfaces "not supported" instead of dropping bytes.
   submitInput: async (sessionId: string, text: string, attachments?: readonly ComposerAttachment[], activeTurnInput?: "steer" | "queue"): Promise<SubmitInputResult> => {
     const images: TurnImage[] = (attachments ?? []).map(attachment => ({
       mediaType: attachment.mediaType,
@@ -5321,8 +4761,6 @@ export const bridgeApi = {
       return { disposition: "queuedForPhaseBoundary", queuedInputId, interceptions: [] };
     }
     if (session.activeTurnId) {
-      // The mock has no turn to stop; it records the steer the way the real
-      // backend persists it and leaves the running turn to finish.
       appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text, data: { delivery: "steered", ...(images.length > 0 ? { attachments: images.map(image => ({ mediaType: image.mediaType, dataUri: `data:${image.mediaType};base64,${image.base64Data}` })) } : {}) } });
       emitState();
       return { disposition: "steeredActiveTurn", interceptions: [] };
@@ -5410,7 +4848,6 @@ export const bridgeApi = {
       data: { planId: proposal.planId, revision: proposal.revision, executionMode: proposal.executionMode, nonInteractive: true },
     });
     emitState();
-    // As the core does: the approved plan is the first turn of the run.
     await bridgeApi.sendTurn(sessionId, `Carry out this approved plan end to end.\n\nGoal:\n${proposal.summary}\n\nPlan:\n${proposal.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`);
     return { session: structuredClone(session), proposal: structuredClone(proposal) };
   },
@@ -5567,8 +5004,6 @@ export const bridgeApi = {
       interceptions: [],
     };
   },
-  /** Run what the person typed after `!` in the chat's folder. Never a turn:
-   *  the run arrives as `command.*` events with `origin: "person"`. */
   runShellCommand: async (sessionId: string, command: string): Promise<RunShellCommandResult> => {
     if (hasBackend()) return call("sessions/run_shell_command", { sessionId, command });
     return mockRunShellCommand(sessionId, command);
@@ -5577,14 +5012,12 @@ export const bridgeApi = {
     if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
     return { stopped: mockStopShellCommand(sessionId, itemId) };
   },
-  /** The Android phones and emulators on this Mac. */
   listDevices: async (): Promise<DeviceList> => {
     if (hasBackend()) return call("devices/list_devices");
     return { sdkMissing: null, devices: [
       { device: "Pixel_8", name: "Pixel_8", kind: "emulator", running: false, needsApproval: false, osVersion: null },
     ] };
   },
-  /** Start a device if needed, and get a one-use link to its live video. */
   openDevice: async (device: string): Promise<DeviceStream> => {
     if (hasBackend()) return call("devices/open_device", { device });
     throw new Error("Devices need the Bridge app.");
@@ -5593,8 +5026,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("devices/shut_down_device", { device });
     return { device };
   },
-  /** Stop one process an agent left running. `stopped` says the provider
-   *  took the request; the row ends when the exit arrives as an event. */
   stopBackgroundTask: async (sessionId: string, itemId: string): Promise<StopBackgroundTaskResult> => {
     if (hasBackend()) return call("sessions/stop_background_task", { sessionId, itemId });
     return { stopped: mockStopBackgroundTask(sessionId, itemId) };
@@ -5608,8 +5039,6 @@ export const bridgeApi = {
     appendAgent(sessionId, "turn.completed", { status: "cancelled", title: "Stopped", data: { reason: "user_stopped" } });
     emitState();
   },
-  // The user's half of the retry decision. Bridge stopped taking this turn on
-  // its own for a cause it cannot show has changed.
   retryWorkerTask: (childSessionId: string): Promise<void> => hasBackend() ? unit(call("sessions/retry_worker_task", { childSessionId })) : Promise.resolve(),
   refreshAccountUsage: (): Promise<void> => hasBackend() ? unit(call("sessions/refresh_account_usage")) : Promise.resolve(),
   resolveApproval: async (sessionId: string, eventId: number, decision: ApprovalDecision, optionId?: string): Promise<InteractionResolutionResult> => {
@@ -5626,7 +5055,6 @@ export const bridgeApi = {
     emitState();
     return { disposition: "resolved", interactionKind: "question", status: action === "answer" ? "answered" : action, resolvedBy: "human", decision: action };
   },
-  /** `method` picks one terminal sign-in of an agent from the ACP Registry. */
   startProviderLogin: (provider: string, account?: string, method?: string): Promise<{ workspaceId: string; terminalId: string }> =>
     hasBackend() ? call("auth/start_provider_login", { provider, ...(account ? { account } : {}), ...(method ? { method } : {}) }) : Promise.resolve({ workspaceId: "provider-login", terminalId: providerLoginTerminalId(provider, account) }),
   cancelProviderLogin: (provider: string, account?: string): Promise<void> =>
@@ -5636,20 +5064,14 @@ export const bridgeApi = {
   terminalWorkspace: async (workspaceId: string): Promise<TerminalWorkspace> => hasBackend() ? call("terminal/get_terminal_workspace", { workspaceId }) : mockTerminalWorkspace(workspaceId),
   saveTerminalLayout: async (workspaceId: string, layout: unknown): Promise<void> => hasBackend() ? unit(call("terminal/save_terminal_workspace", { workspaceId, layout })) : mockSaveLayout(workspaceId, layout),
   renameTerminal: async (workspaceId: string, terminalId: string, title: string): Promise<TerminalRecord> => hasBackend() ? call("terminal/rename_terminal", { workspaceId, terminalId, title }) : mockRenameTerminal(workspaceId, terminalId, title),
-  /** Every terminal, closed ones included, newest activity first. Without
-   *  ids, every workspace that is not archived. */
   listTerminalHistory: async (workspaceIds?: string[]): Promise<TerminalRecord[]> => hasBackend() ? (await call("terminal/list_terminal_history", workspaceIds ? { workspaceIds } : {})).terminals : mockTerminalHistory(workspaceIds),
-  /** A closed terminal back in its workspace with its output; starts no process. */
   reopenTerminal: async (workspaceId: string, terminalId: string): Promise<TerminalRecord> => hasBackend() ? call("terminal/reopen_terminal", { workspaceId, terminalId }) : mockReopenTerminal(workspaceId, terminalId),
-  /** Ends the terminal's process when one runs, then forgets its output. */
   deleteTerminalHistory: (workspaceId: string, terminalId: string): Promise<void> => hasBackend() ? unit(call("terminal/delete_terminal_history", { workspaceId, terminalId })) : Promise.resolve(mockDeleteTerminalHistory(workspaceId, terminalId)),
   searchTerminalHistory: async (query: string, workspaceIds?: string[]): Promise<TerminalSearchHit[]> => hasBackend() ? (await call("terminal/search_terminal_history", { query, ...(workspaceIds ? { workspaceIds } : {}) })).hits : mockSearchTerminalHistory(query, workspaceIds),
   onTerminalFrame: async (handler: (frame: TerminalFrame) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalFrame>("terminal-frame", handler) : () => undefined,
   onTerminalLagged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("stream-lagged", handler) : () => undefined,
-  /** The live channel dropped frames. Durable ones come back by cursor replay. */
   onStreamLagged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("stream-lagged", handler) : () => undefined,
   openTerminal: (workspaceId: string, terminalId: string): Promise<void> => hasBackend() ? unit(call("terminal/open_terminal", { workspaceId, terminalId })) : Promise.resolve(),
-  /** `binary` marks a string whose chars are bytes (xterm's X10 mouse reports), not text. Always sent: a Tauri command argument cannot be omitted. */
   writeTerminal: (workspaceId: string, terminalId: string, data: string, binary = false): Promise<void> => hasBackend() ? unit(call("terminal/write_terminal", { workspaceId, terminalId, data, binary })) : Promise.resolve(),
   resizeTerminal: (workspaceId: string, terminalId: string, rows: number, cols: number): Promise<void> => hasBackend() ? unit(call("terminal/resize_terminal", { workspaceId, terminalId, rows, cols })) : Promise.resolve(),
   closeTerminal: (workspaceId: string, terminalId: string): Promise<void> => hasBackend() ? unit(call("terminal/close_terminal", { workspaceId, terminalId })) : Promise.resolve(mockCloseTerminal(workspaceId, terminalId)),
@@ -5657,8 +5079,6 @@ export const bridgeApi = {
     if (hasBackend()) return ((await call("terminal/list_terminals", { workspaceId })) as { terminalIds: string[] }).terminalIds;
     return [];
   },
-  /** One workspace's Git counts and branch, re-read. Returns the workspace, not
-   *  the whole state: the chat on screen polls this every few seconds. */
   refreshWorkspaceStats: async (workspaceId: string): Promise<Workspace | undefined> => {
     if (!hasBackend()) return structuredClone(mockState.workspaces.find(workspace => workspace.id === workspaceId));
     const result = await call("workspaces/refresh_workspace_stats", { workspaceId });
@@ -5679,15 +5099,10 @@ export const bridgeApi = {
     emitState();
     return snapshot();
   },
-  /** Menu picks from the shell. Not a protocol method — the native menu
-   *  speaks command ids from `src/keymap.ts`, not RPC. Outside Tauri there is
-   *  no menu, so this resolves to a no-op unsubscribe. */
   onMenuCommand: (handler: (id: CommandId) => void): Promise<UnlistenFn> =>
     isTauri()
       ? listen<CommandId>(MENU_COMMAND_EVENT, event => handler(event.payload))
       : Promise.resolve(() => {}),
-  /** `bridge-deck --open/--new-chat/...`, from a second launch or the one
-   *  this window booted with (asked for once the listener is up). */
   onLaunch: (handler: (launch: LaunchRequest) => void): Promise<UnlistenFn> =>
     isTauri()
       ? listen(LAUNCH_EVENT, event => {
@@ -5699,16 +5114,12 @@ export const bridgeApi = {
         return unlisten;
       })
       : Promise.resolve(() => {}),
-  /** In-app ⌥⌘F. Not a protocol method — the shell listens on this event name. */
   notifyLayoutFullscreen: (on: boolean): void => {
     if (!isTauri()) return;
     void import("@tauri-apps/api/event").then(({ emit }) => {
       void emit("bridge-layout-fullscreen", on);
     });
   },
-  /** Put a project away with every chat in it. Each chat goes through the
-   *  chat archive: history kept, its own worktree reclaimed only when clean.
-   *  The project's folder is never touched. Restore with `unarchiveProject`. */
   archiveProject: async (workspaceId: string): Promise<ArchiveProjectResult> => {
     if (hasBackend()) return call("workspaces/archive_project", { workspaceId });
     const workspace = mockState.workspaces.find(item => item.id === workspaceId);
@@ -5735,8 +5146,6 @@ export const bridgeApi = {
     emitState();
     return { archivedChats: roots.length, bytesFreed, worktreesKept };
   },
-  /** Bring an archived project back with the chats its archive put away. No
-   *  worktree is restored and no model starts. */
   unarchiveProject: async (workspaceId: string): Promise<UnarchiveProjectResult> => {
     if (hasBackend()) return call("workspaces/unarchive_project", { workspaceId });
     const archived = mockArchivedProjects.find(item => item.workspace.id === workspaceId);
@@ -5757,64 +5166,37 @@ export const bridgeApi = {
   },
   workspaceChanges: (workspaceId: string): Promise<WorkspaceChangesResult> =>
     hasBackend() ? call("workspaces/workspace_changes", { workspaceId }) : Promise.resolve(mockWorkspaceChanges(workspaceId)),
-  /** What one chat's own turns changed. Without `includePatches` only the
-   *  counts come back, which is what the header badge polls for. */
   sessionChanges: (sessionId: string, includePatches = false): Promise<SessionChangesResult> =>
     hasBackend() ? call("workspaces/session_changes", { sessionId, includePatches }) : Promise.resolve(mockSessionChanges(sessionId, includePatches)),
-  /** Commit what is in the chat's checkout: everything, or exactly `paths`.
-   *  Person-initiated only; never offered to an agent. */
   commitSessionChanges: (sessionId: string, message: string, paths?: string[]): Promise<CommitSessionChangesResult> =>
     hasBackend() ? call("workspaces/commit_session_changes", { sessionId, message, paths }) : Promise.resolve(mockCommitSessionChanges(sessionId, message, paths)),
-  /** Records the chat's branch, head and remote server-side and issues a single-use push approval. */
   preparePushSessionBranch: (sessionId: string): Promise<PreparePushSessionBranchResult> =>
     hasBackend() ? call("workspaces/prepare_push_session_branch", { sessionId }) : Promise.resolve(mockPreparePushSessionBranch(sessionId)),
-  /** Runs the prepared push once; a missing, used, expired or foreign approval is refused. */
   pushSessionBranch: (sessionId: string, approvalId: string): Promise<PushSessionBranchResult> =>
     hasBackend() ? call("workspaces/push_session_branch", { sessionId, approvalId }) : Promise.resolve(mockPushSessionBranch(sessionId, approvalId)),
-  /** Checks a pull request for the chat's own branch can be opened and issues a
-   *  single-use approval bound to the branch, its commit, the base, the title,
-   *  the body and the draft flag. Without `base`, the remote's default branch.
-   *  Person-initiated only; never offered to an agent. */
   prepareOpenPullRequest: (sessionId: string, title: string, body: string, draft: boolean, base?: string): Promise<GithubPrepareOpenPullRequestResult> =>
     hasBackend()
       ? call("github/github_prepare_open_pull_request", { sessionId, title, body, draft, base })
       : Promise.resolve(mockPrepareOpenPullRequest(sessionId, title, body, draft, base)),
-  /** Opens the prepared pull request once, sending the approved title, body,
-   *  draft flag and base again; an open one for the branch is linked instead. */
   openPullRequest: (sessionId: string, approvalId: string, title: string, body: string, draft: boolean, base: string): Promise<GithubOpenPullRequestResult> =>
     hasBackend()
       ? call("github/github_open_pull_request", { sessionId, approvalId, title, body, draft, base })
       : Promise.resolve(mockOpenPullRequest(sessionId, approvalId, title, body, draft, base)),
   listWorkspaceTree: (workspaceId: string): Promise<string[]> =>
     hasBackend() ? call("workspaces/list_workspace_tree", { workspaceId }) : Promise.resolve(mockTreePaths()),
-  // `async` rather than `Promise.resolve(mock…())`: the mocks throw on the
-  // refusal paths, and wrapping the *call* would throw synchronously instead
-  // of rejecting — the one way a mock can behave unlike the daemon.
   readWorkspaceFile: async (workspaceId: string, path: string): Promise<ReadWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/read_workspace_file", { workspaceId, path }) : mockReadFile(path),
   writeWorkspaceFile: async (workspaceId: string, path: string, content: string, baseSha256: string | null): Promise<WriteWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/write_workspace_file", { workspaceId, path, content, baseSha256 }) : mockWriteFile(path, content, baseSha256),
   onTerminal: async (handler: (chunk: TerminalChunk) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalChunk>("session-output", handler) : () => undefined,
-  /** A terminal became an agent session, or its conversation got a title. */
   onTerminalChanged: async (handler: (terminal: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-changed", handler) : () => undefined,
   onTerminalExited: async (handler: (exit: TerminalExit) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalExit>("terminal-exited", handler) : () => undefined,
-  /**
-   * The live conversation stream, one call per frame.
-   *
-   * The shell coalesces frames on their way across the process boundary — a
-   * hundred-step turn is roughly four hundred of them, and one IPC message
-   * each woke the webview four hundred times while it was trying to draw. The
-   * batch is unpacked here so nothing above this line can tell: every
-   * subscriber still sees one frame at a time, in order.
-   */
   onAgentEvent: async (handler: (event: AgentEvent) => void): Promise<UnlistenFn> => {
     if (isTauri()) {
       return listen<AgentEvent[]>(AGENT_EVENT_BATCH, event => {
         for (const frame of event.payload) { recordStreamReceipt(frame); observeSendLatency(frame); handler(frame); }
       });
     }
-    // The daemon itself sends one `agent-event` per frame; only the desktop
-    // shell batches them, so the browser takes them as they come.
     if (hasBackend()) return subscribe<AgentEvent>("agent-event", frame => { recordStreamReceipt(frame); observeSendLatency(frame); handler(frame); });
     agentListeners.add(handler);
     return () => agentListeners.delete(handler);
@@ -5827,12 +5209,6 @@ export const bridgeApi = {
     if (hasBackend()) return subscribe<VoiceTranscriptPayload>("voice-transcript", handler);
     return () => undefined;
   },
-  /**
-   * The browser's daemon connection attached, the first time included. A tab
-   * can boot before its daemon answers, and nothing else retries the reads
-   * that failed then. A subscriber that arrives already attached is not
-   * called. The desktop host reconciles on its own, so this never fires there.
-   */
   onBackendAttached: (handler: () => void): (() => void) => {
     const web = webDaemon();
     if (!web) return () => undefined;
@@ -5854,23 +5230,18 @@ export const bridgeApi = {
     if (hasBackend()) return subscribe("learning-job-changed", handler);
     return () => undefined;
   },
-  /** The person's attention rows after a cursor, oldest first. */
   listAttention: async (params: ListAttentionParams = {}): Promise<ListAttentionResult> => {
-    // The desktop shell's command takes `unseenOnly` as a plain bool.
     if (hasBackend()) return call("attention/list_attention", { ...params, unseenOnly: params.unseenOnly ?? false });
     return mockListAttention(params);
   },
-  /** Seen is a server fact: every client hears about it through `attention/changed`. */
   markAttentionSeen: async (sessionId: string): Promise<MarkAttentionSeenResult> => {
     if (hasBackend()) return call("attention/mark_attention_seen", { sessionId });
     return mockMarkAttentionSeen(sessionId);
   },
-  /** Mark as unread: the session's newest unanswered row reads as unread again, on every client. */
   markAttentionUnread: async (sessionId: string): Promise<MarkAttentionUnreadResult> => {
     if (hasBackend()) return call("attention/mark_attention_unread", { sessionId });
     return mockMarkAttentionUnread(sessionId);
   },
-  /** What is still unread, rolled up to the chats in the sidebar. */
   unreadSummary: async (): Promise<UnreadSummary> => {
     if (hasBackend()) return call("attention/unread_summary");
     return mockUnreadSummary(id => {
@@ -5878,7 +5249,6 @@ export const bridgeApi = {
       return session ? session.parentSessionId ?? null : undefined;
     });
   },
-  /** Renew this client's presence lease; the answer says whether it posts OS banners. */
   reportPresence: async (clientId: string, presence: { focused: boolean; gone?: boolean; canPostBanners?: boolean }): Promise<ReportPresenceResult> => {
     if (hasBackend()) {
       return call("attention/report_presence", {
@@ -5889,22 +5259,16 @@ export const bridgeApi = {
         ...(presence.canPostBanners === undefined ? {} : { canPostBanners: presence.canPostBanners }),
       });
     }
-    // One client, no daemon: it owns its banners.
     return { bannerOwner: true };
   },
-  /** The dock badge. The shell owns the window, so this is an event the shell
-   *  listens for, like `revealMainWindow`; zero clears it. */
   setUnreadBadge: async (count: number): Promise<void> => {
     if (!isTauri()) return;
     await shellEmit("bridge-unread-badge", count);
   },
-  /** Deliver a chat's stranded input now, resuming its agent if it stopped. */
   deliverQueuedInput: async (sessionId: string): Promise<DeliverQueuedInputResult> => {
     if (hasBackend()) return call("sessions/deliver_queued_input", { sessionId });
-    // The mock has no adapters to strand input behind.
     return { disposition: "nothingQueued" };
   },
-  /** Refetch hint: reread `listAttention` from your cursor. Carries no rows. */
   onAttentionChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("attention/changed", () => handler());
     return onMockAttentionChanged(handler);
@@ -5914,8 +5278,6 @@ export const bridgeApi = {
     memoryListeners.add(handler);
     return () => memoryListeners.delete(handler);
   },
-  /** Cold-start phase narration. Live-only — a client that missed one simply
-   *  never shows that phase, so browser/mock mode has nothing to replay. */
   onSessionStartup: async (handler: (payload: SessionStartupPayload) => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe<SessionStartupPayload>("session-startup", handler);
     return () => undefined;
@@ -5965,12 +5327,6 @@ export const bridgeApi = {
   },
 };
 
-/* ── Browser-mode file system ──────────────────────────────────────────────
-   An in-memory tree so the editor is fully usable — open, edit, save, reopen —
-   in `bun run dev` without a daemon. Writes are checked against the same
-   hash-conflict rule the Rust side enforces, so the conflict path is
-   reachable in the browser too. */
-
 const mockFiles = new Map<string, string>([
   ["README.md", "# Bridge\n\nLocal control room for supervised coding-agent workspaces.\n"],
   ["package.json", "{\n  \"name\": \"bridge-deck\",\n  \"private\": true\n}\n"],
@@ -5983,14 +5339,8 @@ const mockFiles = new Map<string, string>([
   ["scripts/prepare-daemon.sh", "#!/bin/sh\nset -eu\ncargo build --release --bin bridged\n"],
 ]);
 
-// Browser-mode CI simulation: the first PR-list read arms one CI-finished
-// event a few seconds out, so the toast → deep-link flow is exercisable in
-// `bun run dev` without a daemon. Never in vitest — a stray timer there would
-// fire into an unmounted tree.
 let mockCiSimulated = false;
 const simulateMockCiFinished = (workspaceId: string) => {
-  // `process` exists under vitest (node and jsdom pools) but not in the Vite
-  // browser build, so this arms in `bun run dev` only.
   if (mockCiSimulated || typeof process !== "undefined") return;
   mockCiSimulated = true;
   window.setTimeout(() => {
@@ -6044,10 +5394,6 @@ const mockGithubConnect = (remoteUrl: string): GithubConnectResult => {
   const [owner = "bridge", name = "harness"] = remoteUrl.replace(/\.git$/, "").replace(/\/$/, "").split(/[/:]/).slice(-2);
   return { repository: { host: "github.com", owner, name }, initialized: false, replacedRemote: false };
 };
-// Browser-mode chat PRs. Each attached PR runs a simulated CI: checks start
-// queued, move through running, and settle a few seconds apart, so the card's
-// live states are visible in `bun run dev` without GitHub. Append
-// `?mockChatPrs` to the URL to seed every chat with a PR.
 const mockChatPrs = new Map<string, { pr: SessionPullRequest; startedAt: number; failing: boolean }[]>();
 const MOCK_CHECKS: ReadonlyArray<[string, string, number]> = [
   ["typecheck", "CI", 2_000], ["lint", "CI", 3_500], ["unit tests", "CI", 9_000],
@@ -6100,8 +5446,6 @@ async function mockGithubAttachPr(sessionId: string, reference: string): Promise
   return { attached: true, message: `Attached PR #${number}.`, pullRequest: mockChatPrView(entry) };
 }
 const mockGithubMergeConfig = (): GithubMergeConfigResult => ({ strategies: { merge: true, squash: true, rebase: false }, defaultStrategy: "squash", viewerCanBypass: true });
-// Browser-mode writes land in these so `bun run dev` shows a reply appearing
-// and a conversation resolving without GitHub.
 const mockPostedComments: string[] = [];
 const mockThreadResolved = new Map<string, boolean>([["thread-2", true]]);
 const mockThreadReplies = new Map<number, string[]>();
@@ -6109,9 +5453,6 @@ const mockLineThreads: Array<{ path: string; line: number; body: string }> = [];
 const mockShot = (fill: string, ink: string) => btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="${fill}"/><rect x="32" y="32" width="200" height="14" rx="7" fill="${ink}" opacity=".8"/><rect x="32" y="64" width="576" height="120" rx="10" fill="${ink}" opacity=".12"/><rect x="32" y="204" width="576" height="120" rx="10" fill="${ink}" opacity=".12"/></svg>`);
 const MOCK_SHOT_DARK = "https://raw.githubusercontent.com/Atharva-Kanherkar/bridge-harness/pr-assets/mock/pane-dark.png";
 const MOCK_SHOT_LIGHT = "https://raw.githubusercontent.com/Atharva-Kanherkar/bridge-harness/pr-assets/mock/pane-light.png";
-/** The mock screenshots do not exist on GitHub, so the pane's direct load
- *  fails and it falls back to `githubMedia`, which serves these. That is the
- *  same path a private attachment takes against a real backend. */
 const MOCK_GITHUB_MEDIA: Readonly<Record<string, string>> = {
   [MOCK_SHOT_DARK]: mockShot("rgb(19 19 22)", "rgb(244 244 245)"),
   [MOCK_SHOT_LIGHT]: mockShot("rgb(246 245 242)", "rgb(24 24 27)"),
@@ -6193,18 +5534,15 @@ const mockPushSessionBranch = (sessionId: string, approvalId: string): PushSessi
 const MOCK_CHAT_BRANCH = "feat/mock-chat";
 type MockPullRequestApproval = { sessionId: string; expiresAt: number; title: string; body: string; draft: boolean; base: string; headSha: string };
 const mockPullRequestApprovals = new Map<string, MockPullRequestApproval>();
-/** Open pull requests by chat (each mock chat has its own branch) and base, so a second open into the same base links the first. */
 const mockOpenPullRequests = new Map<string, Map<string, SessionPullRequest>>();
 let mockNextPullRequest = 420;
 const isControl = (character: string) => {
   const code = character.codePointAt(0) ?? 0;
   return code < 0x20 || (code >= 0x7f && code < 0xa0);
 };
-/** Close enough to `git check-ref-format` for the mock, and never an option. */
 const mockValidBranchName = (name: string) =>
   name.length > 0 && !name.startsWith("-") && !name.startsWith("/") && !name.endsWith("/") && !name.endsWith(".lock") && !name.endsWith(".")
   && !name.includes("..") && !name.includes("//") && !name.includes("@{") && ![...name].some(character => isControl(character) || " ~^:?*[\\".includes(character));
-/** The refusal a worker or an unknown chat gets before anything else, if any. */
 const mockOpenPullRequestCheckout = (sessionId: string): { reason: "worker_checkout" | "no_checkout"; message: string } | null => {
   const session = mockState.sessions.find(item => item.id === sessionId);
   if (!session) return { reason: "no_checkout", message: "This chat has no Git checkout in a workspace to open a pull request from." };
@@ -6243,7 +5581,6 @@ const mockPrepareOpenPullRequest = (sessionId: string, title: string, body: stri
 const mockOpenPullRequest = (sessionId: string, approvalId: string, title: string, body: string, draft: boolean, base: string): GithubOpenPullRequestResult => {
   const refused = (reason: Extract<GithubOpenPullRequestResult, { status: "refused" }>["reason"], message: string, detail?: string): GithubOpenPullRequestResult =>
     ({ status: "refused", reason, message, ...(detail ? { detail } : {}) });
-  // A worker is refused before the approval is spent, as in the host.
   const checkout = mockOpenPullRequestCheckout(sessionId);
   if (checkout?.reason === "worker_checkout") return refused(checkout.reason, checkout.message);
   const approval = mockPullRequestApprovals.get(approvalId);
@@ -6257,7 +5594,6 @@ const mockOpenPullRequest = (sessionId: string, approvalId: string, title: strin
   if (approval.base !== base) return refused("base_changed", `The branch to merge into ${changed}`);
   if (approval.draft !== draft) return refused("draft_changed", `The draft setting ${changed}`);
   if (checkout) return refused(checkout.reason, checkout.message);
-  // A commit after the approval moves the mock chat's head.
   if (approval.headSha !== mockChatHead) {
     return refused("head_moved", `\`${MOCK_CHAT_BRANCH}\` moved from ${approval.headSha.slice(0, 7)} to ${mockChatHead.slice(0, 7)} after you approved the pull request.`);
   }
@@ -6270,7 +5606,6 @@ const mockOpenPullRequest = (sessionId: string, approvalId: string, title: strin
   const open = mockOpenPullRequests.get(sessionId) ?? new Map<string, SessionPullRequest>();
   const existing = open.get(base);
   if (existing) {
-    // Linked as found by hand unless this chat already had it.
     const known = mockChatPrs.get(sessionId)?.find(entry => entry.pr.number === existing.number);
     return { status: "existing", pullRequest: link({ ...existing, attribution: known?.pr.attribution ?? "manual" }) };
   }
@@ -6302,7 +5637,6 @@ const mockOpenPullRequest = (sessionId: string, approvalId: string, title: strin
   const { pr } = mockChatPrEntry(number, title, false);
   const opened: SessionPullRequest = { ...pr, isDraft: draft, headBranch: MOCK_CHAT_BRANCH, headSha: githubHead, attribution: "bridgeOpened" };
   if (outcome === "openedDiffers") {
-    // Open on GitHub, so preparing again finds it, but never linked as opened by Bridge.
     mockOpenPullRequests.set(sessionId, open.set(base, { ...opened, attribution: "manual" }));
     return {
       status: "openedDiffers", url: opened.url, repository, head: MOCK_CHAT_BRANCH,
@@ -6318,7 +5652,6 @@ const mockOpenPullRequest = (sessionId: string, approvalId: string, title: strin
     : undefined;
   return { status: "created", pullRequest: link(opened), readBack, recorded: true, ...(notice ? { notice } : {}) };
 };
-/** `?mockOpenPullRequest=unconfirmed|openedDiffers|openedUnconfirmed|openedElsewhere` makes the mock's next creates answer that way. */
 const mockOpenPullRequestOutcome = () => {
   if (typeof location === "undefined") return "confirmed";
   const outcome = new URLSearchParams(location.search).get("mockOpenPullRequest");
@@ -6420,7 +5753,6 @@ const mockGithubRepository = (): GithubRepositoryResult => ({
   ],
 });
 
-/** Not SHA-256 — just a stable content token with the same conflict semantics. */
 function mockHash(content: string): string {
   let hash = 0x811c9dc5;
   for (let index = 0; index < content.length; index += 1) {
@@ -6446,19 +5778,11 @@ function mockWriteFile(path: string, content: string, baseSha256: string | null)
   return { sha256: mockHash(content) };
 }
 
-/** Browser-mode fixture for the Changes tab: one file per importance tier,
- * plus a lockfile, so the collapse-by-default affordance has something to
- * hide even without a daemon. */
-/** The browser build's chats: each owns a few of its folder's files, and the
- *  two demo workspaces' chats own different ones, so they can be told apart. */
 const MOCK_FIRST_RUN_PATCH = "@@ -1,3 +1,5 @@\n # project\n-A small project.\n+A small project.\n+\n+Run `make test` before you send a change.\n";
 
-/** A first-run chat's changes: only the file changes its turns recorded. */
 function mockFirstRunSessionChanges(sessionId: string, includePatches: boolean): SessionChangesResult {
   const recorded = mockState.agentEvents.filter(event => event.sessionId === sessionId && readWireKind(event.kind) === "file_change.completed");
   if (recorded.length === 0) return { available: false, unavailableReason: "no_turns", turns: 0, additions: 0, deletions: 0, changes: null };
-  // One row per path, as the core reports a chat's changes: a file two turns
-  // touched is one file with both turns' counts.
   const byPath = new Map<string, { additions: number; deletions: number; patches: string[] }>();
   for (const event of recorded) {
     const data = event.data as { path?: string; additions?: number; deletions?: number; patch?: string };
@@ -6570,12 +5894,6 @@ function mockWorkspaceChanges(workspaceId?: string): WorkspaceChangesResult {
   };
 }
 
-/// Browser-mode fixtures: one managed, one user-managed, one absent, so the
-/// three interesting cards are all reachable without a daemon.
-///
-/// Treated as immutable. An operation returns a fresh status rather than mutating
-/// these, so a browser session does not accumulate state that a real daemon would
-/// never report.
 let mockRegistry: AcpRegistrySnapshot = structuredClone(mockAcpRegistry);
 
 function remembered(snapshot: Promise<AcpRegistrySnapshot>): Promise<AcpRegistrySnapshot> {
@@ -6602,7 +5920,6 @@ function mockRegistryUninstall(agentId: string): Promise<AcpRegistrySnapshot> {
   return Promise.resolve(structuredClone(mockRegistry));
 }
 
-/** Restore the mock registry between tests. */
 export function resetMockAcpRegistry(): void {
   mockRegistry = structuredClone(mockAcpRegistry);
 }
@@ -6612,9 +5929,6 @@ const mockManagedAgents: ManagedAgentList = {
     {
       agentId: "claude", label: "Claude Code", state: "ready", backing: "managed", removable: true,
       executable: "/managed-runtimes/agents/claude/installations/a1b2c3/payload/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
-      // Deliberately mid-update: mock mode is where the background update is
-      // developed and reviewed, so one agent shows Bridge moving it to a newer
-      // release.
       version: "0.3.322", pinnedVersion: "0.3.334", updateAvailable: true, updating: true, consecutiveFailures: 0,
     },
     {
@@ -6632,12 +5946,6 @@ const mockManagedAgents: ManagedAgentList = {
   ],
 };
 
-/**
- * Mock mode only: `?mockAgents=<state>[,onboarding]` puts one agent in a state
- * where it is installed but cannot start, with the sentence its adapter gives
- * (testing/fixtures/agent-availability/reasons.json). `onboarding` empties the
- * demo projects so the setup wizard shows.
- */
 export const MOCK_AGENT_STATES: Record<string, { id: string; reason: string; kind: UnavailableKind; version: string | null }> = {
   "claude-no-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. No node was found on PATH.", kind: "cannot_start", version: "0.3.209" },
   "claude-old-node": { id: "claude", reason: "Claude Code needs Node.js 18 or newer. The node at /Users/you/.nvm/versions/node/v16.20.2/bin/node is v16.20.2.", kind: "cannot_start", version: "0.3.209" },
@@ -6651,7 +5959,6 @@ export function applyMockAgents(search: string, health: Health, state: { project
     const blocked = MOCK_AGENT_STATES[part];
     const adapter = blocked && health.adapters.find(item => item.id === blocked.id);
     if (adapter) Object.assign(adapter, { available: false, unavailableReason: blocked.reason, unavailableKind: blocked.kind, version: blocked.version });
-    // A version that could not be read is not shown anywhere else either.
     const installation = blocked && blocked.version === null && managed?.agents.find(item => item.agentId === blocked.id);
     if (installation) delete installation.version;
   }
@@ -6677,7 +5984,6 @@ function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind):
     return Promise.resolve({ agentId, kind, outcome: "removed", status });
   }
   const status: ManagedAgentStatus = {
-    // An install lands the version Bridge keeps the agent at, so nothing is due.
     ...structuredClone(agent), state: "ready", backing: "managed", removable: true,
     version: agent.pinnedVersion ?? "0.0.0-mock", updateAvailable: false, updating: false,
   };
@@ -6685,8 +5991,6 @@ function mockManagedOperation(agentId: string, kind: ManagedAgentOperationKind):
   return Promise.resolve({ agentId, kind, outcome: kind === "repair" ? "repaired" : "installed", status });
 }
 
-// A send's own timings go to the daemon's latency ledger. Fire and forget: a
-// lost timing row must never surface as an error in the chat.
 setLatencyReporter((sessionId, flow, steps) => {
   void bridgeApi.recordClientLatency(sessionId, flow, steps).catch(() => undefined);
 });

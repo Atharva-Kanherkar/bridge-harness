@@ -1,13 +1,3 @@
-// One Mac's connection supervisor: the only thing that owns its socket.
-//
-// It dials the endpoints one at a time (the last good one first), signs in
-// with the device key, runs `protocol/handshake`, and then keeps the link
-// up: capped backoff with jitter after a failure or a drop, an immediate
-// try on foreground or a network change, nothing at all in the background,
-// and a liveness ping when the line goes quiet. A refusal no retry can fix
-// (revoked, unknown, the Mac's key changed, a version gap) parks it as
-// `blocked` until a person acts.
-
 import type { DeviceKey } from '../encryption/auth'
 import type { RandomBytes } from '../encryption/primitives'
 import type { LogEvent } from '../../diagnostics/connection-log'
@@ -28,13 +18,9 @@ import {
 } from './version-gate'
 import type { Dial } from './wire'
 
-/** One deadline for dial, encryption, sign-in and `protocol/handshake`, like the Mac's. */
 export const SESSION_DEADLINE_MS = 10_000
-/** Ping when nothing has arrived for this long. */
 export const LIVENESS_IDLE_MS = 20_000
-/** A ping not answered in this long means the link is dead. */
 export const LIVENESS_TIMEOUT_MS = 8_000
-/** The Mac's throttle blocks for at least 30 s; do not knock sooner. */
 export const THROTTLED_RETRY_MS = 60_000
 
 export type BlockReason = 'revoked' | 'unknown_device' | 'mac_key_changed' | 'update_mac' | 'update_phone'
@@ -72,15 +58,12 @@ export type HostConnectionOptions = {
   dial: Dial
   client: { name: string; version: string }
   clock?: Clock
-  /** Jitter source for the backoff, in [0, 1). */
   jitter?: () => number
   random?: RandomBytes
   log?: (event: LogEvent, detail?: string) => void
-  /** The endpoint that just worked, when it differs from the last one. */
   onLastGoodEndpoint?: (endpoint: string) => void
 }
 
-/** The last good endpoint first, then the rest in the offer's order. */
 export function endpointOrder(lastGood: string | undefined, endpoints: readonly string[]): string[] {
   if (lastGood === undefined || !endpoints.includes(lastGood)) {
     return [...endpoints]
@@ -98,8 +81,6 @@ function blockFor(failure: SessionFailure): BlockReason | null {
   switch (failure.code) {
     case 'revoked':
       return 'revoked'
-    // A device key the Mac no longer knows, or one that no longer verifies:
-    // either way only pairing again helps.
     case 'unknown_device':
     case 'bad_proof':
     case 'ticket_used':
@@ -127,8 +108,6 @@ function retryFor(failure: SessionFailure | null): RetryReason {
   }
 }
 
-/** A socket this supervisor opened; events from any but the current one are stale. */
-/** The socket this connection uses. While it signs in, `session` is null and `abort` gives it up. */
 type Slot = { session: Session | null; abort: AbortController }
 
 export class HostConnection {
@@ -171,14 +150,12 @@ export class HostConnection {
     return () => this.listeners.delete(listener)
   }
 
-  /** Begin connecting. Safe to call again. */
   start(): void {
     if (this.state.status === 'idle') {
       this.connect()
     }
   }
 
-  /** For good: the Mac was forgotten. */
   stop(): void {
     if (this.state.status === 'stopped') {
       return
@@ -190,7 +167,6 @@ export class HostConnection {
     this.log('stopped')
   }
 
-  /** The app moved to the foreground or the background. */
   setForeground(foreground: boolean): void {
     if (foreground === this.foreground || this.state.status === 'stopped') {
       return
@@ -213,7 +189,6 @@ export class HostConnection {
     }
   }
 
-  /** The phone's network changed: a dead socket shows itself now, and a wait ends. */
   networkChanged(): void {
     const status = this.state.status
     if (status === 'stopped' || status === 'blocked' || status === 'paused' || status === 'idle') {
@@ -228,7 +203,6 @@ export class HostConnection {
     this.connect()
   }
 
-  /** A person asked to try now, including after a block. */
   reconnect(): void {
     const status = this.state.status
     if (status === 'stopped' || status === 'online' || !this.foreground) {
@@ -241,7 +215,6 @@ export class HostConnection {
     this.connect()
   }
 
-  /** Call a method on the Mac. Fails as `offline` at once when not connected. */
   request(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<unknown> {
     if (this.state.status !== 'online') {
       return Promise.reject(RequestError.offline(method))
@@ -249,15 +222,12 @@ export class HostConnection {
     return this.call(method, params, options?.timeoutMs ?? timeoutFor(method))
   }
 
-  // --- dialing ------------------------------------------------------------
-
   private connect(): void {
     if (this.state.status === 'stopped' || !this.foreground) {
       return
     }
     this.clearRetry()
     if (this.dialing) {
-      // One dial at a time: the one in flight tries again when it ends.
       this.redialAfter = true
       return
     }
@@ -368,7 +338,6 @@ export class HostConnection {
       return
     }
     if (this.current !== slot) {
-      // It closed between the answer and here.
       this.scheduleRetry('closed')
       return
     }
@@ -421,8 +390,6 @@ export class HostConnection {
     this.log('blocked', reason)
   }
 
-  // --- the open session ---------------------------------------------------
-
   private call(method: string, params: unknown, timeoutMs: number): Promise<unknown> {
     const session = this.current?.session
     if (!session) {
@@ -474,12 +441,10 @@ export class HostConnection {
     }
   }
 
-  /** Close the current socket on purpose; no retry follows from here. */
   private closeSession(): void {
     const slot = this.current
     this.detach()
     slot?.session?.close()
-    // A socket still signing in closes now, so the next dial need not wait out its deadline.
     slot?.abort.abort()
   }
 
@@ -489,8 +454,6 @@ export class HostConnection {
     this.pinging = false
     this.tracker.failAll()
   }
-
-  // --- liveness -------------------------------------------------------------
 
   private armWatchdog(): void {
     this.clearWatchdog()
@@ -523,7 +486,6 @@ export class HostConnection {
       return
     }
     this.pinging = false
-    // Any answer, even an error, shows the Mac is there.
     if (error === null || isRequestError(error, 'rpc')) {
       this.armWatchdog()
       return
@@ -532,8 +494,6 @@ export class HostConnection {
     this.closeSession()
     this.scheduleRetry('watchdog')
   }
-
-  // --- plumbing ---------------------------------------------------------------
 
   private clearRetry(): void {
     if (this.retryTimer !== null) {

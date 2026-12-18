@@ -26,17 +26,6 @@ import {
 
 export { harnessName, RANGES, rangeOf };
 
-/**
- * The first screen an admin sees (#1429): who is active, on which agents,
- * what it costs, where plan limits pinch, and who is not reporting. A member
- * whose organization shares team or org totals sees the figures with nobody
- * named.
- */
-
-/**
- * The shared track's inactive labels are 4.48:1 on --muted in dark, under the
- * console's 4.5:1 bar, so the track sits on the page ground in dark.
- */
 export const TRACK = "dark:bg-background";
 
 const METRICS: { value: BoardMetric; label: string }[] = [
@@ -106,11 +95,6 @@ function Kpis({ board }: { board: Board }) {
   );
 }
 
-
-/**
- * Bars by UTC day, stacked by harness, for any figure: the Overview's trend
- * and the person page's (#1430). An accessible table carries the totals.
- */
 export function TrendChart({
   from,
   to,
@@ -278,7 +262,6 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
   );
 }
 
-/** A person's name, linked to their person page when the caller may open it (#1430). */
 type PersonLabel = (id: string) => ReactNode;
 
 function Pressure({ board, nameOf }: { board: Board; nameOf: PersonLabel }) {
@@ -553,7 +536,6 @@ export function OverviewScreen({ api, org }: ScreenProps) {
     const person = board?.names.people[id];
     return person?.name || person?.email || "Someone";
   };
-  // Names come only to callers who run the People list, so each opens the person's page.
   const personHref = named ? (id: string) => `/${org.id}/people/${encodeURIComponent(id)}` : null;
   const personLink: PersonLabel = (id) =>
     personHref ? (
@@ -604,7 +586,6 @@ export function OverviewScreen({ api, org }: ScreenProps) {
         description="Who is active, on which agents, what it costs, where plan limits pinch, and who is not reporting."
         action={filters}
       />
-      {/* What needs attention comes before any figure, and does not wait for them. */}
       {admin || org.teamAdmin ? <FindingsPanel api={api} org={org} /> : null}
       <Notice error={error} />
       {board === null ? (

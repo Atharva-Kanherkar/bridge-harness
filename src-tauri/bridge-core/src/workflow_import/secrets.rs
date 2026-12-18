@@ -1,10 +1,5 @@
-//! The last line of defence: every string an import emits passes through
-//! [`scrub`]. The parsers never read credential fields at all; this catches a
-//! token someone pasted into a node name, a channel field or a condition.
-
 pub(crate) const HIDDEN: &str = "[hidden]";
 
-/// Prefixes of well-known tokens, with how many characters must follow.
 const PREFIXES: &[(&str, usize)] = &[
     ("xoxb-", 8),
     ("xoxa-", 8),
@@ -33,7 +28,6 @@ fn token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '/' | '=')
 }
 
-/// Where a secret starts inside `token`, if it holds one.
 fn secret_start(token: &str) -> Option<usize> {
     let bytes = token.as_bytes();
     let at_boundary = |index: usize| index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
@@ -49,7 +43,6 @@ fn secret_start(token: &str) -> Option<usize> {
             from = index + 1;
         }
     }
-    // A JWT: three base64url segments, the first a JSON header (`eyJ`).
     let mut from = 0;
     while let Some(found) = token[from..].find("eyJ") {
         let index = from + found;
@@ -62,7 +55,6 @@ fn secret_start(token: &str) -> Option<usize> {
     high_entropy(token).then_some(0)
 }
 
-/// A long run of mixed letters and digits that reads like a key, not a word.
 fn high_entropy(token: &str) -> bool {
     let core = token.trim_matches(|c: char| matches!(c, '.' | '-' | '_' | '/' | '='));
     if core.len() < 32 {
@@ -89,8 +81,6 @@ fn high_entropy(token: &str) -> bool {
     entropy >= 3.5
 }
 
-/// `text` with every token that looks like a secret replaced by `[hidden]`,
-/// and whether anything was.
 pub(crate) fn scrub(text: &str) -> (String, bool) {
     let mut out = String::with_capacity(text.len());
     let mut hidden = false;
@@ -98,8 +88,6 @@ pub(crate) fn scrub(text: &str) -> (String, bool) {
     let mut gap_is_space = false;
     let mut rest = text;
     while !rest.is_empty() {
-        // `Bearer x` and `Basic x` carry a credential whatever its length:
-        // everything up to the next space or quote goes.
         if gap_is_space && (previous_word.eq_ignore_ascii_case("bearer") || previous_word.eq_ignore_ascii_case("basic")) {
             let credential_len = rest.char_indices().find(|(_, c)| c.is_whitespace() || matches!(c, '"' | '\'' | '`')).map_or(rest.len(), |(index, _)| index);
             if credential_len > 0 {
@@ -138,7 +126,6 @@ pub(crate) fn scrub(text: &str) -> (String, bool) {
     (out, hidden)
 }
 
-/// At most `max` characters, with an ellipsis when cut.
 pub(crate) fn cap(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.chars().count() <= max {

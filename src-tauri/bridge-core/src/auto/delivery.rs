@@ -1,15 +1,3 @@
-//! Safe task-branch push and draft PR delivery/update for Auto sandbox runs.
-//!
-//! Only `<head>:refs/heads/<branch>` is pushed (validated as a [`TaskBranch`],
-//! never `main` or another non-task ref), adding `--force-with-lease` against
-//! the prior recorded head when resuming a branch. Git runs with hooks disabled,
-//! `push.followTags=false`, `protocol.allow=never`, only the target transport
-//! enabled, and credentials injected via `GIT_CONFIG_*` `http.extraHeader`
-//! (never argv). Agent-written text (commit subjects, summaries) is wrapped
-//! in inert code spans so `@mentions` or closing keywords cannot trigger
-//! GitHub actions. Branches modifying `.github/workflows/` are refused unless
-//! the caller sets `allow_workflow_changes = true`.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,17 +16,11 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 pub const GITHUB_API: &str = "https://api.github.com";
-/// GitHub refuses longer titles.
 pub const MAX_TITLE_CHARS: usize = 256;
-/// GitHub refuses bodies past 65 536 characters; leave headroom.
 pub const MAX_BODY_BYTES: usize = 60_000;
-/// Maximum characters rendered for one agent-written commit subject.
 pub const MAX_SUBJECT_CHARS: usize = 120;
-/// Maximum commits listed individually before summarizing the rest.
 pub const MAX_LISTED_COMMITS: usize = 50;
-/// Maximum toolchain flags listed individually in the PR body.
 pub const MAX_LISTED_FLAGS: usize = 30;
-/// Directory whose edits trigger workflow-change refusal by default.
 const WORKFLOW_DIR: &str = ".github/workflows";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -71,7 +53,6 @@ impl DeliveryError {
     }
 }
 
-/// Destination repository and sole allowed git transport protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushTarget {
     url: String,
@@ -79,7 +60,6 @@ pub struct PushTarget {
 }
 
 impl PushTarget {
-    /// Repository on github.com over `https`.
     pub fn github(slug: &RepoSlug) -> Self {
         Self {
             url: format!("https://github.com/{}/{}.git", slug.owner(), slug.name()),
@@ -87,7 +67,6 @@ impl PushTarget {
         }
     }
 
-    /// Local bare repository over `file`, used in unit tests.
     #[cfg(test)]
     pub(crate) fn local(path: &Path) -> Self {
         Self {
@@ -97,14 +76,11 @@ impl PushTarget {
     }
 }
 
-/// Pull request metadata produced by Bridge for an Auto sandbox run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestDraft {
     pub title: String,
     pub body: String,
-    /// Target branch name (for example `main`).
     pub base: String,
-    /// Permit pushing changes under `.github/workflows/`.
     pub allow_workflow_changes: bool,
 }
 
@@ -120,13 +96,10 @@ pub struct DeliveredPullRequest {
     pub url: String,
     pub branch: String,
     pub head: String,
-    /// `true` when a new pull request was opened.
     pub created: bool,
-    /// `true` when an existing pull request was updated in place.
     pub updated: bool,
 }
 
-/// Parameters for opening a new pull request.
 #[derive(Debug, Clone, Copy)]
 pub struct NewPull<'a> {
     pub title: &'a str,
@@ -135,15 +108,12 @@ pub struct NewPull<'a> {
     pub base: &'a str,
 }
 
-/// Result of calling [`GithubPulls::create`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Created {
     Opened(PullRef),
-    /// An open pull request already exists for this head branch.
     AlreadyOpen,
 }
 
-/// Pull request API abstraction; unit tests substitute a fake.
 pub trait GithubPulls: Send + Sync {
     fn create(
         &self,
@@ -157,7 +127,6 @@ pub trait GithubPulls: Send + Sync {
         token: &str,
         branch: &str,
     ) -> Result<Option<PullRef>, DeliveryError>;
-    /// Returns `true` when pull request `number` is currently in `open` state.
     fn is_open(
         &self,
         slug: &RepoSlug,
@@ -174,7 +143,6 @@ pub trait GithubPulls: Send + Sync {
     ) -> Result<PullRef, DeliveryError>;
 }
 
-/// GitHub REST API implementation of [`GithubPulls`].
 pub struct GithubRest {
     http: reqwest::blocking::Client,
     api: String,
@@ -290,7 +258,6 @@ impl GithubPulls for GithubRest {
         pull: &NewPull<'_>,
     ) -> Result<Created, DeliveryError> {
         let (mut status, mut body) = self.post_pull(slug, token, pull, true)?;
-        // Private repositories on free plans reject draft PRs with 422.
         if status == 422 && api_message(&body).to_ascii_lowercase().contains("draft") {
             (status, body) = self.post_pull(slug, token, pull, false)?;
         }
@@ -414,7 +381,6 @@ fn is_object_id(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Sanitizes a goal title into a single-line GitHub pull request title.
 pub fn pr_title(goal_title: &str) -> String {
     let line: String = goal_title
         .lines()
@@ -432,8 +398,6 @@ pub fn pr_title(goal_title: &str) -> String {
     line.chars().take(MAX_TITLE_CHARS).collect()
 }
 
-/// Formats untrusted text as a single-line inert code span with backticks and
-/// control characters stripped so GitHub never expands mentions or links.
 pub fn code_span(text: &str, max: usize) -> String {
     let line: String = text
         .lines()
@@ -592,11 +556,6 @@ fn render_toolchain_section(body: &mut String, ledger: &ToolchainLedger) {
     }
 }
 
-/// Renders a pull request body summarizing an Auto sandbox run.
-///
-/// Evidence is explicitly labeled as **reported by agent** (collected,
-/// scrubbed, and SHA-256 hashed on the host, never Bridge-verified). All
-/// agent-authored strings go through [`code_span`].
 pub fn render_evidence_pr_body(
     goal_title: &str,
     sandbox_digest: &str,
@@ -683,8 +642,6 @@ fn git_text(repo: &Path, args: &[&str]) -> Result<String, DeliveryError> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// Returns `(commit_sha, subject)` pairs on the exported branch past its base,
-/// oldest first.
 pub fn commit_subjects(
     repo: &Path,
     exported: &ExportedBranch,
@@ -698,8 +655,6 @@ pub fn commit_subjects(
         .collect())
 }
 
-/// Paths under `.github/workflows/` changed between `exported.base` and
-/// `exported.head`.
 pub fn workflow_changes(
     repo: &Path,
     exported: &ExportedBranch,
@@ -834,14 +789,6 @@ fn push_task_branch(
     Ok(())
 }
 
-/// Pushes `<head>:refs/heads/<task-branch>` to `target` (using
-/// `--force-with-lease=<ref>:<expected_remote_head>` when updating a prior run,
-/// or a non-forced push for a fresh branch so remote commits written by humans
-/// are never clobbered), then opens a new draft pull request or updates an
-/// existing *open* pull request. If `existing_pr_number` is closed or merged,
-/// opens a fresh pull request instead of mutating historical state.
-///
-/// Never pushes to `main`/default branches and never auto-merges.
 #[allow(clippy::too_many_arguments)]
 pub fn deliver_or_update(
     repo: &Path,

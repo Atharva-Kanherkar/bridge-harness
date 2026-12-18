@@ -10,7 +10,6 @@ import { OPENCODE_APPS_OFF, PersonalAppSurface } from "./PersonalAppSurface";
 
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall } = {};
-/** A call from the view, made the way the frame makes it: inside React's act. */
 function callView(tool: string, args: Record<string, unknown>): Promise<unknown> {
   let call!: Promise<unknown>;
   act(() => { call = frame.onToolCall!(tool, args); });
@@ -81,9 +80,6 @@ it("says when the app was deleted", async () => {
 });
 
 it("never lets an abandoned open replace a newer pane's open", async () => {
-  // The review's case: pane A's open is slow; the person leaves and comes
-  // back, so pane B opens. Core replaces the last surface on every open, so
-  // B must not start until A has opened and closed itself.
   const order: string[] = [];
   let releaseA!: () => void;
   const opened = vi.spyOn(bridgeApi, "openPersonalAppSurface").mockImplementation(async () => {
@@ -94,8 +90,6 @@ it("never lets an abandoned open replace a newer pane's open", async () => {
     return { openId: `open-${n}`, appId: "slack-dm", version: 1, contentHash: MOCK_APP_HASH };
   });
   const closed = vi.spyOn(bridgeApi, "closePersonalAppSurface").mockImplementation(async openId => { order.push(`close ${openId}`); return { closed: true }; });
-  // Never answers: a card that fails to read its open asks for a fresh one,
-  // which is its own test below.
   vi.spyOn(bridgeApi, "getPersonalAppOpen").mockReturnValue(new Promise(() => undefined));
   act(() => root.render(<PersonalAppSurface key="a" appId={MOCK_PERSONAL_APP.id} />));
   await settle();
@@ -113,7 +107,6 @@ it("never lets an abandoned open replace a newer pane's open", async () => {
 const buttonNamed = (label: string) => [...container.querySelectorAll("button")].find(node => node.textContent === label) as HTMLButtonElement | undefined;
 
 it("opening shows the skeleton under a line that names the app", async () => {
-  // Opens for one app run one at a time, so this one is let go at the end.
   let finish!: (value: Awaited<ReturnType<typeof bridgeApi.openPersonalAppSurface>>) => void;
   vi.spyOn(bridgeApi, "openPersonalAppSurface").mockReturnValue(new Promise(resolve => { finish = resolve; }));
   act(() => root.render(<PersonalAppSurface appId={MOCK_PERSONAL_APP.id} />));
@@ -205,8 +198,6 @@ it("an app deleted and made again under the same id and version reopens once, cl
   await settle();
   expect(document.body.querySelector('[role="dialog"]'), "the old app's write waits for approval").not.toBeNull();
 
-  // One coalesced refresh: same id, version 1 again, the same content even,
-  // a new name and no writes. Only the lock time says it is another app.
   const list = await bridgeApi.listApps();
   const recreated = { ...MOCK_PERSONAL_APP, name: "Slack lookup", writes: [], lockedAt: "2026-12-16T09:00:00Z" };
   vi.spyOn(bridgeApi, "listApps").mockResolvedValue({ ...list, personal: [{ app: recreated, enabled: true, pinned: null }] });
@@ -241,7 +232,6 @@ it("Turn on that fails says so beside the button and stays on the off screen", a
   expect(container.textContent).toContain("Slack DM is turned off.");
   expect(container.querySelector('[role="alert"]'), "the failure is on screen").not.toBeNull();
   expect(opened).not.toHaveBeenCalled();
-  // The same button works once the daemon answers.
   await act(async () => { turnOn().click(); });
   await settle(); await settle();
   expect(enable).toHaveBeenCalledTimes(2);
@@ -280,7 +270,6 @@ it("a newer version than the list shows stays unmounted until the list names it"
   expect(read, "v2 is not read or shown under v1's access").not.toHaveBeenCalled();
   expect(container.textContent).toContain("Access · 1 read, 1 write");
   expect(container.textContent).toContain("Opening Slack DM");
-  // The slow list answers with v2: the pane reopens and both agree.
   const v2 = { ...MOCK_PERSONAL_APP, version: 2, contentHash: V2_HASH, writes: [] };
   await act(async () => { answer({ ...list, personal: [{ app: v2, enabled: true, pinned: null }] }); });
   await tick(); await tick();

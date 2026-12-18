@@ -1,6 +1,3 @@
-//! `sync/sync_status`, `sync/set_sync_collection` and `sync/run_sync_now`.
-//! Each answers from local state at once; none waits on the cloud.
-
 use super::config::Config;
 use super::store;
 use super::worker::wake;
@@ -57,8 +54,6 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
             .and_then(|switch| switch.last_error.clone())
             .or_else(|| (parked > 0).then(|| refused_summary(name, parked)))
             .or_else(|| (refused > 0).then(|| held_summary(name, refused)));
-        // Held off by the managing organization: off, whatever the switch
-        // says until the next pass turns it off.
         let policy_reason = held.contains(name).then(|| super::policy::held_by(&held_by));
         out.push(SyncCollectionStatus {
             collection: name.into(),
@@ -96,8 +91,6 @@ pub(crate) fn status_with(core: &BridgeCore, config: Option<&Config>, account_av
     })
 }
 
-/// `sync/acknowledge_telemetry_notice`: the person read what their company
-/// now records of their agent work.
 pub fn acknowledge_telemetry_notice(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
     let account_available = crate::bridge_account::status(core)?.available;
     acknowledge_telemetry_notice_with(core, Config::resolve().as_ref(), account_available)
@@ -122,8 +115,6 @@ pub(crate) fn acknowledge_telemetry_notice_with(
     status_with(core, config, account_available)
 }
 
-/// `sync/acknowledge_managed_notice`: the person read what their company's
-/// management means. Sync runs again at once.
 pub fn acknowledge_managed_notice(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
     let account_available = crate::bridge_account::status(core)?.available;
     acknowledge_managed_notice_with(core, Config::resolve().as_ref(), account_available)
@@ -165,9 +156,6 @@ fn refused_summary(collection: &str, parked: u32) -> String {
     }
 }
 
-/// Turn one collection on or off for the signed-in person. Off stops pushing
-/// and pulling it and clears nothing. One the managing organization holds
-/// off cannot be turned on.
 pub fn set_collection(core: &BridgeCore, params: &SetSyncCollectionParams) -> Result<SyncStatus, BridgeError> {
     let account_available = crate::bridge_account::status(core)?.available;
     set_collection_with(core, Config::resolve().as_ref(), account_available, params)
@@ -203,8 +191,6 @@ pub(crate) fn set_collection_with(
     status_with(core, config, account_available)
 }
 
-/// Wake the worker and answer the status as it is now. The pass asks
-/// whether an organization manages the person, even with nothing on.
 pub fn run_now(core: &BridgeCore) -> Result<SyncStatus, BridgeError> {
     core.sync.request_management_check();
     wake(core);

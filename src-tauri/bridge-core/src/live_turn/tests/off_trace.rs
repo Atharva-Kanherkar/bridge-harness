@@ -1,6 +1,3 @@
-//! The golden trace of the send, frame and manual compaction paths. Early
-//! compaction must keep each part of it equal while its switch is off.
-
 use super::*;
 use crate::adapters::{AdapterRuntime, InterruptRequest, NativeCompaction, ShutdownReason, TurnContext};
 use bridge_protocol::messages::TurnImage;
@@ -16,7 +13,6 @@ pub(super) const CODEX_THREAD: &str = "codex-thread-1";
 pub(super) const CLAUDE_MODEL: &str = "claude-haiku-5-5";
 pub(super) const CODEX_MODEL: &str = "gpt-6.2-sol";
 const STARTED_AT: &str = "2026-11-20T10:00:00+00:00";
-/// Set to record the fixture again from the run with the switch absent.
 const RECORD: &str = "BRIDGE_RECORD_OFF_TRACE";
 const SETTINGS_KIND: &str = "early_compaction_settings";
 const OPT_OUT_KIND: &str = "early_compaction_opt_out";
@@ -26,7 +22,6 @@ const TIME: &str = r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d
 
 pub(super) type CallLog = Arc<Mutex<Vec<Value>>>;
 
-/// How the early compaction switch is stored for one run.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Switch {
     Absent,
@@ -42,7 +37,6 @@ impl Switch {
     }
 }
 
-/// Run the scenario and compare its trace with the fixture, line for line.
 pub(super) fn check(switch: Switch) {
     let trace = run(switch);
     let actual = format!("{}\n", serde_json::to_string_pretty(&trace).unwrap());
@@ -115,13 +109,9 @@ fn codex_scenario(run: &mut Run) {
     run.tick();
 }
 
-/// One scenario run: a core with two warm direct chats and a log of what
-/// reached each adapter.
 struct Run {
     scratch: tempfile::TempDir,
     core: Arc<BridgeCore>,
-    /// The rows that the store holds when it opens: the migrations and the
-    /// seed rows. The trace leaves them out.
     opened: serde_json::Map<String, Value>,
     events: crate::events::EventReceiver,
     calls: CallLog,
@@ -177,8 +167,6 @@ impl Run {
         self.record(json!({"step": "tick"}));
     }
 
-    /// Close one step with the adapter calls and the published events since
-    /// the step before.
     fn record(&mut self, mut step: Value) {
         step["adapterCalls"] = Value::Array(std::mem::take(&mut *self.calls.lock().unwrap()));
         let mut events = Vec::new();
@@ -206,8 +194,6 @@ impl Run {
     }
 }
 
-/// A direct chat with a user title, so no title job reads a harness store
-/// under the home directory.
 fn seed_chat(core: &BridgeCore, session: &str, provider: &str, claude: bool) {
     let (harness, model) = if claude { ("claude", CLAUDE_MODEL) } else { ("codex", CODEX_MODEL) };
     core.db.lock().unwrap().execute(
@@ -217,8 +203,6 @@ fn seed_chat(core: &BridgeCore, session: &str, provider: &str, claude: bool) {
     ).unwrap();
 }
 
-/// The real save path writes the row, so this run holds the same row as a
-/// person who turned the switch off.
 fn save_switch_off(core: &BridgeCore) {
     let params = bridge_protocol::messages::SaveEarlyCompactionSettingsParams { session_id: None, enabled: Some(false) };
     let view = crate::early_compaction_settings::save(core, &params).unwrap();
@@ -229,8 +213,6 @@ fn save_switch_off(core: &BridgeCore) {
     assert_eq!(payload, r#"{"enabled":false}"#);
 }
 
-/// A harness that starts nothing and normalizes frames as the real Claude and
-/// Codex adapters do, with the same stream keys.
 pub(super) struct TraceHarness {
     id: &'static str,
     claude: Mutex<HashMap<String, agent::ClaudeStreamState>>,
@@ -289,8 +271,6 @@ impl HarnessAdapter for TraceHarness {
     }
 }
 
-/// A live process that logs each call in the shape that fixes the bytes the
-/// real adapter writes. Turn names and refusals follow the real runtimes.
 pub(super) struct TraceRuntime {
     pub(super) session: &'static str,
     pub(super) provider: &'static str,
@@ -305,8 +285,6 @@ impl TraceRuntime {
         self.calls.lock().unwrap().push(json!({"session": self.session, "call": call, "args": args}));
     }
 
-    /// The Claude runtime names the turn when it writes the message. Codex
-    /// names it in `turn/started`, which the frame path reads.
     fn begin_turn(&self) {
         if self.claude {
             let number = self.requests.fetch_add(1, Ordering::SeqCst);
@@ -366,7 +344,6 @@ impl AdapterRuntime for TraceRuntime {
         self.log("interrupt", json!([]));
         Ok(())
     }
-    /// The request is built at once and written later, as in the real runtimes.
     fn interrupt_request(&self) -> Option<InterruptRequest> {
         let target = if self.claude {
             format!("irq-{}", self.requests.fetch_add(1, Ordering::SeqCst))
@@ -429,8 +406,6 @@ pub(super) fn claude_assistant(id: &str, content: Value, usage: Value) -> Value 
     json!({"type": "assistant", "message": {"id": id, "role": "assistant", "model": CLAUDE_MODEL, "content": content, "usage": usage}, "parent_tool_use_id": null, "uuid": format!("{id}-uuid")})
 }
 
-/// A `result` frame. `usage` is the share of the turn and `modelUsage` holds
-/// the session totals, as the SDK sends them.
 pub(super) fn claude_result(text: &str, turns: u64, usage: Value, totals: (u64, u64, u64, u64, f64)) -> Value {
     let (input, output, cache_read, cache_write, cost) = totals;
     json!({
@@ -462,8 +437,6 @@ fn claude_first_turn() -> Vec<Value> {
     .collect()
 }
 
-/// A `/compact` as Claude Code answers it: status frames, the boundary, and a
-/// `result` with a usage of zero.
 pub(super) fn claude_compaction(trigger: &str) -> Vec<Value> {
     vec![
         claude_status(json!("compacting"), "claude-compacting"),
@@ -537,7 +510,6 @@ fn codex_turn_frames(turn: &str, text: &str, reply: &str) -> Vec<Value> {
     ]
 }
 
-/// The frames of `thread/compact/start` up to the open compaction item.
 pub(super) fn codex_compaction_start(request: i64, turn: &str, item: &str) -> Vec<Value> {
     vec![
         json!({"id": request, "result": {}}),
@@ -554,8 +526,6 @@ pub(super) fn codex_compaction_end(turn: &str, item: &str) -> Vec<Value> {
     ]
 }
 
-/// Each base table with rows, in name order. Full text indexes and their
-/// shadow tables are left out: they derive from the base rows.
 fn table_rows(db: &Connection) -> serde_json::Map<String, Value> {
     let tables: Vec<(String, String)> = db
         .prepare("SELECT name, COALESCE(sql,'') FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -579,10 +549,6 @@ fn table_rows(db: &Connection) -> serde_json::Map<String, Value> {
     rows
 }
 
-/// The rows of `now` that are not in `opened`, compared as whole rows. A
-/// migration of main or a seed row of the store does not change the trace. A
-/// seed row that the scenario changes stays, with its new value. A table with
-/// no row left goes out.
 fn rows_since(opened: &serde_json::Map<String, Value>, now: serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
     now.into_iter()
         .filter_map(|(name, table)| {
@@ -593,8 +559,6 @@ fn rows_since(opened: &serde_json::Map<String, Value>, now: serde_json::Map<Stri
         .collect()
 }
 
-/// The switch and the opt-out rows are reads the contract allows. A write of
-/// any other row still shows.
 fn is_switch_row(table: &str, row: &Value) -> bool {
     table == "configuration_entries" && matches!(row.get("kind").and_then(Value::as_str), Some(SETTINGS_KIND | OPT_OUT_KIND))
 }
@@ -628,9 +592,6 @@ fn cell(value: ValueRef<'_>) -> Value {
     }
 }
 
-/// Zero the values that a host clock writes and that no text pattern finds:
-/// the latency marks of a send, the wall time of a tool result, and the Unix
-/// minute that Screen Time records for each active chat.
 fn settle_clocks(trace: &mut Value) {
     if let Some(rows) = trace.pointer_mut("/rows/events").and_then(Value::as_array_mut) {
         for row in rows.iter_mut().filter(|row| row["kind"].as_str().is_some_and(|kind| kind.starts_with("latency."))) {
@@ -641,8 +602,6 @@ fn settle_clocks(trace: &mut Value) {
         for row in rows.iter_mut() {
             zero_numbers(&mut row["minute"]);
         }
-        // A run that crosses a minute boundary writes a second minute for a
-        // chat. The rows come in key order, so the copies are next to each other.
         rows.dedup();
     }
     zero_tool_result_durations(trace);
@@ -670,9 +629,6 @@ fn zero_tool_result_durations(value: &mut Value) {
     }
 }
 
-/// Replace host paths, times, clock numbers and generated ids with stable
-/// marks. Ids get a number in order of first appearance, so a changed id
-/// order still shows.
 struct Normalizer {
     paths: Vec<(String, &'static str)>,
     ids: HashMap<String, String>,
@@ -723,7 +679,6 @@ impl Normalizer {
     }
 }
 
-/// A Unix time in seconds or in milliseconds is a clock reading.
 fn clock_mark(number: serde_json::Number) -> Value {
     let clock = number.as_i64().is_some_and(|value| (1_600_000_000..2_100_000_000).contains(&value) || (1_600_000_000_000..2_100_000_000_000).contains(&value));
     if clock { json!("<clock>") } else { Value::Number(number) }

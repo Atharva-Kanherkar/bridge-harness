@@ -1,6 +1,3 @@
-// Screen Time contract rules 12 to 14 and 22 (testing/feat-usage-screen-time.md):
-// what the tracker counts, when it sends, what survives a failed send, the
-// opt-out, and how durations read.
 import { describe, expect, it, vi } from "vitest";
 import type { RecordPresenceParams, UsageScreenTimeResult } from "./types";
 import {
@@ -89,7 +86,6 @@ describe("PresenceTracker", () => {
     expect(tracker.pendingMinutes()).toEqual([]);
   });
 
-  // testing/feat-screen-time-breakdown.md rule 12.
   it("sends, per chat, the minutes it was open, the last tick of a minute winning", async () => {
     const { state, tracker, send, minute } = harness();
     state.chat = "chat-a";

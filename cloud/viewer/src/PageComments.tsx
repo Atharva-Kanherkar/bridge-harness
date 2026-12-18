@@ -1,9 +1,3 @@
-// Comments around a shared page for a signed-in reader on its latest
-// version: the toggle, the rail, the passages marked in the page, and a
-// Comment button over a selection. Marks use the CSS Custom Highlight API,
-// so the page's own DOM is never changed; a browser without it still has
-// the rail.
-
 import {
   useCallback,
   useEffect,
@@ -44,7 +38,6 @@ function highlights(): {
   return registry && Highlight ? { registry, Highlight } : null;
 }
 
-/** The text position under a point, in browsers that tell. */
 function pointAt(x: number, y: number): { node: Node; offset: number } | null {
   const doc = document as Document & {
     caretPositionFromPoint?: (
@@ -103,8 +96,6 @@ export function PageComments({
     };
   }, [reread]);
 
-  // Find each open thread's quote in the page, again whenever the page draws
-  // more (math, diagrams and images arrive late).
   useEffect(() => {
     const node = root.current;
     if (!node || !comments) return;
@@ -156,7 +147,6 @@ export function PageComments({
     };
   }, [ranges, active, open]);
 
-  // A Comment button over a selection in the page.
   useEffect(() => {
     if (!comments?.can_comment) return;
     const changed = () => {
@@ -191,7 +181,6 @@ export function PageComments({
     window.getSelection()?.removeAllRanges();
   };
 
-  // A click on a marked passage opens its thread.
   const clicked = (event: React.MouseEvent) => {
     if (!window.getSelection()?.isCollapsed) return;
     const point = pointAt(event.clientX, event.clientY);

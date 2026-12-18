@@ -1,9 +1,6 @@
 import AppKit
 import SwiftUI
 
-// Bridge's segmented tabs over CodexBar's bounded, scrolling switcher.
-// Source: StatusItemController+SwitcherViews.swift at 928166f.
-// Copyright (c) 2026 Peter Steinberger. See the bundled MIT notice.
 struct ProviderSwitcher: NSViewRepresentable {
     let providers: [String]
     let selection: String
@@ -158,8 +155,6 @@ final class ProviderSwitcherView: NSView {
         guard let overview = buttons.first else { return }
         let providerButtons = Array(buttons.dropFirst())
         let overflows = providerButtons.count > 3
-        // CodexBar prefers the card's 16-point content grid, reducing padding
-        // only when controls need room. Hidden arrows must not reserve space.
         let outerInset: CGFloat = overflows ? Self.outerInset : 16
         let overviewGap = providerButtons.isEmpty ? 0 : Self.gap
         let overviewWidth = overflows ? Self.overviewWidth
@@ -177,8 +172,6 @@ final class ProviderSwitcherView: NSView {
         providerDocument.frame = NSRect(x: 0, y: 0, width: max(viewportWidth, contentWidth), height: Self.segmentHeight)
         let end = providerButtons.isEmpty ? overview.frame.maxX : scrollView.frame.maxX
         track.frame = NSRect(x: leadingInset - Self.trackPadding, y: 0, width: end - leadingInset + Self.trackPadding * 2, height: Self.rowHeight)
-        // Marks give way before a name does, and all together: a strip with
-        // some marks missing reads as broken.
         let showMarks = !overflows && providerButtons.allSatisfy {
             ceil($0.attributedTitle.size().width) + Self.markAllowance <= segmentWidth
         }
@@ -204,8 +197,6 @@ final class ProviderSwitcherView: NSView {
         guard let image = ProviderIcon.image(provider)?.copy() as? NSImage else { return nil }
         image.size = NSSize(width: 14, height: 14)
         guard provider == "claude" else { return image }
-        // Claude's mark keeps its colour in every tab state, so it is not a
-        // template the button may tint.
         let tinted = NSImage(size: image.size, flipped: false) { rect in
             image.draw(in: rect)
             NSColor(ProviderStyle.mark(provider)).setFill()
@@ -235,11 +226,9 @@ final class ProviderSwitcherView: NSView {
     }
     private func clampScrollOffset() {
         let origin = scrollView.contentView.bounds.origin.x
-        // Snapshot restyling must not interrupt an in-flight arrow gesture.
         if origin < 0 || origin > maximumOffset { setOffset(origin) }
     }
     private func scrollByWheelDelta(_ delta: CGFloat) {
-        // AppKit reports positive deltas toward the leading edge.
         setOffset(scrollView.contentView.bounds.origin.x - delta)
     }
     private func reveal(_ id: String) {
@@ -301,8 +290,6 @@ final class ProviderSwitcherView: NSView {
                 let key = "providerSelection"
                 if reduceMotion || changed { layer.removeAnimation(forKey: key) }
                 if animated && changed && !reduceMotion && window != nil {
-                    // CodexBar's explicit presentation-layer fade avoids
-                    // animating routine snapshots or SwiftUI menu geometry.
                     let fade = CABasicAnimation(keyPath: "backgroundColor")
                     fade.fromValue = previous
                     fade.toValue = color
@@ -314,7 +301,6 @@ final class ProviderSwitcherView: NSView {
         }
     }
 
-    // Native control probes keep overflow behavior testable without live providers.
     var testScrollOffset: CGFloat { scrollView.contentView.bounds.origin.x }
     var testScrollAnimating: Bool { scrollAnimation.isRunning }
     var testMaximumOffset: CGFloat { maximumOffset }

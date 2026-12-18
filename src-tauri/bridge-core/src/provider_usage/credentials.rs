@@ -1,4 +1,3 @@
-//! Only this module persists provider sessions. Values never enter usage snapshots.
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
@@ -169,9 +168,6 @@ pub fn keychain_helper_read(
     raw_keychain(service, account, allow_interaction)
 }
 
-/// Read an item in this process, never raising a Keychain dialog. For items
-/// that must not be reachable through the `bridged` read helper, which anything
-/// able to run `bridged` can call.
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn keychain_in_process(service: &str, account: &str) -> Result<Vec<u8>, String> {
@@ -190,7 +186,6 @@ fn raw_keychain(
         kSecAttrAccount, kSecUseAuthenticationUI, kSecUseAuthenticationUISkip,
     };
     let mut options = PasswordOptions::new_generic_password(service, account.unwrap_or(""));
-    // Background refresh must never raise a Keychain authentication dialog.
     #[allow(deprecated)]
     unsafe {
         if account.is_none() {
@@ -218,9 +213,6 @@ pub fn keychain_helper_read(_: &str, _: Option<&str>, _: bool) -> Result<Vec<u8>
     Err("Provider session requires macOS Keychain".into())
 }
 
-/// Defense-in-depth gate for `bridged --bridge-keychain-read`: refuses any
-/// process running inside a Seatbelt sandbox and any invocation whose parent
-/// is not `bridged` or a sibling Bridge host binary in the same directory.
 pub fn keychain_helper_caller_authorized() -> bool {
     let self_exe = std::env::current_exe().ok();
     keychain_helper_caller_allowed(
@@ -259,7 +251,6 @@ pub fn keychain_helper_caller_allowed(
 #[cfg(target_os = "macos")]
 fn current_process_sandboxed() -> bool {
     extern "C" {
-        // `int sandbox_check(pid_t, const char *, enum sandbox_filter_type, ...)`
         fn sandbox_check(
             pid: libc::pid_t,
             operation: *const libc::c_char,
@@ -267,7 +258,6 @@ fn current_process_sandboxed() -> bool {
             ...
         ) -> libc::c_int;
     }
-    // Fail closed: 0 means unsandboxed; positive means sandboxed; negative is an error.
     unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) != 0 }
 }
 
@@ -367,8 +357,6 @@ fn valid_cookie(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The keychain gate's own check sees a Seatbelt: the same test, run
-    /// again under `sandbox-exec`, must find itself sandboxed.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_keychain_gate_sees_a_seatbelt() {
@@ -379,7 +367,6 @@ mod tests {
             return;
         }
         assert!(!current_process_sandboxed(), "the test runner is not sandboxed");
-        // The gate's parent lookup names the real parent, as `ps` does.
         let parent = parent_executable().expect("the parent's executable");
         let ppid = unsafe { libc::getppid() }.to_string();
         let ps = std::process::Command::new("/bin/ps").args(["-o", "comm=", "-p", &ppid]).output().unwrap();

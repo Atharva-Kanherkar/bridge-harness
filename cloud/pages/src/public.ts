@@ -7,14 +7,6 @@ import type { PagesEnv } from "./env";
 import { renderShell, viewerTemplate } from "./html";
 import { ASSET_CSP, DATA_CSP, PUBLIC_CACHE, SECURITY_HEADERS, publicNotFound, sandboxOrigin, viewerCsp } from "./http";
 
-/**
- * Public links (`/p/<token>`), served from the Workers Cache. Every answer is
- * the same for every reader: cookies and credentials are ignored and never
- * set, so the edge can share it. A link that does not open (bad, off,
- * unpublished, taken down, or refused by the organization's policy) answers
- * one uniform 404.
- */
-
 interface PublicArtifact {
   id: string;
   owner_id: string;
@@ -27,7 +19,6 @@ interface PublicArtifact {
   tag_hash: string;
 }
 
-/** The primary, never a replica: a lagging read could refill the cache with revoked content. */
 function primary(env: PagesEnv): D1Database {
   const db = env.DB as D1Database & { withSession?: (constraint: string) => unknown };
   return (db.withSession ? db.withSession("first-primary") : db) as D1Database;
@@ -60,7 +51,6 @@ function cacheHeaders(artifact: PublicArtifact, etag: string): Record<string, st
   };
 }
 
-/** `If-None-Match` matched: a 304 that keeps the tags, so a purge still reaches it. */
 function notModified(request: Request, headers: Record<string, string>): Response | null {
   const wanted = request.headers.get("if-none-match");
   if (!wanted) return null;
@@ -69,7 +59,6 @@ function notModified(request: Request, headers: Record<string, string>): Respons
 }
 
 export async function publicRoute(request: Request, env: PagesEnv, url: URL, parts: string[]): Promise<Response> {
-  // Junk query strings would split the cache (spike R2): one hop to the bare path.
   if (url.search !== "") {
     return new Response(null, { status: 301, headers: { location: url.pathname, "cache-control": "public, max-age=0, s-maxage=300", ...SECURITY_HEADERS } });
   }
@@ -80,7 +69,6 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
   const version = artifact.current_version;
 
   if (kind === undefined) {
-    // The page names the viewer build's script files, so its ETag changes with the build.
     const template = await viewerTemplate(env, url.origin);
     const sandbox = sandboxOrigin(env.SANDBOX_ORIGIN);
     const headers = { ...cacheHeaders(artifact, `p-${version}-${template.build}`), "content-type": "text/html; charset=utf-8", "content-security-policy": viewerCsp(sandbox) };
@@ -94,8 +82,6 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     return new Response(request.method === "HEAD" ? null : html, { headers });
   }
   if (kind === "pointer" && file === undefined) {
-    // Fresh every time: the viewer reads it to find a version published after
-    // its cached page (an image the new version dropped fails to load).
     const headers = { ...SECURITY_HEADERS, "cache-control": "no-store", "content-type": "application/json", "content-security-policy": DATA_CSP };
     const pointer = {
       artifact_id: null,
@@ -110,10 +96,6 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     return new Response(request.method === "HEAD" ? null : JSON.stringify(pointer), { headers });
   }
   if (kind === "bundle" && file !== undefined) {
-    // Public links serve the current version only. A cached shell can name the
-    // version before a publish (a crawler may have cached it alone), so any
-    // other version points to the current one rather than failing the page.
-    // Never cached: a kept V1 -> V2 redirect plus a restore of V1 would loop.
     if (file !== `${version}.json`) {
       if (!/^[0-9a-f]{64}\.json$/.test(file)) return publicNotFound();
       return new Response(null, { status: 302, headers: { ...SECURITY_HEADERS, "cache-control": "no-store", location: `/p/${token}/bundle/${version}.json` } });
@@ -126,8 +108,6 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
     return new Response(request.method === "HEAD" ? null : object.body, { headers });
   }
   if (kind === "assets" && file !== undefined && CONTENT_HASH.test(file)) {
-    // Only the current version's images: one another version lists (an
-    // unpublished draft, or an image the page has since dropped) stays private.
     if (!(await versionImages(env, artifact.id, version)).has(file)) return publicNotFound();
     const asset = await assetOf(env, artifact.id, file);
     if (!asset) return publicNotFound();
@@ -146,10 +126,6 @@ export async function publicRoute(request: Request, env: PagesEnv, url: URL, par
   return publicNotFound();
 }
 
-/**
- * An image the artifact itself lists. An owner's other uploads are never
- * readable through it, nor one still uploading.
- */
 export async function assetOf(env: PagesEnv, artifactId: string, sha256: string): Promise<{ owner_id: string; mime: string } | null> {
   return primary(env)
     .prepare(
@@ -164,11 +140,6 @@ export async function assetOf(env: PagesEnv, artifactId: string, sha256: string)
 const IMAGE_LISTS_KEPT = 256;
 const imageLists = new Map<string, Set<string>>();
 
-/**
- * The images one version's bundle lists. A version's bytes never change, so
- * the list is kept per isolate (the newest few hundred). A missing or
- * unreadable bundle lists nothing.
- */
 export async function versionImages(env: PagesEnv, artifactId: string, version: string): Promise<Set<string>> {
   const key = `${artifactId}/${version}`;
   const kept = imageLists.get(key);

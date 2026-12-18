@@ -1,12 +1,3 @@
-// A database's views over `notes/query_database`: the view tabs, the
-// toolbar (an unsaved filter, sort and grouping override), and the active
-// view as a table, board, calendar or list.
-//
-// The server filters and sorts. Every write re-queries, and so does every
-// `notes/page_changed`, coalesced; a newer query always wins over an older
-// one. A committed cell shows at once and holds until a query that started
-// after its write lands, or goes back when the write is refused.
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../../../api";
@@ -31,17 +22,13 @@ export const FIRST_PAGE = 100;
 export const LATER_PAGE = 500;
 const COALESCE_MS = 30;
 
-/** How many rows each group of a grouped list carries. */
 const LIST_GROUP_LIMIT = 200;
 
 export interface DatabaseViewProps {
   databaseId: string;
-  /** The database as the page holding it last read it; read here when absent. */
   database?: NoteDatabase | null;
   viewId?: string | null;
-  /** A bounded frame inside another page. */
   bounded?: boolean;
-  /** The page holding an embed: its own saves change no row, so they read nothing. */
   hostPageId?: string;
   workspaces: Workspace[];
   chatTitle?: (sessionId: string) => string | undefined;
@@ -59,30 +46,21 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
   const [activeId, setActiveId] = useState<string | null>(viewId ?? null);
   const [rows, setRows] = useState<DatabaseRow[] | null>(null);
   const [groups, setGroups] = useState<DatabaseGroup[] | null>(null);
-  /** Bumps on every query, so a body with its own reads re-reads. */
   const [version, setVersion] = useState(0);
   const override = useViewOverride();
   const [pending, setPending] = useState<Pending[]>([]);
   const [related, setRelated] = useState<Map<string, string>>(new Map());
   const ticket = useRef(0);
   const painted = useRef(false);
-  /** Rows of the current view have landed once. */
   const loaded = useRef(false);
   const latest = useLatest({ onError });
-  /** Report a refused read or write as one plain sentence; `fallback` names what failed. */
   const fail = useCallback((error: unknown, fallback = "Couldn't update the database.") => latest.current.onError(friendlyError(error, fallback)), [latest]);
 
-  /** The newest view edit not yet saved, kept over any read that lands first. */
-  // Per view, so queued edits to different views (a reorder moves two) each
-  // build on their own last edit.
   const viewDrafts = useRef(new Map<string, NoteDatabaseView>());
   const withDrafts = (database: NoteDatabase) => [...viewDrafts.current.values()].reduce(withView, database);
-  // Unsaved view edits live in a ref, so a database handed in is merged with
-  // them after commit rather than during render.
   // oxlint-disable-next-line react/set-state-in-effect -- withDrafts reads the pending view edits from a ref
   useEffect(() => { if (given) setDatabase(withDrafts(given)); }, [given]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Schema reads and writes land newest first, whatever order they answer in.
   const schemaOrder = useLatestOnly();
   const readDatabase = useCallback(async () => {
     const ticket = schemaOrder.take();
@@ -97,8 +75,6 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
   const views = useMemo(() => [...(database?.views ?? [])].sort((a, b) => a.order - b.order), [database]);
   const view: NoteDatabaseView | undefined = views.find(candidate => candidate.id === activeId) ?? views[0];
   const queryViewId = view?.id ?? null;
-  // The saved view by id, or an override's fields spelled out (without the
-  // view id, so a grouping it drops is really dropped).
   const effective = view ? override.effective(view) : null;
   const dirty = view ? override.dirty(view) : false;
   const groupLimit = view?.type === "list" ? LIST_GROUP_LIMIT : GROUP_LIMIT;
@@ -108,14 +84,10 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
     return spelled ? { filter: spelled.filter, sorts: spelled.sorts, groupBy: spelled.groupBy, groupLimit: limit } : { viewId, groupLimit: limit };
   }, [queryKey]);
 
-  /** The rows, the first page at once and the rest by cursor behind it. */
   const query = useCallback(async () => {
     const mine = ++ticket.current;
     if (!painted.current) performance.mark?.("notes.table.query-start");
     try {
-      // The first load paints its first page at once. A refresh replaces
-      // nothing until it holds every page, so the table never shrinks under
-      // a scrolled view or an open editor.
       const refresh = loaded.current;
       let result = await bridgeApi.queryDatabase({ databaseId, ...viewParams, limit: FIRST_PAGE });
       if (mine !== ticket.current) return;
@@ -144,20 +116,16 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
   // oxlint-disable-next-line react/set-state-in-effect -- query sets state only from its answers, after an await
   useEffect(() => { loaded.current = false; if (database) void query(); }, [database ? database.id : null, queryKey, query]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The first painted row closes the first-paint measure.
   useEffect(() => {
     if (painted.current || !rows) return;
     painted.current = true;
-    try { performance.mark?.("notes.table.painted"); performance.measure?.("notes.table.first-paint", "notes.table.query-start", "notes.table.painted"); } catch { /* no marks */ }
+    try { performance.mark?.("notes.table.painted"); performance.measure?.("notes.table.first-paint", "notes.table.query-start", "notes.table.painted"); } catch { }
   }, [rows]);
 
-  // Anyone's change re-reads, a burst as one read.
   useEffect(() => {
     let alive = true;
     let stop: (() => void) | undefined;
     let burst: ReturnType<typeof setTimeout> | undefined;
-    // Whether any event in the burst named the database, not just the last:
-    // a retype writes the database, then each row it converts.
     let schemaChanged = false;
     void bridgeApi.onNotesPageChanged(payload => {
       if (payload.pageId === hostPageId) return;
@@ -172,7 +140,6 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
     return () => { alive = false; clearTimeout(burst); stop?.(); };
   }, [databaseId, given, hostPageId, readDatabase, query]);
 
-  // Titles of related rows, read once per related database.
   const relationTargets = useMemo(() => [...new Set((database?.properties ?? []).map(property => property.relation?.databaseId).filter((id): id is string => !!id))].sort().join(" "), [database]);
   useEffect(() => {
     if (!relationTargets) return;
@@ -205,7 +172,6 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       else if (column.id === "project") await bridgeApi.updateNote({ id: row.note.id, ...(value ? { workspaceId: String(value) } : { clearWorkspace: true }) });
       else if (column.id === "kind" || column.id === "state") await bridgeApi.updateNote({ id: row.note.id, [column.id]: String(value) });
       else await bridgeApi.updateNote({ id: row.note.id, values: { [column.id]: value ?? null } });
-      // Held until a query that starts from here lands.
       entry.after = ticket.current;
       setPending(current => [...current]);
       void query();
@@ -227,13 +193,10 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
     } catch (error) { fail(error, "Couldn't change the database's properties."); return null; }
   }, [databaseId, query, fail, schemaOrder]);
 
-  // View edits apply at once, each built on the one before it (still unsaved
-  // or not), and save in order; only the newest answer replaces the view.
   const latestDatabase = useLatest(database);
   const latestView = useLatest(view);
   const saves = useRef<Promise<unknown>>(Promise.resolve());
   const saveSeq = useRef(0);
-  /** Queue a view edit; resolves to whether it was stored. */
   const saveView = useCallback((patch: (base: NoteDatabaseView, columns: Column[]) => Partial<NoteViewInput>, target?: NoteDatabaseView): Promise<boolean> => {
     const current = latestDatabase.current;
     const shown = target ?? latestView.current;
@@ -250,7 +213,6 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
     const write = saves.current.then(() => bridgeApi.saveDatabaseView({ databaseId, view: input }));
     saves.current = write.then(saved => {
       if (mine !== saveSeq.current) return;
-      // The newest save landed: everything queued before it has too.
       viewDrafts.current.clear();
       setDatabase(held => held && withView(held, saved));
       void query();
@@ -302,10 +264,7 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
     } catch (error) { fail(error, "Couldn't add a row."); return null; }
   }, [databaseId, query, fail, commit]);
 
-  // Views: made, renamed, retyped, duplicated, moved and deleted.
   const views_ = useLatest(views);
-  // Orders go through the same queue as every other view edit, each built on
-  // that view's latest, so a slow reorder never writes an older field back.
   const saveOrder = useCallback(async (ordered: NoteDatabaseView[]) => {
     const moved = ordered.map((candidate, order) => ({ candidate, order })).filter(({ candidate, order }) => candidate.order !== order);
     await Promise.all(moved.map(({ candidate, order }) => saveView(() => ({ order }), candidate)));
@@ -372,7 +331,6 @@ export function DatabaseView({ databaseId, database: given, viewId, bounded = fa
       onReset={() => override.reset(view)}
       onSave={() => void override.save(view, query => saveView(() => ({ filter: query.filter, sorts: query.sorts, groupBy: query.groupBy }), view))}
     />}
-    {/* `body` carries callbacks that read refs only when called. */}
     {/* oxlint-disable-next-line react/refs -- nothing here reads a ref during render */}
     {rows === null || !body
       ? <SkeletonRows label="Loading rows" rows={4} meta={false} framed={false} className="my-1" />

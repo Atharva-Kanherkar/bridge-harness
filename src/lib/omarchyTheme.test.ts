@@ -5,7 +5,6 @@ import { OMARCHY_TOKEN_NAMES, omarchyTokens, type OmarchyPalette } from "./omarc
 
 const THEMES = join(__dirname, "../../testing/fixtures/omarchy/themes");
 
-/** Enough TOML for a flat `key = "value"` file, which is all colors.toml is. */
 function loadTheme(name: string): OmarchyPalette {
   const colors: Record<string, string> = {};
   let mode: OmarchyPalette["mode"] = "dark";
@@ -69,12 +68,10 @@ describe("omarchyTokens", () => {
   it("falls back the way Omarchy does when a theme ships without orange", () => {
     const white = loadTheme("white");
     expect(white.colors.orange).toBeUndefined();
-    // omarchy-theme-color: orange = yellow.
     expect(omarchyTokens(white)["--syn-number"]).toBe(white.colors.yellow);
   });
 
   it("reads legacy palettes the way Omarchy resolves them", () => {
-    // The exact shape omarchy-theme-colors-from-alacritty writes.
     const ansi = ["#1d2021", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
       "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2"];
     const colors: Record<string, string> = { background: "#282828", foreground: "#d4be98", accent: "#7daea3", selection: "#3c3836" };
@@ -91,7 +88,6 @@ describe("omarchyTokens", () => {
     expect(tokens["--foreground"]).toBe("#ebdbb2");
     expect(tokens["--faint"]).toBe("#928374");
     expect(tokens["--popover"]).toBe("#1d2021");
-    // Shades Omarchy derives: background mixed 25% and 50% toward black.
     expect(tokens["--sidebar"]).toBe("#1e1e1e");
     expect(tokens["--code"]).toBe("#141414");
   });

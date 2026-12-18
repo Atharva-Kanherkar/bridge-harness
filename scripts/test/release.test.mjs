@@ -146,8 +146,6 @@ if (args[0] === "ci") {
     assert.deepEqual(JSON.parse(loaded.stdout), { type: "model_catalog", models: [] });
   };
   loadStagedSidecar();
-  // An existing staging tree from before this dependency was introduced must
-  // gain it even when the package metadata and dependency lock still match.
   for (const name of ["read-only.mjs", "ask.mjs", "trust.mjs", "subagents.mjs"]) rmSync(join(dest, name));
   const changedIndex = originalIndex + "\nexport const changed = true;\n";
   writeFileSync(join(src, "index.mjs"), changedIndex);

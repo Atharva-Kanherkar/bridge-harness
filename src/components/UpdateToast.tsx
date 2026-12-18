@@ -5,7 +5,6 @@ import { friendlyError } from "../errors";
 import { ToastCard } from "./ToastCard";
 import { Button } from "@/components/ui/button";
 
-/** Last in the top-right stack. It stays until installed or dismissed. */
 export function UpdateToast({ update, onInstall, onDismiss }: {
   update: UpdateInfo;
   onInstall: (update: UpdateInfo) => Promise<void>;

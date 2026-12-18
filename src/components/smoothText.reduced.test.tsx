@@ -14,7 +14,6 @@ function DictationProbe({ text }: { text: string }) {
 
 it("shows streamed text at once under reduced motion", async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  // framer reads the preference once per module, so it is stubbed before the first render.
   window.matchMedia = (query: string) => ({
     matches: query.includes("prefers-reduced-motion"), media: query, onchange: null,
     addListener: () => undefined, removeListener: () => undefined,

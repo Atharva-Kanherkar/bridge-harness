@@ -1,6 +1,3 @@
-//! The agent memory tools on raw bytes: arguments that are not JSON become a
-//! string, any JSON is passed through, and the tools never panic, answer only
-//! the documented refusals, and write nothing but `agent_proposal` rows.
 #![no_main]
 
 mod common;

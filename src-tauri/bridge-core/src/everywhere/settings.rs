@@ -1,6 +1,3 @@
-//! Everywhere's settings: one JSON blob in `configuration_entries`, like the
-//! composer's suggestion settings, read with safe defaults when absent.
-
 use bridge_protocol::messages::{
     EverywhereAccess, EverywhereCaptureLevel, EverywhereConnectorLookups, EverywhereSettings,
 };
@@ -17,11 +14,8 @@ pub const DEFAULT_MODEL: &str = "haiku";
 pub const DEFAULT_PAUSE_MS: u32 = 450;
 pub const MIN_PAUSE_MS: u32 = 200;
 pub const MAX_PAUSE_MS: u32 = 2_000;
-/// The edge handle's pause.
 pub const HANDLE_PAUSE_MINUTES: i64 = 60;
 
-/// A fresh install: off, with every other choice already sensible so turning
-/// it on is the only step.
 pub fn default_settings() -> EverywhereSettings {
     EverywhereSettings {
         enabled: false,
@@ -44,7 +38,6 @@ pub fn default_settings() -> EverywhereSettings {
     }
 }
 
-/// The stored settings, or `None` before the first save.
 pub fn stored(db: &Connection) -> Result<Option<EverywhereSettings>, BridgeError> {
     let payload: Option<String> = db
         .query_row(
@@ -53,12 +46,9 @@ pub fn stored(db: &Connection) -> Result<Option<EverywhereSettings>, BridgeError
             |row| row.get(0),
         )
         .optional()?;
-    // A payload this build cannot read (written by a newer one, or damaged)
-    // reads as defaults rather than failing every keystroke: off is safe.
     Ok(payload.and_then(|payload| serde_json::from_str(&payload).ok()))
 }
 
-/// The settings to act on: stored, or the defaults.
 pub fn read(db: &Connection) -> Result<(bool, EverywhereSettings), BridgeError> {
     Ok(match stored(db)? {
         Some(settings) => (true, settings),
@@ -130,7 +120,6 @@ pub fn write(db: &Connection, settings: &EverywhereSettings) -> Result<(), Bridg
     Ok(())
 }
 
-/// Paused right now: by hand with no end, or until a time still ahead.
 pub fn is_paused(settings: &EverywhereSettings, now: DateTime<Utc>) -> bool {
     if !settings.paused {
         return false;
@@ -138,13 +127,10 @@ pub fn is_paused(settings: &EverywhereSettings, now: DateTime<Utc>) -> bool {
     match settings.paused_until.as_deref().map(DateTime::parse_from_rfc3339) {
         None => true,
         Some(Ok(until)) => until.with_timezone(&Utc) > now,
-        // Unreadable ends are refused on save; one that got in anyway pauses,
-        // which is the safe reading.
         Some(Err(_)) => true,
     }
 }
 
-/// Why a request is refused before anything is read, if it is.
 pub fn refusal(settings: &EverywhereSettings, now: DateTime<Utc>) -> Option<&'static str> {
     if !settings.enabled {
         return Some("Everywhere is turned off");
@@ -190,7 +176,6 @@ mod tests {
         saved.enabled = true;
         write(&db, &saved).unwrap();
         assert_eq!(read(&db).unwrap(), (true, saved));
-        // A payload a newer build wrote that this one cannot read is off.
         db.execute("UPDATE configuration_entries SET payload='{\"enabled\":true,\"novel\":1}'", []).unwrap();
         assert_eq!(read(&db).unwrap(), (false, default_settings()));
     }

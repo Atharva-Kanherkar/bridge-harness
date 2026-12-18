@@ -7,7 +7,6 @@ import { bridgeApi } from "./api";
 import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./activeTurnSettings";
 import type { SearchChatsResult } from "./protocol/generated/protocol";
 
-// xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -33,10 +32,6 @@ class MockResizeObserver {
   disconnect() {}
 }
 
-// An archived chat chosen from the sidebar search opens read-only in Archived
-// chats, never New Chat, and Back returns to the same search. Both ways of
-// choosing (a click and Enter) go the same way.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -53,7 +48,6 @@ async function click(element: Element) {
   await act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
   await settle(2);
 }
-// Settings is a lazy chunk: wait for it rather than for a fixed number of ticks.
 async function until(check: () => boolean, ms = 4000) {
   const end = Date.now() + ms;
   while (!check() && Date.now() < end) await wait(20);

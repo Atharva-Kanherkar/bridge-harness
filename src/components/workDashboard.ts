@@ -1,11 +1,3 @@
-// The dashboard header's words, kept out of the component so every phrasing is
-// testable with a fixed clock. Nothing here touches a network or a store: it
-// summarises the board the backend already produced.
-//
-// Two rules the copy holds to: no secrets and no raw provider errors — a failed
-// run is named by its stable code, never its detail text — and a source that
-// was not read is never described as read.
-
 import type { WorkBriefRun, WorkSourceCoverage } from "../protocol/generated/protocol";
 
 export const FAMILY_LABEL: Record<string, string> = {
@@ -24,8 +16,6 @@ function unique(values: string[]): string[] {
   return [...new Set(values)];
 }
 
-/** Which tools the last run read, could not reach, or needs signed in — from
- * the run's own coverage, never from the model's word. */
 export function toolsReadLine(sources: WorkSourceCoverage[]): string {
   if (sources.length === 0) return "No tools were read.";
   const read = unique(sources.filter(row => row.status === "succeeded").map(familyLabel));
@@ -52,8 +42,6 @@ export function relativeTime(iso: string, now: Date): string {
   return `${Math.floor(hours / 24)}d ago`;
 }
 
-/** How the last run ended. The failure code is a stable vocabulary; the detail
- * column is deliberately not surfaced here. */
 export function lastRunLine(run: WorkBriefRun | null | undefined, now: Date): string {
   if (!run) return "No briefing has run yet.";
   switch (run.status) {

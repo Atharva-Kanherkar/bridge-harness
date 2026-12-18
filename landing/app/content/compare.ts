@@ -1,24 +1,9 @@
-/*
- * The comparison page's facts. Kept as data so a row can be corrected in one place when a
- * competitor ships something new.
- *
- * Rules for this file, which the tests enforce:
- * - Every row carries one cell per product, in `products` order.
- * - Only claim what Bridge ships today. A feature on the roadmap does not go in a table.
- * - Competitor cells describe what that product publishes. Never guess. A cell about another
- *   product stays only when that product's own site, documentation or public repository says
- *   it; otherwise the cell reads "Not verified". An absence ("Not offered") is never claimed,
- *   because a product page cannot prove one.
- * - `comparedOn` moves only when every cell about another product was re-read that month.
- */
-
 export const comparedOn = "December 2026";
 
 export const products = [
   { id: "bridge", name: "Bridge", note: "This is us" },
   { id: "conductor", name: "Conductor", note: "conductor.build" },
   { id: "orca", name: "Orca", note: "orca.dev" },
-  // Superset renamed itself Paradev; superset.sh redirects to paradev.com.
   { id: "paradev", name: "Paradev", note: "paradev.com, was Superset" },
   { id: "t3", name: "T3 Code", note: "t3.codes" },
 ] as const;
@@ -28,10 +13,6 @@ export type CompareTable = { id: string; title: string; text: string; rows: Comp
 
 const unverified = "Not verified";
 
-/**
- * A cell that states an absence, so the table can dim it. "Not verified" is not one: it says we
- * could not confirm the cell, which is not the same as the product lacking the feature.
- */
 export function readsAsAbsence(value: string) {
   return /^(No|Not offered|Not published|Not applicable|Closed source|Limits apply)$/.test(value);
 }

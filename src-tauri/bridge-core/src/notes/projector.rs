@@ -1,16 +1,3 @@
-//! Pages mirrored to Markdown files, both ways.
-//!
-//! After every change the service hands the page here; it is written to
-//! `<root>/<slug>-<shortid>.md` with a temp file and a rename, so a reader
-//! never sees half a file. The file's name is chosen once and kept, so an
-//! editor holding it open is not pulled out from under.
-//!
-//! An edit made in another editor is found by [`import_changes`] (every few
-//! seconds, and before a list) because the file's hash no longer matches the
-//! hash Bridge wrote. It is applied as a save typed against the version the
-//! file was written from, so it merges with anything that changed since. Until
-//! it is imported the projector refuses to overwrite that file.
-
 use std::path::{Path, PathBuf};
 
 use rusqlite::params;
@@ -19,29 +6,19 @@ use super::markdown::{self, Frontmatter};
 use super::service::{body_hash, EditPage, NotesService, UpdateNote, FILE_IMPORT, KINDS, STATES};
 use crate::BridgeError;
 
-/// What the service hands the projector after a committed change.
 pub struct MirrorInput<'a> {
     pub note: &'a bridge_protocol::messages::Note,
     pub body: &'a str,
     pub deleted: bool,
-    /// The file and hash Bridge last wrote for this page, if any.
     pub previous_path: Option<&'a str>,
     pub previous_hash: Option<&'a str>,
-    /// A database page's `{scope, schema, views}` JSON.
     pub database: Option<&'a str>,
-    /// A row's values, by property name, in schema order.
     pub properties: &'a [(String, String)],
-    /// Every property name the row's schema owns.
     pub owned: &'a [String],
-    /// A renamed or deleted property's old name, and, when the property is
-    /// still live, the value the document now writes for it.
     pub retired: &'a [(String, Option<String>)],
-    /// Cleared cells whose stale line has not left the file yet: the property
-    /// name and the rendered value the line must match to be dropped.
     pub drop: &'a [(String, Option<String>)],
 }
 
-/// What the projector did: the file and the hash of what it wrote.
 pub struct Mirrored {
     pub path: Option<String>,
     pub hash: Option<String>,
@@ -67,8 +44,6 @@ fn slug(text: &str) -> String {
     }
 }
 
-/// `<slug>-<last 8 of the id>.md`. The id's tail is its random part; its head
-/// is a timestamp shared by notes made in the same moment.
 pub fn file_name(note: &bridge_protocol::messages::Note, body: &str) -> String {
     let basis = note.title.clone().unwrap_or_else(|| body.lines().find(|line| !line.trim().is_empty()).unwrap_or("note").to_owned());
     let tail: String = note.id.chars().filter(char::is_ascii_hexdigit).collect::<Vec<_>>().iter().rev().take(8).rev().collect();
@@ -92,7 +67,6 @@ fn frontmatter(note: &bridge_protocol::messages::Note, unknown: Vec<String>, dat
     }
 }
 
-/// The key of a `key: value` frontmatter line.
 fn line_key(line: &str) -> &str {
     line.split_once(':').map(|(key, _)| key.trim()).unwrap_or("")
 }
@@ -110,14 +84,11 @@ fn file_hash(contents: &str) -> String {
     body_hash(contents)
 }
 
-/// Mirror one page. Returns `None` when nothing should be recorded (an outside
-/// edit is waiting to be imported, or the write failed).
 pub fn mirror(root: &Path, input: &MirrorInput<'_>) -> Option<Mirrored> {
     let previous = input.previous_path.map(PathBuf::from);
     if let (Some(path), Some(hash)) = (&previous, input.previous_hash) {
         if let Ok(existing) = std::fs::read_to_string(path) {
             if file_hash(&existing) != hash {
-                // Someone edited the file outside Bridge; import it first.
                 return None;
             }
         }
@@ -136,30 +107,19 @@ pub fn mirror(root: &Path, input: &MirrorInput<'_>) -> Option<Mirrored> {
         .map(|text| markdown::parse(&text).0.unknown)
         .unwrap_or_default()
         .into_iter()
-        // A renamed column's old line is not a foreign key; it is the same
-        // value under the name the schema no longer uses. A line the document
-        // now owns is written from the document, so the file's copy goes.
         .filter(|line| {
             let key = line_key(line).to_lowercase();
             let raw = || line.split_once(':').map(|(_, value)| value.trim());
             if let Some((_, stale)) = input.drop.iter().find(|(name, _)| name.to_lowercase() == key) {
-                // Drop the line only while it still says the value the person
-                // cleared; anything else is a new edit waiting to import.
                 return match (stale, raw()) {
                     (Some(stale), Some(raw)) => raw != stale.trim(),
                     _ => true,
                 };
             }
             if input.owned.iter().any(|name| name.to_lowercase() == key) {
-                // A live property owns its line unless the document has no
-                // value: then the line is the only copy of a value that
-                // predates the property (or could not be parsed for it).
                 return !input.properties.iter().any(|(name, _)| name.to_lowercase() == key);
             }
             match input.retired.iter().find(|(name, _)| name.to_lowercase() == key) {
-                // Drop a stale copy only when the document writes the same
-                // value under the property's current name. Anything else is a
-                // foreign key, and every foreign key stays.
                 Some((_, Some(value))) => line.split_once(':').is_none_or(|(_, raw)| raw.trim() != value.trim()),
                 Some((_, None)) => true,
                 None => true,
@@ -192,10 +152,6 @@ fn apply_import(
         )?;
         touched |= result.warnings.is_empty();
     }
-    // The file was written from the page at `projected_seq`; only what the
-    // file changed relative to that version is an edit. Comparing with the
-    // latest page would treat stale frontmatter as new and undo concurrent
-    // property changes.
     let base = notes.with_db(|db| Ok(super::doc::load_page(db, id, Some(projected_seq))?.0))?;
     let base_props = base.props();
     let mut update = UpdateNote { id: id.to_owned(), ..Default::default() };
@@ -220,8 +176,6 @@ fn apply_import(
         notes.update(update, FILE_IMPORT)?;
         touched = true;
     }
-    // The project link, through the same validated update. An id that names
-    // no project is left out rather than failing the rest of the import.
     if front.project != base_props.workspace_id {
         let change = match &front.project {
             Some(workspace) => UpdateNote { id: id.to_owned(), workspace_id: Some(workspace.clone()), ..Default::default() },
@@ -232,14 +186,9 @@ fn apply_import(
             Err(error) => eprintln!("[notes] kept the project of {id}: {error}"),
         }
     }
-    // A row's values are frontmatter keys named after its database's
-    // properties. A key that names no property, or a value that does not
-    // parse, stays in `Frontmatter.unknown` and is written back verbatim.
     if let Some(parent) = page.note.parent_id.as_deref() {
         let values = notes.with_db(|db| {
             let Some(database) = super::database::read(db, parent)? else { return Ok(Vec::new()) };
-            // Compared against the file's own base, like every other property,
-            // so a value the person changed in Bridge is not reverted here.
             let current = base.values();
             let ordered = database.ordered();
             let mut patch: Vec<(String, Option<serde_json::Value>)> = Vec::new();
@@ -250,23 +199,14 @@ fn apply_import(
                 let Some((prop, def)) = ordered.iter().find(|(_, def)| def.name.to_lowercase() == key.to_lowercase()) else { continue };
                 let parsed = super::database::parse_value(db, &page.note.space_id, def, raw).filter(|value| super::database::validate_value(def, value).is_ok());
                 let Some(value) = parsed else {
-                    // The line stays in the file; nothing is written, and the
-                    // row page says why.
                     eprintln!("[notes] kept {key} of {id} verbatim: it is not a valid {}", def.kind.as_str());
                     refused.push(((*prop).clone(), raw.to_owned(), def.kind.as_str()));
                     continue;
                 };
-                // Compared with the file's base, not the cleared value: a stale
-                // copy of a clear still matches the base it was written from, so
-                // it writes nothing. A line that says the cleared value after the
-                // projection dropped it was typed back in, and it imports.
                 if current.get(*prop) != Some(&value) {
                     patch.push(((*prop).clone(), Some(value)));
                 }
             }
-            // A property the page had a value for and the file no longer names
-            // is a clear. A line that predates the property has no base value,
-            // so it stays foreign instead of being deleted.
             let present: std::collections::BTreeSet<String> =
                 front.unknown.iter().filter_map(|line| line.split_once(':').map(|(key, _)| key.trim().to_lowercase())).collect();
             for (prop, def) in &ordered {
@@ -274,8 +214,6 @@ fn apply_import(
                     patch.push(((*prop).clone(), None));
                 }
             }
-            // One notice per line that did not read; every other notice of the
-            // row (a line that reads now, one removed, a property gone) clears.
             let space = &page.note.space_id;
             for (prop, raw, expected) in &refused {
                 super::notices::record(db, space, id, prop, raw, expected, page.seq)?;
@@ -291,12 +229,6 @@ fn apply_import(
     Ok(touched)
 }
 
-/// Mirror every page whose newest committed version was never written to
-/// its file. Returns how many pages it mirrored.
-///
-/// A mirror write can fail (a blocked folder, a full disk) and a crash can
-/// land between a commit and its projection; either leaves `projected_seq`
-/// behind `seq`. Runs when the store opens and on every maintenance pass.
 pub fn reconcile(notes: &NotesService) -> Result<usize, BridgeError> {
     let behind: Vec<String> = notes.with_db(|db| {
         let mut statement = db.prepare(
@@ -317,7 +249,6 @@ pub fn reconcile(notes: &NotesService) -> Result<usize, BridgeError> {
     Ok(mirrored)
 }
 
-/// Every mirrored file under `root`, by the page id in its frontmatter.
 pub fn find_files(root: &Path) -> std::collections::HashMap<String, (PathBuf, String)> {
     let mut found = std::collections::HashMap::new();
     let Ok(entries) = std::fs::read_dir(root) else { return found };
@@ -334,12 +265,7 @@ pub fn find_files(root: &Path) -> std::collections::HashMap<String, (PathBuf, St
     found
 }
 
-/// Apply edits made to mirrored files outside Bridge. Returns how many pages
-/// changed.
 pub fn import_changes(notes: &NotesService) -> Result<usize, BridgeError> {
-    // One importer at a time, and the candidates (hash, base) are read after
-    // taking it: two importers holding the same old base would each merge the
-    // same outside edit as a fresh change.
     let _import = notes.import_guard();
     let candidates: Vec<(String, String, String, i64)> = notes.with_db(|db| {
         let mut statement = db.prepare(
@@ -359,7 +285,6 @@ pub fn import_changes(notes: &NotesService) -> Result<usize, BridgeError> {
         }
         let (front, body) = markdown::parse(&contents);
         let Ok(page) = notes.read(&id) else { continue };
-        // Bridge has now seen this file; the merged result may overwrite it.
         let set_hash = |value: &str| notes.with_db(|db| Ok(db.execute("UPDATE pages SET content_hash=?2 WHERE id=?1", params![id, value])?));
         set_hash(&file_hash(&contents))?;
         let file_body = body.clone();
@@ -372,10 +297,6 @@ pub fn import_changes(notes: &NotesService) -> Result<usize, BridgeError> {
             }
         };
         if !touched && notes.read(&id).is_ok_and(|now| now.markdown == file_body) {
-            // Nothing to write: the file already says what the page says, so
-            // it now stands for the page's current version. Without this the
-            // next outside edit merges against an older base and re-inserts
-            // text the page already has.
             notes.with_db(|db| Ok(db.execute("UPDATE pages SET projected_seq=seq WHERE id=?1", params![id])?))?;
         }
         changed += usize::from(touched);
@@ -407,7 +328,6 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-")).collect();
         assert!(leftovers.is_empty());
 
-        // A later change keeps the same file and its unknown keys.
         std::fs::write(&path, text.replace("---\nship", "cssclass: wide\n---\nship")).unwrap();
         crate::notes::projector::import_changes(&notes).unwrap();
         notes.update(UpdateNote { id: note.id.clone(), title: Some("Renamed".into()), ..Default::default() }, PERSON).unwrap();
@@ -428,7 +348,6 @@ mod tests {
         let note = notes.create(CreatePage { title: Some("Ideas".into()), content: Some("line one\n".into()), ..Default::default() }, PERSON).unwrap();
         let path = PathBuf::from(note.path.clone().unwrap());
         let original = std::fs::read_to_string(&path).unwrap();
-        // Edited in another editor: body and a tag.
         std::fs::write(&path, original.replace("line one\n", "line one\nline two from vim\n").replace("tags: []", "tags: [\"vim\"]")).unwrap();
 
         assert_eq!(import_changes(&notes).unwrap(), 1);
@@ -472,14 +391,12 @@ mod tests {
         let path = PathBuf::from(note.path.clone().unwrap());
         let original = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, original.replace("body\n", "body edited in vim\n")).unwrap();
-        // Meanwhile an agent changes every property; the file still has the old ones.
         notes.update(UpdateNote { id: note.id.clone(), title: Some("Agent title".into()), state: Some("done".into()), kind: Some("idea".into()), tags: Some(vec!["b".into()]), ..Default::default() }, "agent:claude:s1").unwrap();
         import_changes(&notes).unwrap();
         let page = notes.read(&note.id).unwrap();
         assert_eq!(page.markdown, "body edited in vim\n");
         assert_eq!((page.note.title.as_deref(), page.note.state.as_str(), page.note.kind.as_str()), (Some("Agent title"), "done", "idea"));
         assert_eq!(page.note.tags, vec!["b"]);
-        // A property the file really changes is still imported.
         let current = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, current.replace("title: \"Agent title\"", "title: \"Renamed in vim\"")).unwrap();
         import_changes(&notes).unwrap();
@@ -503,7 +420,6 @@ mod tests {
         edit_file("project: \"ws-known\"", "project: null");
         import_changes(&notes).unwrap();
         assert_eq!(notes.read(&note.id).unwrap().note.workspace_id, None);
-        // An unknown project is not assigned, and the rest of the edit still lands.
         edit_file("project: null", "project: \"ws-missing\"");
         edit_file("assign me\n", "assign me, edited\n");
         import_changes(&notes).unwrap();
@@ -517,12 +433,10 @@ mod tests {
         let note = notes.create(CreatePage { content: Some("top\n".into()), ..Default::default() }, PERSON).unwrap();
         let path = PathBuf::from(note.path.clone().unwrap());
         let original = std::fs::read_to_string(&path).unwrap();
-        // The person types the same line an agent is about to append.
         std::fs::write(&path, original.replace("top\n", "top\nagent line\n")).unwrap();
         notes.edit(EditPage { id: note.id.clone(), append: Some(NoteAppend { content: "agent line\n".into(), position: "end".into() }), ..Default::default() }, "agent:claude:s1").unwrap();
         import_changes(&notes).unwrap();
         assert_eq!(notes.read(&note.id).unwrap().markdown, "top\nagent line\n");
-        // A later outside edit must merge against what the accepted file represents.
         let accepted = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, accepted.replace("top\nagent line\n", "top\nagent line\nexternal line\n")).unwrap();
         import_changes(&notes).unwrap();
@@ -534,18 +448,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let blocked = dir.path().join("notes");
         let check: crate::notes::service::ProjectCheck = std::sync::Arc::new(|_: &str| false);
-        // A file where the notes folder should be: every mirror write fails.
         std::fs::write(&blocked, "not a folder").unwrap();
         let notes = NotesService::open(dir.path(), check.clone()).unwrap();
         let first = notes.capture("written while blocked\n", PERSON).unwrap();
         assert!(first.path.is_none(), "the capture itself succeeds");
         std::fs::remove_file(&blocked).unwrap();
         drop(notes);
-        // Reopening repairs it.
         let notes = NotesService::open(dir.path(), check).unwrap();
         let path = notes.read(&first.id).unwrap().note.path.expect("mirrored on open");
         assert_eq!(markdown::parse(&std::fs::read_to_string(&path).unwrap()).1, "written while blocked\n");
-        // So does a maintenance pass, without a restart.
         std::fs::remove_dir_all(&blocked).unwrap();
         std::fs::write(&blocked, "not a folder").unwrap();
         let second = notes.capture("also blocked\n", PERSON).unwrap();
@@ -566,8 +477,6 @@ mod tests {
         assert_eq!(notes.read(&note.id).unwrap().note.last_actor, "agent:claude:s1");
     }
 
-    /// A Books database with Rating (number) and Done (checkbox), and one row
-    /// rated 5, mirrored to its file.
     fn rated_row(notes: &NotesService) -> (String, String, String, PathBuf) {
         use crate::notes::service::{NewProperty, SchemaOp};
         let list = notes.create(CreatePage { title: Some("Books".into()), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap();
@@ -618,13 +527,11 @@ mod tests {
         std::fs::write(&path, file.replace("Rating: 5", "Rating: three\nDone: maybe")).unwrap();
         import_changes(&notes).unwrap();
         assert_eq!(notes.read(&row).unwrap().notices.len(), 2);
-        // Rating reads now; Done still does not.
         std::fs::write(&path, file.replace("Rating: 5", "Rating: 4\nDone: maybe")).unwrap();
         import_changes(&notes).unwrap();
         let page = notes.read(&row).unwrap();
         assert_eq!(page.notices.iter().map(|notice| notice.raw.as_str()).collect::<Vec<_>>(), vec!["maybe"]);
         assert_eq!(page.values.unwrap()[&rating], serde_json::json!(4));
-        // And a line removed takes its notice with it.
         let now = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, now.replace("Done: maybe\n", "")).unwrap();
         import_changes(&notes).unwrap();
@@ -677,7 +584,6 @@ mod tests {
         notes.set_values(&row.id, &values, PERSON).unwrap();
         let path = PathBuf::from(notes.read(&row.id).unwrap().note.path.unwrap());
         let file = std::fs::read_to_string(&path).unwrap();
-        // One line per property, by name, in schema order, after the known keys.
         let order: Vec<usize> = ["Rating: 5", "Status: \"Reading\"", "Due: \"2026-11-10\"", "Finished: true", "Link: \"https://bridge.dev\"", "Related: [\"[[Designing Data-Intensive Applications]]\"]", "Note: \"the best book\"", "Labels: [\"Fiction\",\"Tech\"]"]
             .iter()
             .map(|line| file.find(line).unwrap_or_else(|| panic!("missing {line} in {file}")))
@@ -685,7 +591,6 @@ mod tests {
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{file}");
         assert!(file.find("updated:").unwrap() < order[0]);
 
-        // An edit in the file lands in the same doc state as set_values.
         let before = notes.read(&row.id).unwrap().seq;
         std::fs::write(&path, file.replace("Rating: 5", "Rating: 3")).unwrap();
         assert_eq!(import_changes(&notes).unwrap(), 1);
@@ -696,15 +601,12 @@ mod tests {
         assert_eq!(page.note.last_actor, FILE_IMPORT);
         assert!(std::fs::read_to_string(&path).unwrap().contains("Rating: 3"));
 
-        // A value that does not parse is left in the file and changes nothing.
         let accepted = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, accepted.replace("Rating: 3", "Rating: three")).unwrap();
         import_changes(&notes).unwrap();
         assert_eq!(notes.read(&row.id).unwrap().seq, page.seq);
         assert!(std::fs::read_to_string(&path).unwrap().contains("Rating: three"));
 
-        // A rename rewrites the key in the file, off the request path, and
-        // writes no row doc.
         let seq = notes.read(&row.id).unwrap().seq;
         notes.update_schema(&list.id, &[SchemaOp::Rename { prop: prop("Rating"), name: "Score".into() }], PERSON).unwrap();
         crate::notes::projector::reconcile(&notes).unwrap();
@@ -714,7 +616,6 @@ mod tests {
         assert!(renamed.contains("Rating: three"), "a refused edit stays as a foreign key: {renamed}");
         assert_eq!(notes.read(&row.id).unwrap().seq, seq, "a rename touches no row doc");
 
-        // Clearing a cell removes its line; a foreign key survives.
         std::fs::write(&path, renamed.replace("\n---\n", "\naliases: [\"ddia\"]\n---\n")).unwrap();
         import_changes(&notes).unwrap();
         notes.set_values(&row.id, &[(prop("Rating"), None)], PERSON).unwrap();
@@ -722,7 +623,6 @@ mod tests {
         assert!(!cleared.contains("Score:"), "{cleared}");
         assert!(cleared.contains("aliases: [\"ddia\"]"), "{cleared}");
 
-        // The database page's own file carries its schema and views.
         let database = std::fs::read_to_string(notes.read(&list.id).unwrap().note.path.unwrap()).unwrap();
         assert!(database.contains("kind: \"database\""));
         assert!(database.contains("database: {\"scope\":\"children\""), "{database}");
@@ -792,7 +692,6 @@ mod tests {
         notes.update_schema(&list.id, &[crate::notes::service::SchemaOp::Rename { prop: rating, name: "Score".into() }], PERSON).unwrap();
         crate::notes::projector::reconcile(&notes).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("Rating:"), "the stale copy goes");
-        // Later, the person writes a key that happens to reuse the old name.
         let file = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, file.replace("\n---\n", "\nrating: \"from obsidian\"\n---\n")).unwrap();
         import_changes(&notes).unwrap();
@@ -810,10 +709,8 @@ mod tests {
         let row = notes.create(CreatePage { title: Some("DDIA".into()), parent_id: Some(list.id.clone()), ..Default::default() }, PERSON).unwrap();
         notes.set_values(&row.id, &[(rating.clone(), Some(serde_json::json!(3)))], PERSON).unwrap();
         let path = PathBuf::from(notes.read(&row.id).unwrap().note.path.unwrap());
-        // Someone edits the body in another editor; the file is now dirty.
         let file = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, file.replace("\n---\n", "\n---\n\nedited in vim\n")).unwrap();
-        // The person rates it 4 in Bridge while that edit waits to be imported.
         notes.set_values(&row.id, &[(rating.clone(), Some(serde_json::json!(4)))], PERSON).unwrap();
         import_changes(&notes).unwrap();
         let stored = notes.with_db(|db| Ok(crate::notes::doc::load_page(db, &row.id, None)?.0.values())).unwrap();
@@ -828,7 +725,6 @@ mod tests {
         let path = PathBuf::from(note.path.clone().unwrap());
         let original = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, original.replace("top\n", "top, edited in vim\n")).unwrap();
-        // An agent appends before the importer has run: the file must not be clobbered.
         notes.edit(EditPage { id: note.id.clone(), append: Some(NoteAppend { content: "agent line\n".into(), position: "end".into() }), ..Default::default() }, "agent:claude:s1").unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("top, edited in vim"));
         import_changes(&notes).unwrap();

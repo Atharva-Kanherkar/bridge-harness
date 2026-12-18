@@ -1,12 +1,6 @@
-//! The adaptive-learning domain: scheduled learning runs, the external
-//! triggers that wake them, and the approval gate before promotion.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// What woke a learning run. Mirrors
-/// `bridge_core::learning_job::LearningTriggerKind` — including its wire
-/// spelling, so `OpenCode` is `open_code` here as it is there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LearningTriggerKind {
@@ -17,8 +11,6 @@ pub enum LearningTriggerKind {
     OpenCode,
 }
 
-/// A trigger backed by an external harness registration. Manual and in-app
-/// runs never have credentials, enablement, or scheduled-task instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalLearningTriggerKind {
@@ -27,8 +19,6 @@ pub enum ExternalLearningTriggerKind {
     OpenCode,
 }
 
-/// A trigger initiated inside Bridge. External harnesses use their registered
-/// narrow commands instead of the general `run_learning` command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalLearningTriggerKind {
@@ -36,8 +26,6 @@ pub enum LocalLearningTriggerKind {
     InApp,
 }
 
-/// The learning job's cadence and per-run budget. Mirrors
-/// `bridge_core::learning_job::LearningSchedule`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LearningSchedule {
@@ -47,8 +35,6 @@ pub struct LearningSchedule {
     pub next_run_at: Option<String>,
     pub run_budget_microusd: i64,
     pub run_budget_tokens: i64,
-    /// How far a run may go on its own: `manual` recommends, `ask` waits for
-    /// approval, `automatic` promotes to a guarded canary.
     pub mode: String,
 }
 
@@ -80,11 +66,8 @@ pub struct UpdateLearningScheduleParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RegisterLearningTriggerParams {
-    /// Only the external harness triggers may be registered.
     pub kind: ExternalLearningTriggerKind,
     pub registration_id: String,
-    /// Reference to a stored credential; the credential itself never crosses
-    /// the wire.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,8 +78,6 @@ pub struct RegisterLearningTriggerParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetLearningTriggerInstructionsParams {
     pub kind: ExternalLearningTriggerKind,
-    /// The database the external trigger should wake, quoted into the
-    /// instructions verbatim.
     pub database_path: String,
     pub registration_id: String,
 }
@@ -114,8 +95,6 @@ pub struct ApproveLearningRunParams {
     pub run_id: String,
 }
 
-/// `learning/get_learning_trigger_instructions`' result: the scheduled-task
-/// instructions text, a bare string on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct LearningTriggerInstructionsResult(pub String);

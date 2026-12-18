@@ -1,8 +1,3 @@
-// One signed-in socket to one endpoint (docs/phone-link.md): dial,
-// `e2ee_hello`, `e2ee_ready`, the sealed sign-in, then one sealed JSON-RPC
-// line per frame both ways. One deadline covers everything up to the
-// sign-in reply; the caller spends what is left on `protocol/handshake`.
-
 import {
   deviceKeyAuth,
   parseAuthReply,
@@ -29,16 +24,12 @@ export type SignIn =
   | { method: 'device-key'; device: DeviceKey; deviceId: string }
 
 export type SessionFailure =
-  /** The socket never opened: nothing listens there, or the Mac refused the upgrade. */
   | { kind: 'unreachable'; reason: string }
-  /** It opened, then closed before sign-in finished. */
   | { kind: 'closed'; reason: string }
   | { kind: 'timeout' }
   | { kind: 'handshake'; code: HandshakeErrorCode | 'unexpected' }
   | { kind: 'refused'; code: RejectCode }
-  /** An unreadable sign-in reply, or one for another device. */
   | { kind: 'protocol' }
-  /** The caller gave up on it, so the socket closed early. */
   | { kind: 'cancelled' }
 
 export class SessionError extends Error {
@@ -48,7 +39,6 @@ export class SessionError extends Error {
   }
 }
 
-/** A short, secret-free description for the connection log. */
 export function describeFailure(failure: SessionFailure): string {
   switch (failure.kind) {
     case 'unreachable':
@@ -65,7 +55,6 @@ export function describeFailure(failure: SessionFailure): string {
 export type Session = {
   readonly endpoint: string
   readonly signIn: { protocolVersion: number; minPhoneVersion: number }
-  /** Seal and send one line. False once the session is closed. */
   send: (line: string) => boolean
   close: () => void
 }
@@ -78,20 +67,13 @@ export type OpenSessionArgs = {
   timeoutMs: number
   clock?: Clock
   random?: RandomBytes
-  /** Aborting it before sign-in finishes closes the socket and rejects as `cancelled`. */
   signal?: AbortSignal
   onLine: (line: string) => void
-  /** Once, when an open session ends for any reason. */
   onClose: (reason: string) => void
 }
 
 type Stage = 'dialing' | 'hello' | 'auth' | 'open' | 'done'
 
-/**
- * Sign in on `endpoint`. Resolves once the Mac accepted the sign-in; rejects
- * with a SessionError otherwise. The Dial must not fire events before it
- * returns (a real WebSocket never does).
- */
 export function openSession(args: OpenSessionArgs): Promise<Session> {
   const clock = args.clock ?? systemClock
   return new Promise<Session>((resolve, reject) => {

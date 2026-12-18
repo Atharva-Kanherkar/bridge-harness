@@ -73,8 +73,6 @@ impl Fixture {
         Self::with_read_pool(size, false)
     }
 
-    /// A fixture whose reads go through a real read pool over its store
-    /// file, or (`false`) under the primary lock as `BRIDGE_READ_POOL=off`.
     fn with_read_pool(size: Size, read_pool: bool) -> TestResult<Self> {
         let scratch = tempfile::tempdir()?;
         let repo = repository(scratch.path())?;
@@ -246,8 +244,6 @@ impl Fixture {
                 "item": { "type": "commandExecution", "id": "fixture-command", "command": "ls src", "status": "inProgress" },
             }),
         );
-        // The benchmark represents a warm streaming entry. The handler still
-        // runs its normal refresh path, and its time includes the append.
         let stamp = store::repository_state_for_path(&self.repo);
         assert_eq!(stamp["status"], "dirty");
 
@@ -337,9 +333,6 @@ impl Fixture {
     }
 }
 
-// The existing Live fixture tracks the test process as an adapter, sends
-// through AdapterRuntime, and uses the real Codex frame normalization. Replace
-// its indefinitely parked reader with a channel we close after every sample.
 struct BenchmarkAdapter {
     live: Live,
     reader: Arc<Mutex<Option<ReaderControl>>>,

@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ArtifactRole": {
-      "description": "A caller's effective role on an artifact, highest first: `owner > editor > commenter > viewer`.",
       "enum": [
         "viewer",
         "commenter",
@@ -13,33 +12,14 @@
       "type": "string"
     },
     "SharedPageState": {
-      "description": "Where an editable copy of a shared page stands on this Mac (A5b).",
-      "oneOf": [
-        {
-          "description": "In step with Bridge Cloud as of the last sync.",
-          "enum": [
-            "live"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge Cloud did not answer: this is the copy from `lastSyncedAt`, and edits wait on this Mac.",
-          "enum": [
-            "offline"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The owner ended this person's access. The copy is read only until it is saved as a personal page or removed.",
-          "enum": [
-            "revoked"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "live",
+        "offline",
+        "revoked"
+      ],
+      "type": "string"
     }
   },
-  "description": "A page shared with this person, opened for editing (A5b). An organization's page is wiped from this Mac when access ends; a person's page is locked.",
   "properties": {
     "artifactId": {
       "type": "string"
@@ -51,15 +31,12 @@
       ]
     },
     "mirrored": {
-      "description": "False when `pageId` is in one of this install's own spaces, so there is no copy to pin, save or remove.",
       "type": "boolean"
     },
     "orgOwned": {
-      "description": "An organization governs the page, so ending access wipes the copy.",
       "type": "boolean"
     },
     "pageId": {
-      "description": "The page to open: the copy in the `shared` space, or the page itself when it lives in one of this install's own spaces.",
       "type": "string"
     },
     "pinned": {

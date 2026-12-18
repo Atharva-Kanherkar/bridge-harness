@@ -1,19 +1,3 @@
-//! The taste layer's decision log: one append-only record of what a person
-//! did with what agents produced. A review finding kept, edited or dropped; a
-//! posted finding the author later fixed; a comment thread resolved or left
-//! to go stale; a tool request allowed or declined.
-//!
-//! Suppression, the rule learner, rule scores and the replay eval all read
-//! this one log rather than re-deriving outcomes from review rows, thread
-//! state and chat events each in their own way. The log copies normalised
-//! facts; the review tables stay the source of truth for reviews.
-//!
-//! Each subject (a finding, a permission request) has at most one live signal
-//! per source. A changed decision appends a new signal and marks the earlier
-//! one superseded, so history stays readable and the same decision written
-//! twice (a backfill after a live write, a re-review seeing the same resolved
-//! thread) adds nothing.
-
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Duration, Utc};
@@ -29,15 +13,10 @@ pub const SOURCE_REVIEW_FIXED: &str = "review_fixed";
 pub const SOURCE_REVIEW_THREAD: &str = "review_thread";
 pub const SOURCE_PERMISSION: &str = "permission";
 
-/// How long a signal is kept. A year of reviews is enough to learn from, and
-/// old taste is stale taste.
 pub const RETENTION_DAYS: i64 = 365;
-/// Longest title or body kept on a signal.
 const MAX_TEXT_CHARS: usize = 4000;
-/// Longest summary of a tool request's input kept on a permission signal.
 const MAX_REQUEST_CHARS: usize = 600;
 
-/// Schema 106: the log, and everything already triaged copied into it.
 pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS taste_signals(
@@ -72,7 +51,6 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
-/// One signal as stored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signal {
     pub id: String,
@@ -80,7 +58,6 @@ pub struct Signal {
     pub scope_key: String,
     pub source: String,
     pub verdict: String,
-    /// A finding's id for review signals; `<session>:<event>` for a permission.
     pub subject_id: String,
     pub harness: Option<String>,
     pub path: Option<String>,
@@ -126,7 +103,6 @@ fn map_signal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Signal> {
     })
 }
 
-/// A scope's live signals, newest first.
 pub fn live(db: &Connection, scope_key: &str, limit: u32) -> Result<Vec<Signal>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {SIGNAL_COLUMNS} FROM taste_signals
@@ -137,8 +113,6 @@ pub fn live(db: &Connection, scope_key: &str, limit: u32) -> Result<Vec<Signal>,
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Every live signal of a scope, oldest first: the past a new review is
-/// judged against.
 pub fn live_in(db: &Connection, scope_key: &str) -> Result<Vec<Signal>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {SIGNAL_COLUMNS} FROM taste_signals
@@ -148,21 +122,18 @@ pub fn live_in(db: &Connection, scope_key: &str) -> Result<Vec<Signal>, BridgeEr
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// One signal by id.
 pub fn by_id(db: &Connection, id: &str) -> Result<Option<Signal>, BridgeError> {
     Ok(db
         .query_row(&format!("SELECT {SIGNAL_COLUMNS} FROM taste_signals WHERE id=?1"), params![id], map_signal)
         .optional()?)
 }
 
-/// Every signal ever written, superseded ones included, oldest first.
 pub fn all(db: &Connection) -> Result<Vec<Signal>, BridgeError> {
     let mut statement = db.prepare(&format!("SELECT {SIGNAL_COLUMNS} FROM taste_signals ORDER BY at, id"))?;
     let rows = statement.query_map([], map_signal)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// Every signal about one subject, superseded ones included, oldest first.
 pub fn history(db: &Connection, source: &str, subject_id: &str) -> Result<Vec<Signal>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {SIGNAL_COLUMNS} FROM taste_signals
@@ -173,8 +144,6 @@ pub fn history(db: &Connection, source: &str, subject_id: &str) -> Result<Vec<Si
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-/// What a producer knows; `append` adds the id, sanitises text and settles
-/// supersession.
 #[derive(Debug, Default)]
 struct NewSignal {
     at: String,
@@ -185,7 +154,6 @@ struct NewSignal {
     harness: Option<String>,
     path: Option<String>,
     severity: Option<String>,
-    /// The finding's own category; guessed from its text when absent.
     category: Option<String>,
     title: Option<String>,
     body: Option<String>,
@@ -197,8 +165,6 @@ struct NewSignal {
     detail: Option<Value>,
 }
 
-/// Write `signal` unless the subject's live signal already says the same.
-/// Returns the new signal's id, or `None` when nothing changed.
 fn append(db: &Connection, signal: NewSignal) -> Result<Option<String>, BridgeError> {
     let edited_body = signal.edited_body.as_deref().map(clean);
     let current: Option<(String, String, Option<String>)> = db
@@ -254,24 +220,17 @@ fn append(db: &Connection, signal: NewSignal) -> Result<Option<String>, BridgeEr
     Ok(Some(id))
 }
 
-/// One format for every instant in the log (UTC, milliseconds, `Z`), the
-/// reviews store's, so string order is time order whoever wrote the signal.
-/// Text that is not an RFC 3339 instant is kept as given.
 pub(crate) fn instant(raw: &str) -> String {
     DateTime::parse_from_rfc3339(raw)
         .map(|at| crate::reviews::store::stamp(at.with_timezone(&Utc)))
         .unwrap_or_else(|_| raw.to_string())
 }
 
-/// Text as the log keeps it: secrets redacted, trimmed, at most
-/// [`MAX_TEXT_CHARS`] characters.
 fn clean(text: &str) -> String {
     let redacted = crate::secret_interception::sanitize(text.trim()).text;
     redacted.chars().take(MAX_TEXT_CHARS).collect()
 }
 
-/// A finding as the log needs it, with its job's repository and the harness
-/// of the pass that raised it.
 struct FindingFacts {
     category: Option<String>,
     hidden: bool,
@@ -320,8 +279,6 @@ fn finding_facts(db: &Connection, finding_id: &str) -> Result<Option<FindingFact
         .optional()?)
 }
 
-/// A repository's scope, or its workspace's when the name is not one GitHub
-/// would give.
 pub(crate) fn repository_scope(owner: &str, repo: &str, workspace_id: &str) -> String {
     crate::memory_ledger::project_scope(owner, repo).unwrap_or_else(|_| format!("workspace:{workspace_id}"))
 }
@@ -346,8 +303,6 @@ fn review_signal(facts: FindingFacts, finding_id: &str, source: &'static str, ve
     }
 }
 
-/// A person kept, edited or dropped a finding. `pending` (undecided) writes
-/// nothing. Called in the transaction that stores the decision.
 pub(crate) fn record_decision(
     db: &Connection,
     finding_id: &str,
@@ -365,16 +320,12 @@ pub(crate) fn record_decision(
     let hidden = facts.hidden;
     let mut signal = review_signal(facts, finding_id, SOURCE_REVIEW_DECISION, verdict, at);
     signal.edited_body = edited_body.filter(|_| verdict == "edited").map(str::to_owned);
-    // A finding the taste layer hid and the person brought back and kept is
-    // the strongest sign the hiding was wrong.
     if hidden {
         signal.detail = Some(serde_json::json!({"wasHidden": true}));
     }
     append(db, signal)
 }
 
-/// A later review found that the PR's new commits fixed a kept or posted
-/// finding: the strongest sign the finding was right.
 pub(crate) fn record_fixed(db: &Connection, finding_id: &str, fixed_in_sha: &str, at: &str) -> Result<Option<String>, BridgeError> {
     let Some(facts) = finding_facts(db, finding_id)? else { return Ok(None) };
     let mut signal = review_signal(facts, finding_id, SOURCE_REVIEW_FIXED, "fixed", at);
@@ -382,13 +333,9 @@ pub(crate) fn record_fixed(db: &Connection, finding_id: &str, fixed_in_sha: &str
     append(db, signal)
 }
 
-/// How a posted finding's comment thread stands on GitHub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadOutcome {
-    /// Someone resolved the thread.
     Resolved,
-    /// The code moved on (the thread is outdated) with no reply and no fix:
-    /// a weak sign the finding did not matter.
     Ignored,
 }
 
@@ -401,9 +348,6 @@ pub(crate) fn record_thread(db: &Connection, finding_id: &str, outcome: ThreadOu
     append(db, review_signal(facts, finding_id, SOURCE_REVIEW_THREAD, verdict, at))
 }
 
-/// What a thread on a posted finding says, if anything worth a signal: a
-/// resolved thread, or an outdated one nobody answered on a finding that was
-/// neither fixed nor dropped.
 pub fn thread_outcome(resolved: bool, outdated: bool, replies: usize, fixed: bool, dropped: bool) -> Option<ThreadOutcome> {
     if resolved {
         Some(ThreadOutcome::Resolved)
@@ -414,9 +358,6 @@ pub fn thread_outcome(resolved: bool, outdated: bool, replies: usize, fixed: boo
     }
 }
 
-/// A person answered a tool request in a chat. `accept` and
-/// `acceptForSession` are allowed, `decline` declined; a cancel (stopping the
-/// turn) says nothing about the request and writes nothing.
 pub(crate) fn record_permission(
     db: &Connection,
     session_id: &str,
@@ -462,9 +403,6 @@ pub(crate) fn record_permission(
     )
 }
 
-/// The scope a chat's decisions belong to: its repository when a review has
-/// named it, otherwise its workspace, otherwise the account (a chat with no
-/// project).
 fn session_scope(db: &Connection, session_id: &str) -> Result<String, BridgeError> {
     let workspace: Option<String> = db
         .query_row("SELECT workspace_id FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
@@ -476,8 +414,6 @@ fn session_scope(db: &Connection, session_id: &str) -> Result<String, BridgeErro
     Ok(super::repository::scope_of_workspace(db, &workspace)?.unwrap_or_else(|| format!("workspace:{workspace}")))
 }
 
-/// Copy every decision and fix already stored into the log. Safe to run
-/// again: a subject whose live signal already says the same is skipped.
 pub(crate) fn backfill(db: &Connection) -> Result<usize, BridgeError> {
     let decided: Vec<(String, String, Option<String>, String)> = {
         let mut statement = db.prepare(
@@ -505,14 +441,11 @@ pub(crate) fn backfill(db: &Connection) -> Result<usize, BridgeError> {
     Ok(written)
 }
 
-/// Drop signals older than [`RETENTION_DAYS`]. Evidence links to them stay,
-/// so a rule keeps the count of what made it.
 pub fn sweep(db: &Connection, now: DateTime<Utc>) -> Result<usize, BridgeError> {
     let cutoff = crate::reviews::store::stamp(now - Duration::days(RETENTION_DAYS));
     Ok(db.execute("DELETE FROM taste_signals WHERE at < ?1", params![cutoff])?)
 }
 
-/// The language a path is written in, from its extension.
 pub fn language_of(path: &str) -> Option<&'static str> {
     let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match extension.as_str() {
@@ -541,12 +474,9 @@ pub fn language_of(path: &str) -> Option<&'static str> {
     })
 }
 
-/// The categories a finding can have.
 pub const CATEGORIES: [&str; 9] =
     ["security", "correctness", "error-handling", "tests", "performance", "naming", "docs", "style", "other"];
 
-/// A finding's own category when it is one of [`CATEGORIES`], else a guess
-/// from its text.
 pub fn category_or_guess(given: Option<&str>, title: &str, body: &str) -> &'static str {
     given
         .map(str::trim)
@@ -555,9 +485,6 @@ pub fn category_or_guess(given: Option<&str>, title: &str, body: &str) -> &'stat
         .unwrap_or_else(|| category_of(title, body))
 }
 
-/// What a finding is about, as one of a fixed set of slugs, read from its
-/// title first and its body only when the title says nothing: a finding
-/// titled "No tests" that mentions the bug they would catch is about tests.
 pub fn category_of(title: &str, body: &str) -> &'static str {
     classify(title).or_else(|| classify(body)).unwrap_or("other")
 }
@@ -580,8 +507,6 @@ static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ("style", r"\b(style|format\w*|readab\w*|idiom\w*|simplif\w*|nits?|cleanup|verbose|lint\w*)\b"),
     ]
     .into_iter()
-    // Fixed patterns, checked by the category tests; one that failed to
-    // compile would only leave its category unguessed.
     .filter_map(|(slug, pattern)| Regex::new(&format!("(?i){pattern}")).ok().map(|pattern| (slug, pattern)))
     .collect()
 });

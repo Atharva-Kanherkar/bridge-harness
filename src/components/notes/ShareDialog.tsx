@@ -1,9 +1,3 @@
-// Share a published page (docs/artifacts.md A3): people by email, teams, the
-// whole organization, and a public link, each inside what the organization's
-// policy allows. Bridge Cloud enforces the policy; this dialog only says it in
-// words. Every change here is the person's own click, so widening access never
-// happens without them (D8).
-
 import { useEffect, useRef, useState } from "react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
@@ -24,7 +18,6 @@ export const ROLE_OPTIONS: { value: ArtifactGrantRole; label: string }[] = [
 
 const KIND_LABEL: Record<string, string> = { person: "Person", team: "Team", organization: "Organization" };
 
-/** One line saying who can open the page, as the header shows it. */
 export function audienceSentence(artifact: Artifact): string {
   switch (artifact.visibility) {
     case "public":
@@ -38,11 +31,6 @@ export function audienceSentence(artifact: Artifact): string {
   }
 }
 
-/**
- * The one link to send. While the public link is on (and not paused) that is
- * the public link; otherwise the signed-in one. Both show the same published
- * version, so the person never has to choose between two links.
- */
 export function shareLink(artifact: Artifact): { url: string; isPublic: boolean } {
   const publicUrl = artifact.links.publicUrl;
   return artifact.publicLinkRole && publicUrl && !artifact.publicLinkSuspended
@@ -65,10 +53,7 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // Invite links exist only in the answer that made them (Bridge Cloud keeps
-  // them hashed), so the dialog holds on to them while it is open.
   const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
-  // The role each access request would get; Approve grants it.
   const [approveRoles, setApproveRoles] = useState<Record<string, ArtifactGrantRole>>({});
   const aliveRef = useRef(true);
 
@@ -80,7 +65,6 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
 
   const takenDown = !!artifact.takedown;
   const policy = artifact.sharingPolicy ?? null;
-  // Why an audience is off: the organization's words, or null when allowed.
   const refused = (audience: "people" | "team" | "organization" | "public_link"): string | null => {
     if (!policy) return null;
     if (policy.artifacts === "off") return "Your organization has turned off sharing pages.";
@@ -98,8 +82,6 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
     : null;
   const shared = artifact.grants.length > 0 || artifact.pendingInvites.length > 0 || !!artifact.publicLinkRole;
   const org = artifact.orgId ? owners.find(owner => owner.kind === "org" && owner.orgId === artifact.orgId) : undefined;
-  // Teams this page may be shared with: the artifact's organization's, or the
-  // caller's own teams for a personal page.
   const teams = owners.filter(owner => owner.kind === "team" && (artifact.orgId ? owner.orgId === artifact.orgId : true) && owner.id !== artifact.ownerId);
   const sharedTeams = new Set(artifact.grants.filter(grant => grant.principalKind === "team").map(grant => grant.principalId));
   const orgGrant = artifact.grants.find(grant => grant.principalKind === "organization");
@@ -146,14 +128,11 @@ export function ShareDialog({ artifact: initial, onClose, onChanged }: ShareDial
   const people = artifact.grants.filter(grant => grant.principalKind !== "organization");
   const link = shareLink(artifact);
 
-  // Removing access is always allowed, including during a takedown.
-  // One change: every grant, invite and the public link go, or nothing does.
   const stopSharing = () => void share("stop", {
     removeGrants: artifact.grants.map(grant => ({ principalKind: grant.principalKind, principalId: grant.principalId })),
     revokeInvites: artifact.pendingInvites.map(open => open.id),
     ...(artifact.publicLinkRole ? { publicLink: "off" as const } : {}),
   }, "Couldn't stop sharing.", "Only you can open it now.");
-  // A new invite link for the same address; the old one stops working.
   const newInviteLink = (email: string, role: ArtifactGrantRole) =>
     void share(`relink:${email}`, { invites: [{ email, role }] }, "Couldn't make a new invite link.", "New invite link made. The old one no longer works.");
 

@@ -1,8 +1,3 @@
-/**
- * Slice O1: organizations, teams (1-level nesting), roles, WorkOS invitations,
- * leaving/removing memberships, sharing a personal record to a team, and
- * audit logging.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
@@ -33,10 +28,8 @@ interface FakeWorkosState {
   orgs: Map<string, { id: string; name: string }>;
   memberships: Map<string, { id: string; user_id: string; organization_id: string; status: string }>;
   invitations: Map<string, { id: string; email: string; organization_id: string; state: string; accepted_user_id?: string }>;
-  /** AuthKit users by id: the address WorkOS holds for each. */
   users: Map<string, { id: string; email: string; email_verified: boolean }>;
   deletedMemberships: string[];
-  /** `METHOD /path` of each call with the server key. */
   calls: string[];
   failNext: boolean;
 }
@@ -78,7 +71,6 @@ function installWorkosMock(workos: FakeWorkOS): FakeWorkosState {
       return Response.json(org);
     }
 
-    // Revoke and resend act on a pending invitation only, as WorkOS does.
     const actMatch = /^\/user_management\/invitations\/([^/]+)\/(revoke|resend)$/.exec(url.pathname);
     if (request.method === "POST" && actMatch?.[1]) {
       const invitation = state.invitations.get(decodeURIComponent(actMatch[1]));
@@ -168,7 +160,6 @@ function acceptInvitation(invitationId: string, personId: string) {
   if (!invitation) throw new Error("WorkOS did not record the invitation");
   invitation.state = "accepted";
   invitation.accepted_user_id = personId;
-  // Accepting proves the address: WorkOS holds it, verified, for the user.
   workosState.users.set(personId, { id: personId, email: invitation.email, email_verified: true });
 }
 
@@ -233,7 +224,6 @@ describe("organizations and WorkOS secret handling", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "workos_unavailable" });
 
-    // Upstream failure must return 502 workos_error with no upstream body or secret.
     workosState.failNext = true;
     const failed = await call("/v1/organizations", {
       method: "POST",
@@ -317,7 +307,6 @@ describe("teams: hierarchy, updates, deletion, and role enforcement", () => {
     expect(store12.status).toBe(201);
     expect(store12.body.team.parent_owner_id).toBe(east.body.team.id);
 
-    // 4th level (org -> Region East -> Store 12 -> Counter A) must be refused.
     const tooDeep = await callJson(`/v1/organizations/${organization.id}/teams`, {
       method: "POST",
       token: owner.token,
@@ -327,13 +316,11 @@ describe("teams: hierarchy, updates, deletion, and role enforcement", () => {
     expect(tooDeep.status).toBe(400);
     expect(tooDeep.body.error).toBe("team_nesting_limit");
 
-    // Outsider cannot list or create teams.
     expect(
       (await callJson(`/v1/organizations/${organization.id}/teams`, { token: outsider.token, device: outsider.device }))
         .status,
     ).toBe(404);
 
-    // Org member lists teams.
     const listed = await callJson<{ teams: { id: string; name: string }[] }>(
       `/v1/organizations/${organization.id}/teams`,
       { token: owner.token, device: owner.device },
@@ -364,7 +351,6 @@ describe("teams: hierarchy, updates, deletion, and role enforcement", () => {
       })
     ).body.team;
 
-    // Push a rule to child team.
     const pushed = await push(
       owner,
       [change({ collection: "taste_rule", id: "r_plat", payload: { body: "Use Rust" } })],
@@ -372,7 +358,6 @@ describe("teams: hierarchy, updates, deletion, and role enforcement", () => {
     );
     expect(pushed.status).toBe(200);
 
-    // Deleting parent without cascade fails with 409 team_not_empty.
     const refused = await callJson(`/v1/organizations/${organization.id}/teams/${parent.id}`, {
       method: "DELETE",
       token: owner.token,
@@ -381,7 +366,6 @@ describe("teams: hierarchy, updates, deletion, and role enforcement", () => {
     expect(refused.status).toBe(409);
     expect(refused.body.error).toBe("team_not_empty");
 
-    // Deleting with cascade=true deletes both parent and child, tombstoning records.
     const cascaded = await callJson<{ deleted: boolean; deleted_owner_ids: string[] }>(
       `/v1/organizations/${organization.id}/teams/${parent.id}?cascade=true`,
       { method: "DELETE", token: owner.token, device: owner.device },
@@ -390,7 +374,6 @@ describe("teams: hierarchy, updates, deletion, and role enforcement", () => {
     expect(cascaded.body.deleted).toBe(true);
     expect(cascaded.body.deleted_owner_ids).toEqual([parent.id, child.id]);
 
-    // Both teams are gone from list and inaccessible.
     const remaining = await callJson<{ teams: unknown[] }>(`/v1/organizations/${organization.id}/teams`, {
       token: owner.token,
       device: owner.device,
@@ -398,7 +381,6 @@ describe("teams: hierarchy, updates, deletion, and role enforcement", () => {
     expect(remaining.body.teams).toEqual([]);
     expect((await pull(owner, "", child.id)).status).toBe(404);
 
-    // Empty team deletes without cascade.
     const emptyTeam = (
       await callJson<{ team: { id: string } }>(`/v1/organizations/${organization.id}/teams`, {
         method: "POST",
@@ -421,7 +403,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
   it("invites by email, reconciles accepted WorkOS membership on /v1/me, and lets invitee pull org + team rules", async () => {
     const founder = await person("founder");
     const invitee = await person("invitee");
-    // Give invitee an email hint via /v1/me?email=... or person record.
     await env.DB.prepare("UPDATE persons SET email = ?2 WHERE id = ?1")
       .bind(invitee.sub, "invitee@acme.test")
       .run();
@@ -436,7 +417,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       })
     ).body.team;
 
-    // Push org and team rules.
     await push(
       founder,
       [change({ collection: "taste_rule", id: "r_org", payload: { kind: "prefer", body: "Org rule" } })],
@@ -448,7 +428,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       team.id,
     );
 
-    // Invite invitee to org (member) + Core team (member).
     const invited = await callJson<{ invitation: { id: string; email: string } }>(
       `/v1/organizations/${organization.id}/invitations`,
       {
@@ -462,13 +441,11 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     expect(invited.body.invitation.email).toBe("invitee@acme.test");
 
     workosState.users.set(invitee.sub, { id: invitee.sub, email: "invitee@acme.test", email_verified: true });
-    // Before WorkOS acceptance, invitee has no access even after calling /v1/me.
     const meBefore = await callJson<MeBody>("/v1/me", { token: invitee.token, device: invitee.device });
     expect(meBefore.body.owners.map((o) => o.id)).toEqual([invitee.ownerId]);
     expect((await pull(invitee, "", orgOwner.id)).status).toBe(404);
     expect((await pull(invitee, "", team.id)).status).toBe(404);
 
-    // Simulate invitee accepting the invitation in WorkOS (active org membership).
     workosState.memberships.set("om_accepted_1", {
       id: "om_accepted_1",
       user_id: invitee.sub,
@@ -476,7 +453,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       status: "active",
     });
 
-    // Next /v1/me reconciles and grants both org and team memberships.
     const invitation = workosState.invitations.get(invited.body.invitation.id);
     if (!invitation) throw new Error("WorkOS did not record the invitation");
     const pending = await callJson<MeBody>("/v1/me", { token: invitee.token, device: invitee.device });
@@ -492,7 +468,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       expect.arrayContaining([invitee.ownerId, orgOwner.id, team.id]),
     );
 
-    // Invitee can immediately pull org + team rules, and cannot write to them.
     const pulledOrg = await pull(invitee, "", orgOwner.id);
     expect(pulledOrg.status).toBe(200);
     expect(pulledOrg.body.records.map((r) => r.id)).toEqual(["r_org"]);
@@ -536,7 +511,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       })
     ).body.team;
 
-    // Invite admin (org_admin), lead (member + team_admin), member (member + member).
     for (const entry of [
       { person: admin, email: "admin@t.test", role: "org_admin", team_owner_id: undefined, team_role: undefined },
       { person: lead, email: "lead@t.test", role: "member", team_owner_id: team.id, team_role: "team_admin" },
@@ -563,17 +537,14 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       await callJson("/v1/me", { token: entry.person.token, device: entry.person.device });
     }
 
-    // Org admin cannot read another person's personal owner members.
     expect(
       (await callJson(`/v1/owners/${member.ownerId}/members`, { token: founder.token, device: founder.device })).status,
     ).toBe(404);
 
-    // Outsider cannot read org or team members.
     expect(
       (await callJson(`/v1/owners/${orgOwner.id}/members`, { token: outsider.token, device: outsider.device })).status,
     ).toBe(404);
 
-    // Member can list members, cannot create team, cannot edit team, cannot invite, cannot change roles.
     expect(
       (await callJson<{ members: unknown[] }>(`/v1/owners/${team.id}/members`, {
         token: member.token,
@@ -621,7 +592,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       ).status,
     ).toBe(403);
 
-    // Team admin can rename team and toggle share_requires_approval, but cannot create/delete teams.
     const renamed = await callJson<{ team: { name: string; share_requires_approval: boolean } }>(
       `/v1/organizations/${organization.id}/teams/${team.id}`,
       {
@@ -643,7 +613,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       ).status,
     ).toBe(403);
 
-    // org_admin cannot promote someone to org_owner or demote/remove org_owner.
     expect(
       (
         await callJson(`/v1/owners/${orgOwner.id}/members/${admin.sub}`, {
@@ -664,7 +633,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       ).status,
     ).toBe(403);
 
-    // Sole org_owner cannot demote self, remove self, or leave.
     expect(
       (
         await callJson(`/v1/owners/${orgOwner.id}/members/${founder.sub}`, {
@@ -685,7 +653,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       ).body.error,
     ).toBe("last_org_owner");
 
-    // Cannot leave personal owner.
     expect(
       (
         await callJson(`/v1/owners/${member.ownerId}/leave`, {
@@ -696,7 +663,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       ).status,
     ).toBe(403);
 
-    // Founder promotes admin to org_owner -> now founder can leave.
     const promoted = await callJson(`/v1/owners/${orgOwner.id}/members/${admin.sub}`, {
       method: "PATCH",
       token: founder.token,
@@ -705,7 +671,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     });
     expect(promoted.status).toBe(200);
 
-    // Member leaves team; lead is removed from org (cascading team + WorkOS membership delete).
     const leftTeam = await callJson(`/v1/owners/${team.id}/leave`, {
       method: "POST",
       token: member.token,
@@ -773,7 +738,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     });
     await callJson("/v1/me", { token: member.token, device: member.device });
 
-    // Member pushes a personal taste rule.
     await push(member, [
       change({
         collection: "taste_rule",
@@ -783,7 +747,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       }),
     ]);
 
-    // By default share_requires_approval is false -> member can share directly.
     const stale = await callJson(
       "/v1/owners/" + team.id + "/records:share", {
         method: "POST",
@@ -808,8 +771,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     expect(shared.body.record.id).toMatch(/^shr_/);
     expect(shared.body.record.id).not.toBe("tr_local_1");
 
-
-    // Founder pulls the team record and sees the copy with shared_from and updated_by_person.
     const pulledTeam = await pull(founder, "", team.id);
     expect(pulledTeam.status).toBe(200);
     expect(pulledTeam.body.records).toHaveLength(1);
@@ -825,17 +786,14 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
         person_id: member.sub,
       },
     });
-    // Check updated_by_person on the pulled record (wire field).
     expect((copied as unknown as { updated_by_person: string }).updated_by_person).toBe(member.sub);
 
-    // Original personal record is untouched.
     const pulledPersonal = await pull(member);
     expect(pulledPersonal.body.records).toHaveLength(1);
     const personalRecord = pulledPersonal.body.records[0];
     expect(personalRecord?.id).toBe("tr_local_1");
     expect((personalRecord?.payload as Record<string, unknown> | undefined)?.shared_from).toBeUndefined();
 
-    // Enable share_requires_approval -> plain member gets 403 approval_required; founder can still share.
     await callJson(`/v1/organizations/${organization.id}/teams/${team.id}`, {
       method: "PATCH",
       token: founder.token,
@@ -868,9 +826,6 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
     expect(adminShared.status).toBe(201);
     expect(await auditActionsForOrg(organization.id)).toContain("record.share");
 
-    // A workflow is shared only by someone who can edit and remove the team's
-    // copy afterwards: a plain member is refused on role, nothing is copied,
-    // even where the team lets members share without approval.
     await callJson(`/v1/organizations/${organization.id}/teams/${team.id}`, {
       method: "PATCH",
       token: founder.token,
@@ -933,13 +888,11 @@ describe("invitations, role matrix, leaving, and record sharing", () => {
       shared_from: { owner_id: founder.ownerId, record_id: "wf_local_1", person_id: founder.sub },
     });
 
-    // The personal record keeps its person's grants.
     const personal = (await pull(founder)).body.records.find((r) => r.id === "wf_local_1");
     expect(personal?.payload).toMatchObject({ always_allow: ["mcp__slack__post"], alwaysAllow: ["mcp__slack__post"] });
   });
 });
 
-/** Invite `who` and have them accept, so they are in the organization (and the team, when given). */
 async function join(
   founder: Person,
   org: { id: string; workos_organization_id: string },
@@ -1001,7 +954,6 @@ describe("team members, invitations, and organization settings", () => {
     await push(founder, [change({ collection: "taste_rule", id: "r_core", payload: { kind: "prefer", body: "Core rule" } })], core.id);
     expect((await pull(newcomer, "", core.id)).status).toBe(404);
 
-    // An org admin adds; the person pulls the team at once.
     const added = await addTo(admin, organization.id, core.id, { person_id: newcomer.sub, role: "team_admin" });
     expect(added.status).toBe(201);
     expect(added.body.member).toEqual({ owner_id: core.id, person_id: newcomer.sub, role: "team_admin" });
@@ -1016,34 +968,28 @@ describe("team members, invitations, and organization settings", () => {
     expect(audit?.actor_person_id).toBe(admin.sub);
     expect(JSON.parse(audit?.detail ?? "{}")).toEqual({ person_id: newcomer.sub, role: "team_admin", source: "manual" });
 
-    // Twice is a conflict; the role defaults to member.
     expect((await addTo(admin, organization.id, core.id, { person_id: newcomer.sub })).body.error).toBe("already_member");
     expect((await addTo(admin, organization.id, ops.id, { person_id: newcomer.sub })).body.member?.role).toBe("member");
 
-    // The team's admin adds to it; a plain member of it cannot; an outsider cannot see it.
     expect((await addTo(lead, organization.id, core.id, { person_id: admin.sub })).status).toBe(201);
     const refused = await addTo(plain, organization.id, core.id, { person_id: founder.sub });
     expect([refused.status, refused.body.error]).toEqual([403, "role_required"]);
     expect((await addTo(lead, organization.id, ops.id, { person_id: plain.sub })).status).toBe(404);
     expect((await addTo(outsider, organization.id, core.id, { person_id: outsider.sub })).status).toBe(404);
 
-    // Someone outside the organization, known or not, does not join its team.
     for (const personId of [outsider.sub, "user_nobody_at_all"]) {
       const answer = await addTo(founder, organization.id, ops.id, { person_id: personId });
       expect([answer.status, answer.body.error]).toEqual([400, "not_in_organization"]);
     }
 
-    // Shape errors.
     for (const body of [{ person_id: plain.sub, role: "org_admin" }, { person_id: "has space" }, { role: "member" }, { person_id: plain.sub, extra: 1 }]) {
       expect((await addTo(founder, organization.id, ops.id, body)).status).toBe(400);
     }
 
-    // A team in another organization is not found through this one.
     const { organization: other } = await createOrg(founder, "Other Org");
     const elsewhere = await makeTeam(founder, other.id, "Elsewhere");
     expect((await addTo(founder, organization.id, elsewhere.id, { person_id: plain.sub })).status).toBe(404);
 
-    // A directory team is changed in the identity provider.
     await env.DB.prepare("UPDATE owners SET directory_group_id = 'directory_group_ops' WHERE id = ?1").bind(ops.id).run();
     const directory = await addTo(founder, organization.id, ops.id, { person_id: plain.sub });
     expect([directory.status, directory.body.error]).toEqual([409, "directory_managed"]);
@@ -1099,7 +1045,6 @@ describe("team members, invitations, and organization settings", () => {
         created_at: "2026-12-01T10:00:00.000Z",
       },
     ]);
-    // A member does not learn of them; nor may they act on one.
     expect((await callJson(`/v1/organizations/${organization.id}/invitations`, { token: plain.token, device: plain.device })).status).toBe(404);
     expect(
       (await callJson(`/v1/organizations/${organization.id}/invitations/${first}/resend`, { method: "POST", token: plain.token, device: plain.device })).status,
@@ -1114,14 +1059,12 @@ describe("team members, invitations, and organization settings", () => {
         { method: how === "resend" ? "POST" : "DELETE", token: founder.token, device: founder.device },
       );
 
-    // Resend asks WorkOS and is audited.
     workosState.calls.length = 0;
     const resent = await act(first, "resend");
     expect(resent.status).toBe(200);
     expect(resent.body.invitation).toEqual({ id: first, email: "first@acme.test" });
     expect(workosState.calls).toEqual([`POST /user_management/invitations/${first}/resend`]);
 
-    // An unknown id is 404 without asking WorkOS.
     workosState.calls.length = 0;
     for (const id of ["inv_unknown", "not-an-id!"]) {
       expect((await act(id, "resend")).body.error).toBe("invitation_not_found");
@@ -1129,7 +1072,6 @@ describe("team members, invitations, and organization settings", () => {
     }
     expect(workosState.calls).toEqual([]);
 
-    // An expired one is replaced by a new invitation with the same role and team.
     const expiring = workosState.invitations.get(second);
     if (!expiring) throw new Error("WorkOS did not record the invitation");
     expiring.state = "expired";
@@ -1142,14 +1084,12 @@ describe("team members, invitations, and organization settings", () => {
     expect(afterRenew.map((item) => item.id).toSorted()).toEqual([first, renewedId].toSorted());
     expect(afterRenew.find((item) => item.id === renewedId)).toMatchObject({ role: "org_admin", team_owner_id: core.id, team_role: "team_admin" });
 
-    // An accepted one cannot be cancelled and stays, so the person still joins.
     acceptInvitation(renewedId, "user_someone");
     const accepted = await act(renewedId, "cancel");
     expect([accepted.status, accepted.body.error]).toEqual([409, "invitation_accepted"]);
     expect((await act(renewedId, "resend")).body.error).toBe("invitation_accepted");
     expect((await list()).body.invitations.map((item) => item.id)).toContain(renewedId);
 
-    // Cancel revokes it in WorkOS and drops it.
     const cancelled = await act(first, "cancel");
     expect(cancelled.status).toBe(200);
     expect(cancelled.body).toEqual({ revoked: true, invitation_id: first });
@@ -1157,7 +1097,6 @@ describe("team members, invitations, and organization settings", () => {
     expect((await list()).body.invitations.map((item) => item.id)).toEqual([renewedId]);
     expect((await act(first, "cancel")).body.error).toBe("invitation_not_found");
 
-    // WorkOS down: nothing changes.
     const third = await invite({ email: "third@acme.test" });
     workosState.failNext = true;
     const down = await act(third, "cancel");
@@ -1167,7 +1106,6 @@ describe("team members, invitations, and organization settings", () => {
     const actions = await auditActionsForOrg(organization.id);
     expect(actions.filter((a) => a === "invitation.resend")).toHaveLength(1);
     expect(actions.filter((a) => a === "invitation.revoke")).toHaveLength(1);
-    // Plain's, first, second, its renewal, third.
     expect(actions.filter((a) => a === "invitation.create")).toHaveLength(5);
   });
 
@@ -1270,7 +1208,6 @@ describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", (
     const mine = await inviteTo(founder, organization.id, "invitee@big.test");
     workosState.users.set(invitee.sub, { id: invitee.sub, email: "invitee@big.test", email_verified: true });
 
-    // Not accepted yet: one read of their invitation, nothing else.
     const waiting = await me(invitee);
     expect(waiting.calls.toSorted()).toEqual([`GET /user_management/invitations/${mine}`, `GET /user_management/users/${invitee.sub}`]);
     expect(waiting.owners).not.toContain(owner.id);
@@ -1286,7 +1223,6 @@ describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", (
     expect(joined.calls).toEqual([`GET /user_management/invitations/${mine}`, "GET /user_management/organization_memberships"]);
     expect(joined.owners).toContain(owner.id);
 
-    // Consumed: the next call asks WorkOS nothing.
     expect((await me(invitee)).calls).toEqual([]);
   });
 
@@ -1296,7 +1232,6 @@ describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", (
     const invitee = await person("left_invitee");
     const mine = await inviteTo(founder, organization.id, "left@left.test");
     acceptInvitation(mine, invitee.sub);
-    // Accepted, then removed from the WorkOS organization: no membership.
     const after = await me(invitee);
     expect(after.owners).not.toContain(owner.id);
     expect(after.calls).toContain("GET /user_management/organization_memberships");

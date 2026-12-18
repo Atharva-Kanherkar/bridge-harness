@@ -5,10 +5,8 @@
   "definitions": {
     "SuggestionSettings": {
       "additionalProperties": false,
-      "description": "The composer typeahead's configuration. A small standalone blob rather than a `ProfilePurpose` — that enum is closed and mirrored across three layers with role semantics (\"what runs the orchestrator\") that a keystroke-driven draft completion does not share.",
       "properties": {
         "enabled": {
-          "description": "Off by default: nothing about the user's draft reaches a model until they opt in.",
           "type": "boolean"
         },
         "model": {

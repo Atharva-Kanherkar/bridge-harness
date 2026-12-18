@@ -62,14 +62,11 @@ describe("App attention wiring", () => {
       session("b", "ready"),
       session("w", "working", { parentSessionId: "a", title: "Worker w" }),
     ]));
-    // The mock summary's session tree is the one this test's state serves.
     const parents: Record<string, string | null> = { a: null, b: null, w: "a" };
     vi.spyOn(bridgeApi, "unreadSummary").mockImplementation(async () => mockUnreadSummary(id => parents[id]));
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    // Cold module transforms belong to setup, not the five-second assertion
-    // window; a timeout during an in-flight act poisons the following tests.
     ({ App: AppComponent } = await import("./App"));
   }, 30_000);
 
@@ -158,7 +155,6 @@ describe("App attention wiring", () => {
     await mountApp();
     await act(async () => { (container.querySelector('button[data-tip^="Title b"]') as HTMLButtonElement).click(); });
     await wait(20);
-    // Away to Memory, through the launcher; the chat stays selected underneath.
     const apps = container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]');
     expect(apps, "the Apps row in the sidebar").toBeTruthy();
     await act(async () => { apps!.click(); });
@@ -178,8 +174,6 @@ describe("App attention wiring", () => {
 
   it("passes no approval id for a question", async () => {
     await mountApp();
-    // Core gives a question no approval id: it is answered through
-    // resolve_question, so the Linux banner must offer Open only.
     await act(async () => { pushMockAttention({ kind: "needsYou", sessionId: "w", title: "Bridge needs you", approvalEventId: null }); });
     await wait(NEEDS_YOU_HOLD_MS + 100);
     expect(notifyAttention).toHaveBeenCalledWith("Bridge needs you", "Worker w · Claude is waiting for your input", { sessionId: "w", approvalEventId: null });
@@ -223,8 +217,6 @@ describe("App attention wiring", () => {
     });
 
     it("sends the badge event again when what needs you changes at the same total", async () => {
-      // The native menu bar wakes on this event and words its row from
-      // needsYou, so a finished chat that starts waiting must not go unheard.
       const badge = vi.spyOn(bridgeApi, "setUnreadBadge");
       await mountApp();
       await open(container, "a");
@@ -243,7 +235,6 @@ describe("App attention wiring", () => {
       await act(async () => { pushMockAttention({ kind: "failed", sessionId: "b", title: "Turn failed" }); });
       await wait(40);
       expect(row(container, "b").textContent).toContain("Unread: ");
-      // What the web client's open does: a server-side stamp and a hint.
       await act(async () => { await bridgeApi.markAttentionSeen("b"); });
       await wait(20);
       expect(row(container, "b").textContent).not.toContain("Unread");
@@ -280,7 +271,6 @@ describe("App attention wiring", () => {
       await act(async () => { pushMockAttention({ kind: "finished", sessionId: "b", title: "Turn completed" }); });
       await wait(40);
       expect(badge).toHaveBeenLastCalledWith(1);
-      // Coming back to Bridge is seeing it.
       vi.spyOn(document, "hasFocus").mockReturnValue(true);
       await act(async () => { window.dispatchEvent(new Event("focus")); });
       await wait(40);
@@ -288,16 +278,11 @@ describe("App attention wiring", () => {
     });
 
     it("marks a chat seen when you read it on Mission Control's stage", async () => {
-      // A stage tile shows the conversation and takes replies: reading a turn
-      // there is reading the chat, and it must not stay unread.
       vi.spyOn(document, "hasFocus").mockReturnValue(true);
       const badge = vi.spyOn(bridgeApi, "setUnreadBadge");
       await mountApp();
-      // Mission Control is an app: the Apps row opens the launcher, and its tile opens it.
       await act(async () => { container.querySelector<HTMLButtonElement>('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!.click(); });
       await act(async () => { document.body.querySelector<HTMLElement>('[role="option"][aria-label^="Mission Control"]')!.click(); });
-      // Mission Control is a lazy chunk: a cold transform on a loaded runner
-      // takes longer than any fixed wait.
       for (let round = 0; round < 100 && !container.querySelector('[data-stage] [data-session-id="a"]'); round++) await wait(50);
       expect(container.querySelector('[data-stage] [data-session-id="a"]'), "the working chat is on the stage").toBeTruthy();
       const seen = vi.spyOn(bridgeApi, "markAttentionSeen");
@@ -307,7 +292,6 @@ describe("App attention wiring", () => {
       expect(row(container, "a").textContent).not.toContain("Unread");
       expect(badge).toHaveBeenLastCalledWith(0);
       expect(toastRegion(container), "no toast for a tile you are looking at").toBeFalsy();
-      // A chat that is not on the stage still counts.
       await act(async () => { pushMockAttention({ kind: "finished", sessionId: "b", title: "Turn completed" }); });
       await wait(40);
       expect(row(container, "b").textContent).toContain("Unread: ");
@@ -335,10 +319,8 @@ describe("App attention wiring", () => {
       await wait(40);
       expect(row(container, "b").textContent).toContain("Unread: ");
       expect(badge).toHaveBeenLastCalledWith(1);
-      // Still on screen, still unread: the click is not undone by the auto-seen stamp.
       await wait(60);
       expect(row(container, "b").textContent).toContain("Unread: ");
-      // Leaving keeps it unread; coming back reads it.
       await open(container, "a");
       expect(row(container, "b").textContent).toContain("Unread: ");
       await open(container, "b");

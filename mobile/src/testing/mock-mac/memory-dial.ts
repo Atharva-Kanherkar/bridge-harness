@@ -1,17 +1,10 @@
-// A Dial that reaches a MockMac in memory, for supervisor tests under fake
-// timers. Every hop is a microtask, as a socket's events are later tasks:
-// nothing fires before `dial` returns.
-
 import type { Dial, Wire } from '../../transport/connection/wire'
 import type { MockMac } from './mac'
 
 export type MemoryNetwork = {
   dial: Dial
-  /** Endpoints that answer; any other fails to open. Null: all answer. */
   reachable: Set<string> | null
-  /** Every URL dialed, in order. */
   dialed: string[]
-  /** Sockets opening or open right now, and the most there ever were at once. */
   alive: number
   peakAlive: number
 }

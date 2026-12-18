@@ -135,8 +135,6 @@ describe("WorkShelf", () => {
   });
 });
 
-// ── the hook and the shelf together ─────────────────────────────────────────
-
 const event = (id: number, kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent => ({
   id, sessionId: "s", sequence: id, protocolVersion: 1, kind: asWireKind(kind), itemId: `i-${id}`,
   role: null, status: "completed", title: null, text: null, data: {}, providerMeta: {}, createdAt: "2026-11-12T09:55:46Z", ...overrides,

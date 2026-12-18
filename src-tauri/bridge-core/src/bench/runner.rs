@@ -1,10 +1,3 @@
-//! Running a benchmark: list, estimate, start, cancel, and the one background
-//! thread that replays and grades task after task.
-//!
-//! One run at a time. A run stops at its budget, on cancel, or when every
-//! task is graded, and every copy it made is gone by then. A Bridge that
-//! stopped in the middle marks the run interrupted at its next start.
-
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,23 +19,18 @@ use crate::usage_pricing::Pricing;
 use crate::BridgeError;
 
 const MIN_FREE_BYTES: u64 = 5_000_000_000;
-/// The largest accepted change a run takes, checked before it spends.
 const MAX_ACCEPTED_BYTES: usize = 4 * 1024 * 1024;
 const MICROUSD_PER_CENT: i64 = 10_000;
-/// How long to wait for a harness to say which models it has.
 const CATALOG_WAIT: Duration = Duration::from_secs(5);
 
-/// The benchmark's live state in one process.
 #[derive(Default)]
 pub struct BenchRuntime {
     memo: mining::Memo,
     running: Mutex<Option<(String, CancelToken)>>,
-    /// What runs the models, when it is not the adapter registry.
     harnesses: RwLock<Option<Arc<dyn Harnesses>>>,
 }
 
 impl BenchRuntime {
-    /// Run models through `harnesses`. For tests.
     pub fn set_harnesses(&self, harnesses: Arc<dyn Harnesses>) {
         *self.harnesses.write().unwrap_or_else(PoisonError::into_inner) = Some(harnesses);
     }
@@ -52,8 +40,6 @@ impl BenchRuntime {
         set.unwrap_or_else(|| Arc::new(RegistryHarnesses { registry: core.adapter_registry.clone() }))
     }
 
-    /// Stop the agent at work. The run stays open, so the next start finds it
-    /// and says it was interrupted.
     pub fn retire(&self) {
         if let Some((_, token)) = self.running().as_ref() {
             token.cancel();
@@ -75,13 +61,10 @@ fn refuse<T>(message: impl Into<String>) -> Result<T, BridgeError> {
     Err(BridgeError::Invalid(message.into()))
 }
 
-/// Clean up after a Bridge that stopped mid-run. Call once, when a host
-/// starts and owns the data directory.
 pub fn recover(core: &Arc<BridgeCore>) {
     if let Err(error) = store::interrupt_running(&lock_db(core), &Utc::now().to_rfc3339()) {
         eprintln!("[bench] could not end an interrupted run: {error}");
     }
-    // List before returning, so a run that starts now is never on the list.
     let root = replay::copies_root(&core.database_path);
     let left: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
     if !left.is_empty() {
@@ -89,7 +72,6 @@ pub fn recover(core: &Arc<BridgeCore>) {
     }
 }
 
-/// Every workspace of `workspace`'s project.
 fn project_workspaces(core: &BridgeCore, workspace: &str) -> Result<Vec<String>, BridgeError> {
     core.with_read(|db| {
         let mut statement = db.prepare_cached("SELECT id FROM workspaces WHERE project_id=(SELECT project_id FROM workspaces WHERE id=?1)")?;
@@ -101,8 +83,6 @@ fn project_workspaces(core: &BridgeCore, workspace: &str) -> Result<Vec<String>,
     })
 }
 
-/// The chats that can be replayed, and why the others cannot. Reads Git for
-/// every chat the first time, so it takes seconds on a long history.
 pub fn candidates(core: &Arc<BridgeCore>, params: &wire::BenchCandidatesParams) -> Result<wire::BenchCandidates, BridgeError> {
     let workspaces = params.workspace_id.as_deref().map(|id| project_workspaces(core, id)).transpose()?;
     let scope = mining::Scope { workspaces, sessions: params.session_ids.clone() };
@@ -125,8 +105,6 @@ pub fn candidates(core: &Arc<BridgeCore>, params: &wire::BenchCandidatesParams) 
     Ok(wire::BenchCandidates { tasks: mined.tasks.iter().map(Task::to_wire).collect(), excluded: mined.excluded })
 }
 
-/// Who judges `model`. A harness that just started offers short names until
-/// its own list of models arrives, so a short name is worth a wait.
 fn choose_judge(harnesses: &dyn Harnesses, model: &BenchModel) -> Option<BenchModel> {
     let deadline = Instant::now() + CATALOG_WAIT;
     loop {
@@ -138,7 +116,6 @@ fn choose_judge(harnesses: &dyn Harnesses, model: &BenchModel) -> Option<BenchMo
     }
 }
 
-/// What a run would be, checked.
 struct Plan {
     model: BenchModel,
     judge: Option<BenchModel>,
@@ -169,7 +146,6 @@ fn plan(core: &BridgeCore, task_ids: &[String], harness: &str, model: &str, judg
     };
     require(harness)?;
     let model = BenchModel { harness: harness.to_owned(), model: model.trim().to_owned() };
-    // OpenCode lists exactly what its signed-in providers offer.
     let offered = descriptors.iter().find(|descriptor| descriptor.id == "opencode" && descriptor.id == harness).map_or(&[][..], |descriptor| &descriptor.models);
     if !offered.is_empty() && offered.iter().all(|option| option.id != model.model) {
         return refuse(format!("No provider signed in to OpenCode offers {}.", model.model));
@@ -197,7 +173,6 @@ pub fn estimate(core: &Arc<BridgeCore>, params: &wire::BenchEstimateParams) -> R
     Ok(models::estimate(&plan.tasks, &plan.model, plan.judge, &plan.pricing))
 }
 
-/// Check everything, then start the run in the background.
 pub fn start(core: &Arc<BridgeCore>, params: &wire::StartBenchParams) -> Result<wire::BenchRun, BridgeError> {
     if params.budget_cents == 0 {
         return refuse("Set a budget above zero.");
@@ -246,11 +221,9 @@ pub fn start(core: &Arc<BridgeCore>, params: &wire::StartBenchParams) -> Result<
     Ok(core.with_read(|db| store::run(db, &id))?.run)
 }
 
-/// Stop a run. The task in flight stops within seconds; what is graded stays.
 pub fn cancel(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::BenchRun, BridgeError> {
     let live = core.bench.running().as_ref().filter(|(id, _)| id == run_id).map(|(_, token)| token.cancel()).is_some();
     if !live {
-        // Nothing here drives it, so nothing else will end it.
         store::finish_run(&lock_db(core), run_id, BenchRunStatus::Cancelled, None, &Utc::now().to_rfc3339())?;
     }
     Ok(core.with_read(|db| store::run(db, run_id))?.run)
@@ -269,14 +242,12 @@ pub fn runs(core: &Arc<BridgeCore>, params: &wire::ListBenchRunsParams) -> Resul
     Ok(wire::BenchRunList { runs: core.with_read(|db| store::runs(db, workspaces.as_deref()))? })
 }
 
-/// One run, on its own thread.
 struct Driver<'a> {
     core: &'a Arc<BridgeCore>,
     run: &'a store::NewRun,
     pricing: &'a Pricing,
     harnesses: &'a dyn Harnesses,
     cancel: &'a CancelToken,
-    /// Micro-USD so far.
     spent: Cell<i64>,
 }
 
@@ -343,8 +314,6 @@ impl Driver<'_> {
         self.publish(Some(&task.id), phase, None, None);
     }
 
-    /// Replay and grade one task. Also says how the run ends, when this task
-    /// ended it.
     fn task(&self, task: &Task) -> (Finished, Option<BenchRunStatus>) {
         let mut done = Finished::default();
         match self.replay_and_grade(task, &mut done) {
@@ -412,7 +381,6 @@ impl Driver<'_> {
         done.error = replayed.cut_short;
         outcome?;
         let change = copy.change().map_err(failed)?;
-        // The grader works on its own copy; this one held only the agent's.
         drop(copy);
         done.replay_patch.clone_from(&change.patch);
 
@@ -426,7 +394,6 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// Every place on this machine the finished work could be read from.
     fn hidden(&self, source: &Path) -> Result<Vec<PathBuf>, BridgeError> {
         let checkouts = self.core.with_read(|db| {
             let mut statement = db.prepare_cached("SELECT path FROM projects UNION SELECT path FROM workspaces")?;

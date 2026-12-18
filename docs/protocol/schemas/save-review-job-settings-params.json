@@ -4,59 +4,22 @@
   "additionalProperties": false,
   "definitions": {
     "ReviewAutoMode": {
-      "description": "Which pull requests Bridge reviews on its own when they open or get new commits.",
-      "oneOf": [
-        {
-          "description": "Reviews start only when a person asks.",
-          "enum": [
-            "off"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Pull requests opened by the signed-in GitHub account.",
-          "enum": [
-            "mine"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Every open pull request of a watched repository.",
-          "enum": [
-            "all"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "off",
+        "mine",
+        "all"
+      ],
+      "type": "string"
     },
     "ReviewHandoff": {
-      "description": "When a finished review goes to the chat that wrote the pull request.",
-      "oneOf": [
-        {
-          "description": "Never: the person reads reviews in the Reviews app or on GitHub.",
-          "enum": [
-            "off"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "As soon as a review drafts, before anyone has triaged it.",
-          "enum": [
-            "drafted"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "When a review posts: only what was posted, with the person's edits.",
-          "enum": [
-            "posted"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "off",
+        "drafted",
+        "posted"
+      ],
+      "type": "string"
     },
     "ReviewJobSettings": {
-      "description": "How review jobs run. One record for the account, separate from `ReviewerSettings` (the reviewer's model, effort and instructions) so that type keeps the shape older clients decode.\n\nOpen on purpose (no `deny_unknown_fields`): later minors add fields here, and an older client must still decode a newer response. Every field has a default, so a record stored before a field existed loads with it.",
       "properties": {
         "autoReview": {
           "allOf": [
@@ -64,12 +27,10 @@
               "$ref": "#/definitions/ReviewAutoMode"
             }
           ],
-          "default": "off",
-          "description": "Review pull requests on their own when they open or get new commits. Off by default."
+          "default": "off"
         },
         "defaultHarnesses": {
           "default": [],
-          "description": "The harnesses a review runs on when the caller names none. Empty means the first available of Claude, Codex and OpenCode.",
           "items": {
             "type": "string"
           },
@@ -77,7 +38,6 @@
         },
         "fallbackHarnesses": {
           "default": [],
-          "description": "Tried in order when a pass's harness fails (sign-in, usage limit, crash). Empty means a failed harness fails that pass.",
           "items": {
             "type": "string"
           },
@@ -85,7 +45,6 @@
         },
         "followTasteRules": {
           "default": true,
-          "description": "Give the reviewer the person's active taste rules for the repository, and let it say which shaped a finding. On by default.",
           "type": "boolean"
         },
         "handoff": {
@@ -94,29 +53,24 @@
               "$ref": "#/definitions/ReviewHandoff"
             }
           ],
-          "default": "off",
-          "description": "Send finished reviews to the chat that wrote the pull request, which then works on them. Off by default."
+          "default": "off"
         },
         "hideRepeatDrops": {
           "default": true,
-          "description": "Hide a new finding that closely resembles ones the person dropped at least three times across two pull requests. Hidden findings stay one click away and are never posted without a decision; critical and security findings are never hidden. On by default.",
           "type": "boolean"
         },
         "incremental": {
           "default": false,
-          "description": "A later review of a PR looks at the commits since its last posted review and remembers what was said and decided. Off by default.",
           "type": "boolean"
         },
         "maxConcurrentReviews": {
           "default": 2,
-          "description": "Reviews running at once, 1 to 4.",
           "format": "uint8",
           "minimum": 0.0,
           "type": "integer"
         },
         "maxReviewWorktrees": {
           "default": 8,
-          "description": "Review checkouts that may exist at once, 1 to 32. A job waits in the queue while they are all in use.",
           "format": "uint8",
           "minimum": 0.0,
           "type": "integer"
@@ -127,40 +81,25 @@
               "$ref": "#/definitions/ReviewPostMode"
             }
           ],
-          "default": "draft",
-          "description": "Draft first (the default) or post as soon as findings are drafted."
+          "default": "draft"
         },
         "secondOpinion": {
           "default": false,
-          "description": "Whether the default reviewers (and so auto-review) may be a pair. Off (the default), they are one harness. A review asked for with two harnesses (the Review menu's Second opinion) runs on both either way.",
           "type": "boolean"
         },
         "skipDraftPrs": {
           "default": true,
-          "description": "With auto-review on, leave draft pull requests until they are ready.",
           "type": "boolean"
         }
       },
       "type": "object"
     },
     "ReviewPostMode": {
-      "description": "Whether findings wait for triage or post as soon as they are drafted.",
-      "oneOf": [
-        {
-          "description": "Findings land in the pane; nothing reaches GitHub until a person posts.",
-          "enum": [
-            "draft"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge posts the review as soon as it is drafted.",
-          "enum": [
-            "auto"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "draft",
+        "auto"
+      ],
+      "type": "string"
     }
   },
   "properties": {

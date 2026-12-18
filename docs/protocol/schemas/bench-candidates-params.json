@@ -5,7 +5,6 @@
   "properties": {
     "sessionIds": {
       "default": null,
-      "description": "Only these chats.",
       "items": {
         "type": "string"
       },
@@ -16,7 +15,6 @@
     },
     "workspaceId": {
       "default": null,
-      "description": "Chats of this workspace's project. Every project when absent.",
       "type": [
         "string",
         "null"

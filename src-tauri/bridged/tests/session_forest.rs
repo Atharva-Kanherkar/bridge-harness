@@ -1,7 +1,3 @@
-//! `sessions/get_session_forest` over the socket: a long chat opens on a
-//! small first page, then its full window, and an old client that sends no
-//! `limit` still gets the full window.
-
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -111,26 +107,20 @@ fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
     let mut client = Client::connect(&daemon.socket_path, &daemon.state.auth_token);
     let newest = ENTRIES as i64;
 
-    // The first page: the newest 160, oldest first, with the whole branch's length.
     let page = client.forest(json!({"sessionId": "long", "limit": 160}));
     assert_eq!(sequences(&page), ((newest - 159)..=newest).collect::<Vec<_>>());
     assert_eq!(page["entryWindow"], json!({"returned": 160, "total": ENTRIES, "trimmedPayloads": 0}));
     assert_eq!(page["leaves"].as_array().unwrap().len(), 1);
 
-    // A client that predates `limit` gets the full window, as before.
     let full = client.forest(json!({"sessionId": "long"}));
     assert_eq!(sequences(&full), ((newest - 1499)..=newest).collect::<Vec<_>>());
     assert_eq!(full["entryWindow"]["returned"], json!(1500));
     assert_eq!(full["entryWindow"]["total"], json!(ENTRIES));
-    // The page is exactly the full window's tail.
     assert_eq!(page["entries"].as_array().unwrap()[..], full["entries"].as_array().unwrap()[1340..]);
 
-    // Out-of-range limits clamp instead of failing.
     assert_eq!(client.forest(json!({"sessionId": "long", "limit": 0}))["entryWindow"]["returned"], json!(1));
     assert_eq!(client.forest(json!({"sessionId": "long", "limit": 50_000}))["entryWindow"]["returned"], json!(1500));
 
-    // Past the window: page back from its oldest entry until the root, with
-    // no gap and no overlap, and the reads never move the digest either.
     let before_paging = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     let mut held = sequences(&full);
     let mut oldest = full["entries"][0]["id"].as_str().unwrap().to_owned();
@@ -157,7 +147,6 @@ fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
         before_paging["result"],
     );
 
-    // Reading never moves the digest: a reopen can trust a cached snapshot.
     let digest = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     let again = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     assert_eq!(digest["result"], again["result"]);

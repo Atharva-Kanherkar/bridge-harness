@@ -1,8 +1,3 @@
-// The thinking-effort control: one segmented row, one segment per level the
-// model lists. A click picks a level; arrows, Home and End move and pick.
-// Segments share the row by their natural width, so Codex's six levels and a
-// long name like Ultracode fit the picker without squeezing the short ones.
-
 import { SegmentedRadio } from "@/components/ui/segmented";
 import { effortIndex, effortMeaning, type EffortControlProps } from "./effortLevels";
 

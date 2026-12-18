@@ -17,7 +17,6 @@ import { Button } from "./ui/button";
 import { PaneState } from "./ui/pane";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 
-/** What core offered for a write: the exact call the sheet shows. */
 type Offer = {
   token: string;
   tool: string;
@@ -29,18 +28,10 @@ type Offer = {
   arguments: Record<string, unknown>;
 };
 
-/**
- * The card's one write, from the moment the view asks for it until the
- * view's call has settled. It is taken before the offer is awaited, so a
- * second write can never slip in while the first is still being offered.
- */
 type Slot = {
-  /** Settle the view's call. Only the first settlement counts. */
   resolve: (result: CallToolResult) => void;
   reject: (error: Error) => void;
-  /** Set once core has offered the write. */
   offer?: Offer;
-  /** The approved call is on its way: it may run even if the card closes. */
   sending: boolean;
 };
 
@@ -51,10 +42,8 @@ const asToolResult = (value: unknown): CallToolResult => {
   return value as CallToolResult;
 };
 
-/** The view's call rejects with the host's error, not a display string. */
 const asError = (reason: unknown): Error => reason instanceof Error ? reason : new Error(errorMessage(reason)); // raw-error: goes back to the app's own view as its call's error, never shown by Bridge
 
-/** A promise's settle pair that ignores everything after the first call. */
 function settleOnce(resolve: (result: CallToolResult) => void, reject: (error: Error) => void): Pick<Slot, "resolve" | "reject"> {
   let settled = false;
   return {
@@ -68,24 +57,15 @@ export const WRITE_DECLINED = "The person declined this action";
 export const CLOSED_BEFORE_SENT = "The app was closed before the action was sent";
 export const CLOSED_WHILE_SENDING = "The app was closed while the action was being sent, so it may have gone through";
 
-/**
- * A locked personal app, opened in a chat or (with no `sessionId`) by the
- * person in its own pane. Reads answer at once; a write returns the exact
- * canonical JSON it would send, shown in the sheet, and runs only when the
- * person sends it. One write waits at a time.
- */
 export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, onExpired }: {
   sessionId?: string;
   openId: string;
   contentHash: string;
   readOnly: boolean;
-  /** The pane's way to make a fresh open when this one cannot be read. It
-   *  answers whether it did; the pane does that once on its own. */
   onExpired?: (manual: boolean) => boolean;
 }) {
   const [app, setApp] = useState<PersonalAppOpen>();
   const [error, setError] = useState("");
-  // Each Try again reads the open afresh.
   const [attempt, setAttempt] = useState(0);
   const expired = useLatest(onExpired);
   const navigation = useAppNavigation();
@@ -94,8 +74,6 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
   const slot = useRef<Slot | null>(null);
   const actions = useContext(FrameActionsContext);
   const dark = useDarkTheme();
-  // Every call the view waits on, a write in the sheet included, holds the
-  // frame: it stays mounted wherever the card scrolls until the call settles.
   const [ref, live, hold] = useRetainedFrame<HTMLDivElement>();
   const [height, setHeight] = useState(320);
   const [isolated, setIsolated] = useState<boolean>();
@@ -108,28 +86,23 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
     let current = true;
     void bridgeApi.getPersonalAppOpen({ sessionId, openId, contentHash }).then(value => { if (current) { setApp(value); setError(""); } }, reason => {
       if (!current) return;
-      // An open that expired is made again once, without asking.
       if (expired.current?.(false)) return;
       setError(friendlyError(reason, "Couldn't open this app."));
     });
     return () => { current = false; };
   }, [sessionId, openId, contentHash, attempt, expired]);
-  // Reading the open again never repeats a call: a write that was waiting
-  // settled as closed when it failed, and nothing is retried for it.
   const again = () => {
     if (expired.current?.(true)) return;
     setError("");
     setAttempt(count => count + 1);
   };
   const retry = <Button size={sessionId ? "xs" : "default"} variant="outline" onClick={again}><RotateCcw aria-hidden="true" />Try again</Button>;
-  // A card that goes away settles the view's waiting call instead of leaving it hanging.
   useEffect(() => () => {
     const held = slot.current;
     slot.current = null;
     held?.reject(new Error(held.sending ? CLOSED_WHILE_SENDING : CLOSED_BEFORE_SENT));
   }, []);
 
-  /** Free the slot if `held` still has it. False when it was already settled. */
   const release = (held: Slot) => {
     if (slot.current !== held) return false;
     slot.current = null;
@@ -143,16 +116,12 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
       : <div ref={ref} role="alert" className="space-y-2 rounded-card border border-dashed border-border px-4 py-3 text-xs text-muted-foreground"><p>{error}</p>{!readOnly && retry}</div>
     : <div ref={ref}><SkeletonRegion label="Loading app"><Skeleton className="h-40 rounded-card" /></SkeletonRegion></div>;
 
-  // A write never runs on its first call: core offers it, the sheet shows the
-  // offer, and only Send runs it. Core keeps one offer per open, so the card
-  // keeps one write at a time and refuses the rest before they reach core.
   const write = (tool: string, args: Record<string, unknown>) => {
     if (slot.current) return Promise.reject(new Error(WRITE_WAITING));
     return new Promise<CallToolResult>((resolve, reject) => {
       const held: Slot = { ...settleOnce(resolve, reject), sending: false };
       slot.current = held;
       bridgeApi.callPersonalAppTool({ sessionId, openId, contentHash, tool, arguments: args }).then(answer => {
-        // The card closed, and the call was settled then.
         if (slot.current !== held) return;
         if (answer.kind === "approvalRequired") {
           held.offer = { ...answer, arguments: args };
@@ -202,13 +171,10 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
   const view = live && isolated !== undefined ? <McpAppFrame title={app.name} input={(app.prefill ?? {}) as Record<string, unknown>} theme={dark ? "dark" : "light"}
     personalView={{ html: app.viewHtml, resourceUri: `ui://bridge/personal/${app.appId}@${app.contentHash}` }}
     onToolCall={callTool} initialHeight={height} onHeight={setHeight} /> : <div aria-hidden="true" style={{ height }} />;
-  // Modal: while a real request waits, nothing behind it can be reached.
   const review = pending && <ConnectorApprovalSheet modal busy={busy} onApprove={() => void approve()} onDeny={deny}
     effect={`${pending.tool} on ${connectionPhrase(pending)}. Send makes this real request. Nothing is sent until you send it.`}
     detail={pending.argumentsJson} />;
 
-  // In its own pane the app is the page: the toolbar has its name and access,
-  // so what is left is where it comes from, the approval promise and the view.
   if (!sessionId) return <div ref={ref} data-personal-app-state="open" className="min-w-0 text-foreground">
     <MetaLine><HarnessMark harness={app.harness} size={17} /><span>{[connectionLabel(app.harness), app.server, ...connectionExtras(app), `v${app.version}`].join(" · ")}</span></MetaLine>
     <div className="mt-4 flex items-start gap-3 rounded-control bg-foreground/6 px-4 py-3 text-ui text-foreground/80">
@@ -219,7 +185,6 @@ export function PersonalAppOpenCard({ sessionId, openId, contentHash, readOnly, 
         {isolated === false && <p>{LIVE_READS_UNAVAILABLE}</p>}
       </div>
     </div>
-    {/* The view paints itself with the card color, so it is given the page's. */}
     <div className="mt-6 [--card:var(--background)]">{view}</div>
     {review}
     {navigation && <div className="mt-6"><Button variant="ghost" onClick={() => navigation.startAppChat(editAppRequest({ id: app.appId, name: app.name, version: app.version }), { harness: app.harness, account: app.account, cwd: app.cwd })}><Pencil aria-hidden="true" />Edit in chat</Button></div>}

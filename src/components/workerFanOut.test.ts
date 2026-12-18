@@ -15,15 +15,11 @@ import {
   summarizeFanOut,
 } from "./workerFanOut";
 
-// Contract: testing/feat-t3-inspired-chat-ui.md, E (fan-out counts by state,
-// +N overflow, the waiting line).
-
 const item = (key: string, overrides: Partial<ConversationItem> = {}): ConversationItem => ({
   key, type: "delegation", eventId: 1, role: "system", text: "", data: {}, sequence: 1, turn: 1, ...overrides,
 });
 const spawn = (child: string, overrides: Partial<ConversationItem> = {}) =>
   item(`spawn-${child}`, { title: `Delegated to ${child}`, text: `Objective ${child}`, data: { childSessionId: child, harness: "codex" }, ...overrides });
-/** A spawn with its result folded on, as `foldWorkerDelegations` leaves it. */
 const settled = (child: string, data: Record<string, unknown> = {}) =>
   spawn(child, { data: { childSessionId: child, harness: "codex", delivered: true, status: "completed", ...data } });
 const prose = (key: string, turn = 1) => item(key, { type: "message", role: "assistant", text: "Delegating.", turn });
@@ -44,7 +40,6 @@ describe("grouping a delegation's worker rows", () => {
     const { byHead, absorbed } = groupFanOuts([prose("p"), spawn("a"), spawn("b"), spawn("c")]);
     expect([...byHead.keys()]).toEqual(["spawn-a"]);
     expect(byHead.get("spawn-a")!.members.map(member => member.key)).toEqual(["spawn-a", "spawn-b", "spawn-c"]);
-    // The card holds the other rows, so the transcript skips their slots.
     expect([...absorbed]).toEqual(["spawn-b", "spawn-c"]);
   });
 
@@ -89,7 +84,6 @@ describe("a fan-out's workers and their states", () => {
       spawn("e"),
       blocked("e"),
     ])).toEqual(["working", "done", "failed", "stopped", "needs-you"]);
-    // A resolved approval sends the worker back to work.
     expect(states([spawn("a"), blocked("a", false)])).toEqual(["working"]);
   });
 
@@ -114,7 +108,6 @@ describe("a fan-out's workers and their states", () => {
     expect(stateOfTone("warm")).toBe("done");
     expect(stateOfTone("failed")).toBe("failed");
     expect(stateOfTone("stalled")).toBe("failed");
-    // A cancellation is a decision, not a fault.
     expect(stateOfTone("idle")).toBe("stopped");
   });
 
@@ -125,7 +118,6 @@ describe("a fan-out's workers and their states", () => {
       runtimes: [runtime("a"), runtime("b")],
     });
     expect(workers.map(worker => worker.name)).toEqual(["Sidebar running section", agentName("b")]);
-    // The session's harness wins; the spawn's own word is the fallback.
     expect(workers.map(worker => worker.harness)).toEqual(["claude", "claude"]);
     expect(fanOutWorkers(fanOuts.byHead.get("spawn-a")!, fanOuts.blocked)[0]!.harness).toBe("codex");
   });
@@ -161,7 +153,6 @@ describe("the summary a card draws", () => {
     expect(fanOutElapsed(live, 73_000)).toBe(72_000);
     const settledSummary = summarizeFanOut([worker("a", "done", 1_000, 50_000), worker("b", "failed", 5_000, 20_000)]);
     expect(fanOutElapsed(settledSummary, 999_000)).toBe(49_000);
-    // Settled with no end Bridge knows of: no clock rather than an invented one.
     expect(fanOutElapsed(summarizeFanOut([worker("a", "done", 1_000)]), 999_000)).toBeUndefined();
     expect(fanOutElapsed(summarizeFanOut([worker("a", "working")]), 999_000)).toBeUndefined();
   });
@@ -186,7 +177,6 @@ describe("comparing fan-outs across live frames", () => {
     expect(sameFanOuts(groupFanOuts(rows()), groupFanOuts(rows()))).toBe(true);
   });
 
-  // A frame that changes a row restamps its event id, which is what `sameItem` reads.
   it("tells a worker's change apart", () => {
     const before = groupFanOuts([spawn("a"), spawn("b")]);
     expect(sameFanOuts(before, groupFanOuts([spawn("a"), { ...settled("b"), eventId: 2 }]))).toBe(false);

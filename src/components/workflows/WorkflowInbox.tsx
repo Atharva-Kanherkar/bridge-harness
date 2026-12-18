@@ -14,12 +14,10 @@ import { Dot, ErrorNote } from "./parts";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { useNow } from "../../useNow";
 
-/** Results newest first; among runs of the same moment, unread first. */
 export function orderResults(runs: WorkflowRun[]): WorkflowRun[] {
   return [...runs].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || Number(b.unread) - Number(a.unread));
 }
 
-/** The pending write of a run waiting for approval, answerable in place. */
 function PendingRow({ run, workflowName, onAnswered, onOpenRun }: { run: WorkflowRun; workflowName: string; onAnswered: () => void; onOpenRun: (run: WorkflowRun) => void }) {
   const [pending, setPending] = useState<{ sequence: number; identity: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,7 +58,6 @@ function RunGlyph({ run }: { run: WorkflowRun }) {
   return createElement(glyph.icon, { size: 17, strokeWidth: 1.6, "aria-hidden": true, className: glyph.tint });
 }
 
-/** What started a run, as the inbox says it. */
 function startedBy(run: WorkflowRun): string {
   if (run.triggerKind === "catch_up") return `catch-up for ${run.missedSlots} missed slot${run.missedSlots === 1 ? "" : "s"}`;
   if (run.triggerKind === "manual") return run.dryRun ? "dry run" : "Run now";
@@ -70,7 +67,6 @@ function startedBy(run: WorkflowRun): string {
 
 export function WorkflowInbox({ runs, names, onOpenRun, onChanged }: {
   runs: WorkflowRun[];
-  /** Workflow id to name. */
   names: Map<string, string>;
   onOpenRun: (run: WorkflowRun) => void;
   onChanged: () => void;
@@ -95,10 +91,8 @@ export function WorkflowInbox({ runs, names, onOpenRun, onChanged }: {
   </div>;
 }
 
-/** Mission Control's strip of active workflow runs. */
 export const activeWorkflowRuns = (runs: WorkflowRun[]) => runs.filter(run => ["queued", "running", "waiting_approval", "waiting_quota"].includes(run.status));
 
-/** Active runs as chips in Mission Control's board bar. */
 export function WorkflowRunsStrip({ runs, names, onOpenRun }: { runs: WorkflowRun[]; names: Map<string, string>; onOpenRun: (run: WorkflowRun) => void }) {
   const active = activeWorkflowRuns(runs);
   if (active.length === 0) return null;

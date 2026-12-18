@@ -47,7 +47,6 @@ describe("saveBuffer", () => {
     write.mockRejectedValue(new Error("src/App.tsx changed on disk since it was opened"));
     const result = await saveBuffer("w", buffer({ state: "dirty" }), "two");
     expect(result.state).toBe("conflict");
-    // The baseline is untouched, so "Reload" and "Overwrite" both stay available.
     expect(result.saved).toBe("one");
     expect(result.baseSha).toBe("aaa");
   });

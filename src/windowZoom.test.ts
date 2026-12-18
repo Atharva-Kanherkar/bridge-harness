@@ -1,11 +1,3 @@
-// What Bridge owes the webview about zoom, as a source-level contract.
-//
-// Tauri can answer Cmd+ and pinch by injecting a script, and the flag that does
-// it is in `tauri.conf.json`. We keep it off, because the step that script takes
-// is a hardcoded `0.2` inside the Tauri crate applied once per event, with no
-// configuration beside it. These assertions are what stop it creeping back on,
-// and what stop the permission it needed from being dropped when it went.
-
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -18,8 +10,6 @@ const menuSource = readFileSync(join(__dirname, "..", "src-tauri", "src", "menu.
 
 describe("desktop text zoom", () => {
   it("keeps Tauri's injected zoom polyfill switched off", () => {
-    // On would reinstate the flat 0.2 step and the per-event pinch, and the
-    // two handlers would fight over the same webview.
     expect(tauriConfig.app.windows[0].zoomHotkeysEnabled).toBe(false);
   });
 
@@ -32,7 +22,6 @@ describe("desktop text zoom", () => {
     for (const id of ids) {
       expect(SHORTCUTS.some(shortcut => shortcut.id === id), `${id} is a command`).toBe(true);
     }
-    // The step the polyfill could not be asked to change.
     const above = ZOOM_STEPS.filter(step => step > 1);
     expect(above[0]).toBeLessThan(1.2);
   });

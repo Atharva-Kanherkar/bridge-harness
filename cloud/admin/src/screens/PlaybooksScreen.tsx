@@ -16,14 +16,6 @@ import { Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
 
-/**
- * Playbooks (#1440): rules and recommendations admins publish to a team or
- * the whole organization. An admin writes one by hand, or decides a member's
- * proposal; a published rule reaches every agent of the team at its next
- * sync, Required ones locked. Each live one has a before and after card.
- * Members propose, and see what they proposed and what reaches them.
- */
-
 const KIND_LABELS: Record<PlaybookKind, string> = { rule: "Rule", mcp_setup: "MCP setup", model_default: "Model default" };
 const RULE_KIND_LABELS: Record<PlaybookRuleKind, string> = { code_prefer: "Write code this way", review_prefer: "Reviews: prefer", review_avoid: "Reviews: avoid" };
 const STATUS_LABELS: Record<Playbook["status"], string> = {
@@ -62,14 +54,8 @@ const FLAG_LABELS = { hurt: "Flagged: the number it should move got worse", unus
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "never");
 const nameOf = (people: PlaybookPeople, id: string) => people[id]?.name || people[id]?.email || "Someone";
-/** Harnesses a model default can name. */
 const MODEL_HARNESSES = SEAT_HARNESSES.filter((harness) => harness !== "other");
 
-/**
- * Exactly what an agent is given: the verb the desktop adds, the text on one
- * line, and every path it is limited to. Shown wherever a rule is decided, so
- * nothing in a proposal reaches agents unseen.
- */
 function RuleAsSent({ playbook, text }: { playbook: Pick<Playbook, "rule_kind" | "path_globs">; text: string }) {
   return (
     <div className="flex flex-col gap-1 rounded-control border border-border px-3 py-2" data-rendered>
@@ -93,7 +79,6 @@ function RuleAsSent({ playbook, text }: { playbook: Pick<Playbook, "rule_kind" |
   );
 }
 
-/** Where a playbook can go: the whole organization, or a team. */
 interface Target {
   id: string;
   name: string;
@@ -102,7 +87,6 @@ interface Target {
 const isAdmin = (org: OrgView) => org.role === "org_owner" || org.role === "org_admin";
 const runs = (org: OrgView) => isAdmin(org) || org.teamAdmin === true;
 
-/** The targets the person may write for (admins) or propose to (everyone). */
 async function targetsFor(api: Api, org: OrgView): Promise<{ write: Target[]; propose: Target[] }> {
   const me = await api.me();
   const whole = { id: org.ownerId, name: `${org.name} (whole organization)` };
@@ -131,7 +115,6 @@ function Empty({ children }: { children: ReactNode }) {
 
 const TEXTAREA = "min-h-28 w-full rounded-control border border-input bg-background px-3 py-2 text-ui";
 
-/** New playbook (admins) or Propose a playbook (anyone). */
 function ComposerDialog({
   api,
   orgId,
@@ -283,7 +266,6 @@ function ComposerDialog({
   );
 }
 
-/** What a reviewer weighs, and the publish itself, for one candidate. */
 function ReviewDialog({
   api,
   orgId,
@@ -299,7 +281,6 @@ function ReviewDialog({
   playbook: Playbook;
   people: PlaybookPeople;
   targetName: string;
-  /** The live playbook an agent's draft suggests replacing, preselected. */
   suggested: Playbook | null;
   onClose: () => void;
   onDone: (message: string) => void;
@@ -317,8 +298,6 @@ function ReviewDialog({
 
   const tokens = Math.ceil(text.trim().length / 4);
   const total = review ? review.context.live_tokens + (playbook.kind === "rule" ? tokens : 0) : 0;
-  // The desktop's real cap: the rendered team section in UTF-8 bytes. Past
-  // it, at least one team rule is left out of every chat.
   const line = teamLine({
     id: playbook.playbook_id,
     required,
@@ -415,7 +394,6 @@ function ReviewDialog({
               <fieldset className="flex flex-col gap-2" aria-label="Conflicts">
                 <legend className="text-ui font-medium">Overlaps a live rule</legend>
                 {review.conflicts.map((conflict) =>
-                  // Only a rule on the same target can be replaced; the others are a warning.
                   conflict.target_owner_id === playbook.target_owner_id ? (
                     <label key={conflict.playbook_id} className="flex items-center gap-2 text-ui">
                       <input
@@ -450,7 +428,6 @@ function ReviewDialog({
   );
 }
 
-/** Dismiss, retire, keep or withdraw, with a comment where the author sees one. */
 function DecideDialog({
   api,
   orgId,
@@ -524,23 +501,19 @@ function DecideDialog({
   );
 }
 
-/** A metric's change, in the metric's own unit. */
 function change(metric: PlaybookMetric | null, value: number): string {
   if (metric?.kind === "cost_per_session") return `${value < 0 ? "-" : "+"}${formatCost(Math.abs(value))} a session`;
   return `${value < 0 ? "" : "+"}${(value * 100).toFixed(1)} points`;
 }
 
-/** A metric's value in one window, in its own unit: dollars a session, or a rate. */
 function valueOf(metric: PlaybookMetric | null, value: number | null): string {
   if (value === null) return "no data";
   return metric?.kind === "cost_per_session" ? formatCost(value) : percent(value);
 }
 
-/** The metric's name, with the tool it counts. */
 const metricName = (metric: PlaybookMetric | null) =>
   metric === null ? "The metric" : metric.kind === "tool_failure_rate" ? `${METRIC_LABELS[metric.kind]} (${metric.tool})` : METRIC_LABELS[metric.kind];
 
-/** The before and after card of one live playbook. */
 export function ResultCard({ playbook, result, flag }: { playbook: Playbook; result: PlaybookResult | null; flag: "hurt" | "unused" | null }) {
   if (result === null) return <p className="text-meta text-muted-foreground">Measured once a day after it is published.</p>;
   const counts = result.counts;
@@ -782,7 +755,7 @@ function AdminView({ api, org, targets, names, openComposer }: { api: Api; org: 
           targetName={targetName(reviewing.target_owner_id)}
           suggested={
             reviewing.replaces_suggested
-              ? // Only a live rule on the same target can be replaced (#1591 review).
+              ?
                 ([...(lists?.active.playbooks ?? []), ...(lists?.flagged.playbooks ?? [])].find(
                   (item) => item.playbook_id === reviewing.replaces_suggested && item.target_owner_id === reviewing.target_owner_id,
                 ) ?? null)

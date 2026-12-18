@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// isTypingTarget reads real elements; everything else here is pure.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -9,8 +8,6 @@ function stroke(overrides: Partial<KeyStroke> = {}): KeyStroke {
   return { key: "", code: "", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...overrides };
 }
 
-/** The accelerator a chord spells, derived rather than copied, so the strings
- *  the shell mirrors cannot quietly stop describing the chord they sit on. */
 function acceleratorFor(shortcut: Shortcut): string {
   const { chord } = shortcut;
   const named: Record<string, string> = { arrowup: "Up", arrowdown: "Down", enter: "Enter" };
@@ -26,7 +23,6 @@ describe("the keymap", () => {
     expect(matchShortcut(stroke({ key: "n", metaKey: true }))?.shortcut.id).toBe("new-chat");
     expect(matchShortcut(stroke({ key: "n" }))).toBeUndefined();
     expect(matchShortcut(stroke({ key: "n", altKey: true }))).toBeUndefined();
-    // ⌥⌘N is a chord of its own (capture a note), never a new chat.
     expect(matchShortcut(stroke({ key: "˜", code: "KeyN", altKey: true, metaKey: true }))?.shortcut.id).toBe("capture-note");
   });
 
@@ -45,14 +41,11 @@ describe("the keymap", () => {
   });
 
   it("treats shift as part of the chord rather than noise", () => {
-    // macOS hands over the shifted character, so the table has to match the
-    // modifier and not the letter it printed.
     expect(matchShortcut(stroke({ key: "N", metaKey: true, shiftKey: true }))?.shortcut.id).toBe("new-project");
     expect(matchShortcut(stroke({ key: "n", metaKey: true }))?.shortcut.id).toBe("new-chat");
   });
 
   it("matches option-rewritten keys physically", () => {
-    // ⌥⌘F arrives as "ƒ" on a US layout; only the code still says F.
     expect(matchShortcut(stroke({ key: "ƒ", code: "KeyF", metaKey: true, altKey: true }))?.shortcut.id)
       .toBe("toggle-fullscreen");
   });
@@ -68,25 +61,18 @@ describe("the keymap", () => {
     const match = matchShortcut(stroke({ key: "º", code: "Digit0", metaKey: true, altKey: true }));
     expect(match?.shortcut.id).toBe("toggle-dock");
     expect(match?.index).toBeUndefined();
-    // A bare ⌘0 is a command of its own (actual size), but it must never
-    // resolve to a chat.
     const actual = matchShortcut(stroke({ key: "0", code: "Digit0", metaKey: true }));
     expect(actual?.shortcut.id).toBe("zoom-reset");
     expect(actual?.index).toBeUndefined();
   });
 
   it("answers both spellings macOS sends for plus and minus", () => {
-    // On a US layout the plus key is `=` alone and `+` shifted, and both are one
-    // zoom in. The polyfill ignored shift to get this; a chord that pinned shift
-    // would lose the shifted half of the gesture.
     expect(matchShortcut(stroke({ key: "=", metaKey: true }))?.shortcut.id).toBe("zoom-in");
     expect(matchShortcut(stroke({ key: "+", metaKey: true, shiftKey: true }))?.shortcut.id).toBe("zoom-in");
     expect(matchShortcut(stroke({ key: "-", metaKey: true }))?.shortcut.id).toBe("zoom-out");
     expect(matchShortcut(stroke({ key: "_", metaKey: true, shiftKey: true }))?.shortcut.id).toBe("zoom-out");
-    // The numeric keypad spells the same characters and is still one command.
     expect(matchShortcut(stroke({ key: "+", code: "NumpadAdd", metaKey: true }))?.shortcut.id).toBe("zoom-in");
     expect(matchShortcut(stroke({ key: "0", code: "Numpad0", metaKey: true }))?.shortcut.id).toBe("zoom-reset");
-    // Shift being optional must not make these chords match anything unheld.
     expect(matchShortcut(stroke({ key: "=" }))?.shortcut.id).not.toBe("zoom-in");
     expect(matchShortcut(stroke({ key: "=", altKey: true, metaKey: true }))?.shortcut.id).not.toBe("zoom-in");
   });
@@ -99,12 +85,9 @@ describe("the keymap", () => {
     expect(matchShortcut(stroke({ key: "k", metaKey: true }))?.shortcut.id).toBe("open-launcher");
     expect(matchShortcut(stroke({ key: "k", metaKey: true }), true)?.shortcut.id).toBe("open-launcher");
     expect(matchShortcut(stroke({ key: "f", metaKey: true }))?.shortcut.id).toBe("open-recall");
-    // ⌥⌘F stays the fullscreen layout.
     expect(matchShortcut(stroke({ key: "f", code: "KeyF", metaKey: true, altKey: true }))?.shortcut.id).toBe("toggle-fullscreen");
   });
 
-  // Two commands on one chord means the first in the table silently wins and
-  // the other is dead, with a tooltip still advertising it.
   it("binds no chord twice", () => {
     const signature = (shortcut: (typeof SHORTCUTS)[number]) => {
       const { chord } = shortcut;
@@ -121,21 +104,13 @@ describe("the keymap", () => {
   });
 
   it("keeps zoom reachable from inside the composer", () => {
-    // The polyfill listened on the window, so Cmd+ worked with the composer
-    // focused, which is where most keystrokes land. A chord without
-    // `whileTyping` would be dead for most of a session.
     for (const key of ["=", "-", "0"]) {
       expect(matchShortcut(stroke({ key, metaKey: true }), true)?.shortcut.id, key).toBeDefined();
     }
-    // And they must not have become a way to type a command character.
     expect(matchShortcut(stroke({ key: "0", metaKey: true }), true)?.index).toBeUndefined();
   });
 
   it("marks only zoom as answering inside the terminal pane", () => {
-    // The terminal suppresses commands so its own keys are not stolen. Zoom is
-    // the one exemption, because the polyfill answered it there too and wide
-    // output is a fair reason to want the window larger. Naming the exempt set
-    // exactly keeps a new command from inheriting the exemption by accident.
     const exempt = SHORTCUTS.filter(candidate => candidate.windowLevel).map(candidate => candidate.id).sort();
     expect(exempt).toEqual(["zoom-in", "zoom-out", "zoom-reset"]);
     expect(isWindowLevel("zoom-in")).toBe(true);
@@ -151,7 +126,6 @@ describe("the keymap", () => {
   it("knows a text surface from a control", () => {
     const editable = document.createElement("div");
     editable.contentEditable = "true";
-    // jsdom does not implement isContentEditable off the attribute.
     Object.defineProperty(editable, "isContentEditable", { value: true });
     expect(isTypingTarget(document.createElement("input"))).toBe(true);
     expect(isTypingTarget(document.createElement("textarea"))).toBe(true);
@@ -177,7 +151,6 @@ describe("the keymap", () => {
     expect(chordLabel("open-dock-pane")).toBe("⌥⌘1-9");
     expect(chordLabel("open-dock-pane", 3)).toBe("⌥⌘3");
     expect(chordLabel("jump-to-chat", 1)).toBe("⌘1");
-    // A digit means nothing to a single chord.
     expect(chordLabel("new-chat", 2)).toBe("⌘N");
   });
 
@@ -187,7 +160,6 @@ describe("the keymap", () => {
     for (const shortcut of withMenus) {
       expect(shortcut.accelerator, `${shortcut.id} accelerator`).toBe(acceleratorFor(shortcut));
     }
-    // A digit family cannot be one menu item, so it must not claim one.
     expect(SHORTCUTS.filter(shortcut => shortcut.digits).every(shortcut => !shortcut.accelerator)).toBe(true);
   });
 
@@ -203,9 +175,6 @@ describe("the keymap", () => {
   });
 });
 
-// The shell's menu spells the same chords in Rust, where it cannot import the
-// table. Reading the file is what stops the two spellings from drifting apart
-// silently — the menu is the only place a binding is written twice.
 describe("the shell's menu", () => {
   const source = readFileSync(join(process.cwd(), "src-tauri/src/menu.rs"), "utf8");
   const declared = [...source.matchAll(/Command\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\)/g)]

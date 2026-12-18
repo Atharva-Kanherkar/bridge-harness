@@ -1,7 +1,3 @@
-//! OS-enforced isolation for read-only workers.
-//!
-//! The provider's own permission flags are useful defense in depth, but this
-//! boundary is what prevents shell tools from writing the checked-out tree.
 use crate::{delegation::DelegationRequest, BridgeError};
 use std::{
     ffi::OsString,
@@ -15,16 +11,12 @@ use uuid::Uuid;
 static REGISTERED_DATA_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static REGISTERED_DAEMON_SOCKET: RwLock<Option<PathBuf>> = RwLock::new(None);
 
-/// Record the active Bridge data directory so every read-only worker sandbox
-/// denies reads and Unix-socket connections beneath it.
 pub fn register_data_dir(path: impl Into<PathBuf>) {
     if let Ok(mut guard) = REGISTERED_DATA_DIR.write() {
         *guard = Some(path.into());
     }
 }
 
-/// Record the daemon's Unix socket path so read-only workers cannot connect to
-/// it even when `--socket` places the socket outside `<data_dir>`.
 pub fn register_daemon_socket(path: impl Into<PathBuf>) {
     if let Ok(mut guard) = REGISTERED_DAEMON_SOCKET.write() {
         *guard = Some(path.into());
@@ -33,28 +25,15 @@ pub fn register_daemon_socket(path: impl Into<PathBuf>) {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SandboxBoundaries {
-    /// Bridge data directories whose contents (`daemon.token`, `bridged.sock`,
-    /// SQLite stores, etc.) must not be read or connected to.
     pub denied_data_dirs: Vec<PathBuf>,
-    /// Daemon Unix socket paths outside `denied_data_dirs` that workers must
-    /// not connect to.
     pub denied_sockets: Vec<PathBuf>,
-    /// App bundle directories (`*.app`) whose binaries must not be executed.
     pub denied_exec_subpaths: Vec<PathBuf>,
-    /// Specific Bridge host/daemon executables that must not be executed.
     pub denied_exec_literals: Vec<PathBuf>,
-    /// Narrow subtrees inside `denied_data_dirs` that the worker legitimately
-    /// needs to read/exec (its own worktree checkout and `managed-runtimes`).
     pub allowed_data_subpaths: Vec<PathBuf>,
-    /// Narrow subtrees inside `denied_exec_subpaths` that a provider runtime
-    /// must execute (the bundled Claude Agent SDK sidecar).
     pub allowed_exec_subpaths: Vec<PathBuf>,
 }
 
 impl SandboxBoundaries {
-    /// `acp_agents` also lets the worker read and run the ACP agents Bridge
-    /// installed under its data directory: the PR reviewer, which may run on
-    /// one of them.
     fn for_runtime(workspace: &Path, output: &Path, acp_agents: bool) -> Self {
         let mut denied_data_dirs = Vec::new();
         if let Ok(guard) = REGISTERED_DATA_DIR.read() {
@@ -156,8 +135,6 @@ impl SandboxBoundaries {
     }
 }
 
-/// Where Bridge installs registry ACP agents in each data directory
-/// (`acp_registry_install::agents_root`): their executables live there.
 fn acp_agent_roots(data_dirs: &[PathBuf]) -> Vec<PathBuf> {
     data_dirs
         .iter()
@@ -259,15 +236,8 @@ pub struct ReadOnlySandbox {
     profile_path: PathBuf,
     output_dir: PathBuf,
     boundaries: SandboxBoundaries,
-    /// Task-level network: whether the worker's *tools* may use the network
-    /// (drives the provider's own sandbox policy and the briefing).
     network_allowed: bool,
-    /// OS-level egress: whether the seatbelt denies all network. Distinct
-    /// from `network_allowed` — the provider runtime itself is cloud-backed
-    /// and dies on its first model API call without egress.
     runtime_network_denied: bool,
-    /// The agent works freely inside `output_dir`, on a copy of a repository
-    /// whose later history it must not find. See [`ReadOnlySandbox::replay`].
     replay: bool,
 }
 
@@ -280,21 +250,10 @@ impl ReadOnlySandbox {
         Self::create_with_runtime_network(_session_id, workspace, request, runtime_network_denied())
     }
 
-    /// A sandbox whose tools have no network, for a session that must read
-    /// and nothing else: the PR reviewer, which works from prefetched context.
-    /// Installed ACP agents may run inside it, since a review may be on one.
     pub fn offline(workspace: &Path) -> Result<Self, BridgeError> {
         Self::create_for_with_boundaries(workspace, false, runtime_network_denied(), None, true)
     }
 
-    /// A sandbox for replaying finished work: the agent edits, builds and runs
-    /// anything inside its own output directory under `root`, and cannot read
-    /// `hidden`, where the finished work is. Commands started in it carry no
-    /// GitHub or SSH credentials (see [`command`]). The network stays open,
-    /// because the model is on it.
-    ///
-    /// What the sandbox itself runs from stays readable even inside a hidden
-    /// path: a development build runs the Claude sidecar from its checkout.
     pub fn replay(root: &Path, hidden: &[PathBuf]) -> Result<Self, BridgeError> {
         let output_dir = root.join("output");
         fs::create_dir_all(&output_dir)?;
@@ -317,8 +276,6 @@ impl ReadOnlySandbox {
         Ok(sandbox)
     }
 
-    /// Whether this is [`ReadOnlySandbox::replay`]: the agent has the run of its
-    /// own directory, so this boundary is the only one.
     pub fn is_replay(&self) -> bool {
         self.replay
     }
@@ -412,13 +369,8 @@ impl ReadOnlySandbox {
     }
 }
 
-/// The OS primitive enforcing the boundary, as recorded in the event ledger.
 pub const ISOLATION_MODE: &str = if cfg!(target_os = "linux") { "landlock" } else { "seatbelt" };
 
-/// Constructs the command through the platform primitive. Unsupported systems
-/// deliberately return an error instead of silently falling back to audit-only.
-/// Every adapter starts its process here, so a replay's environment is set here
-/// too.
 pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Command, BridgeError> {
     let Some(sandbox) = sandbox else {
         return Ok(crate::adapters::supervised_command(
@@ -429,9 +381,6 @@ pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Comm
     sandboxed_command(program, sandbox, crate::adapters::supervised_command)
 }
 
-/// [`command`] for a process Bridge waits for itself, with its own deadline:
-/// the same boundary without the watchdog, which only notices an exit every
-/// two seconds.
 pub fn brief_command(program: &Path, sandbox: &ReadOnlySandbox) -> Result<Command, BridgeError> {
     crate::runtime::assert_not_holding_db_for_process("sandboxed command");
     sandboxed_command(program, sandbox, |program, arguments| {
@@ -441,8 +390,6 @@ pub fn brief_command(program: &Path, sandbox: &ReadOnlySandbox) -> Result<Comman
     })
 }
 
-/// Credentials that reach the finished work, and state that points a tool at
-/// Bridge or at another checkout.
 const REPLAY_REMOVES: [&str; 14] = [
     "SSH_AUTH_SOCK",
     "GIT_DIR",
@@ -460,8 +407,6 @@ const REPLAY_REMOVES: [&str; 14] = [
     "NPM_CONFIG_USERCONFIG",
 ];
 
-/// Whether a variable signs in to something. What a model provider signs in
-/// with stays, since the agent cannot run without it.
 fn signs_in(name: &str) -> bool {
     const MODELS: [&str; 7] = ["ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "OPENCODE_", "AWS_", "GOOGLE_"];
     let name = name.to_ascii_uppercase();
@@ -469,10 +414,6 @@ fn signs_in(name: &str) -> bool {
     !MODELS.iter().any(|prefix| name.starts_with(prefix)) && name.split('_').any(|word| words.contains(&word))
 }
 
-/// What a replay's processes start with: no way to push, sign in or ask for a
-/// password, none of the person's own tool settings, one Git identity, and
-/// every tool's cache inside the output directory. Toolchains are read from
-/// where they are.
 fn apply_replay_environment(command: &mut Command, output: &Path) -> Result<(), BridgeError> {
     for name in REPLAY_REMOVES {
         command.env_remove(name);
@@ -488,10 +429,8 @@ fn apply_replay_environment(command: &mut Command, output: &Path) -> Result<(), 
     }
     command
         .env("TMPDIR", &scratch)
-        // zsh writes here-documents to /tmp/zsh unless told otherwise.
         .env("TMPPREFIX", scratch.join("zsh"))
         .env("XDG_CACHE_HOME", &cache)
-        // OpenCode's MCP servers and plugins are configured there.
         .env("XDG_CONFIG_HOME", &config)
         .env("npm_config_userconfig", "/dev/null")
         .env("npm_config_cache", cache.join("npm"))
@@ -501,7 +440,6 @@ fn apply_replay_environment(command: &mut Command, output: &Path) -> Result<(), 
         .env("UV_CACHE_DIR", cache.join("uv"))
         .env("GOCACHE", cache.join("go"))
         .env("GH_CONFIG_DIR", config.join("gh"))
-        // Claude Code adds the account's own connectors by itself.
         .env("ENABLE_CLAUDEAI_MCP_SERVERS", "false")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -512,8 +450,6 @@ fn apply_replay_environment(command: &mut Command, output: &Path) -> Result<(), 
         .env("GIT_AUTHOR_EMAIL", "bridge@localhost")
         .env("GIT_COMMITTER_NAME", "Bridge")
         .env("GIT_COMMITTER_EMAIL", "bridge@localhost");
-    // A harness may move HOME into the sandbox; rustup and cargo would then
-    // look for a toolchain there.
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         for (name, folder) in [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")] {
             if std::env::var_os(name).is_none() && home.join(folder).is_dir() {
@@ -524,7 +460,6 @@ fn apply_replay_environment(command: &mut Command, output: &Path) -> Result<(), 
     Ok(())
 }
 
-/// `program` inside `sandbox`, started by whatever `start` builds.
 fn sandboxed_command(
     program: &Path,
     sandbox: &ReadOnlySandbox,
@@ -573,15 +508,8 @@ fn bounded_command(
     }
 }
 
-/// Whether an ACP agent can run inside a read-only sandbox here. The ACP
-/// crate spawns the agent from an executable and arguments, not from a
-/// prepared [`Command`], so only a wrapper executable can carry the boundary:
-/// macOS `sandbox-exec` can, Landlock (a pre-exec hook) cannot.
 pub const ACP_READ_ONLY_SUPPORTED: bool = cfg!(target_os = "macos");
 
-/// The executable and arguments that start an ACP agent inside `sandbox`:
-/// `sandbox-exec -f <profile> -- <program> <args...>` on macOS. Elsewhere it
-/// refuses rather than start the agent without isolation.
 pub fn acp_parts(
     program: &Path,
     args: &[String],
@@ -611,10 +539,6 @@ pub fn acp_parts(
     }
 }
 
-/// Whether a kernel's Landlock ABI can carry the read-only boundary. Below 3,
-/// `truncate(2)` is not a handled right, so a worker could still empty any
-/// file it can open; below 4 there is no TCP rule, so an explicit network
-/// denial cannot be honored. Both refuse rather than half-isolate.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn landlock_supports(abi: i64, deny_network: bool) -> Result<(), BridgeError> {
     if abi < 1 {
@@ -629,16 +553,6 @@ fn landlock_supports(abi: i64, deny_network: bool) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Landlock, Linux's unprivileged sandbox, as the read-only boundary.
-///
-/// The ruleset is built in the parent, where allocation is safe, and handed to
-/// the child as one fd. Between fork and exec the child only calls
-/// `prctl(PR_SET_NO_NEW_PRIVS)` and `landlock_restrict_self`, both
-/// async-signal-safe, so a multithreaded parent cannot deadlock it. The
-/// restriction is inherited across exec by the watchdog shell and everything
-/// the provider runtime spawns. Mirrors the seatbelt profile: read and execute
-/// anywhere, write only in the worker's output dir and to the character
-/// devices a child spawn needs.
 #[cfg(target_os = "linux")]
 mod landlock {
     use super::{landlock_supports, push_unique_path, BridgeError, SandboxBoundaries};
@@ -676,12 +590,11 @@ mod landlock {
     }
 
     pub fn abi() -> i64 {
-        // SAFETY: the version query takes no attribute and returns an int.
         unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<RulesetAttr>(), 0usize, CREATE_RULESET_VERSION) }
     }
 
     fn handled_fs(abi: i64) -> u64 {
-        let mut rights = (1 << 13) - 1; // ABI 1: EXECUTE..MAKE_SYM
+        let mut rights = (1 << 13) - 1;
         if abi >= 2 {
             rights |= REFER;
         }
@@ -705,7 +618,6 @@ mod landlock {
         access: u64,
         parent: &OwnedFd,
     ) -> Result<(), BridgeError> {
-        // Landlock rejects directory-only rights on a file rule.
         let access = if is_dir {
             access
         } else {
@@ -715,7 +627,6 @@ mod landlock {
             return Ok(());
         }
         let attr = PathBeneathAttr { allowed_access: access, parent_fd: parent.as_raw_fd() };
-        // SAFETY: `attr` outlives the call and matches the kernel layout.
         let added = unsafe {
             libc::syscall(
                 libc::SYS_landlock_add_rule,
@@ -735,17 +646,13 @@ mod landlock {
         let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
             return Err(BridgeError::Invalid("sandbox path contains a NUL byte".into()));
         };
-        // SAFETY: a valid C string; O_PATH opens without reading or writing.
         let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
         if fd < 0 {
-            // A device that does not exist here (no /dev/tty in a container)
-            // needs no exemption; anything else is a real failure.
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
                 return Ok(());
             }
             return Err(os_error(&format!("open {}", path.display())));
         }
-        // SAFETY: `fd` was just returned by open and is owned here.
         let parent = unsafe { OwnedFd::from_raw_fd(fd) };
         add_rule_for_fd(ruleset, path, path.is_dir(), access, &parent)
     }
@@ -759,8 +666,6 @@ mod landlock {
         let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
             return Ok(());
         };
-        // SAFETY: a valid C string; O_NOFOLLOW guarantees a symlink cannot
-        // silently widen the allowlist onto an excluded directory.
         let fd = unsafe {
             libc::open(
                 c_path.as_ptr(),
@@ -776,7 +681,6 @@ mod landlock {
             }
             return Err(os_error(&format!("open {}", path.display())));
         }
-        // SAFETY: `fd` was just returned by open and is owned here.
         let parent = unsafe { OwnedFd::from_raw_fd(fd) };
         add_rule_for_fd(ruleset, path, is_dir, access, &parent)
     }
@@ -833,9 +737,6 @@ mod landlock {
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            // Skip symlinks: Landlock checks the resolved target, so following
-            // a symlink could accidentally allow an excluded path, while real
-            // targets outside excluded trees are covered at their canonical path.
             if file_type.is_symlink() {
                 continue;
             }
@@ -852,8 +753,6 @@ mod landlock {
         Ok(())
     }
 
-    /// The ruleset fd for a worker that may write only under `output` and may
-    /// not read Bridge's data directories or execute Bridge binaries.
     pub fn ruleset(
         output: &Path,
         deny_network: bool,
@@ -866,16 +765,11 @@ mod landlock {
             handled_access_fs: fs,
             handled_access_net: if deny_network { NET_BIND_TCP | NET_CONNECT_TCP } else { 0 },
         };
-        // ABI 1-3 only know the first field; passing the larger struct to an
-        // older kernel is rejected unless the extra bytes are zero, so size
-        // the attribute to what the kernel understands.
         let size = if abi >= 4 { std::mem::size_of::<RulesetAttr>() } else { std::mem::size_of::<u64>() };
-        // SAFETY: `attr` is valid for `size` bytes.
         let fd = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &attr as *const RulesetAttr, size, 0u32) };
         if fd < 0 {
             return Err(os_error("ruleset creation"));
         }
-        // SAFETY: the syscall returned a new owned fd (O_CLOEXEC by default).
         let ruleset = unsafe { OwnedFd::from_raw_fd(fd as i32) };
         let read = EXECUTE | READ_FILE | READ_DIR;
         let (excluded, denied_dirs) = collect_excluded_paths(boundaries);
@@ -893,8 +787,6 @@ mod landlock {
                 allow(&ruleset, allowed, read)?;
             }
         }
-        // Full rights inside the output dir. A symlink made there cannot widen
-        // anything: Landlock checks every access against the resolved path.
         allow(&ruleset, output, fs)?;
         let device = READ_FILE | WRITE_FILE | (fs & IOCTL_DEV);
         for path in ["/dev/null", "/dev/zero", "/dev/ptmx", "/dev/tty", "/dev/full", "/dev/urandom", "/dev/random"] {
@@ -904,13 +796,8 @@ mod landlock {
         Ok(ruleset)
     }
 
-    /// Apply `ruleset` to the child between fork and exec. If either call
-    /// fails the spawn fails, so a worker never runs unrestricted.
     pub fn restrict_child(command: &mut Command, ruleset: OwnedFd) {
         let fd = ruleset.as_raw_fd();
-        // SAFETY: the closure only makes two async-signal-safe syscalls. The
-        // fd stays open because the closure owns `ruleset` for as long as the
-        // command exists; O_CLOEXEC closes it in the child at exec.
         unsafe {
             command.pre_exec(move || {
                 let _keep = &ruleset;
@@ -926,16 +813,6 @@ mod landlock {
     }
 }
 
-/// Whether the seatbelt denies ALL network to read-only workers.
-///
-/// Off by default on purpose: every supported provider runtime is
-/// cloud-backed, so `(deny network*)` kills the worker on its first model
-/// API call — the CLI boots, then exits before producing anything, and every
-/// research delegation fails. Network is therefore on by default at both
-/// levels: the runtime may reach its API, and a delegation may request
-/// task-level network without any pre-set environment. The single knob is
-/// `BRIDGE_READ_ONLY_NETWORK=deny`, which restores total denial for
-/// installations running fully local runtimes.
 pub(crate) fn runtime_network_denied() -> bool {
     runtime_network_policy_denies(std::env::var("BRIDGE_READ_ONLY_NETWORK").ok().as_deref())
 }
@@ -944,16 +821,6 @@ fn runtime_network_policy_denies(value: Option<&str>) -> bool {
     matches!(value.map(str::trim), Some("deny") | Some("denied"))
 }
 
-/// Resolve the host's GitHub CLI token so a sandboxed, networked worker's `gh`
-/// can authenticate. Inside the read-only sandbox provider-specific writable
-/// config and temp roots are redirected, and the macOS keychain is out of reach,
-/// so `gh` finds no credentials of its own and every call —
-/// even reading a private PR — comes back 401. Passing the token as `GH_TOKEN`
-/// is the one thing that lets a review worker read the PR and post its comment.
-///
-/// Best-effort: `None` when `gh` is missing or logged out, so a machine without
-/// GitHub set up is unaffected. This runs from the unsandboxed core process,
-/// which still has the keychain — the only place the token is reachable.
 pub fn github_cli_token() -> Option<String> {
     let gh = which::which("gh").ok()?;
     let output = std::process::Command::new(gh)
@@ -1178,8 +1045,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn offline_sandbox_lets_installed_acp_agents_run() {
-        // The agents root is a strict child of the data dir, so it becomes a
-        // read carve-out of the data-dir deny and nothing wider.
         let data = tempfile::tempdir().unwrap();
         let data_dir = data.path().canonicalize().unwrap();
         std::fs::write(data_dir.join("daemon.token"), "secret").unwrap();
@@ -1240,10 +1105,6 @@ mod tests {
 
     #[test]
     fn profile_denies_workspace_writes_but_keeps_provider_egress_by_default() {
-        // The write-deny is the isolation boundary. Egress stays open by
-        // default because cloud provider runtimes die on their first model
-        // API call without it — the failure mode that broke every research
-        // worker in the field.
         let profile = seatbelt_profile(
             Path::new("/repo"),
             Path::new("/tmp/output"),
@@ -1347,8 +1208,6 @@ mod tests {
 
     #[test]
     fn a_network_requesting_worker_is_accepted_by_default() {
-        // No pre-set environment required: network is on by default at both
-        // levels, so a delegation asking for task network just works.
         let workspace = tempfile::tempdir().unwrap();
         let mut networked = request();
         networked.network_access = true;
@@ -1369,8 +1228,6 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let mut networked = request();
         networked.network_access = true;
-        // Even if application policy allowed task network, deny-all egress
-        // contradicts it; the contradiction is refused, never half-honored.
         let refused = ReadOnlySandbox::create_with_runtime_network(
             "test",
             workspace.path(),
@@ -1427,7 +1284,6 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        // The production order: persist first, then delete the transient tree.
         let artifacts = crate::worker_artifacts::persist(
             sandbox.output_dir(),
             &["report.json".into()],
@@ -1453,7 +1309,6 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         fs::write(workspace.path().join("README.md"), "BRIDGE_AUDIT_READ_CONTROL").unwrap();
         let sandbox = ReadOnlySandbox::create("nested", workspace.path(), &request()).unwrap();
-        // The direct control proves the file is readable under Bridge's profile.
         let direct = command(Path::new("/bin/cat"), Some(&sandbox))
             .unwrap()
             .arg("README.md")
@@ -1465,8 +1320,6 @@ mod tests {
             String::from_utf8_lossy(&direct.stdout).trim(),
             "BRIDGE_AUDIT_READ_CONTROL"
         );
-        // Applying another Seatbelt inside it is rejected before the command
-        // starts. This is the failure the Codex composition now prevents.
         let nested = command(Path::new("/usr/bin/sandbox-exec"), Some(&sandbox))
             .unwrap()
             .args(["-p", "(version 1)(allow default)", "--", "/bin/cat", "README.md"])
@@ -1557,13 +1410,11 @@ mod tests {
         let target = workspace.path().join("blocked.txt");
         assert!(!sandboxed_sh(&sandbox, &format!("touch '{}'", target.display())).success());
         assert!(!target.exists());
-        // Overwrite and truncate of an existing file are both denied (ABI 3+).
         let tracked = workspace.path().join("tracked.txt");
         assert!(!sandboxed_sh(&sandbox, &format!("echo changed > '{}'", tracked.display())).success());
         assert!(!sandboxed_sh(&sandbox, &format!("truncate -s 0 '{}'", tracked.display())).success());
         assert_eq!(std::fs::read_to_string(&tracked).unwrap(), "original");
 
-        // Reads and execution still work, and the output dir is writable.
         assert!(sandboxed_sh(&sandbox, &format!("cat '{}' > \"$BRIDGE_WORKER_OUTPUT_DIR/copy.txt\"", tracked.display())).success());
         assert_eq!(std::fs::read_to_string(sandbox.output_dir().join("copy.txt")).unwrap(), "original");
         assert!(sandboxed_sh(&sandbox, "mkdir -p \"$BRIDGE_WORKER_OUTPUT_DIR/a/b\" && touch \"$BRIDGE_WORKER_OUTPUT_DIR/a/b/c\"").success());
@@ -1610,7 +1461,6 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || for stream in listener.incoming() { drop(stream); });
-        // bash's /dev/tcp is a plain connect(2), no extra tooling needed.
         let Ok(bash) = which::which("bash") else { return };
         let connect = |sandbox: &ReadOnlySandbox| {
             command(&bash, Some(sandbox))
@@ -1674,7 +1524,6 @@ mod tests {
         assert!(!exec_sentinel.status.success(), "sentinel binary exec must be denied");
         assert!(String::from_utf8_lossy(&exec_sentinel.stdout).is_empty());
 
-        // Control: direct workspace write is still denied, workspace read + output write work.
         assert!(!sandboxed_sh(
             &sandbox,
             &format!("echo x > '{}'", workspace.path().join("blocked.txt").display())
@@ -1732,9 +1581,7 @@ mod tests {
         )
         .unwrap();
 
-        // Data dir secrets remain unreadable.
         assert!(!sandboxed_sh(&sandbox, &format!("cat '{}'", token_path.display())).success());
-        // Review worktree inside data_dir is readable, but still read-only.
         assert!(sandboxed_sh(
             &sandbox,
             &format!(
@@ -1750,7 +1597,6 @@ mod tests {
         )
         .success());
         assert!(!review_checkout.join("blocked.txt").exists());
-        // Managed runtime inside data_dir remains executable.
         let managed_out = command(Path::new("/bin/sh"), Some(&sandbox))
             .unwrap()
             .args(["-c", &format!("'{}'", agent_bin.display())])
@@ -1877,7 +1723,6 @@ mod tests {
             assert!(!connect_sock.status.success(), "Unix socket connect inside data_dir must be denied");
         }
 
-        // Control: workspace write is still EPERM while output dir write succeeds.
         let blocked = workspace.path().join("blocked.txt");
         let write_ws = command(Path::new("/bin/sh"), Some(&sandbox))
             .unwrap()
@@ -1899,8 +1744,6 @@ mod tests {
         }
     }
 
-    /// A replay's own directory may be inside nothing it hides, and what
-    /// Bridge itself runs from stays readable inside a hidden checkout.
     #[test]
     fn a_replay_cannot_hide_itself_and_keeps_the_sidecar() {
         let root = tempfile::tempdir().unwrap();
@@ -1918,9 +1761,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn dev_null_writes_survive_the_sandbox_so_child_spawns_work() {
-        // Spawning a child with an ignored stdio stream opens /dev/null for
-        // writing inside posix_spawn; the profile must not turn that into
-        // EPERM (it killed every Claude SDK worker in the field).
         if !Path::new("/usr/bin/sandbox-exec").is_file() {
             return;
         }
@@ -1945,7 +1785,6 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let sandbox = ReadOnlySandbox::create("test", workspace.path(), &request()).unwrap();
         let mut output = command(Path::new("/bin/sh"), Some(&sandbox)).unwrap();
-        // Egress denial remains enforceable when explicitly opted into.
         let hard_isolated = ReadOnlySandbox::create_with_runtime_network(
             "test-deny",
             workspace.path(),
@@ -1965,7 +1804,6 @@ mod tests {
             .unwrap();
         assert!(!status.success());
         assert!(!workspace.path().join("blocked.txt").exists());
-        // The shell stops at the denied write; prove output separately.
         let mut output = command(Path::new("/bin/sh"), Some(&sandbox)).unwrap();
         assert!(output
             .arg("-c")

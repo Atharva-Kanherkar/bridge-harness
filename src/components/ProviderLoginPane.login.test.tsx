@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// Provider sign-in replies must stay local to the provider terminal.
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -69,10 +68,6 @@ describe("provider sign-in inside a parent form", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  // Regression: Cancel used to only unmount the pane, leaving the vendor login
-  // PTY alive. `start_provider_login` then reattached to that runtime without
-  // replaying the URL and prompts the closed pane missed, so the retry showed
-  // an empty, unusable terminal.
   it("stops the provider login process when the pane is cancelled", async () => {
     const cancel = vi.spyOn(bridgeApi, "cancelProviderLogin").mockResolvedValue();
     await openLogin(vi.fn());
@@ -84,7 +79,6 @@ describe("provider sign-in inside a parent form", () => {
 
   it("renders no nested form element in the login pane", async () => {
     const input = await openLogin(vi.fn());
-    // The pane must not reintroduce a <form>; the outer test form is the only one.
     expect(document.querySelectorAll("form")).toHaveLength(1);
     expect(input.closest("form")?.parentElement).toBeTruthy();
   });

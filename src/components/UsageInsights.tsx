@@ -10,13 +10,6 @@ import { HarnessMark, harnessChartDot } from "./harnessMarks";
 import { formatCount, formatTokens, formatUsd } from "../usageReport";
 import { Button } from "@/components/ui/button";
 
-// The Insights tab: one harness turn over Bridge's own records, rendered as
-// charts whose numbers Bridge computed and prose the model wrote. The two are
-// kept visibly apart — figures on marks, words in cards — so a reader can
-// always tell which is which. Colour follows the harness; everything else is
-// the achromatic chrome. Motion is one reveal per card, never a loop.
-
-/** A section of the report: it starts on a hairline, it is not a card. */
 export const SECTION = "border-t border-foreground/8 pt-5";
 
 export const TONE: Record<UsageInsightTone, { dot: string; label: string }> = {
@@ -40,7 +33,6 @@ export function relative(iso: string): string {
   return `${Math.round(hours / 24)} d ago`;
 }
 
-/** Horizontal bars, one per harness, measured from a shared zero. */
 function HarnessBars({ report }: { report: UsageInsightsReport }) {
   const [hover, setHover] = useState<string | null>(null);
   const peak = Math.max(1, ...report.harnesses.map(entry => entry.processedTokens));
@@ -65,7 +57,6 @@ function HarnessBars({ report }: { report: UsageInsightsReport }) {
   </ul>;
 }
 
-/** Twenty-four columns: prompts sent per local hour. One hue; the peak is labelled. */
 function HourColumns({ report }: { report: UsageInsightsReport }) {
   const [hover, setHover] = useState<number | null>(null);
   const peak = Math.max(1, ...report.hours.map(entry => entry.prompts));
@@ -85,7 +76,6 @@ function HourColumns({ report }: { report: UsageInsightsReport }) {
   </figure>;
 }
 
-/** Processed tokens by day as a single area, with a crosshair on hover. */
 function DayArea({ report }: { report: UsageInsightsReport }) {
   const plotRef = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -127,8 +117,6 @@ function DayArea({ report }: { report: UsageInsightsReport }) {
   </figure>;
 }
 
-/** Themes as one segmented bar plus the list it indexes. Ordered by share, so
- * an ink ramp by rank reads as "bigger is darker" rather than as identity. */
 export function Themes({ report }: { report: Pick<UsageInsightsReport, "themes"> }) {
   const themes = [...report.themes].sort((a, b) => b.share - a.share);
   const shades = ["bg-foreground", "bg-foreground/75", "bg-foreground/55", "bg-foreground/40", "bg-foreground/28", "bg-foreground/18"];
@@ -152,7 +140,6 @@ export function Themes({ report }: { report: Pick<UsageInsightsReport, "themes">
   </div>;
 }
 
-/** The analysis is a named multi-step wait, so it narrates its step above the card shapes. */
 function InsightsSkeleton({ step }: { step: number }) {
   return <div className="space-y-4">
     <p role="status" aria-live="polite" className="text-meta text-muted-foreground">{LOADING_STEPS[Math.min(step, LOADING_STEPS.length - 1)]}…</p>
@@ -165,7 +152,6 @@ export function UsageInsights({ windowDays, onError }: { windowDays: number; onE
   const [loading, setLoading] = useState(true);
   const [step, setStep] = useState(0);
 
-  // The read itself; its state lands from timers and the answer.
   const read = (refresh: boolean) => {
     const ticker = window.setInterval(() => setStep(current => current + 1), refresh ? 4_000 : 1_000);
     bridgeApi.usageInsights({ windowDays, refresh })
@@ -182,8 +168,6 @@ export function UsageInsights({ windowDays, onError }: { windowDays: number; onE
     read(refresh);
   };
 
-  // The stored report first; running the model is always an explicit click.
-  // The first read starts already loading, at the first step.
   useEffect(() => { read(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const report = result?.report ?? null;

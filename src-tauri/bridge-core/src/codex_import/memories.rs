@@ -1,16 +1,3 @@
-//! Codex memories (`memories/**/*.md` and `memories_1.sqlite`), read behind a
-//! version gate into transfer-bundle memory records.
-//!
-//! `memories_1.sqlite` is opened read-only through [`crate::import_sqlite`]
-//! with an explicit table allowlist (`_sqlx_migrations`, `stage1_outputs`,
-//! `consolidation_progress`). Any unknown or incompatible schema fails closed.
-//!
-//! Codex keeps each memory in more than one form: a `stage1_outputs` row per
-//! thread, the same row again in its ingestion queue (`raw_memories.md`,
-//! `rollout_summaries/`), merged into `MEMORY.md`, and digested once more into
-//! `memory_summary.md`. [`MemoryFile`] tells them apart so each memory comes
-//! over once, from where Codex keeps it.
-
 use crate::import_bundle::BundleMemory;
 use crate::import_sqlite::{self, Allowed, Reads, Versions};
 use crate::BridgeError;
@@ -18,7 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const MEMORY_GATE: &str = "codex-memory-v1";
-/// Bridge's ceiling on one memory: longer Codex memories come over in pieces.
 const MAX_PIECE_CHARS: usize = bridge_protocol::messages::MAX_MEMORY_BODY_CHARS;
 pub const MEMORIES_DB_FILE: &str = "memories_1.sqlite";
 const MAX_MEMORY_BYTES: u64 = 10 * 1024 * 1024;
@@ -33,23 +19,17 @@ pub(crate) const VERSIONS: Versions = Versions {
     newest_checked: 2,
 };
 
-/// The `stage1_outputs` columns that say which rows `MEMORY.md` holds, read
-/// when present: Codex added them after the first schema.
 const MERGE_COLUMNS: [&str; 3] = [
     "source_updated_at",
     "selected_for_phase2",
     "selected_for_phase2_source_updated_at",
 ];
 
-/// What the reader needs at every checked version: without one of these it
-/// fails closed.
 const REQUIRED: Reads = &[(
     "stage1_outputs",
     &["thread_id", "raw_memory", "rollout_summary", "rollout_slug"],
 )];
 
-/// Everything it reads at the newest checked version: [`REQUIRED`] and
-/// [`MERGE_COLUMNS`], which it reads when present.
 #[cfg(test)]
 pub(crate) const READS: Reads = &[(
     "stage1_outputs",
@@ -64,31 +44,22 @@ pub(crate) const READS: Reads = &[(
     ],
 )];
 
-/// Result of reading `memories_1.sqlite`.
 #[derive(Debug, Clone, Default)]
 pub struct SqliteMemories {
     pub memories: Vec<BundleMemory>,
     pub schema_version: i64,
     pub consolidation_max_thread_count: Option<i64>,
-    /// Rows left out because `MEMORY.md` already holds them.
     pub merged: u32,
 }
 
-/// What a Markdown file under `<CODEX_HOME>/memories/` is to Codex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryFile {
-    /// `MEMORY.md`: every memory Codex has merged.
     Merged,
-    /// `memory_summary.md`: Codex's digest of `MEMORY.md`.
     Digest,
-    /// `raw_memories.md` and `rollout_summaries/`: the `stage1_outputs` rows
-    /// again, queued for Codex's next merge.
     Queue,
-    /// Anything else, kept as written.
     Other,
 }
 
-/// The Codex home a memory file belongs to, and what the file is to Codex.
 pub fn memory_file(path: &Path) -> Option<(PathBuf, MemoryFile)> {
     let folder = path
         .ancestors()
@@ -107,8 +78,6 @@ pub fn memory_file(path: &Path) -> Option<(PathBuf, MemoryFile)> {
     Some((folder.parent()?.to_path_buf(), kind))
 }
 
-/// A memory cut into pieces Bridge can hold: at headings first, then at
-/// blank lines, then at line ends, packing neighbours while they fit.
 pub fn pieces(body: &str) -> Vec<String> {
     let body = body.trim();
     if body.chars().count() <= MAX_PIECE_CHARS {
@@ -141,7 +110,6 @@ fn is_heading(line: &str) -> bool {
     line.starts_with("# ") || line.starts_with("## ")
 }
 
-/// `text` cut before every line `starts` matches, outside code fences.
 fn split_at(text: &str, starts: impl Fn(&str) -> bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut fenced = false;
@@ -162,7 +130,6 @@ fn split_at(text: &str, starts: impl Fn(&str) -> bool) -> Vec<String> {
     out
 }
 
-/// A section that fits stays whole; a longer one is cut where `starts` says.
 fn fit(section: String, starts: impl Fn(&str) -> bool) -> Vec<String> {
     if section.trim().chars().count() <= MAX_PIECE_CHARS {
         vec![section]
@@ -171,7 +138,6 @@ fn fit(section: String, starts: impl Fn(&str) -> bool) -> Vec<String> {
     }
 }
 
-/// A single line longer than Bridge holds, cut by characters.
 fn hard_split(section: String) -> Vec<String> {
     if section.trim().chars().count() <= MAX_PIECE_CHARS {
         return vec![section];
@@ -180,7 +146,6 @@ fn hard_split(section: String) -> Vec<String> {
     chars.chunks(MAX_PIECE_CHARS).map(|chunk| chunk.iter().collect()).collect()
 }
 
-/// One memory per piece of `body`, keyed `key`, `key#2`, ...
 fn memories_from(body: &str, key: &str, source_ref: &str, source_label: &str) -> Vec<BundleMemory> {
     let pieces = pieces(body);
     let total = pieces.len();
@@ -203,8 +168,6 @@ fn memories_from(body: &str, key: &str, source_ref: &str, source_label: &str) ->
         .collect()
 }
 
-/// Read one Markdown memory file under `<CODEX_HOME>/memories/`, in pieces
-/// Bridge can hold.
 pub fn read_markdown_memory(path: &Path, source_label: &str) -> Result<Vec<BundleMemory>, BridgeError> {
     let size = fs::metadata(path)?.len();
     if size > MAX_MEMORY_BYTES {
@@ -227,8 +190,6 @@ pub fn read_markdown_memory(path: &Path, source_label: &str) -> Result<Vec<Bundl
     ))
 }
 
-/// The database's schema version, once it passes the version gate and has
-/// every [`REQUIRED`] column.
 fn checked_schema(conn: &rusqlite::Connection) -> Result<i64, BridgeError> {
     let migration_cols = ALLOWED.columns(conn, "_sqlx_migrations").map_err(|error| {
         BridgeError::Invalid(format!("Codex memories schema could not be inspected: {error}"))
@@ -275,17 +236,11 @@ fn checked_schema(conn: &rusqlite::Connection) -> Result<i64, BridgeError> {
     Ok(version)
 }
 
-/// Read `<CODEX_HOME>/memories_1.sqlite` behind its schema version gate.
-/// Fails closed if the migration table is absent, the schema version is older
-/// than supported, or any required `stage1_outputs` column is missing. With
-/// `merged_elsewhere` (its `MEMORY.md` comes over too), a row Codex has merged
-/// into `MEMORY.md` since it last changed is left out.
 pub fn read_sqlite_memories(path: &Path, merged_elsewhere: bool) -> Result<SqliteMemories, BridgeError> {
     let conn = import_sqlite::open(path).map_err(|error| {
         BridgeError::Invalid(format!("Codex memories database could not be opened: {error}"))
     })?;
     let version = checked_schema(&conn)?;
-    // Codex marks the rows its last merge took in, with the version it took.
     let stage1 = ALLOWED.columns(&conn, "stage1_outputs").unwrap_or_default();
     let knows_merges = MERGE_COLUMNS.iter().all(|column| stage1.contains(*column));
     let mut columns = vec!["thread_id", "raw_memory", "rollout_summary", "rollout_slug"];

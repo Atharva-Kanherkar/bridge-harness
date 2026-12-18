@@ -7,7 +7,6 @@ use uuid::Uuid;
 
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const VALID_HARNESSES: [&str; 7] = VALID_HARNESS_IDS;
-/// Every harness id Bridge knows.
 pub const VALID_HARNESS_IDS: [&str; 7] = ["bridge", "codex", "claude", "cursor", "grok", "opencode", "pi"];
 const VALID_ROLES: [&str; 6] = [
     "orchestrator",
@@ -62,26 +61,11 @@ pub struct AgentDefinition {
     pub updated_at: String,
 }
 
-/// How much Bridge asks before an agent acts.
-///
-/// Fields added later (auto-allow workers, inherited
-/// grants, command allowlists) must be `#[serde(default)]` so a policy written by
-/// an older build still reads — the stored payload is durable and outlives the
-/// binary that wrote it.
-/// The derived default is the safe one and that is load-bearing:
-/// `auto_approve_provider_permissions`
-/// defaults to `false`, so a fresh install asks and an unreadable stored payload
-/// falls back to asking rather than to granting.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PermissionPolicy {
-    /// Full access: auto-accept every provider approval, for every agent, and
-    /// authorize the write scope a worker proposes. Browser outward effects and
-    /// prompt changes still ask.
     #[serde(alias = "bypassAll")]
     pub auto_approve_provider_permissions: bool,
-    /// Roles allowed to propose additions to their own shared guidance.
-    /// This grants no write authority: every proposal still needs human review.
     pub worker_prompt_proposal_roles: Vec<WorkerRole>,
     pub updated_at: String,
 }
@@ -219,8 +203,6 @@ pub fn opencode_settings(config: Option<&HarnessConfig>) -> Result<OpenCodeSetti
     let Some(config) = config else {
         return Ok(OpenCodeSettings::default());
     };
-    // Accounts sit beside OpenCode's own settings and are validated by
-    // `provider_accounts`; they are not OpenCode settings.
     let mut advanced = config.advanced.clone();
     if let Some(fields) = advanced.as_object_mut() {
         fields.remove("accounts");
@@ -377,10 +359,6 @@ pub fn state(db: &Connection) -> Result<ConfigState, BridgeError> {
     })
 }
 
-/// The stored policy, or the asking default.
-///
-/// Read on every provider approval, so it is a single primary-key lookup on
-/// `configuration_entries` and nothing more.
 pub fn permission_policy(db: &Connection) -> Result<PermissionPolicy, BridgeError> {
     Ok(stored::<PermissionPolicy>(db, "permission_policy", "global")?.unwrap_or_default())
 }
@@ -396,14 +374,7 @@ pub fn save_permission_policy(
         }
     }
     policy.worker_prompt_proposal_roles = unique_roles;
-    // Stamped host-side: the client does not get to claim when a policy changed,
-    // and the settings page renders what was actually stored.
     policy.updated_at = Utc::now().to_rfc3339();
-    // One transaction covering the write *and* the response it is reported by.
-    // Committing first and then failing to build the snapshot told the UI the
-    // save had failed while automatic permission approval was already durable
-    // and live — for a
-    // security control that asymmetry runs the wrong way, so it fails closed.
     let transaction = db.unchecked_transaction()?;
     upsert(&transaction, "permission_policy", "global", &policy)?;
     let next = state(&transaction)?;
@@ -509,9 +480,6 @@ pub fn set_default(db: &Connection, id: &str) -> Result<ConfigState, BridgeError
 pub fn reset_all(db: &Connection) -> Result<ConfigState, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     crate::prompt_sections::append_reset_all_revisions(&transaction)?;
-    // Session authority is a durable snapshot, not a default. Resetting
-    // preferences must not erase the policy an existing chat runs under. The
-    // tool choice of a chat belongs to that chat, so it stays too.
     transaction.execute("DELETE FROM configuration_entries WHERE kind NOT IN ('chat_session_settings_v1','chat_agent_snapshot_v1','chat_tool_selection_v1')", [])?;
     transaction.commit()?;
     state(db)
@@ -533,9 +501,6 @@ pub fn harness_config(db: &Connection, harness: &str) -> Option<HarnessConfig> {
         .filter(|item| item.enabled)
 }
 
-/// One of a harness's extra accounts, or a message naming the missing one.
-/// Read from the stored record whether or not the harness is enabled; the
-/// enabled check belongs to the caller choosing the harness.
 pub fn account(
     db: &Connection,
     harness: &str,
@@ -550,7 +515,6 @@ pub fn account(
     crate::provider_accounts::find(harness, &advanced, id)
 }
 
-/// [`account`] for an installed registry ACP agent using environment-variable auth.
 pub fn account_with_env_var(
     db: &Connection,
     harness: &str,
@@ -596,9 +560,6 @@ pub fn default_orchestrator(db: &Connection) -> Option<AgentDefinition> {
     })
 }
 
-/// Fold configured labels and ids into the leading-composer token vocabulary.
-/// Kept host-side as well as in the UI because the browser's suggestion is not
-/// authority: dispatch always resolves the submitted token from persisted data.
 pub fn normalize_agent_token(value: &str) -> String {
     let mut normalized = String::new();
     let mut separator = false;
@@ -636,10 +597,6 @@ fn agent_alias_matches(agent: &AgentDefinition, token: &str) -> bool {
     normalize_agent_token(&agent.role) == token || role_aliases(&agent.role).contains(&token)
 }
 
-/// Resolve one direct-worker token from the current persisted configuration.
-/// Exact configured names/ids take precedence over role aliases, which lets a
-/// custom agent named `Verifier` remain addressable even when several verifier
-/// agents make the generic role alias ambiguous.
 pub fn resolve_worker_agent(db: &Connection, token: &str) -> Result<AgentDefinition, BridgeError> {
     let token = normalize_agent_token(token);
     if token.is_empty() {
@@ -748,8 +705,6 @@ mod tests {
     use super::*;
     use crate::store;
 
-    /// A fresh install asks. This is the assertion that keeps a shipping default
-    /// from silently granting every agent everything.
     #[test]
     fn permission_policy_defaults_to_asking() {
         let db = store::open(std::path::Path::new(":memory:")).unwrap();
@@ -782,7 +737,6 @@ mod tests {
         bridge.advanced = json!({"accounts": [{"id": "a", "label": "A", "homePath": "~/.o"}]});
         assert!(save_harness(&db, bridge).unwrap_err().to_string().contains("does not support extra accounts"));
 
-        // OpenCode takes a folder; Cursor takes a key, never a folder.
         let mut opencode = state(&db).unwrap().harnesses.into_iter().find(|item| item.id == "opencode").unwrap();
         opencode.advanced = json!({"accounts": [{"id": "go", "label": "Go", "homePath": "~/.opencode_go"}]});
         save_harness(&db, opencode).unwrap();
@@ -902,7 +856,6 @@ mod tests {
             PermissionPolicy {
                 auto_approve_provider_permissions: true,
                 worker_prompt_proposal_roles: Vec::new(),
-                // Claimed by the client and ignored: the host stamps it.
                 updated_at: "whenever-i-say".into(),
             },
         )
@@ -911,7 +864,6 @@ mod tests {
         assert!(saved.permission_policy.auto_approve_provider_permissions);
         assert_ne!(saved.permission_policy.updated_at, "whenever-i-say");
         assert!(!saved.permission_policy.updated_at.is_empty());
-        // Re-read from durable state, not from the returned value.
         assert!(permission_policy(&db).unwrap().auto_approve_provider_permissions);
         assert!(state(&db).unwrap().permission_policy.auto_approve_provider_permissions);
 
@@ -919,14 +871,9 @@ mod tests {
         assert!(!permission_policy(&db).unwrap().auto_approve_provider_permissions);
     }
 
-    /// The write and the response it is reported by are one transaction. A save
-    /// that reports failure must not have left the policy on — for a security
-    /// control the failure has to land closed.
     #[test]
     fn a_policy_save_that_cannot_report_does_not_take_effect() {
         let db = store::open(std::path::Path::new(":memory:")).unwrap();
-        // Break the read half of the save: `state()` reads stored agents, so an
-        // unparseable agent row makes the response construction fail.
         upsert(&db, "agent", "bridge-orchestrator", &json!("not-an-agent")).unwrap();
 
         let outcome = save_permission_policy(
@@ -973,9 +920,6 @@ mod tests {
         assert_eq!(after.default_agent_id, before.default_agent_id);
     }
 
-    /// Slice 3 adds fields to this policy. A payload written by today's build has
-    /// to keep reading then, and one written by a newer build has to keep reading
-    /// on an older one — hence `default` on the container, not just the fields.
     #[test]
     fn a_policy_payload_survives_fields_it_does_not_know() {
         let db = store::open(std::path::Path::new(":memory:")).unwrap();
@@ -1080,10 +1024,6 @@ mod tests {
             .is_empty());
     }
 
-    /// A harness Bridge registers an adapter for is a harness a user can
-    /// configure. Cursor reached the registry, the backend table and the
-    /// compatibility contract while this list stayed at three, which left it
-    /// runnable but with no row to set a model, an effort or a prompt on.
     #[test]
     fn every_bespoke_adapter_can_be_configured() {
         let db = store::open(std::path::Path::new(":memory:")).unwrap();
@@ -1094,7 +1034,6 @@ mod tests {
             .map(|harness| harness.id)
             .collect();
         for adapter in bridge_protocol::messages::BUILTIN_HARNESS_IDS {
-            // `shell` is a terminal, not an agent anyone points a prompt at.
             if adapter == "shell" {
                 continue;
             }

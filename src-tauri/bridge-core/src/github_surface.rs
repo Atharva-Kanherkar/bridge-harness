@@ -1,10 +1,3 @@
-//! Deterministic, read-only access to GitHub data through the user's `gh` CLI.
-//!
-//! The surface deliberately owns no credentials. `gh auth status` is the
-//! availability boundary, repository identity comes from the workspace's Git
-//! configuration, and every later GitHub operation is launched as an argv
-//! array rather than through a shell.
-
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -18,51 +11,30 @@ use thiserror::Error;
 pub const AUTH_REMEDIATION: &str = "gh auth login";
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(15);
 
-/// Hard ceiling on any single `gh` invocation. A hung `gh` (credential
-/// prompt, stuck network read) otherwise blocks a daemon connection forever —
-/// the desktop shell round-robins unrelated invokes onto that connection and
-/// the whole app appears to hang.
 pub const GH_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How many of the newest pull requests get the expensive computed fields.
-/// GitHub prices `statusCheckRollup`/`mergeable`/`reviewDecision` per PR. Even
-/// successful queries become visibly slow on check-heavy repositories: 25 PRs
-/// took six seconds in the reported case, while five kept the read interactive.
-/// The cheap list still returns 100 PRs, and opening one loads its full detail.
 const PR_ENRICH_LIMIT: &str = "5";
 const PR_ENRICH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// CI completion notifications previously covered the newest 25 pull requests.
-/// Keep that wider query off the interactive pane path so reducing UI latency
-/// cannot silently reduce the poller's coverage.
 const PR_POLL_LIMIT: &str = "25";
 
-/// Cheap identity fields only — reliable at `--limit 100` on any repository.
 const PR_LIST_BASE_FIELDS: &str = "number,title,state,isDraft,author,headRefName,url";
 const PR_LIST_FIELDS: &str = "number,title,state,isDraft,author,headRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,url";
 const PR_DETAIL_FIELDS: &str = "number,title,body,state,isDraft,author,headRefName,baseRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,url,comments,labels,commits,additions,deletions,changedFiles";
 const PR_CHECK_FIELDS: &str = "name,state,bucket,link,workflow";
 const PR_BRIEF_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,url,mergeable";
 const PR_HEAD_FIELDS: &str = "headRefOid";
-/// What auto-review reads of each open pull request.
 const PR_OPEN_HEAD_FIELDS: &str = "number,headRefOid,isDraft,author";
-/// Most open pull requests auto-review reads per listing (`gh` pages through
-/// them). A listing this long may have left some out.
 pub const OPEN_HEADS_LIMIT: usize = 1000;
 const PR_RESTORE_FIELDS: &str = "headRefName,headRefOid,isCrossRepository";
 const ISSUE_LIST_FIELDS: &str = "number,title,state,author,labels,createdAt,updatedAt,url";
 const ISSUE_DETAIL_FIELDS: &str = "number,title,body,state,author,labels,comments,createdAt,updatedAt,url";
-/// What a trail keeps of an issue: the detail, how and when it closed, and
-/// the pull requests GitHub says closed it.
 const ISSUE_READ_FIELDS: &str =
     "number,title,body,state,stateReason,author,labels,comments,createdAt,updatedAt,closedAt,url,closedByPullRequestsReferences";
-/// Asked on its own, never added to `PR_BRIEF_FIELDS`: `gh` refuses an unknown
-/// `--json` field, and an older `gh` must not lose every PR card over a trail.
 const PR_CLOSING_FIELDS: &str = "closingIssuesReferences";
 const REPOSITORY_FIELDS: &str = "nameWithOwner,description,visibility,defaultBranchRef,primaryLanguage,url,issues,pullRequests";
 const RESOLVE_THREAD_MUTATION: &str = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id,isResolved}}}";
 const UNRESOLVE_THREAD_MUTATION: &str = "mutation($id:ID!){unresolveReviewThread(input:{threadId:$id}){thread{id,isResolved}}}";
-/// The largest image or video the pane will pull through the backend.
 const MEDIA_BYTE_LIMIT: usize = 48 * 1024 * 1024;
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(45);
 const REVIEW_THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id,isResolved,isOutdated,viewerCanResolve,viewerCanUnresolve,viewerCanReply,path,line,originalLine,comments(first:100){nodes{id,databaseId,author{login,avatarUrl},body,diffHunk,createdAt,url,replyTo{id}}}}}}}}";
@@ -84,7 +56,6 @@ pub struct GithubRepository {
 }
 
 impl GithubRepository {
-    /// Repository selector accepted by `gh --repo`.
     pub fn selector(&self) -> String {
         if self.host.eq_ignore_ascii_case("github.com") {
             format!("{}/{}", self.owner, self.name)
@@ -93,26 +64,17 @@ impl GithubRepository {
         }
     }
 
-    /// `host/owner/name` whatever the host, so `gh` never resolves the
-    /// repository against `GH_HOST`.
     pub fn qualified_selector(&self) -> String {
         format!("{}/{}/{}", self.host, self.owner, self.name)
     }
 }
 
-/// The repository a remote URL names when its host is GitHub itself
-/// (`github.com`, or `ssh.github.com` for SSH over port 443), with the host
-/// written `github.com`. Any other host, look-alikes included, is `None`.
-/// Bridge has no configured list of GitHub Enterprise hosts, so none is
-/// accepted here.
 pub(crate) fn github_dot_com_repository(url: &str) -> Option<GithubRepository> {
     let repository = parse_remote_url(url)?;
     let host = repository.host.to_ascii_lowercase();
     (host == "github.com" || host == "ssh.github.com").then(|| GithubRepository { host: "github.com".into(), ..repository })
 }
 
-/// A branch name as one URL path segment: everything but unreserved
-/// characters is percent-encoded, `/` included.
 fn path_segment(value: &str) -> String {
     value
         .bytes()
@@ -174,7 +136,6 @@ pub enum CheckConclusion {
 #[serde(rename_all = "camelCase")]
 pub struct GithubActor {
     pub login: String,
-    /// The account's avatar, when the read that produced it asked for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
 }
@@ -209,13 +170,11 @@ pub struct CheckRollup {
     pub cancelled: u32,
 }
 
-/// An open pull request as auto-review sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPullRequestHead {
     pub number: u64,
     pub head_sha: String,
     pub is_draft: bool,
-    /// The author's login; absent for a deleted account.
     pub author: Option<String>,
 }
 
@@ -260,7 +219,6 @@ pub struct PullRequestDetail {
     pub changed_files: u64,
 }
 
-/// A pull request's head and base, read fresh. See [`GithubSurface::pr_head`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestHead {
     pub repository: GithubRepository,
@@ -270,7 +228,6 @@ pub struct PullRequestHead {
     pub base_ref: String,
     pub is_draft: bool,
     pub author: Option<String>,
-    /// Open, rather than closed or merged.
     pub is_open: bool,
 }
 
@@ -313,14 +270,11 @@ pub struct IssueDetail {
     pub comments: Vec<GithubComment>,
 }
 
-/// One issue as [`GithubSurface::read_issue`] returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueRead {
     pub detail: IssueDetail,
-    /// `COMPLETED`, `NOT_PLANNED`, `REOPENED`; `None` while it never closed.
     pub state_reason: Option<String>,
     pub closed_at: Option<String>,
-    /// URLs of the pull requests that closed (or will close) it.
     pub closed_by: Vec<String>,
 }
 
@@ -369,13 +323,8 @@ pub struct ReviewThread {
     pub path: String,
     pub line: Option<u64>,
     pub original_line: Option<u64>,
-    /// The diff hunk the thread was opened on, as GitHub reports it for the
-    /// thread's first comment.
     #[serde(default)]
     pub diff_hunk: Option<String>,
-    /// What the signed-in account may do to this thread. Absent on an old
-    /// cached read means "not allowed", so the pane never offers a button
-    /// GitHub would refuse.
     #[serde(default)]
     pub viewer_can_resolve: bool,
     #[serde(default)]
@@ -385,7 +334,6 @@ pub struct ReviewThread {
     pub comments: Vec<ReviewComment>,
 }
 
-/// Which side of a diff a new review comment sits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DiffSide {
@@ -394,7 +342,6 @@ pub enum DiffSide {
 }
 
 impl DiffSide {
-    /// GitHub's REST spelling.
     fn api_value(self) -> &'static str {
         match self {
             DiffSide::Left => "LEFT",
@@ -403,18 +350,12 @@ impl DiffSide {
     }
 }
 
-/// One image or video fetched for the pane, already checked to be media.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GithubMedia {
     pub mime_type: String,
     pub bytes: Vec<u8>,
 }
 
-/// The merge strategies a repository permits, plus the one Bridge preselects.
-///
-/// GitHub's REST API exposes which strategies are *allowed* but not a per-repo
-/// *default* merge method, so [`MergeConfig::default_strategy`] is Bridge's
-/// choice: squash when allowed, else merge, else rebase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeStrategies {
@@ -428,9 +369,6 @@ pub struct MergeStrategies {
 pub struct MergeConfig {
     pub strategies: MergeStrategies,
     pub default_strategy: MergeStrategy,
-    /// The viewer administers the repository, so `gh pr merge --admin` may
-    /// bypass its branch rules. "May": protection that also binds admins
-    /// still refuses, and that refusal surfaces verbatim.
     pub viewer_can_bypass: bool,
 }
 
@@ -443,7 +381,6 @@ pub enum MergeStrategy {
 }
 
 impl MergeStrategy {
-    /// The `gh pr merge` flag that selects this strategy.
     fn flag(self) -> &'static str {
         match self {
             MergeStrategy::Merge => "--merge",
@@ -469,7 +406,6 @@ pub enum GithubTarget {
 }
 
 impl GithubTarget {
-    /// The `gh` noun for this target — `gh pr …` or `gh issue …`.
     fn noun(self) -> &'static str {
         match self {
             GithubTarget::PullRequest => "pr",
@@ -477,7 +413,6 @@ impl GithubTarget {
         }
     }
 
-    /// How a confirmation statement names this target.
     pub fn label(self) -> &'static str {
         match self {
             GithubTarget::PullRequest => "PR",
@@ -501,7 +436,6 @@ pub enum StateOperation {
 }
 
 impl StateOperation {
-    /// The `gh pr`/`gh issue` subcommand that performs this transition.
     fn subcommand(self) -> &'static str {
         match self {
             StateOperation::Close => "close",
@@ -510,20 +444,16 @@ impl StateOperation {
     }
 }
 
-/// One mutating GitHub action. The tag mirrors the protocol payload so the api
-/// layer can convert a wire action into this by a JSON round-trip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GithubAction {
     Merge {
         number: u64,
         strategy: MergeStrategy,
-        // Optional squash/merge commit text; `gh`'s defaults when absent.
         subject: Option<String>,
         body: Option<String>,
         #[serde(rename = "deleteBranch")]
         delete_branch: Option<bool>,
-        /// Merge with administrator rights, bypassing branch rules (`--admin`).
         #[serde(default)]
         admin: Option<bool>,
     },
@@ -534,7 +464,6 @@ pub enum GithubAction {
     },
     Reply {
         number: u64,
-        // Keep the wire name camelCase; `rename_all` skips struct-variant fields.
         #[serde(rename = "commentId")]
         comment_id: u64,
         body: String,
@@ -565,14 +494,12 @@ pub enum GithubAction {
         number: u64,
         branch: String,
     },
-    /// Resolve or reopen one review conversation.
     ResolveThread {
         number: u64,
         #[serde(rename = "threadId")]
         thread_id: String,
         resolved: bool,
     },
-    /// Open a new review conversation on one line of the pull request's diff.
     ReviewComment {
         number: u64,
         path: String,
@@ -583,7 +510,6 @@ pub enum GithubAction {
 }
 
 impl GithubAction {
-    /// The pull request this action targets.
     pub fn number(&self) -> u64 {
         match self {
             GithubAction::Merge { number, .. }
@@ -634,9 +560,6 @@ enum CachedResource {
     RepositoryOverview(RepositoryOverview),
 }
 
-/// The cheap identity-plus-state read behind the in-chat PR card. Unlike the
-/// list reads, `pr view` answers for open, closed, and merged pull requests,
-/// which is what lets a card survive its PR leaving the open list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestBrief {
@@ -647,8 +570,6 @@ pub struct PullRequestBrief {
     pub head_branch: String,
     pub head_sha: String,
     pub url: String,
-    /// GitHub computes this lazily: `unknown` right after a push is normal and
-    /// never reads as a conflict.
     #[serde(default = "unknown_mergeability")]
     pub mergeability: Mergeability,
     pub repository: GithubRepository,
@@ -678,7 +599,6 @@ struct RawOpenPullRequest {
     is_cross_repository: bool,
 }
 
-/// An open pull request found for a head branch of the repository itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchPullRequest {
     pub number: u64,
@@ -686,12 +606,10 @@ pub struct BranchPullRequest {
     pub url: String,
     pub is_draft: bool,
     pub head_branch: String,
-    /// GitHub's head commit; empty when it did not say.
     pub head_sha: String,
     pub base: String,
 }
 
-/// A pull request's head commit and base as GitHub reports them.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestReadBack {
@@ -701,7 +619,6 @@ pub struct PullRequestReadBack {
     pub base: String,
 }
 
-/// What [`GithubSurface::create_pull_request`] opens.
 #[derive(Debug, Clone, Copy)]
 pub struct PullRequestCreate<'a> {
     pub head: &'a str,
@@ -711,10 +628,8 @@ pub struct PullRequestCreate<'a> {
     pub draft: bool,
 }
 
-/// Why `gh pr create` did not open a pull request. The text is `gh`'s own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PullRequestCreateFailure {
-    /// It ran out of time and was stopped; whether GitHub opened one is unknown.
     TimedOut,
     NoCommits(String),
     AlreadyExists(String),
@@ -727,7 +642,6 @@ struct CacheEntry {
     resource: CachedResource,
 }
 
-/// What [`GithubSurface::connect_repository`] did, beyond succeeding.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectedRepository {
@@ -752,7 +666,6 @@ pub enum GithubSurfaceError {
     },
     #[error("could not resolve a GitHub repository for {workspace}: {detail}")]
     RepositoryResolution { workspace: String, detail: String },
-    /// GitHub throttled the call; try again after `retry_after`.
     #[error("GitHub rate limit during {operation}: {message}")]
     RateLimited {
         operation: &'static str,
@@ -764,9 +677,6 @@ pub enum GithubSurfaceError {
 }
 
 impl GithubSurfaceError {
-    /// What a person reads about this failure. The Display form names the
-    /// `gh` operation and quotes its stderr, which is what a log wants and
-    /// not what a dashboard should show.
     pub fn user_message(&self) -> String {
         const SIGN_IN: &str = "GitHub needs you to sign in again. Run gh auth login in a terminal, then try again.";
         match self {
@@ -799,20 +709,11 @@ impl GithubSurfaceError {
     }
 }
 
-/// A discovered `gh` installation and its current authentication state.
-///
-/// The status is retained so normal reads do not rerun `gh auth status` on
-/// every panel refresh. Call [`GithubSurface::refresh_availability`] when the
-/// user completes `gh auth login` or asks to probe again.
 pub struct GithubSurface {
     binary: Option<PathBuf>,
     availability: Mutex<GithubAvailability>,
     cache_ttl: Duration,
     cache: Mutex<HashMap<CacheKey, CacheEntry>>,
-    /// Repository resolution per workspace path, bounded by the same TTL as
-    /// the read caches. Resolution spawns several `git` subprocesses and
-    /// sometimes `gh repo set-default --view`; every surface read resolves,
-    /// so an uncached resolution made each pane open pay that several times.
     resolutions: Mutex<ResolutionCache>,
     command_timeout: Duration,
 }
@@ -888,8 +789,6 @@ impl GithubSurface {
     }
 
     pub fn invalidate_repository(&self, workspace: &Path) {
-        // Drop the resolution first: the re-resolve below must read the
-        // workspace's remotes as they are now, not serve the cached answer.
         if let Ok(repository) = self.resolve_repository_fresh(workspace) {
             let selector = repository.selector();
             self.cache
@@ -899,19 +798,6 @@ impl GithubSurface {
         }
     }
 
-    /// Point a workspace at `remote_url` so the GitHub surface can resolve it.
-    ///
-    /// Two setups reach here, and both are ordinary rather than exceptional: a
-    /// folder that was never a git repository, and a repository with no GitHub
-    /// remote. The caller validates the URL before this runs — nothing here
-    /// interpolates user text into a git flag position.
-    ///
-    /// The workspace must be the repository root itself, not merely inside
-    /// one: a folder nested in someone else's checkout gets its own
-    /// repository rather than repointing that checkout's `origin`.
-    ///
-    /// Returns the resolved repository, so a caller can only report success
-    /// once the surface genuinely sees the repository it asked for.
     pub fn connect_repository(
         &self,
         workspace: &Path,
@@ -942,8 +828,6 @@ impl GithubSurface {
             });
         }
 
-        // A stale negative is the failure mode this guards: the pane would keep
-        // reporting "not connected" against a workspace that now resolves.
         self.cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -969,14 +853,6 @@ impl GithubSurface {
             })
     }
 
-    /// Resolve the repository from the workspace itself; callers cannot supply
-    /// an arbitrary `owner/repo` string.
-    ///
-    /// Successful resolutions are cached per workspace for the cache TTL: the
-    /// resolution itself spawns `git` subprocesses and sometimes
-    /// `gh repo set-default --view`, and every surface read resolves first.
-    /// [`Self::invalidate_repository`] and [`Self::connect_repository`] drop
-    /// the cached resolution so a refresh or a reconnect is genuinely fresh.
     pub fn resolve_repository(
         &self,
         workspace: &Path,
@@ -988,8 +864,6 @@ impl GithubSurface {
         self.resolve_and_store_repository(workspace, generation)
     }
 
-    /// Writes must use the workspace's current Git configuration. Advancing
-    /// the generation also prevents an older read from restoring stale identity.
     fn resolve_repository_fresh(
         &self,
         workspace: &Path,
@@ -1119,9 +993,6 @@ impl GithubSurface {
         Ok(pull_requests)
     }
 
-    /// Load the wider rich slice used to arm background CI notifications.
-    /// This stays separate from [`Self::list_prs`] so the interactive GitHub
-    /// pane never waits for the notification poller's larger GraphQL query.
     pub fn list_prs_for_polling(
         &self,
         workspace: &Path,
@@ -1152,11 +1023,6 @@ impl GithubSurface {
         Ok(pull_requests)
     }
 
-    /// Overlay the expensive computed fields (review decision, mergeability,
-    /// merge-state, check rollup) onto the newest [`PR_ENRICH_LIMIT`] pull
-    /// requests. GitHub prices these per PR in its GraphQL budget and answers
-    /// 502/504 once enough pull requests carry checks, so the rich read is
-    /// bounded and its failure degrades the list instead of erroring it.
     fn enrich_prs(
         &self,
         workspace: &Path,
@@ -1201,9 +1067,6 @@ impl GithubSurface {
         self.pr_detail_in(workspace, &repository, number)
     }
 
-    /// [`Self::pr_detail`] of a named repository rather than the one the
-    /// workspace resolves to now. A review job reads the PR it was started for
-    /// even after the checkout switches to a fork.
     pub fn pr_detail_in(
         &self,
         workspace: &Path,
@@ -1240,12 +1103,6 @@ impl GithubSurface {
         Ok(pull_request)
     }
 
-    /// Where a pull request's head and base point right now. Never cached: a
-    /// review job is keyed by the head it reviews, so a stale head would
-    /// review the wrong commit.
-    /// Each open pull request's head, draft state and author: what
-    /// auto-review compares between polls. Never cached, so a push shows up
-    /// on the next read.
     pub fn list_open_heads(&self, workspace: &Path) -> Result<Vec<OpenPullRequestHead>, GithubSurfaceError> {
         self.require_binary()?;
         let repository = self.resolve_repository(workspace)?;
@@ -1273,7 +1130,6 @@ impl GithubSurface {
             .collect())
     }
 
-    /// The login of the account `gh` is signed in as, on the workspace's host.
     pub fn viewer_login(&self, workspace: &Path) -> Result<String, GithubSurfaceError> {
         self.require_binary()?;
         let repository = self.resolve_repository(workspace)?;
@@ -1345,8 +1201,6 @@ impl GithubSurface {
             base_ref: raw.base_ref_name,
             is_draft: raw.is_draft,
             author: raw.author.map(|author| author.login),
-            // Only an explicit CLOSED or MERGED closes it: an older read
-            // without the field stays open, as before.
             is_open: !raw.state.is_some_and(|state| matches!(state.to_ascii_uppercase().as_str(), "CLOSED" | "MERGED")),
         })
     }
@@ -1457,8 +1311,6 @@ impl GithubSurface {
         Ok(issue)
     }
 
-    /// One issue by repository, from any directory: a trail's issue need not
-    /// belong to an open project. Not cached; callers decide when to re-read.
     pub fn read_issue(&self, cwd: &Path, repository: &GithubRepository, number: u64) -> Result<IssueRead, GithubSurfaceError> {
         self.require_binary()?;
         let bytes = self.run_gh(
@@ -1478,7 +1330,6 @@ impl GithubSurface {
         parse_issue_read(&bytes)
     }
 
-    /// The issues a pull request closes when it merges, as URLs.
     pub fn pr_closing_issues(&self, cwd: &Path, repository: &GithubRepository, number: u64) -> Result<Vec<String>, GithubSurfaceError> {
         self.require_binary()?;
         let bytes = self.run_gh(
@@ -1548,9 +1399,6 @@ impl GithubSurface {
         Ok(overview)
     }
 
-    /// The light per-PR read for attached-chat cards: identity, state, and
-    /// head. `gh pr view` covers open, closed, and merged pull requests, so a
-    /// card never depends on the open-only list.
     pub fn pr_brief(
         &self,
         workspace: &Path,
@@ -1591,7 +1439,6 @@ impl GithubSurface {
             head_branch: raw.head_ref_name,
             head_sha: raw.head_ref_oid,
             url: raw.url,
-            // A value this build does not know is not a conflict either.
             mergeability: raw.mergeable.as_deref().and_then(|value| parse_mergeability(value).ok()).unwrap_or(Mergeability::Unknown),
             repository,
         };
@@ -1621,9 +1468,6 @@ impl GithubSurface {
         if let Some(CachedResource::Checks(checks)) = self.cached(&key) {
             return Ok(checks);
         }
-        // `gh pr checks` intentionally exits nonzero when checks are pending or
-        // failing. A nonempty JSON document is still a successful read, and a
-        // branch with no checks at all is an empty result, not an error.
         let bytes = match self.run_gh(
             workspace,
             "pr checks",
@@ -1674,8 +1518,6 @@ impl GithubSurface {
         self.pr_review_threads_in(workspace, &repository, number)
     }
 
-    /// Every review on a pull request: id, URL and body. Never cached: a
-    /// post retry reads it to find a review that already went through.
     pub fn pr_reviews(
         &self,
         workspace: &Path,
@@ -1690,10 +1532,6 @@ impl GithubSurface {
             .collect())
     }
 
-    /// Post one pull-request review. Only a
-    /// [`crate::reviews::post::ReviewPayload`] can be posted, and its event is
-    /// always `COMMENT`: approving or requesting changes cannot be expressed
-    /// here. The payload goes through a private temporary file.
     pub fn create_pr_review(
         &self,
         workspace: &Path,
@@ -1711,14 +1549,10 @@ impl GithubSurface {
         file.flush()?;
         let endpoint = format!("repos/{}/{}/pulls/{number}/reviews", repository.owner, repository.name);
         let posted = self.review_api(workspace, repository, "post review", "POST", &endpoint, Some(file.path()));
-        // Whatever happened, the pull request's threads may have changed.
         self.invalidate_action_resources(repository, number);
         Ok(parse_json::<RawPostedReview>("posted review", &posted?)?.found())
     }
 
-    /// The inline comments of one review, with the lines they sit on. The
-    /// review's own comments endpoint leaves out `line` and `side`, so this
-    /// reads the pull request's comments and keeps that review's.
     pub fn pr_review_comments(
         &self,
         workspace: &Path,
@@ -1744,10 +1578,6 @@ impl GithubSurface {
             .collect())
     }
 
-    /// One `gh api --include` call for posting reviews: the body of a 2xx
-    /// answer. A rate limit comes back as [`GithubSurfaceError::RateLimited`]
-    /// with the wait GitHub asked for, any other HTTP error as
-    /// `CommandFailed` naming its status.
     fn review_api(
         &self,
         workspace: &Path,
@@ -1771,15 +1601,10 @@ impl GithubSurface {
             args.push("--input".to_owned());
             args.push(input.to_string_lossy().into_owned());
         }
-        // `--include` prints the status and headers even for an error, so a
-        // failed call still says why; only a call with no answer at all (no
-        // network, a timeout) fails as a command.
         let output = self.run_gh(workspace, operation, &args, true)?;
         http_body(operation, &output, unix_now())
     }
 
-    /// Every page of a list, 100 at a time. Pages are read one by one rather
-    /// than with `--paginate`, so each page's headers are seen.
     fn review_api_pages<T: serde::de::DeserializeOwned>(
         &self,
         workspace: &Path,
@@ -1809,8 +1634,6 @@ impl GithubSurface {
         Ok(items)
     }
 
-    /// [`Self::pr_review_threads`] of a named repository. See
-    /// [`Self::pr_detail_in`].
     pub fn pr_review_threads_in(
         &self,
         workspace: &Path,
@@ -1860,12 +1683,6 @@ impl GithubSurface {
         Ok(threads)
     }
 
-    /// Fetch one image or video a GitHub body refers to.
-    ///
-    /// The webview loads public media itself; this is the path for what it
-    /// cannot: an attachment on a private repository, or a video GitHub serves
-    /// as `application/octet-stream`. See [`media_access`] for which hosts are
-    /// reachable and which ever see the token.
     pub fn media(&self, workspace: &Path, url: &str) -> Result<GithubMedia, GithubSurfaceError> {
         let refused = |detail: &str| GithubSurfaceError::CommandFailed {
             operation: "load media",
@@ -1890,7 +1707,6 @@ impl GithubSurface {
         let repository_host = repository.host.clone();
         let client = reqwest::blocking::Client::builder()
             .timeout(MEDIA_TIMEOUT)
-            // Every hop is held to the same host rule as the first address.
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() > 5 || media_access(attempt.url(), &repository_host).is_none() {
                     attempt.stop()
@@ -1921,9 +1737,6 @@ impl GithubSurface {
         Ok(GithubMedia { mime_type: mime_type.into(), bytes })
     }
 
-    /// The merge strategies the repository permits. A separate `gh api` read so
-    /// the merge confirmation can offer only the allowed choices; the reader
-    /// never widens what `gh pr merge` will actually accept.
     pub fn merge_config(&self, workspace: &Path) -> Result<MergeConfig, GithubSurfaceError> {
         self.require_binary()?;
         let repository = self.resolve_repository(workspace)?;
@@ -1940,8 +1753,6 @@ impl GithubSurface {
             squash: raw.allow_squash_merge,
             rebase: raw.allow_rebase_merge,
         };
-        // GitHub does not report a default merge method; squash is the
-        // community-common default, so prefer it when the repo allows it.
         let default_strategy = if strategies.squash {
             MergeStrategy::Squash
         } else if strategies.merge {
@@ -1985,24 +1796,16 @@ impl GithubSurface {
         Ok(format!("Commented on PR #{number}."))
     }
 
-    /// Execute one mutating action through `gh`. Every invocation is an argv
-    /// array; a `gh` refusal (branch protection, required reviews, conflicts)
-    /// propagates verbatim and is never retried.
     pub fn act(&self, workspace: &Path, action: &GithubAction) -> Result<String, GithubSurfaceError> {
         self.require_binary()?;
         let repository = self.resolve_repository_fresh(workspace)?;
         self.act_in(workspace, repository, action)
     }
 
-    /// The repository a write would target right now, resolved fresh from the
-    /// workspace's Git configuration. `github_policy` binds an approval to it.
     pub fn approval_repository(&self, workspace: &Path) -> Result<GithubRepository, GithubSurfaceError> {
         self.resolve_repository_fresh(workspace)
     }
 
-    /// The open pull requests whose head is `branch` in `repository` itself,
-    /// oldest first, whatever their base. A pull request from a fork with the
-    /// same branch name is not one of them.
     pub fn open_pull_requests_for_head(
         &self,
         workspace: &Path,
@@ -2045,8 +1848,6 @@ impl GithubSurface {
         Ok(own)
     }
 
-    /// GitHub's head commit and base for pull request `number` in
-    /// `repository`, read with `gh pr view`.
     pub fn pull_request_read_back(
         &self,
         workspace: &Path,
@@ -2070,9 +1871,6 @@ impl GithubSurface {
         parse_json("pull request head", &bytes)
     }
 
-    /// The commit `branch` is at in `repository` on GitHub, read with
-    /// `gh api`, or `None` when GitHub has no such branch. GitHub answers this,
-    /// not the checkout's Git configuration.
     pub fn branch_head(
         &self,
         workspace: &Path,
@@ -2106,9 +1904,6 @@ impl GithubSurface {
         }
     }
 
-    /// The default branch of `repository` as GitHub names it, read with
-    /// `gh api repos/{owner}/{repo}`, or `None` when GitHub names none (an
-    /// empty repository). The caller checks the name before using it.
     pub fn default_branch(&self, workspace: &Path, repository: &GithubRepository) -> Result<Option<String>, GithubSurfaceError> {
         #[derive(Deserialize)]
         struct Repository {
@@ -2125,9 +1920,6 @@ impl GithubSurface {
         Ok(parse_json::<Repository>("default branch", &bytes)?.default_branch.filter(|name| !name.is_empty()))
     }
 
-    /// `gh pr create` for a head branch of `repository` itself. The title is one
-    /// argument and the body goes on stdin; no shell is involved. Answers what
-    /// `gh` printed on success.
     pub fn create_pull_request(
         &self,
         workspace: &Path,
@@ -2168,8 +1960,6 @@ impl GithubSurface {
         }))
     }
 
-    /// [`Self::act`] for an approved action: the workspace must still resolve
-    /// to the repository the approval named, or nothing runs.
     pub fn act_approved(
         &self,
         workspace: &Path,
@@ -2207,8 +1997,6 @@ impl GithubSurface {
                 delete_branch,
                 admin,
             } => {
-                // Optional commit text rides `--subject`/`--body`; the branch
-                // cleanup rides `--delete-branch` (issue #1028 slice 5).
                 let mut args = vec![
                     "pr".into(),
                     "merge".into(),
@@ -2364,10 +2152,6 @@ impl GithubSurface {
                 Ok(format!("Marked PR #{number} ready for review."))
             }
             GithubAction::RestoreBranch { number, branch } => {
-                // Recreate the head branch at its head SHA, the same call
-                // GitHub's own "Restore branch" button makes. Only the PR's own
-                // same-repository head branch may be recreated: the name comes
-                // from the client, so it is checked against what GitHub reports.
                 let head = self.pr_restorable_head(workspace, &selector, *number)?;
                 if head.is_cross_repository {
                     return Err(GithubSurfaceError::CommandFailed {
@@ -2402,9 +2186,6 @@ impl GithubSurface {
                 Ok(format!("Restored branch {branch}."))
             }
             GithubAction::ResolveThread { number, thread_id, resolved } => {
-                // The id is a GraphQL node id handed back by the thread read.
-                // It travels as a variable, never spliced into the query, and
-                // anything that is not an opaque id is refused before `gh` runs.
                 if !valid_node_id(thread_id) {
                     return Err(GithubSurfaceError::CommandFailed {
                         operation: "resolve conversation",
@@ -2439,8 +2220,6 @@ impl GithubSurface {
                         stderr: "A review comment needs a file and a line.".into(),
                     });
                 }
-                // A line comment is anchored to a commit; use the head GitHub
-                // reports right now so the comment lands on the current diff.
                 let head_sha = self.pr_head_sha(workspace, &selector, *number)?;
                 self.run_gh(
                     workspace,
@@ -2474,7 +2253,6 @@ impl GithubSurface {
         result
     }
 
-    /// Re-run only the failed workflow runs on the pull request's head branch.
     fn rerun_failed(
         &self,
         workspace: &Path,
@@ -2522,13 +2300,8 @@ impl GithubSurface {
                 ],
                 false,
             )?;
-            // A later rerun may still fail, but this one has already queued
-            // work. Drop every stale PR view before returning that refusal.
             self.invalidate_action_resources_for_selector(selector, number);
         }
-        // The re-run makes the checks queue again; drop the stale cached rollup
-        // so the very next read (and the poller re-arm in the api layer) sees
-        // the runs return to "running".
         self.invalidate_checks(workspace, number);
         let count = failed.len();
         Ok(format!(
@@ -2537,17 +2310,11 @@ impl GithubSurface {
         ))
     }
 
-    /// Resolve the current workspace host before Outgoing asks for approval.
     pub(crate) fn outgoing_host(&self, workspace: &Path) -> Result<String, GithubSurfaceError> {
         self.resolve_repository_fresh(workspace)
             .map(|repository| repository.host)
     }
 
-    /// Outgoing names an explicit repository and pins its host in the approval.
-    /// The same request builder handles comments from the GitHub pane.
-    ///
-    /// Callable only after Outgoing's own approval: `outgoing::send` holds the
-    /// approved, digest-checked record and is the gate for this write.
     pub fn post_outgoing(
         &self,
         host: &str,
@@ -2572,7 +2339,6 @@ impl GithubSurface {
             name: name.into(),
         };
         let bytes = self.write_comment(&std::env::temp_dir(), &repository, action);
-        // Even an ambiguous failure can invalidate cached comment lists.
         self.invalidate_action_resources_for_selector(&repository.selector(), action.number());
         let value: serde_json::Value = parse_json("created comment", &bytes?)?;
         let id = value
@@ -2585,8 +2351,6 @@ impl GithubSurface {
                     "no comment id; check GitHub before retrying",
                 )
             })?;
-        // Exit 0 and a positive id prove the write. A renamed/transferred repo
-        // can change html_url; missing/unsafe URLs must not enable a duplicate.
         let reply = matches!(action, GithubAction::Reply { .. });
         let (permalink, warning) = match value.get("html_url").and_then(serde_json::Value::as_str) {
             Some(url) if valid_comment_url(url, &repository, id, reply) => (url.to_owned(), None),
@@ -2678,9 +2442,6 @@ impl GithubSurface {
         Self::finish_gh(command, operation, accept_nonzero_json, timeout)
     }
 
-    /// [`Self::run_gh`] for a call that names its repository host-qualified:
-    /// `GH_HOST` and `GH_REPO` are removed from the child's environment so
-    /// nothing outside the arguments picks the repository.
     fn run_gh_pinned(
         &self,
         workspace: &Path,
@@ -2748,9 +2509,6 @@ impl GithubSurface {
             );
     }
 
-    /// A completed write changes every cached view of its pull request. Clear
-    /// them together so the UI's immediate refresh and a re-run's poller
-    /// re-arm observe GitHub instead of a pre-write 15-second cache entry.
     fn invalidate_action_resources(&self, repository: &GithubRepository, number: u64) {
         self.invalidate_action_resources_for_selector(&repository.selector(), number);
     }
@@ -2873,9 +2631,6 @@ struct RawComment {
     url: String,
 }
 
-/// `gh pr view --json commits` names the author fields `login`/`name`, and a
-/// commit whose email GitHub cannot map to an account carries an empty login.
-/// Falling back to the git name keeps the row attributed instead of blank.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawCommitAuthor {
@@ -2918,8 +2673,6 @@ struct RawPullRequestSummary {
     is_draft: bool,
     author: Option<RawActor>,
     head_ref_name: String,
-    // The computed fields are absent from the cheap base list read; their
-    // defaults are the honest "not fetched" readings.
     #[serde(default)]
     review_decision: String,
     #[serde(default)]
@@ -3181,8 +2934,6 @@ struct RawReviewReply {
     id: String,
 }
 
-// GitHub's REST API returns snake_case, unlike the `gh --json` reads elsewhere
-// in this module, so these field names map directly with no rename.
 #[derive(Debug, Default, Deserialize)]
 struct RawRepositorySettings {
     #[serde(default)]
@@ -3191,7 +2942,6 @@ struct RawRepositorySettings {
     allow_squash_merge: bool,
     #[serde(default)]
     allow_rebase_merge: bool,
-    /// Present only for an authenticated viewer.
     #[serde(default)]
     permissions: Option<RawRepositoryPermissions>,
 }
@@ -3211,9 +2961,6 @@ struct RawWorkflowRun {
 }
 
 impl RawWorkflowRun {
-    /// A completed run counts as "failed" for re-run purposes when GitHub gave
-    /// it a non-success terminal conclusion. Runs still in flight (empty
-    /// conclusion) are left alone — there is nothing to re-run yet.
     fn is_failed(&self) -> bool {
         matches!(
             self.conclusion.as_deref(),
@@ -3293,8 +3040,6 @@ impl From<RawActor> for GithubActor {
 
 impl From<RawPullRequestCommit> for PullRequestCommit {
     fn from(raw: RawPullRequestCommit) -> Self {
-        // Seven is what GitHub's own UI shows, and `git log --abbrev-commit`
-        // agrees on every repository small enough to matter here.
         let abbreviated_oid = raw.oid.chars().take(7).collect();
         Self {
             oid: raw.oid,
@@ -3461,20 +3206,12 @@ impl TryFrom<RawReviewThread> for ReviewThread {
     }
 }
 
-/// A GraphQL node id: opaque, but only ever base64-ish characters.
 fn valid_node_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '=' | '+' | '/'))
 }
 
-/// Whether the pane may pull `url` through the backend, and whether the
-/// signed-in token may ride along.
-///
-/// Only https on a GitHub-owned host is fetched at all, so the method is not a
-/// general proxy. The token is narrower still: it goes to the repository's own
-/// host and to `raw.githubusercontent.com`, never to a storage or CDN host,
-/// which are reached through signed redirects instead.
 fn media_access(url: &reqwest::Url, repository_host: &str) -> Option<bool> {
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return None;
@@ -3493,17 +3230,12 @@ fn media_access(url: &reqwest::Url, repository_host: &str) -> Option<bool> {
     if host == "github.com" || host.ends_with(".githubusercontent.com") || host.ends_with(".githubassets.com") {
         return Some(false);
     }
-    // Where github.com redirects a public attachment: GitHub's own storage
-    // buckets, named `github-production-…`.
     if host.starts_with("github-production-") && host.ends_with(".s3.amazonaws.com") {
         return Some(false);
     }
     None
 }
 
-/// The media type of `bytes`, from its own leading bytes rather than a header
-/// or a file name. `None` means "not an image or video the pane shows", which
-/// is what keeps an HTML or SVG payload out of a blob URL.
 pub fn sniff_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
@@ -3544,8 +3276,6 @@ fn unix_now() -> u64 {
         .unwrap_or_default()
 }
 
-/// What `gh api --include` printed: the status line, the headers, a blank
-/// line, then the body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HttpReply {
     pub status: u16,
@@ -3584,10 +3314,6 @@ impl HttpReply {
         self.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
     }
 
-    /// How long GitHub asked to wait, when this is a rate limit: a 403 or
-    /// 429 with `Retry-After`, with no requests left (wait for the reset), or
-    /// saying so (at least a minute, as GitHub documents). A 403 that is none
-    /// of those is a refusal.
     pub(crate) fn rate_limit_wait(&self, message: &str, now: u64) -> Option<Duration> {
         if !matches!(self.status, 403 | 429) {
             return None;
@@ -3607,7 +3333,6 @@ impl HttpReply {
     }
 }
 
-/// The body of a 2xx reply, or the error it is.
 pub(crate) fn http_body(operation: &'static str, output: &[u8], now: u64) -> Result<Vec<u8>, GithubSurfaceError> {
     let reply = HttpReply::parse(output).ok_or_else(|| malformed(operation, "gh printed no HTTP status"))?;
     if (200..300).contains(&reply.status) {
@@ -3620,7 +3345,6 @@ pub(crate) fn http_body(operation: &'static str, output: &[u8], now: u64) -> Res
         .and_then(|message| message.as_str())
         .map(str::to_owned)
         .unwrap_or_else(|| String::from_utf8_lossy(&reply.body).trim().to_owned());
-    // A 422 says which comment GitHub could not place.
     let details: Vec<String> = json
         .as_ref()
         .and_then(|value| value.get("errors"))
@@ -3687,7 +3411,6 @@ fn malformed(resource: &'static str, detail: impl Into<String>) -> GithubSurface
     }
 }
 
-/// A provider-issued comment link may use a renamed or transferred repository.
 fn valid_comment_url(url: &str, repository: &GithubRepository, id: u64, reply: bool) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else {
         return false;
@@ -3718,7 +3441,6 @@ fn valid_comment_url(url: &str, repository: &GithubRepository, id: u64, reply: b
         && valid_path
 }
 
-/// The lowercase word for a merge strategy, used in confirmation statements.
 pub fn strategy_label(strategy: MergeStrategy) -> &'static str {
     match strategy {
         MergeStrategy::Merge => "merge",
@@ -3727,7 +3449,6 @@ pub fn strategy_label(strategy: MergeStrategy) -> &'static str {
     }
 }
 
-/// The human phrase for a review event, used in confirmation statements.
 pub fn review_label(event: ReviewEvent) -> &'static str {
     match event {
         ReviewEvent::Approve => "approval",
@@ -3907,15 +3628,10 @@ fn pr_list_args(repository: &GithubRepository, fields: &str, limit: &str) -> Vec
     ]
 }
 
-/// Run a command to completion within `timeout`, capturing output. `Ok(None)`
-/// means the deadline expired and the child was killed. Readers drain the
-/// pipes on their own threads so a chatty child cannot deadlock the wait.
 fn run_with_timeout(command: Command, timeout: Duration) -> std::io::Result<Option<Output>> {
     run_with_timeout_and_input(command, None, timeout)
 }
 
-/// [`run_with_timeout`] with `input` written to the child's stdin from its own
-/// thread, then closed. Without input, stdin is null.
 fn run_with_timeout_and_input(
     mut command: Command,
     input: Option<Vec<u8>>,
@@ -3930,9 +3646,6 @@ fn run_with_timeout_and_input(
         .stderr(Stdio::piped())
         .spawn()?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        // A child that never reads must not block the deadline below. A failed
-        // write means the child closed its input; its exit status and stderr
-        // say why, so the write error itself adds nothing.
         std::thread::spawn(move || stdin.write_all(&input).unwrap_or_default());
     }
     let mut stdout_pipe = child.stdout.take().expect("stdout is piped");
@@ -3955,10 +3668,6 @@ fn run_with_timeout_and_input(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            // The readers are deliberately not joined: a grandchild that
-            // inherited the pipe (credential helper, `sleep` in tests) keeps
-            // it open past the kill, and the whole point here is to return at
-            // the deadline. The threads end when the pipe finally closes.
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(25));
@@ -4004,9 +3713,6 @@ fn ensure_git_repository(workspace: &Path) -> Result<(), GithubSurfaceError> {
     }
 }
 
-/// Git's push destination precedence is branch.pushRemote, then
-/// remote.pushDefault, then the branch's upstream remote. Keep that ordering
-/// before consulting `gh`'s per-repository default.
 fn branch_remote_candidates(workspace: &Path) -> Vec<String> {
     let Some(branch) = git_stdout(workspace, ["symbolic-ref", "--quiet", "--short", "HEAD"]) else {
         return Vec::new();
@@ -4027,8 +3733,6 @@ fn branch_remote_candidates(workspace: &Path) -> Vec<String> {
     remotes
 }
 
-/// The remote a PR checkout fetches from: the branch's push/upstream remote
-/// when one is configured, falling back to `origin`.
 pub fn resolve_remote_name(workspace: &Path) -> String {
     branch_remote_candidates(workspace)
         .into_iter()
@@ -4042,13 +3746,6 @@ fn repository_for_remote(workspace: &Path, remote: &str) -> Option<GithubReposit
     parse_remote_url(&url)
 }
 
-/// `true` when `workspace` is itself a repository root.
-///
-/// `rev-parse --git-dir` succeeds from any subdirectory by walking up, which
-/// is right for reads and wrong for writes — `connect_workspace_folder` stores
-/// a non-root selection as a plain folder, so treating an ancestor's
-/// repository as this workspace's would mutate a different project. Mirrors
-/// `git::validate_repo`.
 fn is_git_root(workspace: &Path) -> bool {
     let Some(root) = git_stdout(workspace, ["rev-parse", "--show-toplevel"]) else {
         return false;
@@ -4116,7 +3813,6 @@ pub(crate) fn parse_remote_url(value: &str) -> Option<GithubRepository> {
     let value = value.trim().trim_end_matches('/').trim_end_matches(".git");
     if let Some((_, rest)) = value.split_once("://") {
         let (authority, path) = rest.split_once('/')?;
-        // An empty authority is a local URL such as file:///path/to/repo.
         if authority.is_empty() {
             return None;
         }
@@ -4124,7 +3820,6 @@ pub(crate) fn parse_remote_url(value: &str) -> Option<GithubRepository> {
         return parse_repository_selector(&format!("{host}/{path}"));
     }
 
-    // scp-style Git URL: git@github.com:owner/repository.git
     if let Some((authority, path)) = value.split_once(':') {
         if authority.contains('@') && !path.starts_with('/') {
             let host = authority.rsplit('@').next()?;
@@ -4206,10 +3901,6 @@ mod tests {
         fs::write(directory.path().join("fixture-root"), fixtures.to_str().unwrap()).unwrap();
         fs::write(directory.path().join("auth-exit"), if authenticated { "0" } else { "1" }).unwrap();
         fs::write(directory.path().join("default-repository"), default_repository.unwrap_or("")).unwrap();
-        // A newly written executable can race another test's fork on Linux:
-        // an inherited writer briefly prevents exec even after fs::write
-        // returned. Keep executable bytes immutable; only this test's data
-        // and invocation log live in its temporary directory.
         symlink(fixtures.join("fake-gh.sh"), directory.path().join("gh")).unwrap();
         directory
     }
@@ -4307,7 +3998,6 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let fake = fake_gh(true, None);
         let surface = GithubSurface::discover_on_path(fake.path());
-        // The reported failure: a folder that was never a git repository.
         assert!(surface.resolve_repository(folder.path()).is_err());
 
         let connected = surface
@@ -4334,13 +4024,11 @@ mod tests {
         let fake = fake_gh(true, None);
         let surface = GithubSurface::discover_on_path(fake.path());
 
-        // `rev-parse --git-dir` walks up and would hand back the outer repo.
         let connected = surface
             .connect_repository(&nested, "https://github.com/inner/thing.git")
             .unwrap();
         assert!(connected.initialized);
         assert_eq!(connected.repository, expected("inner", "thing"));
-        // The outer project keeps the remote it had.
         assert_eq!(
             surface.resolve_repository(outer.path()).unwrap(),
             expected("outer", "project")
@@ -4363,7 +4051,6 @@ mod tests {
         assert!(!connected.initialized);
         assert!(connected.replaced_remote);
         assert_eq!(connected.repository, expected("new", "name"));
-        // A stale cached resolution here would keep the pane on the old repo.
         assert_eq!(
             surface.resolve_repository(repository.path()).unwrap(),
             expected("new", "name")
@@ -4406,8 +4093,6 @@ mod tests {
             repository.path(),
             &["config", "--unset", "branch.main.pushRemote"],
         );
-        // Within the TTL the resolution is cached; the explicit refresh path
-        // is what makes a config change visible without waiting for expiry.
         surface.invalidate_repository(repository.path());
         assert_eq!(
             surface.resolve_repository(repository.path()).unwrap(),
@@ -4554,13 +4239,10 @@ mod tests {
         assert_eq!(detail.comments[0].author.as_ref().unwrap().login, "maintainer");
         assert_eq!(detail.labels[0].name, "bug");
         assert_eq!((detail.additions, detail.deletions, detail.changed_files), (18, 4, 2));
-        // Commits ride the same `pr view` read the pane already pays for.
         assert_eq!(detail.commits.len(), 2);
         assert_eq!(detail.commits[0].abbreviated_oid, "8f2a1c9");
         assert_eq!(detail.commits[0].message_headline, "fix(review): honour the requested changes");
         assert_eq!(detail.commits[0].authors[0].login, "review-author");
-        // A commit GitHub cannot map to an account falls back to its git name
-        // rather than rendering an unattributed row.
         assert_eq!(detail.commits[1].authors[0].login, "Local Committer");
     }
 
@@ -4568,7 +4250,6 @@ mod tests {
     fn a_failed_enrichment_degrades_to_the_base_list() {
         let repository = repository_with_origin();
         let fake = fake_gh(true, None);
-        // The rich read answers what GitHub answers on large repositories.
         fs::write(fake.path().join("pr-list-rich-fail"), "").unwrap();
         let surface = GithubSurface::discover_on_path(fake.path());
         let pull_requests = surface.list_prs(repository.path()).unwrap();
@@ -4808,8 +4489,6 @@ mod tests {
         let first = surface.list_prs(repository.path()).unwrap();
         let second = surface.list_prs(repository.path()).unwrap();
         assert_eq!(first, second);
-        // One fresh load is two spawns: the cheap base list plus the bounded
-        // rich enrichment.
         assert_eq!(invocation_count(&fake, "pr list"), 2);
 
         surface.pr_detail(repository.path(), 103).unwrap();
@@ -4915,9 +4594,6 @@ mod tests {
 
     #[test]
     fn repository_resolution_is_cached_within_the_ttl() {
-        // No origin remote: resolution falls through to
-        // `gh repo set-default --view`, a logged fake invocation, so the
-        // resolution cache is observable by invocation count.
         let repository = repository();
         let fake = fake_gh(true, Some("fixture/project"));
         let surface = GithubSurface::discover_on_path(fake.path());
@@ -4963,8 +4639,8 @@ mod tests {
 
     #[test]
     fn a_failed_resolution_is_never_cached() {
-        let repository = repository(); // no origin remote
-        let fake = fake_gh(true, None); // and no gh default repository
+        let repository = repository();
+        let fake = fake_gh(true, None);
         let surface = GithubSurface::discover_on_path(fake.path());
         assert!(surface.resolve_repository(repository.path()).is_err());
         assert!(surface.resolve_repository(repository.path()).is_err());
@@ -4993,8 +4669,6 @@ mod tests {
         );
     }
 
-    /// Hold an actual resolution's completed subprocess result at the cache
-    /// insertion boundary, so invalidation races are deterministic without sleeps.
     fn defer_resolution_completion<'a>(
         surface: &'a GithubSurface,
         workspace: &'a Path,
@@ -5072,7 +4746,6 @@ mod tests {
                 rebase: false,
             }
         );
-        // Squash is allowed, so it is the preselected default.
         assert_eq!(config.default_strategy, MergeStrategy::Squash);
         assert!(invocations(&fake).contains("api repos/fixture/project"));
     }
@@ -5113,7 +4786,6 @@ mod tests {
     fn merge_propagates_a_branch_protection_refusal_verbatim() {
         let repository = repository_with_origin();
         let fake = fake_gh(true, None);
-        // Steer the shim to refuse the merge the way branch protection would.
         fs::write(fake.path().join("pr-merge-blocked"), "").unwrap();
         let surface = GithubSurface::discover_on_path(fake.path());
         let error = surface
@@ -5139,7 +4811,6 @@ mod tests {
             }
             other => panic!("expected a verbatim command failure, got {other:?}"),
         }
-        // The refusal is never retried: exactly one merge attempt was spawned.
         assert_eq!(invocation_count(&fake, "pr merge"), 1);
     }
 
@@ -5190,7 +4861,6 @@ mod tests {
         let surface = GithubSurface::discover_on_path(fake.path());
         let config = surface.merge_config(repository.path()).unwrap();
         assert!(!config.viewer_can_bypass);
-        // The strategies still come from the same read.
         assert_eq!(config.default_strategy, MergeStrategy::Squash);
     }
 
@@ -5363,7 +5033,6 @@ mod tests {
         let repository = repository_with_origin();
         let fake = fake_gh(true, None);
         let surface = GithubSurface::discover_on_path(fake.path());
-        // Approve with no body omits --body entirely.
         surface
             .act(
                 repository.path(),
@@ -5510,7 +5179,6 @@ mod tests {
         assert!(log.contains("resolveReviewThread(input:{threadId:$id}){thread{id,isResolved}}} -f id=PRRT_kwDOabc-123"), "{log}");
         assert!(log.contains("unresolveReviewThread(input:{threadId:$id}){thread{id,isResolved}}} -f id=PRRT_kwDOabc-123"), "{log}");
 
-        // The write dropped the cached threads, so the next read asks again.
         let before = invocation_count(&fake, "api graphql");
         surface.pr_review_threads(repository.path(), 103).unwrap();
         assert_eq!(invocation_count(&fake, "api graphql"), before + 1);
@@ -5585,16 +5253,13 @@ mod tests {
     #[test]
     fn media_is_fetched_only_from_github_and_the_token_stays_on_the_repository_host() {
         let access = |url: &str, host: &str| media_access(&reqwest::Url::parse(url).unwrap(), host);
-        // The repository's own host and raw files may carry the token.
         assert_eq!(access("https://github.com/user-attachments/assets/abc", "github.com"), Some(true));
         assert_eq!(access("https://raw.githubusercontent.com/o/r/main/a.png", "github.com"), Some(true));
         assert_eq!(access("https://github.example.test/o/r/assets/1/abc", "github.example.test"), Some(true));
-        // Storage and CDN hosts are reachable, without the token.
         assert_eq!(access("https://private-user-images.githubusercontent.com/1/a.png?jwt=x", "github.com"), Some(false));
         assert_eq!(access("https://camo.githubusercontent.com/abc", "github.com"), Some(false));
         assert_eq!(access("https://github-production-user-asset-6210df.s3.amazonaws.com/1/a.mp4?X-Amz-Signature=x", "github.com"), Some(false));
         assert_eq!(access("https://raw.githubusercontent.com/o/r/main/a.png", "github.example.test"), Some(false));
-        // Everything else is not fetched at all.
         for url in [
             "http://github.com/user-attachments/assets/abc",
             "https://example.com/a.png",
@@ -5660,8 +5325,6 @@ mod tests {
             .unwrap();
         assert!(message.contains("Re-running 1 failed run"));
         let log = invocations(&fake);
-        // Only the failed run (42) is re-run — the passing (43) and in-progress
-        // (44) runs are left alone.
         assert!(log.contains("run rerun 42 --repo fixture/project --failed"));
         assert!(!log.contains("run rerun 43"));
         assert!(!log.contains("run rerun 44"));
@@ -5708,18 +5371,6 @@ mod tests {
         assert_eq!(invocation_count(&fake, "run rerun"), 0);
     }
 
-    /// Timing eval, not a correctness gate: measures what a pane open pays
-    /// against a real checkout with a real, authenticated `gh`. Run with
-    ///
-    /// ```text
-    /// BRIDGE_GITHUB_EVAL_WORKSPACE=/path/to/checkout \
-    ///   cargo test -p bridge-core --lib eval_surface_open_latency -- --ignored --nocapture
-    /// ```
-    ///
-    /// The first sequence is a cold open (empty caches); the second is the
-    /// warm open a reader gets when they come back within the TTL. Without
-    /// the env var the test does nothing, so ordinary `cargo test` runs stay
-    /// hermetic.
     #[test]
     #[ignore = "measures a real gh against a real checkout; run with --ignored"]
     fn eval_surface_open_latency() {
@@ -5748,7 +5399,6 @@ mod tests {
     }
     #[test]
     fn the_pr_brief_field_list_is_unchanged() {
-        // Every chat PR card rides this call; `gh` refuses unknown fields.
         assert_eq!(PR_BRIEF_FIELDS, "number,title,state,isDraft,headRefName,headRefOid,url,mergeable");
         assert!(!PR_BRIEF_FIELDS.contains("closingIssuesReferences"));
     }

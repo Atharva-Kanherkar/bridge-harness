@@ -1,53 +1,23 @@
-//! The one definition of "the same claim" for memory writes and the packet.
-//!
-//! Lexical and deterministic on purpose: an explicit save, a model proposal,
-//! an agent proposal and the packet must agree on what a duplicate is, and a
-//! test must be able to pin it. It catches repeats and light edits, the shape
-//! of a double click or a re-proposal. Paraphrases ("no em dashes" against
-//! "avoid em dashes in prose") need a model and are not claimed here.
-//!
-//! Order and polarity are part of a claim. "Prefers tabs over spaces" and
-//! "prefers spaces over tabs" share every word, and "uses X" and "never uses
-//! X" share all but one, so overlap alone would fold a correction into the
-//! claim it corrects.
-
 use std::collections::BTreeSet;
 
-/// Jaccard similarity, in basis points, at which two claims count as one.
 pub const NEAR_DUPLICATE_BPS: u32 = 8_000;
-/// Below this many content terms a claim is too short to compare by overlap:
-/// "uses zed" and "uses vim" share half their terms and say opposite things.
 pub const MIN_TERMS: usize = 3;
-/// Jaccard similarity of ordered word pairs, in basis points, a near duplicate
-/// also needs. A light edit keeps most pairs; a reordering keeps few.
 pub const ORDER_BPS: u32 = 5_000;
 
-/// Words that turn a claim into its opposite. Two claims that carry different
-/// ones are never the same claim. Contractions appear both whole and as the
-/// stem a split on the apostrophe leaves.
 const NEGATIONS: &[&str] = &[
     "not", "no", "never", "none", "nor", "neither", "without", "avoid", "avoids", "stop",
     "cannot", "can't", "don't", "doesn't", "didn't", "isn't", "aren't", "won't", "shouldn't",
     "don", "doesn", "didn", "isn", "aren", "won", "shouldn",
 ];
 
-/// Words that carry no claim. Kept short: every entry is a word that two
-/// different claims could share without meaning the same thing.
 const STOP_WORDS: &[&str] = &[
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it", "of", "on",
     "or", "that", "the", "their", "them", "they", "this", "to", "was", "were", "with",
 ];
 
-/// Punctuation that ends a sentence and says nothing about the claim. Only
-/// these are dropped from the end of a body; `+`, `#` and the like name
-/// things ("C++" against "C#") and stay.
 const SENTENCE_PUNCTUATION: &[char] = &['.', ',', ';', ':', '!', '?', '\u{2026}'];
-/// Quotes and brackets that wrap a word without being part of it.
 const WRAPPERS: &[char] = &['"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}'];
 
-/// Case and whitespace folded, trailing sentence punctuation dropped. Two
-/// bodies with the same normal form are the same text as far as any reader
-/// is concerned.
 pub fn normalize(body: &str) -> String {
     body.split_whitespace()
         .collect::<Vec<_>>()
@@ -57,10 +27,6 @@ pub fn normalize(body: &str) -> String {
         .to_string()
 }
 
-/// The content words of a claim, in order: whitespace-separated, lowercased,
-/// with wrapping quotes and brackets and trailing sentence punctuation
-/// trimmed, so "C++", "C#", ".NET" and "don't" survive as words. Stop words
-/// and words without a letter or digit are out.
 fn content_words(body: &str) -> Vec<String> {
     body.to_lowercase()
         .replace('\u{2019}', "'")
@@ -75,7 +41,6 @@ fn content_words(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// The content terms of a claim, as a set.
 pub fn terms(body: &str) -> BTreeSet<String> {
     content_words(body).into_iter().collect()
 }
@@ -90,8 +55,6 @@ fn negations(words: &[String]) -> Vec<&str> {
     found
 }
 
-/// Jaccard similarity of two term sets in basis points, `0..=10_000`. Two
-/// empty sets share nothing to compare, so they score 0 rather than 10_000.
 pub fn jaccard_bps(left: &BTreeSet<String>, right: &BTreeSet<String>) -> u32 {
     let union = left.union(right).count();
     if union == 0 {
@@ -101,10 +64,6 @@ pub fn jaccard_bps(left: &BTreeSet<String>, right: &BTreeSet<String>) -> u32 {
     ((shared * 10_000) / union) as u32
 }
 
-/// Whether two bodies make the same claim: the same normal form, or, when
-/// both carry enough terms to compare, the same negations, a term overlap at
-/// or above [`NEAR_DUPLICATE_BPS`] and an ordered-pair overlap at or above
-/// [`ORDER_BPS`].
 pub fn near_duplicate(left: &str, right: &str) -> bool {
     let (left_normal, right_normal) = (normalize(left), normalize(right));
     if !left_normal.is_empty() && left_normal == right_normal {
@@ -183,8 +142,6 @@ mod tests {
 
     #[test]
     fn paraphrases_are_out_of_reach_and_say_so() {
-        // Pinned so nobody mistakes this module for a curator. A model step
-        // owns paraphrases; see the issue's follow-up slice.
         assert!(!near_duplicate(
             "Do not use em dashes in written output.",
             "The user does not want em dashes used in written text or prose produced for them."

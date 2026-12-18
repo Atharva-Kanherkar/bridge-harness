@@ -1,18 +1,3 @@
-/**
- * Page tokens (A6, `page_tok`): a short-lived key a cloud sandbox agent
- * uses to read and write one page's updates and upload its images, and
- * nothing else. A person who can edit the page mints one for a harness; it
- * is signed (HMAC-SHA256 under `PAGE_TOKEN_KEY`), lives at most an hour,
- * and every use rechecks what minting checked, so it stops at once when the
- * minter loses the page, the organization turns agent publishing off or
- * changes policy, sharing changes, the page is taken down, or someone
- * revokes it.
- *
- * `pt1.<payload b64url>.<signature b64url>`; the signature covers
- * `pt1.<payload>`. The payload names its key (`kid`), so a rotated key
- * (`PAGE_TOKEN_KEY_PREV`) still verifies the tokens it signed, for at most
- * their hour.
- */
 import { newArtifactScopedId, PAGE_TOKEN_ID } from "./artifact-ids";
 import { agentApproved, agentOf, artifactPolicy, governingOrg, requireAgentAllowed } from "./artifacts";
 import { iso } from "./bytes";
@@ -26,7 +11,6 @@ import type { Context } from "./routes";
 import { readJson, strictObject } from "./validate";
 
 export const PAGE_TOKEN_LIMITS = {
-  /** Default and longest life of a token. */
   maxTtlSeconds: 3600,
   minTtlSeconds: 60,
 } as const;
@@ -42,13 +26,10 @@ export interface PageToken {
   jti: string;
   page_id: string;
   owner_id: string;
-  /** The organization that governed the page when it was minted. */
   org_id: string | null;
   minted_by: string;
-  /** `agent:<harness>`: what every push made with it is stored as. */
   actor: string;
   scopes: PageScope[];
-  /** The page's artifact's grant epoch when minted; null when it had none. */
   grant_epoch: number | null;
   authz_epoch: number;
   policy_epoch: number | null;
@@ -87,7 +68,6 @@ async function keyFrom(secret: string | undefined): Promise<SigningKey | null> {
   return { kid, key };
 }
 
-/** Whether tokens can be minted here: `PAGE_TOKEN_KEY` holds at least 32 bytes. */
 export async function pageTokensReady(env: Pick<Env, "PAGE_TOKEN_KEY">): Promise<boolean> {
   return (await keyFrom(env.PAGE_TOKEN_KEY)) !== null;
 }
@@ -101,7 +81,6 @@ export async function signPageToken(env: Pick<Env, "PAGE_TOKEN_KEY">, claims: Om
   return `${signed}.${base64url(signature)}`;
 }
 
-/** Whether this bearer value is shaped like a page token (not whether it is valid). */
 export function isPageToken(bearer: string): boolean {
   return bearer.startsWith(`${PREFIX}.`);
 }
@@ -132,7 +111,6 @@ function claimsOf(value: unknown): PageToken | null {
   return ok ? (claims as unknown as PageToken) : null;
 }
 
-/** A page token's claims when its signature (by the current or previous key) holds and it has not expired; else null. */
 export async function verifyPageToken(env: Pick<Env, "PAGE_TOKEN_KEY" | "PAGE_TOKEN_KEY_PREV">, bearer: string, now: number): Promise<PageToken | null> {
   const parts = bearer.split(".");
   if (parts.length !== 3 || parts[0] !== PREFIX) return null;
@@ -156,7 +134,6 @@ export async function verifyPageToken(env: Pick<Env, "PAGE_TOKEN_KEY" | "PAGE_TO
   return claims;
 }
 
-/** The scope a route a page token may call needs, by its logged name. */
 export function scopeFor(routeName: string): PageScope | null {
   switch (routeName) {
     case "/v1/pages/:page_id/updates:push":
@@ -181,7 +158,6 @@ interface Live {
   policy: string | null;
 }
 
-/** What a token's checks compare against, read on the D1 primary. */
 async function liveState(db: D1Database, pageId: string, personId: string, orgId: string | null): Promise<Live> {
   const row = await db
     .prepare(
@@ -207,16 +183,9 @@ function room(env: Env, pageId: string) {
   return env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(pageId));
 }
 
-/**
- * Every use of a page token: the same checks minting made, against now.
- * Any that fails answers 401, the same for each, so a sandbox learns only
- * that its key no longer works.
- */
 export async function requirePageTokenLive(env: Env, token: PageToken, pageId: string, scope: PageScope | null): Promise<void> {
   if (pageId !== token.page_id || scope === null || !token.scopes.includes(scope)) throw unauthorized();
   const db = primary(env);
-  // The minter must still edit the page, its owner and governing org must not
-  // have changed since minting, and its organization must still sync notes.
   let access: PageAccess;
   try {
     access = await pageAccess(env, token.minted_by, token.page_id, "editor");
@@ -248,11 +217,6 @@ function auditPage(db: D1Database, orgId: string | null, ctx: Context, action: "
     .bind(newAuditId(), orgId, ctx.caller.personId, ctx.deviceId, action, pageId, JSON.stringify(detail), iso(ctx.now));
 }
 
-/**
- * POST /v1/pages/:page_id/tokens `{harness, ttl_seconds?}`: a page token
- * for an agent, by a person who edits the page. Answers `{token, jti,
- * expires_at}` once; the token is never stored.
- */
 export async function mintPageTokenHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const body = strictObject(await readJson(ctx.request), ["harness", "ttl_seconds"], "body");
@@ -301,7 +265,6 @@ export async function mintPageTokenHandler(ctx: Context): Promise<Response> {
   return json(201, { token, jti: claims.jti, expires_at: expiresAt });
 }
 
-/** Whether `personId` administers `orgId` (`org_owner` or `org_admin`). */
 async function isOrgAdmin(db: D1Database, personId: string, orgId: string | null): Promise<boolean> {
   if (orgId === null) return false;
   const row = await db
@@ -315,10 +278,6 @@ async function isOrgAdmin(db: D1Database, personId: string, orgId: string | null
   return row !== null;
 }
 
-/**
- * DELETE /v1/pages/:page_id/tokens/:jti: stop a page token now. Its minter
- * may, and so may the page's owner or an admin of its governing organization.
- */
 export async function revokePageTokenHandler(ctx: Context): Promise<Response> {
   const pageId = parsePageId(ctx.params[0]);
   const jti = ctx.params[1] ?? "";

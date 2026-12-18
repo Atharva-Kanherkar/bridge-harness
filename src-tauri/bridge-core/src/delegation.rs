@@ -1,9 +1,3 @@
-//! Typed delegation transport and worker-result protocol.
-//!
-//! Harness messages may still carry fenced `bridge-delegate` JSON, but parsing
-//! immediately produces [`DelegationRequest`]. No free-form task/context object
-//! crosses that boundary. Workers return a versioned [`WorkerResult`].
-
 use crate::model;
 pub use crate::model::CapabilityTier;
 use serde::{Deserialize, Serialize};
@@ -35,13 +29,6 @@ impl WorkerRole {
         }
     }
 
-    /// Fold what a model actually writes into one of the five roles.
-    ///
-    /// A model asked for a role writes `implementer`, `reviewer`, or
-    /// `implementation-verifier`. Those are the same five jobs under different
-    /// names, and rejecting the request over the spelling threw away real work.
-    /// Anything genuinely unrecognized still returns `None` — this widens the
-    /// vocabulary, it does not invent roles.
     pub fn parse(value: &str) -> Option<Self> {
         let normalized = value
             .trim()
@@ -64,16 +51,10 @@ impl WorkerRole {
         }
     }
 
-    /// Whether a role's work is reading, not writing.
-    ///
-    /// This is authority, not a hint: the clamp in [`normalize_delegation`] uses
-    /// it to hold a read-only role read-only no matter what write mode the model
-    /// asked for.
     pub const fn is_read_only(self) -> bool {
         !matches!(self, Self::Implementation)
     }
 
-    /// The write mode a role gets when the request does not name one.
     pub const fn default_write_mode(self) -> WriteMode {
         match self {
             Self::Implementation => WriteMode::Isolated,
@@ -81,8 +62,6 @@ impl WorkerRole {
         }
     }
 
-    /// The result contract a role is held to. Derived host-side so the model
-    /// never has to restate its own role in a second vocabulary.
     pub const fn output_contract(self) -> OutputContract {
         match self {
             Self::Research => OutputContract::ResearchResult,
@@ -133,13 +112,6 @@ pub enum OutputContract {
     DocumentationResult,
 }
 
-/// A delegation request as Bridge holds it.
-///
-/// Every transport field here is filled in by [`normalize_delegation`] before
-/// deserialization, so a model only has to supply the semantic objective. The
-/// struct stays strict — unknown fields are ignored rather than refused, because
-/// an extra explanatory key from a model is not a reason to throw away the
-/// request it was attached to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DelegationRequest {
@@ -160,19 +132,15 @@ pub struct DelegationRequest {
     pub write_mode: WriteMode,
     pub capability_tier: CapabilityTier,
     pub effort: Effort,
-    /// A read-only worker is offline unless both this request and host policy opt in.
     #[serde(default)]
     pub network_access: bool,
-    /// Logical artifact paths the worker may use under its assigned output directory.
     #[serde(default)]
     pub writable_output_paths: Vec<String>,
     #[serde(default)]
     pub verification: Vec<String>,
     pub output_contract: OutputContract,
-    /// Temporary typed transport hint. Policy/capability discovery replaces it in #5/#6.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
-    /// Temporary runtime detail, never a durable routing semantic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
@@ -226,9 +194,6 @@ impl DelegationRequest {
         )
     }
 
-    /// What the worker is about, as the Agents pane names it: the objective's
-    /// first sentence, cut on a word to fit one line. The label only says which
-    /// role and tier ran, which every worker of that kind shares.
     pub fn title(&self) -> Option<String> {
         worker_title(&self.objective)
     }
@@ -238,13 +203,11 @@ const WORKER_TITLE_CHARS: usize = 60;
 
 fn worker_title(objective: &str) -> Option<String> {
     let line = objective.lines().map(str::trim).find(|line| !line.is_empty())?;
-    // a sentence ends at a stop followed by a space, so `v1.2` and `a.rs` survive.
     let sentence = line
         .char_indices()
         .find(|&(index, c)| matches!(c, '.' | '!' | '?') && line[index + 1..].starts_with(' '))
         .map_or(line, |(index, _)| &line[..index]);
     let sentence = sentence.trim_end_matches(['.', '!', '?', ':', ';', ',']).trim_end();
-    // A stop-only line (". …") trims to nothing: no title, not an empty one.
     if sentence.is_empty() {
         return None;
     }
@@ -291,13 +254,6 @@ pub enum WorkerResultStatus {
     Cancelled,
     Blocked,
     NeedsDelegation,
-    /// The worker's final message could not be read as a result, even after
-    /// normalization.
-    ///
-    /// Separate from `Failed` on purpose. "You formatted the envelope wrong" and
-    /// "the task did not work" are different facts, and conflating them was what
-    /// turned a bad fence into a failed task, a failed task into a retry, and a
-    /// retry into another paid turn for a cause that had not changed.
     ProtocolInvalid,
 }
 
@@ -313,10 +269,6 @@ impl WorkerResultStatus {
         }
     }
 
-    /// Fold what a model writes into a status.
-    ///
-    /// `escalate` means `needs_delegation`; `success` means `completed`. A worker
-    /// that finished its job and said so in its own words has still finished it.
     pub fn parse(value: &str) -> Option<Self> {
         let normalized = value
             .trim()
@@ -375,9 +327,6 @@ impl SuggestedNextAction {
         }
     }
 
-    /// Fold a model's suggestion into the four Bridge acts on. Advisory only —
-    /// Rust decides what actually happens next, so a generous reading here
-    /// cannot buy the model an action it is not entitled to.
     pub fn parse(value: &str) -> Option<Self> {
         let normalized = value
             .trim()
@@ -398,8 +347,6 @@ impl SuggestedNextAction {
         }
     }
 
-    /// What Bridge assumes when a result does not say. Derived from the status,
-    /// which the worker did report, rather than demanded a second time.
     pub const fn for_status(status: WorkerResultStatus) -> Self {
         match status {
             WorkerResultStatus::Completed | WorkerResultStatus::Cancelled => Self::Finish,
@@ -450,9 +397,6 @@ impl WorkerResult {
             require_non_empty("tests.command", &test.command)?;
         }
         if self.status == WorkerResultStatus::NeedsDelegation {
-            // `suggestedRole` is derived host-side when absent. A worker must not
-            // have to guess a closed vocabulary word to avoid losing the work it
-            // already did — naming what it needs is enough.
             require_non_empty(
                 "suggestedTask",
                 self.suggested_task.as_deref().unwrap_or_default(),
@@ -461,14 +405,10 @@ impl WorkerResult {
         Ok(())
     }
 
-    /// A formatting mistake is never a retryable task failure: nothing about the
-    /// task changed, so another turn would produce the same thing at the same
-    /// price. See [`WorkerResultStatus::ProtocolInvalid`].
     pub fn is_retryable(&self) -> bool {
         self.status == WorkerResultStatus::Failed
     }
 
-    /// Whether this result describes a transport problem rather than the work.
     pub fn is_protocol_invalid(&self) -> bool {
         self.status == WorkerResultStatus::ProtocolInvalid
     }
@@ -596,11 +536,6 @@ fn fenced_blocks(text: &str, matches_tag: impl Fn(&str) -> bool) -> Vec<FencedBl
     blocks
 }
 
-/// Whether a message carries a worker-result envelope at all.
-///
-/// The question `latest_worker_output` needs to ask: a valid result followed
-/// by a cheerful "Done!" used to be invisible, because only the newest
-/// assistant message was ever read.
 pub fn contains_worker_result_block(text: &str) -> bool {
     !fenced_blocks(text, is_worker_result_tag).is_empty()
 }
@@ -629,11 +564,6 @@ fn is_wait_tag(tag: &str) -> bool {
     tag.contains("bridge") && tag.contains("wait")
 }
 
-/// What the host filled in, corrected, or ignored on the model's behalf.
-///
-/// Recorded rather than applied silently: a normalized envelope has to be
-/// auditable, and "Bridge chose isolated because the role is implementation" is
-/// a fact someone reading a session later needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Normalizations(Vec<String>);
 
@@ -659,8 +589,6 @@ impl Normalizations {
     }
 }
 
-/// The fields a delegation request owns semantically. Everything else in the
-/// envelope is transport, and transport is Bridge's job.
 const DELEGATION_SEMANTIC_FIELDS: &[&str] = &[
     "role",
     "objective",
@@ -675,13 +603,6 @@ const DELEGATION_SEMANTIC_FIELDS: &[&str] = &[
     "model",
 ];
 
-/// Fill in a delegation envelope's transport fields and fold its vocabulary.
-///
-/// This is the authority boundary made concrete. The model supplies an objective
-/// and what it knows; Bridge supplies the schema version, the defaults, the
-/// derived output contract — and, crucially, **clamps** the write mode by role,
-/// so a generous reading of the wire format never buys a read-only role a
-/// writable worker. Opening the format does not open the permissions.
 pub fn normalize_delegation(value: &mut Value) -> Normalizations {
     let mut notes = Normalizations::default();
     let Some(object) = value.as_object_mut() else {
@@ -699,7 +620,6 @@ pub fn normalize_delegation(value: &mut Value) -> Normalizations {
         }
     }
 
-    // Role first: every other default is derived from it.
     let role = object
         .get("role")
         .and_then(Value::as_str)
@@ -721,8 +641,6 @@ pub fn normalize_delegation(value: &mut Value) -> Normalizations {
         .and_then(Value::as_str)
         .is_none_or(|objective| objective.trim().is_empty())
     {
-        // The one thing Bridge cannot invent. Left absent so validation refuses
-        // it with a reason instead of dispatching a worker at nothing.
         notes.record("objective missing");
     }
 
@@ -740,7 +658,6 @@ pub fn normalize_delegation(value: &mut Value) -> Normalizations {
         notes.record("acceptanceCriteria defaulted");
     }
 
-    // Write mode: normalized, then clamped by role. The clamp is the authority.
     let requested_mode = object.get("writeMode").and_then(Value::as_str).map(str::to_owned);
     let mode = match requested_mode.as_deref().and_then(parse_write_mode) {
         Some(mode) => mode,
@@ -778,9 +695,6 @@ pub fn normalize_delegation(value: &mut Value) -> Normalizations {
     };
     object.insert("effort".into(), Value::from(effort.as_str()));
 
-    // Derived, never demanded: the contract is a function of the role, and
-    // making the model restate it in a second vocabulary only created a way to
-    // disagree with itself.
     let contract = role.output_contract();
     if object
         .get("outputContract")
@@ -815,8 +729,6 @@ pub fn normalize_delegation(value: &mut Value) -> Normalizations {
         .cloned()
         .collect::<Vec<_>>();
     if !ignored.is_empty() {
-        // Named, not fatal. An extra explanatory key is the model being helpful;
-        // discarding the whole request over it was the bug.
         notes.record(format!("ignored extra field(s): {}", ignored.join(", ")));
         for key in ignored {
             object.remove(&key);
@@ -825,11 +737,6 @@ pub fn normalize_delegation(value: &mut Value) -> Normalizations {
     notes
 }
 
-/// Fill in a worker result's transport fields and fold its vocabulary.
-///
-/// Same boundary from the other direction: the worker reports what happened, and
-/// Bridge supplies the schema version, the next action, and the escalation role
-/// it would otherwise have had to guess.
 pub fn normalize_worker_result(value: &mut Value) -> Normalizations {
     let mut notes = Normalizations::default();
     let Some(object) = value.as_object_mut() else {
@@ -858,11 +765,6 @@ pub fn normalize_worker_result(value: &mut Value) -> Normalizations {
         status
     });
     if let Some(status) = status {
-        // `protocol_invalid` is Bridge's verdict about an envelope it could not
-        // read — and an envelope Bridge just read is by definition readable.
-        // A worker claiming it about itself was claiming a class that skips
-        // classification entirely and terminates with no retry, which is a
-        // strictly better outcome for a worker that wants to stop trying.
         let status = if status == WorkerResultStatus::ProtocolInvalid {
             notes.record(
                 "status \"protocol_invalid\" read as \"failed\": a worker cannot declare its own envelope unreadable"
@@ -875,7 +777,6 @@ pub fn normalize_worker_result(value: &mut Value) -> Normalizations {
         object.insert("status".into(), Value::from(status.as_str()));
     }
 
-    // A summary under another name is still a summary.
     if object
         .get("summary")
         .and_then(Value::as_str)
@@ -915,9 +816,6 @@ pub fn normalize_worker_result(value: &mut Value) -> Normalizations {
             .and_then(Value::as_str)
             .and_then(WorkerRole::parse)
             .unwrap_or_else(|| {
-                // Derived from what the worker asked for, not demanded from it.
-                // Having to invent a closed vocabulary word to avoid losing
-                // completed work is exactly the trap this removes.
                 let task = object
                     .get("suggestedTask")
                     .and_then(Value::as_str)
@@ -933,8 +831,6 @@ pub fn normalize_worker_result(value: &mut Value) -> Normalizations {
                 object.insert("suggestedRole".into(), Value::from(role.as_str()));
             }
             None => {
-                // Advisory on a result that is not escalating: drop it rather
-                // than fail an otherwise usable result over it.
                 notes.record(format!("ignored unreadable suggestedRole {raw:?}"));
                 object.remove("suggestedRole");
             }
@@ -1030,11 +926,6 @@ const fn test_status_wire_name(status: TestStatus) -> &'static str {
     }
 }
 
-/// Parsed requests plus what Bridge filled in or corrected to get them.
-///
-/// The notes travel with the requests rather than being applied silently: a
-/// normalized envelope has to be auditable, and "Bridge clamped writeMode to
-/// readOnly because the role is research" is a fact a session's reader needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedRequests {
     pub requests: Vec<DelegationRequest>,
@@ -1089,8 +980,6 @@ pub fn parse_delegation_requests(text: &str) -> ParseOutcome<NormalizedRequests>
 
 fn request_from_value(mut value: Value) -> Result<(DelegationRequest, Normalizations), String> {
     if value.get("objective").is_some() {
-        // Normalize before deserializing: the model owns the objective, Bridge
-        // owns the envelope.
         let notes = normalize_delegation(&mut value);
         let request: DelegationRequest =
             serde_json::from_value(value).map_err(|error| error.to_string())?;
@@ -1104,23 +993,14 @@ fn request_from_value(mut value: Value) -> Result<(DelegationRequest, Normalizat
     }
 }
 
-/// How many recent worker events a peek digest carries per worker by default,
-/// and the most a request may ask for. The reply is a bounded digest, never a
-/// transcript.
 pub const PEEK_DEFAULT_ENTRIES: usize = 10;
 pub const PEEK_MAX_ENTRIES: usize = 25;
 
-/// A mid-run observability request from the orchestrator: "what are my
-/// workers doing right now?" Bridge answers with a host-built digest of the
-/// runtime rows and each worker's recent durable events — the model never
-/// sees a raw transcript.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PeekRequest {
-    /// One child session to inspect; every live child when omitted.
     #[serde(default)]
     pub session_id: Option<String>,
-    /// Recent events per worker; clamped to [1, PEEK_MAX_ENTRIES].
     #[serde(default)]
     pub limit: Option<u32>,
 }
@@ -1149,8 +1029,6 @@ pub fn parse_peek_request(text: &str) -> ParseOutcome<PeekRequest> {
         };
     }
     let raw = blocks[0].body.clone();
-    // A bare ```bridge-peek``` fence means "everything, defaults" — the common
-    // case should not require remembering a JSON shape.
     if raw.trim().is_empty() || raw.trim() == "{}" {
         return ParseOutcome::Parsed(PeekRequest::default());
     }
@@ -1171,19 +1049,8 @@ pub fn strip_peek(text: &str) -> String {
     strip_machine_blocks(text, is_peek_tag)
 }
 
-/// The longest guidance a `bridge-steer` may carry.
-///
-/// A steer is a course correction, not a re-briefing: an orchestrator that needs
-/// to say more than this is really issuing a new objective, and should delegate
-/// one instead of narrating into a worker mid-run.
 pub const MAX_STEER_MESSAGE_BYTES: usize = 2_000;
 
-/// A mid-run course correction from the orchestrator to one of its own workers.
-///
-/// Deliberately the mirror image of [`PeekRequest`]: peek reads, steer writes,
-/// and neither is a substitute for the other. Both fields are required — a steer
-/// without a target or without words is a mistake worth naming rather than
-/// guessing at.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SteerRequest {
@@ -1207,8 +1074,6 @@ impl SteerRequest {
         Ok(())
     }
 
-    /// The guidance with surrounding whitespace gone, which is what actually
-    /// reaches the worker.
     pub fn guidance(&self) -> &str {
         self.message.trim()
     }
@@ -1250,17 +1115,8 @@ pub fn parse_steer_request(text: &str) -> ParseOutcome<SteerRequest> {
     }
 }
 
-/// The longest reason a `bridge-stop` may carry. A stop is a decision, not an
-/// explanation; the reason exists so the parent's result and the user's
-/// timeline say *why* rather than just "cancelled".
 pub const MAX_STOP_REASON_BYTES: usize = 500;
 
-/// The orchestrator ending one of its own workers.
-///
-/// The verb the vocabulary was missing. Without it a model that wanted a
-/// worker stopped could only steer it the words "please stop" — advisory text
-/// that lands at a turn boundary, that a worker is free to ignore, and that
-/// never reaches a provider which does not support mid-turn steering at all.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StopRequest {
@@ -1287,7 +1143,6 @@ impl StopRequest {
         Ok(())
     }
 
-    /// The reason as it is recorded, whitespace trimmed.
     pub fn cause(&self) -> &str {
         self.reason.trim()
     }
@@ -1328,14 +1183,11 @@ pub fn strip_stop(text: &str) -> String {
 pub const WAIT_DEFAULT_TIMEOUT_SECONDS: u64 = 900;
 pub const WAIT_MIN_TIMEOUT_SECONDS: u64 = 30;
 pub const WAIT_MAX_TIMEOUT_SECONDS: u64 = 3_600;
-/// More than this many ids is not a list of one orchestrator's workers.
 const WAIT_MAX_LISTED_WORKERS: usize = 256;
 
-/// Which workers a `bridge-wait` covers: every live worker, or a named few.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum WaitWorkers {
-    /// Must be the string `"all"`.
     All(String),
     Listed(Vec<String>),
 }
@@ -1366,14 +1218,10 @@ impl WaitUntil {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitBreak {
-    /// A listed worker's result is failed, blocked or protocol-invalid.
     Failed,
-    /// A listed worker is blocked on the person's approval.
     NeedsYou,
 }
 
-/// "Wake me when my workers are done": hold their results and deliver them
-/// in one turn. Validated here for shape; ownership is checked when it arms.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitRequest {
@@ -1383,7 +1231,6 @@ pub struct WaitRequest {
     pub until: WaitUntil,
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
-    /// `None` means both; an explicit empty list means nothing breaks it.
     #[serde(default)]
     pub break_on: Option<Vec<WaitBreak>>,
 }
@@ -1412,7 +1259,6 @@ impl WaitRequest {
                 return Err(format!("bridge-wait names at most {WAIT_MAX_LISTED_WORKERS} workers"))
             }
             WaitWorkers::Listed(ids) => {
-                // A queued worker has no session yet and is named `queue:<id>`.
                 if !ids.iter().all(|id| valid_child_session_id(id.strip_prefix("queue:").unwrap_or(id))) {
                     return Err("bridge-wait worker ids must be 1-128 identifier characters".into());
                 }
@@ -1440,7 +1286,6 @@ pub fn parse_wait_request(text: &str) -> ParseOutcome<WaitRequest> {
         };
     }
     let raw = blocks[0].body.clone();
-    // A bare fence means the defaults: every worker, all done, 15 minutes.
     let request = if raw.trim().is_empty() {
         Ok(WaitRequest::default())
     } else {
@@ -1479,9 +1324,6 @@ pub fn parse_worker_result(text: &str) -> ParseOutcome<WorkerResult> {
         };
     }
     let raw = blocks[0].body.clone();
-    // Parse only the tagged fence body. JSON encodes newlines inside strings
-    // as escapes, so quoted fences cannot terminate a valid JSON body. Searching
-    // the surrounding prose for an object can accept an unrelated example.
     let mut value = match serde_json::from_str::<Value>(&raw) {
         Ok(value) => value,
         Err(error) => {
@@ -1491,8 +1333,6 @@ pub fn parse_worker_result(text: &str) -> ParseOutcome<WorkerResult> {
             }
         }
     };
-    // Same boundary as delegation: fold the vocabulary and fill the transport
-    // fields before deserializing, so a spelling difference is not a lost result.
     normalize_worker_result(&mut value);
     let result = match serde_json::from_value::<WorkerResult>(value) {
         Ok(result) => result,
@@ -1585,17 +1425,8 @@ impl ResultRepairTracker {
     }
 }
 
-/// How much of an unreadable worker message is carried forward as evidence.
-/// Enough to be worth reading; never an unbounded transcript pasted into a
-/// parent's context.
 pub const MAX_PRESERVED_PROSE_BYTES: usize = 1_200;
 
-/// A result for output Bridge could not read, with the worker's own words kept.
-///
-/// The old behaviour reported `failed` with "the raw worker response was
-/// excluded from parent context" — which threw away possibly-good work and told
-/// the orchestrator the task had failed, so it retried a task that may have
-/// succeeded. This says what actually happened, and keeps the prose.
 pub fn protocol_invalid_result(raw: &str, reason: &str) -> WorkerResult {
     let prose = strip_worker_result(raw);
     let prose = prose.trim();
@@ -1646,17 +1477,7 @@ pub fn worker_result_repair_prompt(reason: &str) -> String {
     )
 }
 
-/// Feedback injected back into the orchestrator when a `bridge-delegate`
-/// request is rejected before any worker starts. Without this the request is
-/// silently dropped and the orchestrator goes idle, which reads to the user as
-/// "the subagent returned no results". The message names the failing reason and
-/// the exact accepted vocabulary so the orchestrator can re-emit a valid request.
 pub fn invalid_request_feedback(reason: &str) -> String {
-    // Deliberately shorter than it was. Bridge now fills in schemaVersion,
-    // writeMode, capabilityTier, effort, and outputContract, and folds role
-    // spellings — so listing that whole vocabulary back at the model was
-    // teaching it to author fields it does not own. What is left is what only
-    // the orchestrator can supply.
     format!(
         r#"Your last `bridge-delegate` request could not be used, so no worker started and no result is coming: {reason}.
 
@@ -1693,8 +1514,6 @@ fn strip_machine_blocks(text: &str, matches_tag: impl Fn(&str) -> bool) -> Strin
                     index = closing + 1;
                     continue;
                 }
-                // An unclosed block is malformed, so preserve it verbatim
-                // rather than deleting all following user-visible prose.
                 kept.extend_from_slice(&lines[index..]);
                 break;
             }
@@ -1707,11 +1526,6 @@ fn strip_machine_blocks(text: &str, matches_tag: impl Fn(&str) -> bool) -> Strin
 
 pub fn protocol(depth: i64) -> String {
     if depth >= DEFAULT_MAX_DEPTH {
-        // A bounded request, not a prohibition. The old wording told the worker
-        // it could not delegate and then required an exact closed-vocabulary
-        // value to say it needed help — so a worker that had done real work
-        // could lose all of it over one word. Bridge derives the role now; the
-        // worker only has to describe what it needs.
         return r#"## Bridge worker topology
 
 You are a depth-one worker: you do not spawn workers yourself. You may ask for **one** focused specialist through your result — return `status: "needs_delegation"` with a `suggestedTask` describing what is needed. `suggestedRole` is optional; Bridge derives it. The parent and the Rust policy gate decide whether the specialist runs, under the same depth, path-scope, and budget limits that apply to you.
@@ -1758,9 +1572,6 @@ Both fields are required. Steer to **redirect** — a constraint, a correction, 
         .concat()
 }
 
-/// How to wait for several workers at once. Its own constant so the live eval
-/// can run the protocol without it and show this text is what changes the
-/// behavior.
 pub const WAIT_GUIDANCE: &str = r#"## Waiting for several workers (bridge-wait)
 
 When you start two or more workers in one turn, emit one fenced `bridge-wait` block after the delegation blocks and stop:
@@ -1797,8 +1608,6 @@ End with exactly one fenced `bridge-worker-result` JSON object matching schemaVe
     )
 }
 
-/// The same host request is available through every structured adapter. This
-/// is Bridge's assistant control protocol, not a provider-native tool API.
 pub fn prompt_change_protocol(worker: bool) -> &'static str {
     if worker {
         r#"## Proposing future role guidance
@@ -1918,17 +1727,6 @@ fn bullet_list_or_none(items: &[String]) -> String {
     }
 }
 
-/// Fold a harness hint written by a model into a canonical harness id.
-///
-/// The alias arms exist because a model writes "Claude Code" or "anthropic"
-/// when it means `claude`. Any other well-formed agent id passes through
-/// unchanged — an installed agent is named by its id and has no aliases to
-/// fold.
-///
-/// `shell` is refused despite being a valid harness id. Admitting it would let
-/// a delegation directive spawn a shell worker where it previously could not,
-/// and widening what a model may delegate to is a product decision, not a side
-/// effect of opening an identifier.
 pub fn normalize_harness(value: &str) -> Option<String> {
     let lowercased = value.trim().to_ascii_lowercase();
     match lowercased.as_str() {
@@ -2126,12 +1924,8 @@ mod tests {
     fn needs_delegation_asks_for_a_task_not_a_vocabulary_word() {
         let mut needs = result(WorkerResultStatus::NeedsDelegation);
         assert!(needs.validate().is_ok());
-        // Previously this was an error. A worker that had done real work should
-        // not lose it for failing to guess a closed enum value; Bridge derives
-        // the role instead.
         needs.suggested_role = None;
         assert!(needs.validate().is_ok(), "suggestedRole is derived, not demanded");
-        // What it needs done is the one thing Bridge cannot infer.
         needs.suggested_task = Some(" ".into());
         assert!(needs.validate().unwrap_err().contains("suggestedTask"));
     }
@@ -2185,8 +1979,6 @@ mod tests {
             ("Anthropic", "claude"),
             ("openai", "codex"),
             ("open-code", "opencode"),
-            // Any installed agent is delegable by its own id — that is what
-            // puts the marketplace inside the delegation tree.
             ("gemini", "gemini"),
             ("  Gemini  ", "gemini"),
             ("github-copilot-cli", "github-copilot-cli"),
@@ -2201,9 +1993,6 @@ mod tests {
 
     #[test]
     fn an_unrecognized_harness_hint_is_refused_rather_than_defaulted() {
-        // `runtime_harness()` ends in `unwrap_or("codex")`, so a hint that
-        // normalizes to None must be rejected by `validate()` rather than
-        // silently becoming a Codex worker.
         for hint in ["", "acp:gemini", "gpt 9", "-gemini", "gem/ini"] {
             assert_eq!(normalize_harness(hint), None, "hint {hint:?}");
         }
@@ -2211,13 +2000,9 @@ mod tests {
 
     #[test]
     fn a_delegation_directive_cannot_summon_a_shell_worker() {
-        // `shell` is a valid harness id but deliberately absent from the hint
-        // table: opening the identifier must not widen what a model is allowed
-        // to delegate to.
         assert_eq!(normalize_harness("shell"), None);
         assert_eq!(normalize_harness("Shell"), None);
         assert_eq!(normalize_harness("  shell  "), None);
-        // ...while every other agent stays reachable.
         assert_eq!(normalize_harness("goose").as_deref(), Some("goose"));
     }
 
@@ -2290,7 +2075,6 @@ mod tests {
             panic!("targeted peek did not parse");
         };
         assert_eq!(request.session_id.as_deref(), Some("child-1"));
-        // The limit is a request, not authority: it clamps to the digest cap.
         assert_eq!(request.entry_limit(), PEEK_MAX_ENTRIES);
         assert_eq!(PeekRequest::default().entry_limit(), PEEK_DEFAULT_ENTRIES);
 
@@ -2311,9 +2095,7 @@ mod tests {
             ParseOutcome::Invalid { .. }
         ));
         assert_eq!(parse_peek_request("no blocks here"), ParseOutcome::Absent);
-        // A delegate block is not a peek block.
         assert_eq!(parse_peek_request("```bridge-delegate\n{}\n```"), ParseOutcome::Absent);
-        // Nor is a steer block: reading and redirecting are different verbs.
         assert_eq!(
             parse_peek_request("```bridge-steer\n{\"sessionId\":\"c\",\"message\":\"stop\"}\n```"),
             ParseOutcome::Absent
@@ -2329,7 +2111,6 @@ mod tests {
         assert_eq!(request.session_id, "child-1");
         assert_eq!(request.guidance(), "use the existing store");
 
-        // Both fields are load-bearing; neither is guessable.
         for body in [
             "{\"sessionId\":\"child-1\"}",
             "{\"message\":\"do it\"}",
@@ -2398,7 +2179,6 @@ mod tests {
             orchestrator.contains("bridge-peek"),
             "the two verbs are taught together so they are not confused"
         );
-        // A depth-limited worker does not delegate, so it does not steer either.
         let worker = protocol(DEFAULT_MAX_DEPTH);
         assert!(!worker.contains("bridge-steer"));
     }
@@ -2429,10 +2209,8 @@ mod tests {
         assert_eq!(DEFAULT_MAX_DEPTH, 1);
         assert!(protocol(0).contains("Default topology is flat"));
         assert!(protocol(0).contains("schemaVersion"));
-        // Still cannot spawn: the depth limit is unchanged and stays in Rust.
         assert!(protocol(1).contains("you do not spawn workers yourself"));
         assert!(!protocol(1).contains("```bridge-delegate"));
-        // But it is told how to ask, and told that asking costs it nothing.
         assert!(protocol(1).contains("needs_delegation"));
         assert!(protocol(1).contains("`suggestedRole` is optional"));
         assert!(protocol(1).contains("never means discarding your own findings"));
@@ -2489,9 +2267,6 @@ mod tests {
             ParseOutcome::Invalid { .. }
         ));
         let valid = serde_json::to_string(&request()).unwrap();
-        // One unusable member still rejects the whole block: partially
-        // dispatching a batch would leave the orchestrator guessing which
-        // workers exist. An empty objective is the case Bridge cannot fill in.
         let mixed = format!(
             "```bridge-delegate\n[{valid},{{\"objective\":\"   \"}}]\n```"
         );
@@ -2499,8 +2274,6 @@ mod tests {
             parse_delegation_requests(&mixed),
             ParseOutcome::Invalid { .. }
         ));
-        // A member missing only transport fields is not unusable — Bridge owns
-        // those, so the batch goes through.
         let sparse = format!(
             "```bridge-delegate\n[{valid},{{\"objective\":\"Add a regression test\",\"role\":\"verification\"}}]\n```"
         );
@@ -2516,9 +2289,6 @@ mod tests {
 
     #[test]
     fn write_mode_none_is_read_as_read_only_rather_than_failing_the_request() {
-        // `writeMode:"none"` is what a model naturally writes for a read-only
-        // role. It used to fail the request, cost a correction turn, and start
-        // no worker. It means readOnly; Bridge reads it that way.
         let request = r#"```bridge-delegate
 {"role":"research","objective":"map the delegation tree","writeMode":"none"}
 ```"#;
@@ -2531,8 +2301,6 @@ mod tests {
 
     #[test]
     fn a_read_only_role_cannot_buy_write_access_with_a_generous_wire_format() {
-        // The point of the clamp. Opening the format must not open the
-        // permissions: whatever the model asks for, a research worker reads.
         for asked in ["full", "shared", "isolated", "danger-full-access"] {
             let request = format!(
                 "```bridge-delegate\n{{\"role\":\"researcher\",\"objective\":\"read the store\",\"writeMode\":\"{asked}\"}}\n```"
@@ -2546,7 +2314,6 @@ mod tests {
                 "a research worker asked for {asked} and must still be read-only"
             );
         }
-        // An implementation worker keeps the write mode it is entitled to.
         let request = r#"```bridge-delegate
 {"role":"implementer","objective":"add the retry"}
 ```"#;
@@ -2559,8 +2326,6 @@ mod tests {
 
     #[test]
     fn a_request_carrying_only_semantics_gets_its_transport_from_rust() {
-        // The whole authority argument in one assertion: the model wrote an
-        // objective and a role, and Bridge produced a complete, valid request.
         let request = r#"```bridge-delegate
 {"role":"implementation","objective":"Add refresh-token rotation"}
 ```"#;
@@ -2595,7 +2360,6 @@ mod tests {
         ] {
             assert_eq!(WorkerRole::parse(written), Some(expected), "{written}");
         }
-        // Widened, not opened: a role Bridge does not have is still no role.
         assert_eq!(WorkerRole::parse("security-auditor"), None);
         assert_eq!(WorkerRole::parse(""), None);
     }
@@ -2622,8 +2386,6 @@ mod tests {
         ] {
             assert_eq!(SuggestedNextAction::parse(written), Some(expected), "{written}");
         }
-        // An unreadable suggestion falls back to one derived from the status
-        // rather than failing a result that reported real work.
         let text = r#"```bridge-worker-result
 {"status":"success","summary":"tests pass","suggestedNextAction":"celebrate"}
 ```"#;
@@ -2640,18 +2402,15 @@ mod tests {
         let result = protocol_invalid_result(prose, "missing bridge-worker-result block");
         assert_eq!(result.status, WorkerResultStatus::ProtocolInvalid);
         assert!(result.is_protocol_invalid());
-        // The two properties that matter: not a task failure, and not a retry.
         assert!(
             !result.is_retryable(),
             "a formatting mistake must not buy another paid turn"
         );
-        // And the work is not thrown away just because the envelope was wrong.
         assert!(result.summary.contains("cargo test auth is green"));
         assert!(result.summary.contains("could not be read"));
         assert!(result.risks.iter().any(|risk| risk.contains("nothing here has been verified")));
         result.validate().expect("the preserved result is still valid");
 
-        // A worker that said nothing at all is described honestly too.
         let empty = protocol_invalid_result("", "worker finished without a text summary");
         assert_eq!(empty.status, WorkerResultStatus::ProtocolInvalid);
         assert!(empty.summary.contains("left no prose"));
@@ -2669,22 +2428,12 @@ mod tests {
         assert!(result.summary.contains('…'));
     }
 
-    /// The exact envelope shapes the production database recorded as failures.
-    ///
-    /// Every one of these cost a worker, a correction turn, or both. The
-    /// assertion is that none of them is a task failure any more: each either
-    /// parses into usable work, or is classified `protocol_invalid` — and
-    /// neither outcome is retryable.
     #[test]
     fn the_historical_failure_corpus_no_longer_reads_as_task_failure() {
         let requests = [
-            // invalid suggestedRole vocabulary, mirrored on the request side
             r#"{"role":"implementer","objective":"Fix the migration guard"}"#,
-            // unknown field
             r#"{"role":"research","objective":"Find the stall","confidence":"medium"}"#,
-            // writeMode a read-only role should never have been asked to author
             r#"{"role":"verification","objective":"Re-run the suite","writeMode":"none"}"#,
-            // a guessed schema version
             r#"{"schemaVersion":2,"role":"planning","objective":"Choose a store"}"#,
         ];
         for body in requests {
@@ -2693,8 +2442,6 @@ mod tests {
                 panic!("historical request still rejected: {body}");
             };
             parsed.requests[0].validate().expect(body);
-            // And what Bridge did on the model's behalf is on the record, not
-            // applied invisibly.
             assert!(
                 !parsed.notes.is_empty(),
                 "a rescued request should say what was rescued: {body}"
@@ -2702,13 +2449,9 @@ mod tests {
         }
 
         let results = [
-            // invalid suggestedRole
             r#"{"status":"needs_delegation","summary":"needs a specialist","suggestedRole":"implementation-verifier","suggestedTask":"verify the fix"}"#,
-            // invalid suggestedNextAction
             r#"{"status":"completed","summary":"done","suggestedNextAction":"delegate_implementation"}"#,
-            // unknown field
             r#"{"status":"completed","summary":"done","tokensUsed":1234}"#,
-            // a status in the model's own words
             r#"{"status":"success","summary":"all green"}"#,
         ];
         for body in results {
@@ -2726,8 +2469,6 @@ mod tests {
             );
         }
 
-        // The one shape normalization genuinely cannot rescue: no fence at all.
-        // It is reported as transport, not as a failed task, and not retried.
         let unfenced = "I finished the work but wrote no result block.";
         assert_eq!(parse_worker_result(unfenced), ParseOutcome::Absent);
         let classified = protocol_invalid_result(unfenced, "missing bridge-worker-result block");
@@ -2737,13 +2478,10 @@ mod tests {
 
     #[test]
     fn correction_feedback_still_names_what_a_request_must_carry() {
-        // Genuinely unusable requests still get feedback, and it still says no
-        // worker ran — the correction path did not disappear, it got rarer.
         let feedback = invalid_request_feedback("objective must not be empty");
         assert!(feedback.contains("objective must not be empty"));
         assert!(feedback.contains("no worker started"));
         assert!(feedback.contains("objective: what the worker must accomplish"));
-        // And it stops teaching the model to author fields Bridge owns.
         assert!(!feedback.contains("capabilityTier: fast"));
         assert!(feedback.contains("Bridge supplies the schema version"));
     }
@@ -2758,10 +2496,6 @@ mod tests {
 
     #[test]
     fn a_wrong_schema_version_and_an_extra_field_are_transport_noise_not_failures() {
-        // Both of these used to fail the envelope. There is one schema version
-        // and Bridge owns it, so a model guessing `2` is a spelling mistake in
-        // a field it should never have had to write; an extra explanatory key is
-        // the model being helpful. Neither is a reason to discard the work.
         let request = r#"```bridge-delegate
 {"schemaVersion":2,"objective":"future","futureField":true,"why":"explaining myself"}
 ```"#;
@@ -2806,8 +2540,6 @@ mod stop_request_tests {
         );
     }
 
-    /// A stop with no reason is unreadable a week later, when someone is
-    /// asking why half an objective is missing.
     #[test]
     fn a_stop_without_a_reason_is_refused() {
         let ParseOutcome::Invalid { reason, .. } =
@@ -2849,7 +2581,6 @@ mod stop_request_tests {
         ));
     }
 
-    /// The machine block is plumbing; the user reads the prose around it.
     #[test]
     fn strip_stop_removes_only_the_stop_block() {
         let text = block(r#"{"sessionId":"worker-1","reason":"overtaken"}"#);
@@ -2869,8 +2600,6 @@ mod result_pipeline_tests {
         )
     }
 
-    /// The case that cost a repair turn every time a worker was polite. The
-    /// envelope is valid; the chatter after it is not a reason to reject it.
     #[test]
     fn a_result_followed_by_chatter_is_still_a_result() {
         let text = format!("{}\n\nDone! Let me know if you need anything else.", envelope(""));
@@ -2880,8 +2609,6 @@ mod result_pipeline_tests {
         assert_eq!(result.summary, "did the thing");
     }
 
-    /// A worker quoting a fenced snippet inside its own envelope used to
-    /// truncate the block mid-object and be told its JSON was invalid.
     #[test]
     fn an_envelope_quoting_a_fenced_snippet_is_recovered() {
         let text = "```bridge-worker-result\n{\"schemaVersion\":1,\"status\":\"completed\",\"summary\":\"ran it\",\"decisions\":[\"used ```sh\\nmake test\\n``` as the check\"]}\n```";
@@ -2892,7 +2619,6 @@ mod result_pipeline_tests {
         assert_eq!(result.decisions.len(), 1);
     }
 
-    /// Braces inside string literals are not structure.
     #[test]
     fn braces_inside_strings_do_not_end_the_object() {
         let text = "```bridge-worker-result\n{\"schemaVersion\":1,\"status\":\"failed\",\"summary\":\"awk '{print $1}' failed\",\"risks\":[\"```\"]}\n```";
@@ -2914,10 +2640,6 @@ mod result_pipeline_tests {
         }
     }
 
-    /// `protocol_invalid` is Bridge's verdict about an envelope it could not
-    /// read. An envelope Bridge just read is readable by definition, and the
-    /// class terminates with no retry — so self-declaring it is a worker
-    /// choosing the outcome that costs it least.
     #[test]
     fn a_worker_cannot_declare_its_own_envelope_unreadable() {
         let text = "```bridge-worker-result\n{\"schemaVersion\":1,\"status\":\"protocol_invalid\",\"summary\":\"giving up\"}\n```";
@@ -2975,7 +2697,6 @@ mod result_pipeline_tests {
         let text = protocol(0);
         assert_eq!(text.matches("## Waiting for several workers (bridge-wait)").count(), 1);
         assert!(text.contains("```bridge-wait"));
-        // The example in the prompt is a block the parser accepts.
         assert!(matches!(parse_wait_request(WAIT_GUIDANCE), ParseOutcome::Parsed(_)));
         assert!(text.contains("## Checking on your workers (bridge-peek)") && text.contains("## Redirecting a worker (bridge-steer)"));
         assert!(!protocol(DEFAULT_MAX_DEPTH).contains("bridge-wait"), "workers do not wait on workers");

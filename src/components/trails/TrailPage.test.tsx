@@ -31,7 +31,6 @@ afterEach(() => {
 });
 
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
-/** Let timers run too: the picker reads its list after a debounce. */
 const wait = (ms = 0) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); for (let i = 0; i < 6; i++) await Promise.resolve(); });
 const tab = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")].find(item => item.textContent === label)!;
 const candidates = () => [...document.querySelectorAll<HTMLButtonElement>("[role=tabpanel] li button")];
@@ -65,7 +64,6 @@ describe("TrailPage", () => {
     const rendered = [...host.querySelectorAll("[data-event-kind]")].map(item => item.getAttribute("data-event-kind"));
     expect(rendered).toEqual(kinds);
     for (const label of ["Issue", "Note", "Chat", "Pull request", "Checks", "Message", "Removed"]) expect(host.textContent).toContain(label);
-    // A removed record cannot be opened; checks cannot be removed on their own.
     expect(host.querySelector("[data-event-kind=removed] button.text-left")).toBeNull();
     expect(host.querySelector("[data-event-kind=checks] [aria-label^='Remove']")).toBeNull();
   });
@@ -76,7 +74,6 @@ describe("TrailPage", () => {
     const row = host.querySelector("[data-event-kind=pullRequest]")!;
     const meta = row.querySelector("[data-event-meta]")!;
     expect(meta.textContent).toBe("Pull request·open·added automatically");
-    // The meta line is the title's sibling, under it, not a column beside it.
     expect(meta.previousElementSibling?.textContent).toContain("#1012 feat(sidebar): archive a chat from its row");
     expect(row.querySelector(".w-24")).toBeNull();
   });
@@ -87,7 +84,6 @@ describe("TrailPage", () => {
     for (const kind of ["checks", "note", "pullRequest"]) {
       const row = host.querySelector(`[data-event-kind=${kind}]`)!;
       expect(row.querySelector("[data-remove-slot]")).not.toBeNull();
-      // Times read in sans tabular figures, never mono.
       expect(row.querySelector("time")?.className).toContain("tabular-nums");
       expect(row.querySelector("time")?.className).not.toContain("font-mono");
     }
@@ -104,7 +100,6 @@ describe("TrailPage", () => {
     expect(host.textContent).toContain("vitest is failing on #1012");
     expect(host.querySelector("[role=status][aria-label='Loading trail']")).not.toBeNull();
     expect(host.querySelector("ol[aria-label=Timeline]")).toBeNull();
-    // Nothing known at all: the back link and a header skeleton, not a blank page.
     act(() => root.render(<TrailPage trail={null} loading onBack={vi.fn()} onContinue={vi.fn()} onOpenEvent={vi.fn()} onRemove={vi.fn()} onRename={vi.fn(async () => undefined)} onArchive={vi.fn()} onRefresh={vi.fn()} onAdd={vi.fn()} />));
     await settle();
     expect(named(/^All trails$/)).toBeTruthy();
@@ -196,7 +191,6 @@ describe("TrailPage", () => {
     await settle();
     act(() => named(/^Add$/)!.click());
     await wait();
-    // Notes open first: the person's pages, newest first.
     expect(tab("Note").getAttribute("aria-selected")).toBe("true");
     expect(candidates().map(item => item.getAttribute("aria-label"))).toContain("Add Local-first sync libraries");
     await act(async () => named(/^Add Local-first sync libraries$/)!.click());
@@ -205,12 +199,10 @@ describe("TrailPage", () => {
     expect(mockReadTrail("trail-reply").trail.members).toContainEqual(expect.objectContaining({ kind: "note", ref: noteId, addedBy: "person" }));
     expect(document.querySelector("[role=status]")?.textContent).toBe("Added “Local-first sync libraries”.");
     expect(host.querySelector("[data-event-kind=note]")?.textContent).toContain("Local-first sync libraries");
-    // It is on this trail now, so the list no longer offers it.
     expect(candidates().map(item => item.getAttribute("aria-label"))).not.toContain("Add Local-first sync libraries");
 
     act(() => tab("Chat").click());
     await wait();
-    // session-2 is already on this trail; session-1 sits on another one.
     const chats = candidates().map(item => item.getAttribute("aria-label"));
     expect(chats).not.toContain("Add Orchestrator");
     expect(chats).toContain("Orchestrator, on the trail “Archive a chat from the sidebar”");

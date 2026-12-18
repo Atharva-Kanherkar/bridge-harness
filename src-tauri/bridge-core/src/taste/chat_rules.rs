@@ -1,28 +1,11 @@
-//! Coding agents get the person's code taste (#1204), and their team's rules.
-//!
-//! A chat's memory packet carries the `code_prefer` rules the person approved
-//! for its repository, and those for every repository: at most
-//! [`MAX_TASTE_RULES_IN_PACKET`], the repository's first, then the most
-//! trusted. Claude, Codex and OpenCode read the same packet, so they all write
-//! code the way the person's reviews ask for. Paths are shown, not filtered:
-//! a chat has no changed files yet to match them against.
-//!
-//! Rules their organization or a team of theirs set (playbooks, Team
-//! Dashboard 16) come apart from those, every kind of them, under their own
-//! heading and before them: [`team_for_chat`]. The cap never drops one; the
-//! packet's budget gives them its space first.
-
 use bridge_protocol::messages::MemoryRecord;
 use rusqlite::Connection;
 
 use crate::BridgeError;
 
-/// Code rules one packet carries.
 pub const MAX_TASTE_RULES_IN_PACKET: usize = 8;
-/// The kind of rule a coding agent follows.
 pub const CODE_KIND: &str = "code_prefer";
 
-/// The code rules a chat is given.
 pub fn for_chat(db: &Connection, session_id: &str) -> Result<Vec<MemoryRecord>, BridgeError> {
     let repository = super::repository::scope_of_session(db, session_id)?;
     let account = crate::memory_ledger::account_memory_scope();
@@ -43,19 +26,13 @@ pub fn for_chat(db: &Connection, session_id: &str) -> Result<Vec<MemoryRecord>, 
     Ok(rules)
 }
 
-/// Whether a rule is one an organization or a team holds, not the person.
 pub fn is_shared(rule: &MemoryRecord) -> bool {
     rule.visibility == "org" || rule.visibility == "team"
 }
 
-/// The rules the chat's organization and teams set, every kind, for every
-/// repository or the chat's own: locked (Required) ones first, then the
-/// organization's before a team's, then the newest. Never capped here.
 pub fn team_for_chat(db: &Connection, session_id: &str) -> Result<Vec<MemoryRecord>, BridgeError> {
     let repository = super::repository::scope_of_session(db, session_id)?;
     let account = crate::memory_ledger::account_memory_scope();
-    // The person's own rules go in too: an unlocked team rule they paused or
-    // rewrote resolves to theirs, which [`for_chat`] then speaks for.
     let personal = crate::memory_ledger::list_taste(db, None)?;
     let mut rules: Vec<MemoryRecord> = crate::cloud_sync::effective::effective_taste_rules(db, personal, None)?
         .into_iter()
@@ -72,11 +49,9 @@ pub fn team_for_chat(db: &Connection, session_id: &str) -> Result<Vec<MemoryReco
     Ok(rules)
 }
 
-/// The packet's heading over the team rules.
 pub const TEAM_HEADING: &str = "Team rules your organization's admins set, cited by id. Required ones are locked. \
 Follow them when you work in this repository:\n";
 
-/// One team rule's line, without its trailing newline.
 pub fn team_line(rule: &MemoryRecord) -> String {
     let short_id: String = rule.id.chars().take(8).collect();
     let required = if rule.locked { "required team rule" } else { "team rule" };
@@ -86,7 +61,6 @@ pub fn team_line(rule: &MemoryRecord) -> String {
     format!("[{short_id}] {required}{owner}{paths}: {verb}: {}", crate::memory_packet::render_body(&rule.body))
 }
 
-/// The line that says how many team rules did not fit.
 pub fn team_left_out(count: usize) -> String {
     if count == 1 {
         "1 more team rule was left out for space.".to_owned()
@@ -95,11 +69,9 @@ pub fn team_left_out(count: usize) -> String {
     }
 }
 
-/// The packet's heading over the code rules.
 pub const HEADING: &str = "Code rules the person set from their own code reviews, cited by id. Follow them when you \
 write or change code in this repository:\n";
 
-/// One rule's line, without its trailing newline.
 pub fn line(rule: &MemoryRecord) -> String {
     let short_id: String = rule.id.chars().take(8).collect();
     let paths = rule.path_globs.as_ref().filter(|globs| !globs.is_empty()).map(|globs| format!(" (paths: {})", globs.join(", "))).unwrap_or_default();

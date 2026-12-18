@@ -91,7 +91,6 @@ describe("OwnerStore", () => {
     expect(tables).toEqual([]);
     expect(await stub.pull(0, 500)).toEqual({ gone: true });
     expect(await stub.push(WRITER, [change({ id: "late" })])).toEqual({ gone: true });
-    // Twice is fine.
     await stub.wipe();
     expect(await stub.pull(0, 500)).toEqual({ gone: true });
   });

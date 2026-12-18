@@ -5,7 +5,6 @@
   "properties": {
     "addSessionId": {
       "default": null,
-      "description": "Record a chat started from this page.",
       "type": [
         "string",
         "null"
@@ -66,7 +65,6 @@
     "values": {
       "additionalProperties": true,
       "default": null,
-      "description": "Set (a value) or clear (`null`) a row's cells, by property id.",
       "type": [
         "object",
         "null"

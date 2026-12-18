@@ -1,20 +1,3 @@
-//! T3 Code into Bridge (#1058): its threads as chats, its worktrees as Bridge
-//! workspaces adopted in place ([`crate::import_worktrees`]).
-//!
-//! T3 Code runs Claude Code, Codex and OpenCode. Each thread records the
-//! session it ran as ([`store::NativeSession`]). When that session's file is
-//! still in Bridge's folders for the agent, the chat is read by the agent's
-//! own reader, so it is the same chat the agent's import makes. When it is
-//! gone (Claude Code deletes sessions after 30 days by default), the chat is
-//! T3 Code's own copy of the messages, keeping the native identity.
-//!
-//! Built from T3 Code's source (`pingdotgg/t3code@ccc1feb15`, migration
-//! 102), its installed CLI run headless in a sandbox, and schema fixtures
-//! rebuilt with its own migrations (`testing/fixtures/import/t3code/`). Only
-//! the database is opened, read-only, and only named columns of
-//! [`store::ALLOWED_TABLES`]; never `secrets/`, `settings.json` or an
-//! `auth_*` table.
-
 pub mod store;
 
 #[cfg(test)]
@@ -38,7 +21,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use store::{Message, NativeSession, Role, Store, Thread};
 
-/// The import id the Import page and the job use.
 pub const PROVIDER: &str = "t3code";
 pub const ADAPTER_VERSION: &str = "1";
 pub const STORE_GATE: &str = "t3code-sqlite";
@@ -46,14 +28,10 @@ pub const STORE_GATE: &str = "t3code-sqlite";
 #[derive(Debug, Default, Clone, Copy)]
 pub struct T3CodeImporter;
 
-/// Where T3 Code keeps things.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
-    /// `$T3CODE_HOME`, else `~/.t3`.
     pub base: PathBuf,
-    /// `userdata/statev2.sqlite`: the database since the v2 cutover.
     pub store_v2: PathBuf,
-    /// `userdata/state.sqlite`: the database before it.
     pub store_v1: PathBuf,
 }
 
@@ -63,19 +41,15 @@ impl Paths {
         Self { base: base.to_path_buf(), store_v2: userdata.join("statev2.sqlite"), store_v1: userdata.join("state.sqlite") }
     }
 
-    /// For a home folder, honouring `T3CODE_HOME` as T3 Code does.
     pub fn for_home(home: &Path, t3code_home: Option<&Path>) -> Self {
         Self::at(&t3code_home.map_or_else(|| home.join(".t3"), Path::to_path_buf))
     }
 
-    /// This machine's, from the environment.
     pub fn from_env(home: &Path) -> Self {
         let t3code_home = std::env::var_os("T3CODE_HOME").filter(|value| !value.is_empty()).map(PathBuf::from);
         Self::for_home(home, t3code_home.as_deref())
     }
 
-    /// The one database to read: the v2 file when there is one (it holds
-    /// everything the old one did), else the old one.
     pub fn store(&self) -> Option<&Path> {
         [&self.store_v2, &self.store_v1].into_iter().find(|path| path.is_file()).map(PathBuf::as_path)
     }
@@ -85,29 +59,24 @@ impl Paths {
     }
 }
 
-/// Read T3 Code's database, or say why not.
 pub fn read(paths: &Paths) -> Result<(Store, PathBuf), String> {
     let path = paths.store().ok_or_else(|| "T3 Code was not found on this Mac".to_owned())?;
     let conn = crate::import_sqlite::open(path).map_err(|error| format!("Bridge could not open T3 Code's database: {error}"))?;
     Ok((store::read(&conn)?, path.to_path_buf()))
 }
 
-/// A thread that comes over: not deleted, in a project that is not deleted.
 pub fn is_live(store: &Store, thread: &Thread) -> bool {
     !thread.deleted && store.projects.get(&thread.project_id).is_some_and(|project| !project.deleted)
 }
 
-/// Live threads that are chats of their own (not a subagent's).
 pub fn chats(store: &Store) -> impl Iterator<Item = &Thread> {
     store.threads.iter().filter(|thread| is_live(store, thread) && thread.parent.is_none())
 }
 
-/// Archived in T3 Code: the thread, or its whole project.
 pub fn is_archived(store: &Store, thread: &Thread) -> bool {
     thread.archived || store.projects.get(&thread.project_id).is_some_and(|project| project.archived)
 }
 
-/// The folder a thread ran in: its worktree, else its project's folder.
 pub fn folder(store: &Store, thread: &Thread) -> Option<PathBuf> {
     thread
         .worktree
@@ -116,8 +85,6 @@ pub fn folder(store: &Store, thread: &Thread) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-/// Every worktree a live thread recorded, once each, named for its most
-/// recent thread. Left out as archived when all its threads are.
 pub fn worktree_candidates(store: &Store) -> Vec<Candidate> {
     let mut by_path: BTreeMap<PathBuf, Vec<&Thread>> = BTreeMap::new();
     for thread in store.threads.iter().filter(|thread| is_live(store, thread) && thread.parent.is_none()) {
@@ -146,7 +113,6 @@ pub fn worktree_candidates(store: &Store) -> Vec<Candidate> {
         .collect()
 }
 
-/// What detection shows for T3 Code.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub chats: u64,
@@ -163,18 +129,12 @@ pub fn counts(store: &Store) -> Counts {
     }
 }
 
-/// How each live thread's chat comes over.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChatPlan {
-    /// Read by the agent's own importer, from these files.
     pub native: BTreeSet<NativeSession>,
-    /// T3 Code's own copy, by thread id.
     pub copies: Vec<String>,
 }
 
-/// Decide, for every live thread, between its native session (when the
-/// file was found) and T3 Code's copy. A subagent of a Claude Code thread
-/// read natively comes with its parent's transcript, so it is neither.
 pub fn plan_chats(store: &Store, found: &HashSet<NativeSession>) -> ChatPlan {
     let mut plan = ChatPlan::default();
     let by_id: HashMap<&str, &Thread> = store.threads.iter().map(|thread| (thread.id.as_str(), thread)).collect();
@@ -199,7 +159,6 @@ pub fn plan_chats(store: &Store, found: &HashSet<NativeSession>) -> ChatPlan {
     plan
 }
 
-/// `<store>#<thread id>`, the source of a T3 Code copy.
 pub fn source_ref(store: &Path, thread: &str) -> String {
     format!("{}#{thread}", store.to_string_lossy())
 }
@@ -213,7 +172,6 @@ fn supported_format_versions() -> BTreeMap<String, String> {
     BTreeMap::from([(STORE_GATE.to_owned(), STORE_GATE.to_owned())])
 }
 
-/// The job's work item for one copied thread.
 pub fn copy_artifact(store_path: &Path, store: &Store, thread: &Thread) -> DiscoveredArtifact {
     let reference = source_ref(store_path, &thread.id);
     let label = format!("T3 Code/{}", thread.id);
@@ -239,7 +197,6 @@ pub fn copy_artifact(store_path: &Path, store: &Store, thread: &Thread) -> Disco
     }
 }
 
-/// A discovery holding one batch of copies, for preview and commit.
 pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> DiscoveryResult {
     DiscoveryResult {
         discovery_id: format!("job_{}", uuid::Uuid::new_v4().simple()),
@@ -253,8 +210,6 @@ pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> D
     }
 }
 
-/// T3 Code's copy of a thread as a chat: its messages, its title, archived
-/// state and folder, and the native identity it ran as.
 pub fn copy_chat(store: &Store, thread: &Thread, messages: &[Message], reference: &str) -> BundleChat {
     let entries = messages
         .iter()
@@ -351,7 +306,6 @@ fn unsupported_candidate(artifact: &DiscoveredArtifact, discovery: &DiscoveryRes
     }
 }
 
-/// The store a reference names, if it is under an approved root.
 fn approved_store(approved: &[PathBuf], store: &Path) -> Result<PathBuf, String> {
     let real = store.canonicalize().map_err(|error| format!("T3 Code's database is unavailable: {error}"))?;
     if approved.iter().filter_map(|root| root.canonicalize().ok()).any(|root| real.starts_with(root)) {
@@ -361,8 +315,6 @@ fn approved_store(approved: &[PathBuf], store: &Path) -> Result<PathBuf, String>
     }
 }
 
-/// Every selected thread's copy, read into one bundle (subagents under their
-/// parents) and lowered to candidates. Each database is read once.
 fn preview_copies(approved: &[PathBuf], artifacts: &[&DiscoveredArtifact], discovery: &DiscoveryResult) -> Result<Vec<ImportCandidate>, BridgeError> {
     let mut out = Vec::new();
     if artifacts.is_empty() {
@@ -394,9 +346,6 @@ fn preview_copies(approved: &[PathBuf], artifacts: &[&DiscoveredArtifact], disco
                     .find(|thread| thread.id == thread_id && is_live(store, thread))
                     .ok_or_else(|| "T3 Code no longer has this thread".to_owned())?;
                 let messages = store::messages(conn, store.era, thread)?;
-                // A subagent links to its parent by key when the parent is in
-                // this batch, else by the parent's native session (imported by
-                // its agent, or in an earlier batch), else stands alone.
                 let mut chat = copy_chat(store, thread, &messages, &artifact.canonical_source_ref);
                 chat.parent_native_key = thread
                     .parent
@@ -501,15 +450,12 @@ impl ExternalHarnessImporter for T3CodeImporter {
     }
 }
 
-/// What applying T3 Code's titles and archived state changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overlay {
     pub titled: usize,
     pub archived: usize,
 }
 
-/// Give chats that came over through their agent's import T3 Code's title
-/// (unless renamed in Bridge since) and archived state. Never unarchives.
 pub fn overlay(db: &Connection, store: &Store) -> Result<Overlay, BridgeError> {
     let mut out = Overlay::default();
     let transaction = db.unchecked_transaction()?;
@@ -519,7 +465,6 @@ pub fn overlay(db: &Connection, store: &Store) -> Result<Overlay, BridgeError> {
             .query_row("SELECT session_id FROM import_native_sessions WHERE native_key=?1", params![native.key()], |row| row.get(0))
             .optional()
             .or_else(|error| match error {
-                // No import has run yet: the table does not exist.
                 rusqlite::Error::SqliteFailure(_, Some(message)) if message.contains("no such table") => Ok(None),
                 other => Err(other),
             })?;

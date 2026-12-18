@@ -1,14 +1,3 @@
-// More agents: coding agents from other makers, added as a Bridge harness
-// with one click. Bridge reads them from the ACP Registry, but the person
-// never has to know that word.
-//
-// These are third-party programs, so the panel says so, names each agent's
-// license and source, and never adds one without an explicit Add. Once added,
-// Bridge keeps it at the version its maker lists, in the background, so there
-// is no Update button. Installs, sign-ins and catalog refreshes all run on the
-// daemon; the panel re-reads the snapshot when adapters change and while one
-// runs, and only ever shows the newest answer it got.
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import type { AcpRegistryEntry, AcpRegistrySnapshot, AcpSignInMethod } from "../../protocol/generated/protocol";
@@ -39,7 +28,6 @@ function firstEnvVar(methods: readonly AcpSignInMethod[]): string | null {
   return null;
 }
 
-/** While an install, sign-in or refresh runs, re-read on this beat in case an event is missed. */
 const WORKING_POLL_MS = 2_500;
 
 function ago(iso: string | null | undefined, now = Date.now()): string | null {
@@ -65,7 +53,6 @@ function metaLine(entry: AcpRegistryEntry): string {
 }
 
 export function AcpRegistryPanel({ onAgentsChanged, harnesses, onSaveHarness, onError }: {
-  /** An agent was added, updated, removed or signed in: re-read harnesses. */
   onAgentsChanged?: () => void;
   harnesses?: readonly HarnessConfig[];
   onSaveHarness?: (next: HarnessConfig) => Promise<void>;
@@ -75,9 +62,6 @@ export function AcpRegistryPanel({ onAgentsChanged, harnesses, onSaveHarness, on
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
   const changed = useLatest(onAgentsChanged);
-  // Every request takes a number when it starts. An answer older than one
-  // already shown is dropped, so a slow refresh can never paint over the
-  // result of the install that finished after it; nothing lands after unmount.
   const issued = useRef(0);
   const shown = useRef(0);
   const mounted = useRef(true);
@@ -206,17 +190,12 @@ function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, 
 }) {
   const state = registryRowState(entry);
   const [confirming, setConfirming] = useState(false);
-  // The terminal sign-in method whose login pane is open, if any.
   const [terminal, setTerminal] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  // Signed in already, and the person asked to sign in another way.
   const [changing, setChanging] = useState(false);
   const [showAccounts, setShowAccounts] = useState(false);
-  // The method the person last chose, named while its sign-in runs.
   const [chosen, setChosen] = useState<string | null>(null);
   const run = (work: () => Promise<void>) => { setPending(true); void work().finally(() => setPending(false)); };
-  // Any step that replaces or removes the install closes the login pane first;
-  // the pane cancels its own login process when it goes.
   const replacing = (work: () => Promise<void>) => () => { setTerminal(null); setConfirming(false); setShowAccounts(false); run(work); };
   const source = safeSourceUrl(entry.repository ?? entry.website);
   const installed = entry.installed;
@@ -230,8 +209,6 @@ function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, 
   const signedIn = installed?.signedIn ?? false;
   const checking = installed?.checking ?? false;
   const signingIn = state === "working" && operation?.kind === "sign_in";
-  // One wait at a time: the person finishing a sign-in, then Bridge reading
-  // what the agent offers once it has.
   const wait = checking
     ? { label: signedIn ? `Refreshing ${entry.name}'s models` : `Loading ${entry.name}'s models`, description: `Checking the sign-in and reading the models and thinking levels ${entry.name} offers.` }
     : signingIn
@@ -246,9 +223,7 @@ function RegistryRow({ entry, accounts, onSaveAccounts, onInstall, onUninstall, 
       case "built_in":
         return <StatusPill>Built in as {harnessLabel(entry.builtIn)}</StatusPill>;
       case "working":
-        // A wait is drawn on the control that started it, with its own label.
         return <>
-          {/* A sign-in announces itself in its own row, with what to do next. */}
           {operation?.kind !== "sign_in" && <span className="sr-only" role="status" aria-live="polite">{operationLabel(operation?.kind ?? "install")} {entry.name}</span>}
           <GhostButton busy ariaLabel={`${busyLabel(entry, operation?.kind ?? "install")} ${entry.name}`}>{busyLabel(entry, operation?.kind ?? "install")}</GhostButton>
         </>;

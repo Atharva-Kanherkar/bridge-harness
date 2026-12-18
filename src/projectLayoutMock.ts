@@ -1,6 +1,3 @@
-// The project layout outside the desktop app (the dev server, component
-// tests): groups and places kept in memory for the page's life, changed by the
-// rules core applies, with the hint fired only when something changed.
 import {
   arrangeProjectLayout,
   createGroupInLayout,
@@ -19,8 +16,6 @@ import type {
   UpdateProjectGroupParams,
 } from "./protocol/generated/protocol";
 
-/** Work › Apps holds the demo project; Personal waits empty. Ids that name
- *  nothing in the mock state (a first-run mock) are simply not drawn. */
 function seed(): ProjectLayout {
   return {
     groups: [
@@ -76,7 +71,6 @@ export function onMockProjectLayoutChanged(handler: () => void): () => void {
   return () => { listeners.delete(handler); };
 }
 
-/** Tests start from the seeded layout, or from `next`. */
 export function resetMockProjectLayout(next: ProjectLayout = seed()): void {
   layout = structuredClone(next);
   nextId = 1;

@@ -12,11 +12,6 @@ import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { formatMetric, metricValue, TRACK, TrendChart } from "./OverviewScreen";
 
-/**
- * One repository's page (#1433): its figures, daily trend, harnesses, the
- * people in the caller's scope who work in it, and its latest sessions.
- */
-
 const METRICS: { value: BoardMetric; label: string }[] = [
   { value: "sessions", label: "Sessions" },
   { value: "tokens", label: "Tokens" },
@@ -153,7 +148,6 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
         if (!live) return;
         setState({ key, page, people: page.people });
         setError(null);
-        // The sessions read is the explorer's, so a failure there leaves the figures standing.
         api.telemetrySessionList(org.id, { ...range, repo: page.repo, limit: SESSIONS }).then(
           (list) => live && setSessions({ key, rows: list.sessions }),
           () => live && setSessions({ key, rows: [] }),

@@ -1,18 +1,3 @@
-/**
- * What a command's output is, when it is something better drawn than dumped.
- *
- * `gh pr view 70 --json title,body,files` answers with a JSON document whose
- * body is one long escaped string: `\n` literals, a markdown table flattened
- * into pipes. The terminal block shows that faithfully and unreadably. This
- * module recognises the shapes worth drawing (a PR, an issue, a workflow run,
- * a list of them, or any JSON at all) and reads them into plain data for the
- * renderer.
- *
- * It runs when a reader opens a call, never at ingestion: parsing output on
- * every streamed delta would be work nobody looks at. React-free, so it tests
- * as data.
- */
-
 import { ghSubcommand } from "./command";
 
 export type StructuredKind = "gh-pr" | "gh-issue" | "gh-run" | "gh-list" | "json";
@@ -20,11 +5,9 @@ export type StructuredKind = "gh-pr" | "gh-issue" | "gh-run" | "gh-list" | "json
 export interface StructuredOutput {
   kind: StructuredKind;
   data: unknown;
-  /** The document was cut off (`| head -c 20000`) and closed by `repairTruncatedJson`. */
   truncated: boolean;
 }
 
-/** Past this, the raw view is the honest one: a tree of half a megabyte helps nobody. */
 const MAX_BYTES = 512 * 1024;
 
 type Bag = Record<string, unknown>;
@@ -33,12 +16,6 @@ const isBag = (value: unknown): value is Bag => !!value && typeof value === "obj
 const str = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
 const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 
-/**
- * Close a JSON document that was cut off mid-stream: finish the open string,
- * drop a dangling key, comma or partial literal, and close every open bracket.
- * Returns `undefined` when the text was not truncated JSON to begin with (a
- * mismatched bracket is malformed, not cut off).
- */
 export function repairTruncatedJson(text: string): string | undefined {
   const stack: string[] = [];
   let inString = false;
@@ -69,13 +46,9 @@ export function repairTruncatedJson(text: string): string | undefined {
   for (;;) {
     const before = out;
     out = out.replace(/\s+$/, "").replace(/,$/, "");
-    // A key whose value never arrived.
     out = out.replace(/([{,])\s*"(?:[^"\\]|\\.)*"\s*:$/, "$1");
-    // A key that never got its colon: a string straight after `{` or `,` in an object.
     if (inObject) out = out.replace(/([{,])\s*"(?:[^"\\]|\\.)*"$/, "$1");
-    // A literal or number cut short.
     out = out.replace(/([:[,])\s*(?:t|tr|tru|f|fa|fal|fals|n|nu|nul|-|-?\d+\.|-?\d+[eE][+-]?)$/, "$1");
-    // A value left dangling after its colon.
     out = out.replace(/([{,])\s*"(?:[^"\\]|\\.)*"\s*:\s*$/, "$1");
     if (out === before) break;
   }
@@ -88,7 +61,6 @@ function listShaped(data: unknown): boolean {
     && !!(str(entry.title) ?? str(entry.displayTitle) ?? str(entry.name)));
 }
 
-/** Recognise output worth drawing. `null` means: show it as it came. */
 export function detectStructuredOutput(command: string | undefined, output: string | undefined): StructuredOutput | null {
   const trimmed = output?.trim();
   if (!trimmed || trimmed.length > MAX_BYTES) return null;
@@ -117,8 +89,6 @@ export function detectStructuredOutput(command: string | undefined, output: stri
   if (verb === "list" && (noun === "pr" || noun === "issue" || noun === "run") && listShaped(data)) return { kind: "gh-list", data, truncated };
   return { kind: "json", data, truncated };
 }
-
-/* ── Reading the shapes ─────────────────────────────────────────────────── */
 
 export interface PrFile {
   path: string;
@@ -167,7 +137,6 @@ function count(value: unknown): number | undefined {
 
 const CHANGE: Record<string, string> = { ADDED: "A", MODIFIED: "M", DELETED: "D", RENAMED: "R", COPIED: "C", CHANGED: "M" };
 
-/** A PR or an issue, read into the fields a card shows. */
 export function ghSummary(data: unknown): GhSummary {
   const bag = isBag(data) ? data : {};
   const files = (Array.isArray(bag.files) ? bag.files : []).flatMap(entry => {

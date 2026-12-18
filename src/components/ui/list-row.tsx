@@ -3,36 +3,19 @@ import { ChevronRight, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { RowButton } from "@/components/ui/row";
 
-/**
- * A row of an app screen's list: a mark, a title over one line of detail, and
- * what is at the end. Rows sit on hairlines, not in cards.
- *
- * With `onOpen` the whole row opens and ends in a chevron. Actions in `end`
- * stay their own targets, so a row can open and still carry a button.
- */
 export function ListRow({ icon, lead, title, badge, description, end, onOpen, openLabel, expanded, chevron = true, current, tone = "default", rule = "between", className }: {
   icon?: LucideIcon;
-  /** A mark that is not a Lucide icon, e.g. a harness logo. */
   lead?: ReactNode;
   title: ReactNode;
-  /** Short facts read with the title: an owner, a state. */
   badge?: ReactNode;
   description?: ReactNode;
   end?: ReactNode;
   onOpen?: () => void;
-  /** Names the open action when the title alone would not. */
   openLabel?: string;
-  /** Set on a row that opens in place. */
   expanded?: boolean;
-  /** Off where the row already ends in its own menu. */
   chevron?: boolean;
-  /** The row is the one being looked at. */
   current?: boolean;
-  /** `danger` inks the mark for a row that reports a failure. */
   tone?: "default" | "danger";
-  /** Where the hairline goes: between rows, under every row of a multi-column
-   *  list, or nowhere when the caller's wrapper draws it. `box` outlines a row
-   *  that waits on the reader. */
   rule?: keyof typeof RULE;
   className?: string;
 }) {
@@ -62,7 +45,6 @@ const RULE = {
   box: "rounded-control border border-foreground/12 bg-foreground/3 px-5 [&+&]:mt-2",
 };
 
-/** The mark at the end of a row that opens. */
 export function RowChevron() {
   return <ChevronRight size={15} strokeWidth={1.6} aria-hidden="true" className="shrink-0 text-foreground/50 transition-colors group-hover/row:text-foreground" />;
 }

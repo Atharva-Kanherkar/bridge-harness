@@ -1,9 +1,3 @@
-//! The provider sign-in domain: starting a vendor's own login flow inside
-//! Bridge's terminal infrastructure so the health probe can observe when it
-//! completes. There is no field to type a token into anywhere in this
-//! domain — the vendor process owns its own credential handoff, and Bridge
-//! only launches it.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -11,19 +5,12 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartProviderLoginParams {
     pub provider: String,
-    /// An extra provider account already stored in Settings. The host resolves
-    /// its folder itself, rather than accepting a client-supplied path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// For an agent installed from the ACP Registry, which of its terminal
-    /// sign-in methods to run. Absent runs the first one it offers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
 }
 
-/// Abandon a provider's login flow. The vendor process is stopped so the next
-/// `start_provider_login` spawns a fresh one and replays its browser handoff,
-/// rather than reattaching to a runtime whose output the pane has already lost.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CancelProviderLoginParams {
@@ -32,11 +19,6 @@ pub struct CancelProviderLoginParams {
     pub account: Option<String>,
 }
 
-/// Identifies the terminal pane hosting the vendor's login flow — the same
-/// `workspaceId`/`terminalId` pair the existing terminal domain methods
-/// (`terminal/write_terminal`, `terminal/resize_terminal`,
-/// `terminal/close_terminal`) address, so the UI hosts the flow without a
-/// second PTY surface.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartProviderLoginResult {

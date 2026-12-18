@@ -5,13 +5,11 @@
   "definitions": {
     "PhoneLinkSettings": {
       "additionalProperties": false,
-      "description": "Whether this Mac lets phones in, and where it listens. Kept on this Mac.",
       "properties": {
         "enabled": {
           "type": "boolean"
         },
         "port": {
-          "description": "The port asked for first. Busy while no phone is paired, a free one is used and saved here; busy with phones paired, the listener waits for it. 0: any.",
           "format": "uint16",
           "minimum": 0.0,
           "type": "integer"

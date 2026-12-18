@@ -1,12 +1,7 @@
-/** What the Worker writes into each page (`cloud/src/console.ts`). */
 export interface ConsoleConfig {
-  /** The API's origin: the only place the access token goes. */
   api: string;
-  /** The WorkOS client the desktop app uses too. */
   clientId: string;
-  /** The WorkOS API base: the only place the code and refresh token go. */
   workos: string;
-  /** This page's own origin, for the redirect and sign-out return. */
   origin: string;
 }
 

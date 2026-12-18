@@ -110,7 +110,6 @@ describe("ProjectsScreen", () => {
   });
 
   it("lists five chats, newest first, and opens the rest in place", () => {
-    // Distinct ascending stamps, so "newest first" is actually exercised.
     mount({
       chats: Array.from({ length: 8 }, (_, index) =>
         session(`c${index}`, { title: `Chat ${index}`, startedAt: `2026-08-19T1${index}:00:00Z` })),
@@ -126,8 +125,6 @@ describe("ProjectsScreen", () => {
     mount({ workspaces: [workspace("harness", { path: "/Users/atharva/Documents/harness" })] });
     const line = container.querySelector("[data-tip='/Users/atharva/Documents/harness']")!;
     expect(line.textContent).toBe("…/atharva/Documents/harness");
-    // A leading slash must not end up on the end, which is what clipping with
-    // `direction: rtl` did.
     expect(line.textContent!.endsWith("/")).toBe(false);
   });
 
@@ -216,7 +213,6 @@ describe("ProjectsScreen groups", () => {
     workspace("api-main", { title: "API checkout", projectId: "api", path: "/code/api", branch: "main" }),
     workspace("notes", { projectId: null, branch: null }),
   ];
-  // Work › Apps › web-app; Personal (empty); api and notes in no group.
   const layout: ProjectLayout = {
     groups: [
       { id: "work", name: "Work", parentId: null, position: 0, collapsed: false, color: null },
@@ -273,4 +269,3 @@ describe("ProjectsScreen groups", () => {
     expect(entries().map(card => card.dataset.projectCard).sort()).toEqual(["api", "notes", "web-app"]);
   });
 });
-

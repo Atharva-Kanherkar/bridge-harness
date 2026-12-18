@@ -7,8 +7,6 @@ use serde_json::{json, Value};
 type Launch = (&'static str, bool, Option<ToolLaunch>);
 type Calls = Arc<Mutex<Vec<Launch>>>;
 
-/// A Claude adapter that records the tool launch of each launch and starts
-/// nothing.
 struct Recorder(Calls);
 
 impl HarnessAdapter for Recorder {
@@ -63,13 +61,11 @@ fn fixture() -> (tempfile::TempDir, Arc<BridgeCore>, Calls) {
     (dir, Arc::new(core), calls)
 }
 
-/// Save a choice that leaves out `github`.
 fn choose(core: &BridgeCore, session_id: &str) {
     let choice: ChatToolSelection = serde_json::from_value(json!({"harness": "claude", "serversOff": ["github"]})).unwrap();
     tool_selection::write_checked(&core.db.lock().unwrap(), session_id, 0, &choice).unwrap();
 }
 
-/// Start a session and give each launch that reached the adapter.
 fn launches(core: &Arc<BridgeCore>, calls: &Calls, session_id: &str) -> Vec<Launch> {
     let error = start_chat(core, session_id.to_owned()).unwrap_err().to_string();
     assert!(error.contains("recorded"), "{session_id}: {error}");
@@ -101,14 +97,11 @@ fn workflow_session(core: &BridgeCore, data_dir: &Path) -> &'static str {
 #[test]
 fn workers_briefings_and_workflows_launch_without_a_tool_launch() {
     let (dir, core, calls) = fixture();
-    // The control: a top-level chat with a choice launches with it.
     let chat = core.create_chat_id(&Harness::Claude, None, None).unwrap();
     choose(&core, &chat);
     let recorded = launches(&core, &calls, &chat);
     assert!(recorded.len() == 1 && recorded[0].0 == "start" && chosen(&recorded[0]), "{recorded:?}");
 
-    // A child session and a worker each hold a row. The generic start refuses
-    // both, so neither reaches the adapter with it.
     {
         let db = core.db.lock().unwrap();
         db.execute(
@@ -129,7 +122,6 @@ fn workers_briefings_and_workflows_launch_without_a_tool_launch() {
         assert!(calls.lock().unwrap().is_empty(), "{session}");
     }
 
-    // A workflow run launches under its briefing policy, with no tool launch.
     let run = workflow_session(&core, dir.path());
     choose(&core, run);
     let policy = crate::workflow_run::policy_for_session(&core.db.lock().unwrap(), run).unwrap();
@@ -156,12 +148,9 @@ fn a_fork_and_an_aside_launch_without_a_tool_launch() {
         let recorded = launches(&core, &calls, child);
         assert!(!recorded.is_empty() && recorded.iter().all(|launch| launch.2.is_none()), "{recorded:?}");
     }
-    // The parent keeps its choice and launches with it.
     let recorded = launches(&core, &calls, &parent);
     assert!(!recorded.is_empty() && recorded.iter().all(chosen), "{recorded:?}");
 
-    // A native fork of a stored thread carries no tool launch. A native
-    // resume of the parent carries its choice.
     {
         let db = core.db.lock().unwrap();
         db.execute("UPDATE sessions SET provider_session_id='thread-1' WHERE id=?1", [&aside]).unwrap();
@@ -176,9 +165,6 @@ fn a_fork_and_an_aside_launch_without_a_tool_launch() {
     assert!(recorded.iter().all(chosen), "{recorded:?}");
 }
 
-// --- a changed choice at the next turn -------------------------------------------
-
-/// What one launch of [`Live`] asked for.
 #[derive(Debug, Clone)]
 struct Asked {
     verb: &'static str,
@@ -187,8 +173,6 @@ struct Asked {
     instructions: Option<String>,
 }
 
-/// The record of the [`Live`] harnesses of one test, and the errors of their
-/// next launches. A launch has the number of its entry in `asked`.
 #[derive(Default)]
 struct Script {
     asked: Vec<Asked>,
@@ -196,30 +180,18 @@ struct Script {
     start_error: Option<String>,
     sent: Vec<(usize, String)>,
     stopped: Vec<usize>,
-    /// The output of the next runtime ends at once, as for a process exit.
     output_ends: bool,
-    /// A launch with a Codex skills part reports that it dropped the part,
-    /// as for a config with a `skills` key of the user.
     drops_codex_skills: bool,
-    /// Each usage seed: the harness, the provider id and the stored payload.
     seeds: Vec<(&'static str, String, Value)>,
-    /// The buffered startup frames of the next launch.
     startup: Vec<Value>,
-    /// The lines that the reader of the next launch reads before it waits.
     output: Vec<Value>,
-    /// The next send fails with this error, as for a broken pipe.
     send_error: Option<String>,
-    /// Runtimes steer a live turn natively.
     steers: bool,
-    /// The next steer is refused, as for a turn that ended before it landed.
     refuse_steer: bool,
 }
 
 type Shared = Arc<Mutex<Script>>;
 
-/// A harness whose launches succeed with a runtime that has no process of
-/// its own. A resume keeps the provider id that it asked for. A start gets
-/// `thread-<number>`.
 struct Live {
     id: &'static str,
     script: Shared,
@@ -270,7 +242,6 @@ impl HarnessAdapter for Live {
         }))
         .unwrap()
     }
-    // A workspace chat and a worker launch through `start` and `resume`.
     fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.launch("start", None, request.instructions, None)
     }
@@ -311,7 +282,6 @@ struct LiveRuntime {
 }
 
 impl crate::adapters::AdapterRuntime for LiveRuntime {
-    /// The pid of the test: a launch records the identity of a real process.
     fn process_id(&self) -> u32 {
         std::process::id()
     }
@@ -349,9 +319,6 @@ impl crate::adapters::AdapterRuntime for LiveRuntime {
     }
 }
 
-/// The output of a runtime that writes nothing. Its reader never exits, so
-/// an old reader cannot remove the runtime of the next launch, which has the
-/// same pid in a test.
 struct Idle;
 
 impl std::io::Read for Idle {
@@ -374,8 +341,6 @@ fn live() -> (tempfile::TempDir, Arc<BridgeCore>, Shared) {
     (dir, Arc::new(core), script)
 }
 
-/// A top-level chat on `harness`. With a provider id, its next launch is a
-/// native resume of that thread.
 fn chat_on(core: &BridgeCore, harness: &str, provider: Option<&str>) -> String {
     let parsed = match harness {
         "claude" => Harness::Claude,
@@ -389,7 +354,6 @@ fn chat_on(core: &BridgeCore, harness: &str, provider: Option<&str>) -> String {
     chat
 }
 
-/// Save the next revision of a choice that leaves out `servers`.
 fn save_off(core: &BridgeCore, chat: &str, servers: &[&str]) -> u32 {
     let db = core.db.lock().unwrap();
     let harness: String = db.query_row("SELECT harness FROM sessions WHERE id=?1", [chat], |row| row.get(0)).unwrap();
@@ -402,7 +366,6 @@ fn asked(script: &Shared) -> Vec<Asked> {
     std::mem::take(&mut script.lock().unwrap().asked)
 }
 
-/// The verb and the requested provider id of each launch.
 fn verbs(launched: &[Asked]) -> Vec<(&'static str, Option<&str>)> {
     launched.iter().map(|launch| (launch.verb, launch.provider.as_deref())).collect()
 }
@@ -411,8 +374,6 @@ fn revision_of(launch: &Asked) -> Option<(u32, Vec<String>)> {
     launch.tools.as_ref().map(|tools| (tools.revision, tools.servers_off.clone()))
 }
 
-/// The payloads of the change events of a chat, oldest first, without the
-/// `_bridge` keys that the forest adds to each entry.
 fn change_events(core: &BridgeCore, chat: &str) -> Vec<Value> {
     let db = core.db.lock().unwrap();
     let mut statement = db.prepare("SELECT payload FROM session_entries WHERE session_id=?1 AND kind=?2 ORDER BY sequence").unwrap();
@@ -426,7 +387,6 @@ fn change_events(core: &BridgeCore, chat: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The status and the provider id of a chat.
 fn row_of(core: &BridgeCore, chat: &str) -> (String, Option<String>) {
     core.db
         .lock()
@@ -447,7 +407,6 @@ fn warm_thread(core: &BridgeCore, chat: &str) -> Option<String> {
     core.adapters.lock().unwrap().get(chat).map(|runtime| runtime.provider_session_id().to_owned())
 }
 
-/// Give one Claude frame to the frame handler of the chat.
 fn frame(core: &Arc<BridgeCore>, chat: &str, value: Value) {
     handle_agent_value(core, chat, &Arc::new(Mutex::new(None)), &value);
 }
@@ -464,7 +423,6 @@ fn failed_turn() -> Value {
     json!({"type": "result", "subtype": "error_during_execution", "is_error": true})
 }
 
-/// The hash of the effective set that leaves out `github` on `harness`.
 fn github_hash(core: &BridgeCore, chat: &str, harness: &str) -> String {
     let row = tool_selection::read(&core.db.lock().unwrap(), chat).unwrap().unwrap();
     let launch = ToolLaunch::from_row(&row);
@@ -481,7 +439,6 @@ fn a_warm_chat_with_the_same_revision_is_reused() {
     assert_eq!(tool_selection::applied_revision(&core, &chat), 1);
     assert!(!tool_selection::stale(&core, &chat));
 
-    // A second start and a send find the runtime of the same revision.
     start_chat(&core, chat.clone()).unwrap();
     submit_input(&core, chat.clone(), "hello".into()).unwrap();
     let launched = asked(&script);
@@ -494,15 +451,12 @@ fn a_warm_chat_with_the_same_revision_is_reused() {
         assert!(record.sent[0].0 == 1 && record.sent[0].1.contains("hello"), "{:?}", record.sent);
     }
 
-    // A chat with no choice is not stale either.
     let plain = chat_on(&core, "codex", None);
     start_chat(&core, plain.clone()).unwrap();
     start_chat(&core, plain.clone()).unwrap();
     assert_eq!(verbs(&asked(&script)), [("start", None)]);
     assert!(!tool_selection::stale(&core, &plain));
 
-    // A runtime with no entry (a `start_session` launch) applies no choice,
-    // so the stored revision 1 relaunches it.
     tool_selection::forget_applied(&core, &chat);
     start_chat(&core, chat.clone()).unwrap();
     assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-1"))]);
@@ -523,7 +477,6 @@ fn the_exit_of_a_runtime_removes_its_applied_entry() {
     assert!(!core.adapters.lock().unwrap().contains_key(&chat), "the reader exit removes the runtime");
     assert!(!core.applied_tools.lock().unwrap().contains_key(&chat), "the entry of the gone runtime stays");
 
-    // The exit of an older launch keeps the entry of a newer one.
     script.lock().unwrap().output_ends = false;
     start_chat(&core, chat.clone()).unwrap();
     let started_at = core.applied_tools.lock().unwrap()[&chat].started_at.clone();
@@ -544,7 +497,6 @@ fn a_changed_revision_relaunches_a_warm_chat_at_the_next_send() {
 
     submit_input(&core, chat.clone(), "hello".into()).unwrap();
     let launched = asked(&script);
-    // The send resumes the thread of the first launch with revision 1.
     assert_eq!(verbs(&launched), [("start", None), ("resume", Some("thread-1"))]);
     assert_eq!(revision_of(&launched[0]), None);
     assert_eq!(revision_of(&launched[1]), Some((1, vec!["github".to_owned()])));
@@ -577,7 +529,6 @@ fn a_changed_revision_relaunches_through_start_chat() {
     assert_eq!(tool_selection::applied_revision(&core, &chat), 2);
     assert_eq!(warm_thread(&core, &chat).as_deref(), Some("thread-1"));
 
-    // The relaunched runtime runs the stored revision, so the next start reuses it.
     start_chat(&core, chat.clone()).unwrap();
     assert!(asked(&script).is_empty());
     assert_eq!(script.lock().unwrap().stopped, [1]);
@@ -609,8 +560,6 @@ fn a_changed_selection_resumes_natively_with_the_same_provider_session_id() {
 fn a_failed_resume_with_a_changed_selection_keeps_the_provider_session_id_and_does_not_fork_or_start_fresh() {
     let (_dir, core, script) = live();
     script.lock().unwrap().resume_error = Some("the thread did not load".into());
-    // The text names the cause and the way out, then the error of the harness.
-    // The last good launch of each chat ran with each item on.
     let kept = "The harness did not resume this chat with the changed tools. Turn all on, then send again.";
     for harness in ["claude", "codex", "opencode"] {
         let chat = chat_on(&core, harness, Some("thread-0"));
@@ -626,7 +575,6 @@ fn a_failed_resume_with_a_changed_selection_keeps_the_provider_session_id_and_do
         assert_eq!(warm_thread(&core, &chat), None, "{harness}");
         assert_eq!(tool_selection::applied_revision(&core, &chat), 0, "{harness}");
 
-        // A send tries the same thread again and starts nothing else.
         let error = submit_input(&core, chat.clone(), "hello".into()).unwrap_err().to_string();
         assert!(error.contains("the thread did not load"), "{harness}: {error}");
         assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-0"))], "{harness}");
@@ -638,7 +586,6 @@ fn a_failed_resume_with_a_changed_selection_keeps_the_provider_session_id_and_do
 #[test]
 fn a_kept_thread_after_a_launch_with_an_item_off_names_only_the_earlier_set() {
     let (_dir, core, script) = live();
-    // An all-on choice still differs from the set of the last good launch.
     let kept = "The harness did not resume this chat with the changed tools. Turn the tools back to the earlier set, then send again.";
     for harness in ["codex", "opencode"] {
         let chat = chat_on(&core, harness, Some("thread-0"));
@@ -660,9 +607,7 @@ fn a_kept_thread_after_a_launch_with_an_item_off_names_only_the_earlier_set() {
 #[test]
 fn a_failed_resume_without_a_selection_change_keeps_the_existing_fallback() {
     let (_dir, core, script) = live();
-    // A Codex chat with no choice.
     let plain = chat_on(&core, "codex", Some("thread-0"));
-    // A Codex chat whose new revision keeps the set of its last event.
     let same = chat_on(&core, "codex", Some("thread-0"));
     save_off(&core, &same, &["github"]);
     start_chat(&core, same.clone()).unwrap();
@@ -693,16 +638,12 @@ fn a_dropped_codex_skills_part_writes_no_claim_and_keeps_the_fallback() {
         let choice: ChatToolSelection = serde_json::from_value(json!({"harness": "codex", "codexSkillsOff": ["review"]})).unwrap();
         let row = tool_selection::write_checked(&db, &chat, 0, &choice).unwrap();
         let stored_hash = ToolLaunch::from_row(&row).effective_hash;
-        // An earlier launch applied the whole choice.
         let payload = json!({"revision": 1, "harness": "codex", "effectiveHash": stored_hash, "codexSkillsOff": ["review"]});
         crate::session_forest::SessionForest::new(&db)
             .append(&chat, crate::session_forest::EntryKind::ToolSelectionChanged, payload)
             .unwrap();
         stored_hash
     };
-    // The config of this launch has a `skills` key of the user, so the
-    // launch drops the skills part. The person did not change the set, so
-    // the failed resume keeps the fallback.
     {
         let mut script = script.lock().unwrap();
         script.drops_codex_skills = true;
@@ -713,7 +654,6 @@ fn a_dropped_codex_skills_part_writes_no_claim_and_keeps_the_fallback() {
     assert_eq!(launched.iter().map(|launch| launch.verb).collect::<Vec<_>>(), ["resume", "start"], "{launched:?}");
     assert!(launched.iter().all(|launch| launch.tools.as_ref().is_some_and(|tools| tools.codex_skills_off == ["review"])), "{launched:?}");
     assert_eq!(row_of(&core, &chat).0, "ready");
-    // The event names the set that the launch applied, not the stored choice.
     let events = change_events(&core, &chat);
     let last = events.last().unwrap();
     assert_eq!(last["codexSkillsOff"], json!([]));
@@ -737,7 +677,6 @@ fn a_dropped_codex_skills_part_writes_no_claim_and_the_next_send_does_not_relaun
     assert_eq!(verbs(&launched), [("start", None)]);
     assert_eq!(launched[0].tools.as_ref().unwrap().codex_skills_off, ["review"], "the launch gets the skills part");
 
-    // The launch reported the drop, so the event and the entry name the set that it applied.
     let applied = stored.without_codex_skills();
     assert_ne!(applied.effective_hash, stored.effective_hash);
     let events = change_events(&core, &chat);
@@ -748,13 +687,11 @@ fn a_dropped_codex_skills_part_writes_no_claim_and_the_next_send_does_not_relaun
     assert!(entry.skills_dropped, "the entry records the drop for the tool picker");
     assert_eq!((entry.revision, entry.effective_hash), (1, applied.effective_hash));
 
-    // The entry keeps the stored revision, so the next send reuses the runtime.
     assert!(!tool_selection::stale(&core, &chat));
     submit_input(&core, chat.clone(), "hello".into()).unwrap();
     assert!(asked(&script).is_empty(), "no relaunch");
     assert!(script.lock().unwrap().stopped.is_empty());
 
-    // A choice that only turns a skill off makes no claim.
     let skills = chat_on(&core, "codex", None);
     save(&skills, json!({"harness": "codex", "codexSkillsOff": ["review"]}));
     start_chat(&core, skills.clone()).unwrap();
@@ -773,7 +710,6 @@ fn a_removed_codex_key_fails_the_launch_with_the_key_in_the_message() {
         script.start_error = Some(refused.into());
         script.resume_error = Some(refused.into());
     }
-    // A fresh start and a native resume give the same message.
     let fresh = chat_on(&core, "codex", None);
     save_off(&core, &fresh, &["github"]);
     let resumed = chat_on(&core, "codex", Some("thread-0"));
@@ -786,15 +722,12 @@ fn a_removed_codex_key_fails_the_launch_with_the_key_in_the_message() {
     assert_eq!(verbs(&asked(&script)), [("start", None), ("resume", Some("thread-0"))]);
     assert_eq!(row_of(&core, &resumed).1.as_deref(), Some("thread-0"));
 
-    // A key that the choice does not leave out, or a longer key, keeps the
-    // text of Codex.
     for servers in [&["linear"][..], &["git"][..]] {
         let chat = chat_on(&core, "codex", None);
         save_off(&core, &chat, servers);
         let error = start_chat(&core, chat.clone()).unwrap_err().to_string();
         assert!(!error.contains(expected) && error.contains("invalid transport in mcp_servers.github"), "{servers:?}: {error}");
     }
-    // The same text from OpenCode is not a Codex key.
     let other = chat_on(&core, "opencode", None);
     save_off(&core, &other, &["github"]);
     let error = start_chat(&core, other).unwrap_err().to_string();
@@ -840,8 +773,6 @@ fn the_prefix_event_follows_a_successful_changed_codex_or_opencode_launch() {
             })],
             "{harness}"
         );
-        // The event commits with the row of the launch, and the warm entry
-        // needs no turn.
         let applied = core.applied_tools.lock().unwrap().get(&chat).cloned().unwrap();
         assert!(applied.confirmed && applied.pending.is_none(), "{harness}: {applied:?}");
         assert_eq!((applied.revision, applied.effective_hash), (1, hash), "{harness}");
@@ -858,7 +789,6 @@ fn the_prefix_event_follows_the_first_claude_turn_on_the_same_session() {
     let hash = github_hash(&core, &chat, "claude");
     start_chat(&core, chat.clone()).unwrap();
     assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-0"))]);
-    // The launch alone proves nothing for Claude.
     assert!(change_events(&core, &chat).is_empty());
     assert!(!core.applied_tools.lock().unwrap()[&chat].confirmed);
 
@@ -878,13 +808,10 @@ fn the_prefix_event_follows_the_first_claude_turn_on_the_same_session() {
     let applied = core.applied_tools.lock().unwrap()[&chat].clone();
     assert!(applied.confirmed && applied.pending.is_none(), "{applied:?}");
 
-    // The next good turn writes no second event.
     frame(&core, &chat, good_turn());
     assert_eq!(change_events(&core, &chat).len(), 1);
 }
 
-/// The statements of the connections that trace into it. Only one test
-/// traces.
 static TRACED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn traced(statement: &str) {
@@ -925,13 +852,11 @@ fn a_turn_of_an_old_launch_does_not_settle_the_event_of_the_new_one() {
     assert_ne!(old, new);
     assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-0")), ("resume", Some("thread-0"))]);
     let turn = Arc::new(Mutex::new(None));
-    // An init of the old launch proves nothing for the new one.
     handle_agent_value_timed(&core, &chat, &turn, &claude_init("thread-0"), None, Some((&old, "thread-0")));
     let pending = |core: &BridgeCore| core.applied_tools.lock().unwrap()[&chat].pending.clone();
     assert_eq!(pending(&core).unwrap().init_session_id, None);
     handle_agent_value_timed(&core, &chat, &turn, &claude_init("thread-0"), None, Some((&new, "thread-0")));
 
-    // The good turn of the old launch ends after the relaunch.
     tool_selection::settle_after_turn(&core, &chat, false, Some((&old, "thread-0")));
     assert!(change_events(&core, &chat).is_empty(), "an old launch writes no event");
     assert!(pending(&core).is_some(), "the event of the new launch stays in wait");
@@ -945,31 +870,25 @@ fn a_turn_of_an_old_launch_does_not_settle_the_event_of_the_new_one() {
 #[test]
 fn no_prefix_event_after_a_failed_launch_or_an_unchanged_set() {
     let (_dir, core, script) = live();
-    // A failed launch writes no event and keeps no warm entry.
     let failed = chat_on(&core, "codex", None);
     save_off(&core, &failed, &["github"]);
     script.lock().unwrap().start_error = Some("Codex did not start".into());
     assert!(start_chat(&core, failed.clone()).is_err());
     assert!(change_events(&core, &failed).is_empty());
     assert!(!core.applied_tools.lock().unwrap().contains_key(&failed));
-    // The next launch that succeeds writes the event.
     script.lock().unwrap().start_error = None;
     start_chat(&core, failed.clone()).unwrap();
     assert_eq!(change_events(&core, &failed).len(), 1);
 
-    // A new revision of the same set relaunches the chat with no event.
     assert_eq!(save_off(&core, &failed, &["github"]), 2);
     start_chat(&core, failed.clone()).unwrap();
     assert_eq!(tool_selection::applied_revision(&core, &failed), 2);
     assert_eq!(change_events(&core, &failed).len(), 1);
 
-    // A chat with no choice launches with the set that it always had.
     let plain = chat_on(&core, "opencode", None);
     start_chat(&core, plain.clone()).unwrap();
     assert!(change_events(&core, &plain).is_empty());
 
-    // A Claude turn on another session id proves nothing, and the event of
-    // that launch is dropped.
     let claude = chat_on(&core, "claude", Some("thread-0"));
     save_off(&core, &claude, &["github"]);
     start_chat(&core, claude.clone()).unwrap();
@@ -1000,7 +919,6 @@ fn the_first_launch_with_a_first_choice_records_the_event_without_a_prefix_rewri
         assert_eq!(events[0]["revision"], 1, "{harness}");
     }
 
-    // Claude records it at the first good turn of the new session.
     let chat = chat_on(&core, "claude", None);
     save_off(&core, &chat, &["github"]);
     start_chat(&core, chat.clone()).unwrap();
@@ -1011,7 +929,6 @@ fn the_first_launch_with_a_first_choice_records_the_event_without_a_prefix_rewri
     assert_eq!(events.len(), 1);
     assert_eq!((events[0]["prefixRewritten"].clone(), events[0]["providerSessionId"].clone()), (json!(false), json!(thread)));
 
-    // A later change of the same chat rewrites the prefix.
     save_off(&core, &chat, &["github", "linear"]);
     start_chat(&core, chat.clone()).unwrap();
     frame(&core, &chat, claude_init(&thread));
@@ -1021,7 +938,6 @@ fn the_first_launch_with_a_first_choice_records_the_event_without_a_prefix_rewri
     assert_eq!(events[1]["prefixRewritten"], true);
 }
 
-/// Store one `usage.updated` entry of `harness` for a chat, with a total cost.
 fn store_usage(core: &BridgeCore, chat: &str, harness: &str, cost: f64) {
     let mut event = agent::NormalizedEvent::new("usage.updated");
     event.data = json!({"usage": {"input_tokens": 1}, "totalCostUsd": cost, "modelUsage": {"m": {"inputTokens": 1, "costUSD": cost}}});
@@ -1038,7 +954,6 @@ fn a_native_resume_seeds_the_claude_totals_from_the_last_usage_entry() {
     let chat = chat_on(&core, "claude", Some("thread-0"));
     store_claude_usage(&core, &chat, "thread-0", 0.25);
     store_claude_usage(&core, &chat, "thread-0", 0.5);
-    // A later entry of another kind does not hide the last usage entry.
     store::session_event(&core.db.lock().unwrap(), &chat, &agent::NormalizedEvent::new("turn.completed"), &json!({"adapter": "claude"})).unwrap();
     start_chat(&core, chat.clone()).unwrap();
     assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-0"))]);
@@ -1048,13 +963,11 @@ fn a_native_resume_seeds_the_claude_totals_from_the_last_usage_entry() {
     assert_eq!(seeded[0].2["data"]["totalCostUsd"], json!(0.5));
     assert_eq!(seeded[0].2["providerMeta"]["adapter"], "claude");
 
-    // A native resume of a chat with no usage entry calls no seed.
     let empty = chat_on(&core, "claude", Some("thread-1"));
     start_chat(&core, empty).unwrap();
     assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-1"))]);
     assert!(seeds(&script).is_empty());
 
-    // A Codex chat and an OpenCode chat get no Claude seed.
     for harness in ["codex", "opencode"] {
         let other = chat_on(&core, harness, Some("thread-2"));
         store_usage(&core, &other, harness, 0.5);
@@ -1073,7 +986,6 @@ fn a_fresh_claude_start_gets_no_seed() {
     assert_eq!(verbs(&asked(&script)), [("start", None)]);
     assert!(seeds(&script).is_empty());
 
-    // A failed native resume falls back to a fresh start, which gets no seed.
     let failed = chat_on(&core, "claude", Some("thread-0"));
     store_usage(&core, &failed, "claude", 0.5);
     script.lock().unwrap().resume_error = Some("the session did not load".into());
@@ -1084,8 +996,6 @@ fn a_fresh_claude_start_gets_no_seed() {
 
 const D_THREAD: &str = "D-thread";
 
-/// A Codex usage frame of `thread` with the totals and the last request of a
-/// turn: input, cached input and output tokens.
 fn codex_usage(thread: &str, turn: &str, total: [i64; 3], last: [i64; 3]) -> Value {
     let breakdown = |[input, cached, output]: [i64; 3]| json!({
         "totalTokens": input + output, "inputTokens": input, "cachedInputTokens": cached,
@@ -1097,13 +1007,10 @@ fn codex_usage(thread: &str, turn: &str, total: [i64; 3], last: [i64; 3]) -> Val
     }})
 }
 
-/// The real usage frame of the second turn D2 of a Codex chat. Codex sent it
-/// again after `thread/resume` in a new process.
 fn d2_usage(thread: &str) -> Value {
     codex_usage(thread, "D2", [64142, 31872, 10], [32080, 31872, 5])
 }
 
-/// The real usage frame of the third turn D3, the first turn after the resume.
 fn d3_usage(thread: &str) -> Value {
     codex_usage(thread, "D3", [96969, 63744, 15], [32827, 31872, 5])
 }
@@ -1112,7 +1019,6 @@ fn codex_turn(method: &str, thread: &str, turn: &str) -> Value {
     json!({"method": method, "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}})
 }
 
-/// The `usage.updated` entries, the ledger rows and the context readings of a chat.
 fn usage_counts(core: &BridgeCore, chat: &str) -> (i64, i64, i64) {
     let db = core.db.lock().unwrap();
     let count = |sql: &str| db.query_row(sql, [chat], |row| row.get::<_, i64>(0)).unwrap();
@@ -1123,7 +1029,6 @@ fn usage_counts(core: &BridgeCore, chat: &str) -> (i64, i64, i64) {
     )
 }
 
-/// A Codex chat on `thread` whose turn D2 recorded its usage in this daemon.
 fn codex_chat_after_d2(core: &Arc<BridgeCore>, thread: &str) -> String {
     let chat = chat_on(core, "codex", Some(thread));
     for value in [codex_turn("turn/started", thread, "D2"), d2_usage(thread), codex_turn("turn/completed", thread, "D2")] {
@@ -1133,7 +1038,6 @@ fn codex_chat_after_d2(core: &Arc<BridgeCore>, thread: &str) -> String {
     chat
 }
 
-/// Wait until the reader of a chat stored `count` entries of `kind`.
 fn wait_for_entries(core: &BridgeCore, chat: &str, kind: &str, count: i64) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while entry_count(core, chat, kind) < count {
@@ -1145,8 +1049,6 @@ fn wait_for_entries(core: &BridgeCore, chat: &str, kind: &str, count: i64) {
 #[test]
 fn a_resumed_codex_thread_drops_the_replay_of_its_last_usage() {
     let (_dir, core, script) = live();
-    // A daemon that still holds the old turn id, and a new daemon that holds
-    // none. The replay is a buffered startup frame or a line of the reader.
     for (thread, new_daemon, buffered) in [("D-1", false, true), ("D-2", false, false), ("D-3", true, true), ("D-4", true, false)] {
         let chat = codex_chat_after_d2(&core, thread);
         let mut delegations = core.delegations.lock().unwrap();
@@ -1163,8 +1065,6 @@ fn a_resumed_codex_thread_drops_the_replay_of_its_last_usage() {
             } else {
                 script.output = vec![d2_usage(thread)];
             }
-            // The next turn starts after the replay, so its entry shows that
-            // the reader read the replay.
             script.output.push(codex_turn("turn/started", thread, "D3"));
         }
         start_chat(&core, chat.clone()).unwrap();
@@ -1218,7 +1118,6 @@ fn the_first_usage_of_the_next_turn_records_after_a_codex_resume() {
 fn a_codex_usage_frame_that_differs_from_the_seed_still_records() {
     let (_dir, core, script) = live();
     let chat = codex_chat_after_d2(&core, D_THREAD);
-    // The same turn id with other figures, and the same figures with another turn id.
     let other_figures = codex_usage(D_THREAD, "D2", [64142, 31872, 11], [32080, 31872, 6]);
     let mut other_turn = d2_usage(D_THREAD);
     other_turn["params"]["turnId"] = json!("D1");
@@ -1226,14 +1125,12 @@ fn a_codex_usage_frame_that_differs_from_the_seed_still_records() {
         d2_usage(D_THREAD),
         other_figures,
         other_turn,
-        // After the first turn starts, the seed is gone and an equal frame records.
         codex_turn("turn/started", D_THREAD, "D3"),
         d2_usage(D_THREAD),
         codex_turn("turn/completed", D_THREAD, "D3"),
     ];
     start_chat(&core, chat.clone()).unwrap();
     wait_for_entries(&core, &chat, "turn.completed", 2);
-    // D2 before the resume, then the two frames that differ and the late equal frame.
     assert_eq!(usage_counts(&core, &chat), (4, 4, 4));
     let db = core.db.lock().unwrap();
     let mut entries = db.prepare("SELECT payload FROM session_entries WHERE session_id=?1 AND kind='usage.updated' ORDER BY sequence").unwrap();
@@ -1254,7 +1151,6 @@ fn a_codex_usage_frame_that_differs_from_the_seed_still_records() {
 #[test]
 fn a_new_codex_thread_and_a_chat_with_no_stored_usage_get_no_seed() {
     let (_dir, core, script) = live();
-    // The chat has stored Codex usage, but its next launch starts a new thread.
     let chat = codex_chat_after_d2(&core, D_THREAD);
     core.db.lock().unwrap().execute("UPDATE sessions SET provider_session_id=NULL WHERE id=?1", [&chat]).unwrap();
     script.lock().unwrap().output = vec![d2_usage("thread-1"), codex_turn("turn/started", "thread-1", "E1")];
@@ -1263,7 +1159,6 @@ fn a_new_codex_thread_and_a_chat_with_no_stored_usage_get_no_seed() {
     wait_for_entries(&core, &chat, "turn.started", 2);
     assert_eq!(usage_counts(&core, &chat), (2, 2, 2));
 
-    // A native resume of a chat with no stored usage.
     let empty = chat_on(&core, "codex", Some("E-thread"));
     script.lock().unwrap().output = vec![d2_usage("E-thread"), codex_turn("turn/started", "E-thread", "E1")];
     start_chat(&core, empty.clone()).unwrap();
@@ -1272,8 +1167,6 @@ fn a_new_codex_thread_and_a_chat_with_no_stored_usage_get_no_seed() {
     assert_eq!(usage_counts(&core, &empty), (1, 1, 1));
 }
 
-/// A workspace with a stopped workspace chat on `harness`. Its next
-/// `start_session` resumes the provider session `thread` natively.
 fn workspace_chat(core: &BridgeCore, data_dir: &Path, harness: &str, thread: &str) -> String {
     let path = data_dir.join("workspace");
     let db = core.db.lock().unwrap();
@@ -1319,8 +1212,6 @@ fn a_native_resume_of_a_workspace_chat_drops_the_codex_replay() {
     assert_eq!(usage_counts(&core, &chat), (1, 1, 1));
 }
 
-/// A stopped Claude worker with no runtime. The next delegation resumes its
-/// provider session natively.
 #[test]
 fn a_cold_worker_that_resumes_natively_gets_the_seed() {
     let (dir, core, script) = live();
@@ -1338,7 +1229,6 @@ fn a_cold_worker_that_resumes_natively_gets_the_seed() {
         output_contract: delegation::OutputContract::ResearchResult,
         harness: Some("claude".into()), model: Some("standard".into()),
     };
-    // A read-only worker records a baseline of the tracked files first.
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
@@ -1369,7 +1259,6 @@ fn a_cold_worker_that_resumes_natively_gets_the_seed() {
         }
     }
     assert_eq!(verbs(&asked(&script)), [("resume", Some("worker-thread"))]);
-    // The worker had been cut off; launching it again clears that.
     let reason: Option<String> = core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id='worker'", [], |row| row.get(0)).unwrap();
     assert_eq!(reason, None, "a relaunched worker is no longer cut off");
     let seeded = seeds(&script);
@@ -1387,8 +1276,6 @@ fn failed_reverification_worker_launch_blocks_its_check() {
     assert_maintenance_reverifies(false, true);
 }
 
-// Maintenance owns a long-lived thread, so run the startup path in a child
-// test process whose exit also stops that thread.
 #[test]
 fn automatic_maintenance_starts_reverification() {
     const CHILD_ENV: &str = "BRIDGE_TEST_REVERIFY_MAINTENANCE_CHILD";
@@ -1459,7 +1346,6 @@ fn assert_maintenance_reverifies(start_loop: bool, fail_launch: bool) {
     assert_eq!(second.attempt_id, first.attempt_id);
 }
 
-/// Store the Claude `init` entry of the provider session `thread`.
 fn store_claude_init(core: &BridgeCore, chat: &str, thread: &str) {
     let db = core.db.lock().unwrap();
     for event in agent::normalize_claude_message(&claude_init(thread)) {
@@ -1467,8 +1353,6 @@ fn store_claude_init(core: &BridgeCore, chat: &str, thread: &str) {
     }
 }
 
-/// Store one Claude `usage.updated` entry with the saved totals of the
-/// provider session `thread`, as the normalizer writes it now.
 fn store_claude_usage(core: &BridgeCore, chat: &str, thread: &str, cost: f64) {
     let model_usage = json!({"m": {"inputTokens": 1, "costUSD": cost}});
     let mut event = agent::NormalizedEvent::new("usage.updated");
@@ -1479,7 +1363,6 @@ fn store_claude_usage(core: &BridgeCore, chat: &str, thread: &str, cost: f64) {
     store::session_event(&core.db.lock().unwrap(), chat, &event, &json!({"adapter": "claude"})).unwrap();
 }
 
-/// Store one Codex `usage.updated` entry with the raw usage of `thread`.
 fn store_codex_usage(core: &BridgeCore, chat: &str, thread: Option<&str>, turn: &str) {
     let mut event = agent::NormalizedEvent::new("usage.updated");
     event.data = codex_usage(thread.unwrap_or_default(), turn, [9, 0, 9], [9, 0, 9])["params"].clone();
@@ -1493,7 +1376,6 @@ fn store_codex_usage(core: &BridgeCore, chat: &str, thread: Option<&str>, turn: 
 fn a_newer_usage_entry_of_another_thread_does_not_hide_the_codex_seed() {
     let (_dir, core, script) = live();
     let chat = codex_chat_after_d2(&core, D_THREAD);
-    // An entry of another thread, and an entry that names no thread.
     store_codex_usage(&core, &chat, Some("other-thread"), "X1");
     store_codex_usage(&core, &chat, None, "X2");
     script.lock().unwrap().output = vec![d2_usage(D_THREAD), codex_turn("turn/started", D_THREAD, "D3")];
@@ -1527,8 +1409,6 @@ fn a_newer_usage_entry_of_another_adapter_does_not_hide_the_seed() {
 #[test]
 fn an_old_claude_usage_entry_of_another_provider_session_gives_no_seed() {
     let (_dir, core, script) = live();
-    // Session A left an entry with no saved totals. Session B started in the
-    // same chat and stored no usage, and now B resumes.
     let chat = chat_on(&core, "claude", Some("thread-B"));
     store_claude_init(&core, &chat, "thread-A");
     store_usage(&core, &chat, "claude", 0.5);
@@ -1537,7 +1417,6 @@ fn an_old_claude_usage_entry_of_another_provider_session_gives_no_seed() {
     assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-B"))]);
     assert!(seeds(&script).is_empty());
 
-    // An old entry with no `init` entry before it names no session.
     let unnamed = chat_on(&core, "claude", Some("thread-C"));
     store_usage(&core, &unnamed, "claude", 0.5);
     start_chat(&core, unnamed).unwrap();
@@ -1551,7 +1430,6 @@ fn an_old_claude_usage_entry_of_the_same_provider_session_still_gives_the_seed()
     let chat = chat_on(&core, "claude", Some("thread-A"));
     store_claude_init(&core, &chat, "thread-A");
     store_usage(&core, &chat, "claude", 0.5);
-    // A newer entry of another adapter comes first, so the read goes past it.
     store_codex_usage(&core, &chat, None, "X1");
     start_chat(&core, chat).unwrap();
     assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-A"))]);
@@ -1561,11 +1439,6 @@ fn an_old_claude_usage_entry_of_the_same_provider_session_still_gives_the_seed()
     assert_eq!(seeded[0].2["data"]["totalCostUsd"], json!(0.5));
 }
 
-// --- the worker start guards ---------------------------------------------------
-
-/// A stopped Claude worker of parent, as launch_worker writes it. The
-/// insert names no kind, so the row is an orchestrator, at depth 1, with a
-/// runtime row.
 fn bridge_worker(core: &BridgeCore, id: &str, parent: &str, thread: &str) -> String {
     let db = core.db.lock().unwrap();
     db.execute(
@@ -1582,7 +1455,6 @@ fn bridge_worker(core: &BridgeCore, id: &str, parent: &str, thread: &str) -> Str
     id.to_owned()
 }
 
-/// The depth, the parent and the kind of a session.
 fn lineage(core: &BridgeCore, session: &str) -> (i64, Option<String>, String) {
     core.db
         .lock()
@@ -1599,7 +1471,6 @@ fn start_chat_refuses_a_bridge_worker_and_launches_nothing() {
     let before = lineage(&core, &worker);
     assert_eq!(before, (1, Some(chat.clone()), "orchestrator".to_owned()));
 
-    // The RPC body of sessions/start_chat, which any daemon client can send.
     let error = crate::api::start_chat(&core, worker.clone()).unwrap_err().to_string();
     assert_eq!(error, WORKER_START_REFUSAL);
     assert!(asked(&script).is_empty(), "nothing reached the launcher");
@@ -1618,8 +1489,6 @@ fn start_chat_refuses_a_live_worker_without_replacing_its_process() {
     core.adapters.lock().unwrap().insert(worker.clone(), Box::new(runtime));
     let before = lineage(&core, &worker);
 
-    // No prompt record matches the live process, so a start past the guard
-    // would stop it and launch another.
     let error = start_chat(&core, worker.clone()).unwrap_err().to_string();
     assert_eq!(error, WORKER_START_REFUSAL);
     {
@@ -1635,8 +1504,6 @@ fn start_chat_refuses_a_live_worker_without_replacing_its_process() {
 #[test]
 fn start_chat_still_reaches_the_launcher_for_a_top_level_chat() {
     let (dir, core, script) = live();
-    // A worker row is an orchestrator too. The control is a top-level
-    // orchestrator of the same workspace and harness, and a direct chat.
     let chat = workspace_chat(&core, dir.path(), "claude", "thread-0");
     let worker = bridge_worker(&core, "worker", &chat, "worker-thread");
     assert_eq!(start_chat(&core, worker.clone()).unwrap_err().to_string(), WORKER_START_REFUSAL);
@@ -1655,7 +1522,6 @@ fn start_session_reuse_skips_workers_and_harness_subagents() {
     let (dir, core, script) = live();
     let chat = workspace_chat(&core, dir.path(), "claude", "thread-0");
 
-    // A newer Bridge worker of the same workspace and harness.
     let worker = bridge_worker(&core, "worker", &chat, "worker-thread");
     let worker_lineage = lineage(&core, &worker);
     start_session(&core, "w".into(), Some(Harness::Claude), None).unwrap();
@@ -1663,8 +1529,6 @@ fn start_session_reuse_skips_workers_and_harness_subagents() {
     assert!(warm_thread(&core, &worker).is_none());
     assert_eq!(lineage(&core, &worker), worker_lineage);
 
-    // A newer worker row with no parent on the session: an old row from before
-    // the guards. Only its worker runtime keeps it out of the reuse.
     {
         let db = core.db.lock().unwrap();
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind,provider_session_id) VALUES('orphan-worker','w','claude','Research','stopped','reported',0,'direct','orphan-thread')", []).unwrap();
@@ -1675,7 +1539,6 @@ fn start_session_reuse_skips_workers_and_harness_subagents() {
     assert!(launched.iter().all(|launch| launch.provider.as_deref() == Some("thread-0")), "{:?}", verbs(&launched));
     assert!(warm_thread(&core, "orphan-worker").is_none());
 
-    // A newer harness subagent of the chat.
     core.db
         .lock()
         .unwrap()
@@ -1690,8 +1553,6 @@ fn start_session_reuse_skips_workers_and_harness_subagents() {
     assert!(warm_thread(&core, "subagent").is_none());
     assert_eq!(lineage(&core, "subagent"), (1, Some(chat.clone()), crate::harness_subagents::KIND.to_owned()));
 
-    // This workspace has a Claude worker and no reusable Claude chat.
-    // Starting Claude makes a new session and leaves the worker as it was.
     {
         let db = core.db.lock().unwrap();
         db.execute(
@@ -1751,7 +1612,6 @@ fn start_session_reuses_only_direct_and_orchestrator_chats() {
     }
 }
 
-/// The one session of the workspace and harness that is not in `known`.
 fn new_session_of(core: &BridgeCore, workspace: &str, harness: &str, known: &[&str]) -> String {
     let db = core.db.lock().unwrap();
     let mut statement = db.prepare("SELECT id FROM sessions WHERE workspace_id=?1 AND harness=?2 ORDER BY rowid").unwrap();
@@ -1768,7 +1628,6 @@ fn new_session_of(core: &BridgeCore, workspace: &str, harness: &str, known: &[&s
 #[test]
 fn start_session_starts_a_new_session_when_none_is_reusable() {
     let (dir, core, script) = live();
-    // The workspace has a Codex chat only, so no Claude session is reusable.
     let codex_chat = workspace_chat(&core, dir.path(), "codex", "codex-thread");
     start_session(&core, "w".into(), Some(Harness::Claude), None).unwrap();
     assert_eq!(verbs(&asked(&script)), [("start", None)]);
@@ -1790,25 +1649,18 @@ fn prepare_and_submit_do_not_build_app_state() -> Result<(), Box<dyn std::error:
     let mut before = store::state_builds_on_this_thread();
     send_latency::check_small_workload(|step| {
         let after = store::state_builds_on_this_thread();
-        // Configured create and explicit start currently return a snapshot.
-        // Lower both limits to zero when the composer uses narrow results.
         let allowed = u64::from(matches!(step, "create" | "start"));
         assert!(after - before <= allowed, "{step} built app state {} times", after - before);
         before = after;
     })
 }
 
-/// The off guarantee of `testing/feat-early-compaction.md`. Each later commit
-/// of early compaction keeps this trace equal while the switch is off.
 #[test]
 fn with_the_switch_off_send_frame_and_manual_compaction_traces_are_unchanged() {
     off_trace::check(off_trace::Switch::Absent);
     off_trace::check(off_trace::Switch::SavedOff);
 }
 
-// Early compaction: the due mark, the single dispatch path, the adapter
-// command, the attempt record and the off guarantee. The world and the
-// frames are in `early.rs`.
 mod early;
 
 use early::*;
@@ -1830,7 +1682,6 @@ fn a_completed_direct_chat_turn_is_marked_due() -> TestResult {
         if chat == CODEX_CHAT {
             assert_eq!(mark.turn_id.as_deref(), Some(turn.as_str()), "a Codex reading binds by this turn id");
         }
-        // The mark waits for the sweep: the frame path dispatches nothing.
         assert!(world.compacts(chat).is_empty() && world.attempts(chat)?.is_empty(), "{chat}");
     }
     Ok(())
@@ -1898,17 +1749,13 @@ fn the_turn_of_an_open_attempt_is_not_marked() -> TestResult {
 #[test]
 fn the_turn_end_of_a_compaction_makes_no_due_mark() -> TestResult {
     for chat in FIRING_CHATS {
-        // An early compaction.
         let world = fired(chat)?;
         world.compaction(chat)?;
         assert_eq!(world.attempt(chat)?.outcome.as_deref(), Some("compacted"), "{chat}");
         assert!(world.mark(chat).is_none(), "{chat}: early");
-        // A manual `/compact`. Its boundary also takes the mark of the turn
-        // before it: that mark no longer tells the size of the window.
         let (world, _) = marked(chat)?;
         world.manual_compaction(chat)?;
         assert!(world.mark(chat).is_none(), "{chat}: manual");
-        // A compaction that the harness starts inside a turn.
         let world = World::new()?;
         world.switch(true)?;
         world.send(chat, "Reply with the single word ok.")?;
@@ -1944,13 +1791,11 @@ fn a_boundary_flag_of_an_old_launch_does_not_hide_a_turn_end() -> TestResult {
     for chat in FIRING_CHATS {
         let world = World::new()?;
         world.switch(true)?;
-        // A manual `/compact` gets its boundary. Its process stops before its turn end.
         world.send(chat, "/compact")?;
         let (turn, item) = ("codex-turn-old", "codex-compaction-old");
         let mut frames = if chat == CLAUDE_CHAT { claude_compaction_start() } else { codex_compaction_start(3, turn, item) };
         frames.push(if chat == CLAUDE_CHAT { claude_boundary(Some(POST_TOKENS)) } else { codex_boundary(turn, item) });
         world.feed(chat, &frames)?;
-        // The resume is a new launch. Its first turn ends as a normal turn.
         world.relaunch(chat)?;
         world.turn(chat, LARGE)?;
         assert!(world.mark(chat).is_some(), "{chat}: the flag of the old launch hid the turn end");
@@ -1962,7 +1807,6 @@ fn a_boundary_flag_of_an_old_launch_does_not_hide_a_turn_end() -> TestResult {
 fn a_fire_removes_the_due_mark() -> TestResult {
     for chat in FIRING_CHATS {
         let (world, _) = marked(chat)?;
-        // Inside the idle delay the mark waits and stays.
         world.sweep_after(5);
         assert!(world.mark(chat).is_some() && world.compacts(chat).is_empty(), "{chat}");
         world.fire();
@@ -1977,8 +1821,6 @@ fn a_fire_removes_the_due_mark() -> TestResult {
 #[test]
 fn a_mark_that_goes_before_the_decision_does_not_fire() -> TestResult {
     for chat in FIRING_CHATS {
-        // The boundary of a manual `/compact` takes the mark after the sweep
-        // copied it and before the sweep decides.
         let (world, _) = marked(chat)?;
         let core = Arc::downgrade(&world.core);
         world.levers.on_support(move || {
@@ -1990,7 +1832,6 @@ fn a_mark_that_goes_before_the_decision_does_not_fire() -> TestResult {
         world.fire();
         assert!(world.compacts(chat).is_empty() && world.attempts(chat)?.is_empty(), "{chat}: a removed mark fired");
         assert!(world.mark(chat).is_none(), "{chat}");
-        // A newer turn end replaces the mark in the same window.
         let (world, _) = marked(chat)?;
         let core = Arc::downgrade(&world.core);
         world.levers.on_support(move || {
@@ -2093,8 +1934,6 @@ fn the_slash_command_and_the_early_trigger_share_forward_native_compaction() -> 
 fn a_user_send_and_the_early_trigger_cannot_both_dispatch() -> TestResult {
     let text = "And list the line numbers.";
     for chat in FIRING_CHATS {
-        // The send first: a sweep inside its adapter call finds the lease
-        // taken and keeps the mark.
         let (world, _) = marked(chat)?;
         world.take_calls();
         let core = Arc::downgrade(&world.core);
@@ -2109,8 +1948,6 @@ fn a_user_send_and_the_early_trigger_cannot_both_dispatch() -> TestResult {
         assert!(lock(&world.levers.leased_sends).iter().all(|leased| *leased), "{chat}: a send ran without the lease");
         let calls = world.take_calls();
         assert!(!world.routes(chat, text, &calls)?.is_empty(), "{chat}: the send lost the text: {calls:?}");
-        // The sweep first: a send that starts inside its adapter call waits
-        // for the dispatch to finish.
         let (world, _) = marked(chat)?;
         world.take_calls();
         let race = Race::arm(&world, move |core| submit_input(&core, chat.to_owned(), text.to_owned()).is_ok());
@@ -2125,8 +1962,6 @@ fn a_user_send_and_the_early_trigger_cannot_both_dispatch() -> TestResult {
     Ok(())
 }
 
-/// The result, the adapter calls, the status and the routes of the text of
-/// one send after a compaction that a person or the sweep asked for.
 fn send_after_compaction(chat: &str, variant: Variant, early: bool) -> Outcome<(String, Vec<Value>, String, Vec<String>)> {
     let (world, _) = marked(chat)?;
     if early {
@@ -2143,8 +1978,6 @@ fn send_after_compaction(chat: &str, variant: Variant, early: bool) -> Outcome<(
 
 #[test]
 fn a_send_after_an_early_dispatch_routes_as_after_a_manual_compact() -> TestResult {
-    // The text reaches the runtime or the queue, or the caller gets an error
-    // and keeps the text.
     let kept = |(result, _, _, routes): &(String, Vec<Value>, String, Vec<String>)| {
         !routes.is_empty() || result.starts_with("{\"error\":")
     };
@@ -2179,13 +2012,10 @@ fn an_opt_out_saved_before_the_reservation_wins() -> TestResult {
 #[test]
 fn a_switch_turned_off_before_the_reservation_wins() -> TestResult {
     for chat in FIRING_CHATS {
-        // Through the save: the switch in memory goes off.
         let (world, _) = marked(chat)?;
         world.switch(false)?;
         world.fire();
         assert!(world.compacts(chat).is_empty() && world.mark(chat).is_none(), "{chat}: save");
-        // Through the row only: the sweep reads the row again after its
-        // reservation.
         let (world, _) = marked(chat)?;
         let changed = world.sql("UPDATE configuration_entries SET payload='{\"enabled\":false}' WHERE kind='early_compaction_settings' AND id='global'", []);
         assert_eq!(changed?, 1);
@@ -2231,16 +2061,12 @@ fn a_taken_lifecycle_claim_keeps_the_mark() -> TestResult {
 
 #[test]
 fn idle_release_and_the_early_trigger_cannot_both_act() -> TestResult {
-    // The release first: it stops the oldest idle runtime, the Claude chat,
-    // and the sweep then finds no runtime to compact.
     let (world, _) = marked(CLAUDE_CHAT)?;
     crate::runtime_budget::IdleRuntimes::default().maintain(&world.core);
     assert!(!lock(&world.core.adapters).contains_key(CLAUDE_CHAT), "the release kept the Claude runtime");
     world.fire();
     assert!(world.compacts(CLAUDE_CHAT).is_empty() && world.attempts(CLAUDE_CHAT)?.is_empty());
     assert!(lock(&world.levers.launches).is_empty(), "the sweep started a process: {:?}", lock(&world.levers.launches));
-    // The sweep first: while it dispatches it holds the lease alone, so the
-    // release does nothing.
     let (world, _) = marked(CLAUDE_CHAT)?;
     let exclusive = Arc::new(Mutex::new(None));
     let (seen, core) = (exclusive.clone(), Arc::downgrade(&world.core));
@@ -2289,7 +2115,6 @@ fn an_early_dispatch_that_finds_no_support_writes_no_checkpoint() -> TestResult 
     for chat in FIRING_CHATS {
         let (world, _) = marked(chat)?;
         world.take_calls();
-        // The decision finds support. The dispatch asks again and finds none.
         world.levers.answer_support([None, Some(crate::adapters::NativeCompaction::Unsupported)]);
         world.fire();
         assert_eq!(world.attempt(chat)?.outcome.as_deref(), Some("unsupported"), "{chat}");
@@ -2338,7 +2163,6 @@ fn an_opencode_turn_gives_a_due_mark_and_fires_only_on_a_bound_reading() -> Test
     world.switch(true)?;
     world.turn(OPENCODE_CHAT, LARGE)?;
     assert!(world.mark(OPENCODE_CHAT).is_some(), "the rule has no harness list, so each harness gets a mark");
-    // A mark with no turn id binds no reading, so nothing is sent.
     world.inject_mark(OPENCODE_CHAT, "opencode")?;
     world.fire();
     assert!(world.compacts(OPENCODE_CHAT).is_empty() && world.attempts(OPENCODE_CHAT)?.is_empty());
@@ -2395,7 +2219,6 @@ fn a_claude_boundary_without_post_tokens_settles_with_a_null_after_figure() -> T
     let attempt = world.attempt(CLAUDE_CHAT)?;
     assert_eq!(attempt.outcome.as_deref(), Some("compacted"));
     assert_eq!((attempt.pre, attempt.post), (Some(PRE_TOKENS), None));
-    // The window after comes from the next reading, not from the boundary.
     world.sweep_after(WARM_SECONDS + 1);
     assert_eq!(world.attempt(CLAUDE_CHAT)?.next_used_tokens, Some(i64::try_from(SMALL)?));
     Ok(())
@@ -2475,10 +2298,8 @@ fn a_boundary_of_another_launch_settles_nothing() -> TestResult {
         } else {
             codex_compaction("codex-turn-old", "codex-compaction-old")
         };
-        // A reader of an older launch.
         world.feed_as(chat, ("2026-01-01T00:00:00+00:00", "an-older-thread"), &frames)?;
         assert_eq!(world.attempt(chat)?.outcome, None, "{chat}: older launch");
-        // The reader of a newer launch.
         world.relaunch(chat)?;
         world.compaction(chat)?;
         assert_eq!(world.attempt(chat)?.outcome, None, "{chat}: newer launch");
@@ -2497,7 +2318,6 @@ fn a_turn_end_without_a_boundary_settles_as_ended_without_boundary() -> TestResu
         assert_eq!(attempt.outcome.as_deref(), Some("ended_without_boundary"), "{chat}");
         assert!(attempt.settled_at.is_some() && attempt.pre.is_none() && attempt.compaction_turn_id.is_none(), "{chat}");
         assert!(world.mark(chat).is_none(), "{chat}: the turn of the attempt gave a due mark");
-        // This outcome does not stop the launch.
         world.turn(chat, LARGE)?;
         world.fire();
         assert_eq!(world.attempts(chat)?.len(), 2, "{chat}");
@@ -2516,7 +2336,6 @@ fn an_adapter_error_settles_as_failed_and_leaves_the_status() -> TestResult {
         assert!(attempt.error.as_deref().is_some_and(|error| error.contains("the harness refused the request")), "{chat}: {attempt:?}");
         assert!(!attempt.dispatched && attempt.settled_at.is_some(), "{chat}");
         assert_eq!(world.status(chat)?, "ready", "{chat}");
-        // A failed attempt stops the launch.
         world.turn(chat, LARGE)?;
         world.fire();
         assert_eq!(world.attempts(chat)?.len(), 1, "{chat}");
@@ -2533,7 +2352,6 @@ fn a_failed_compaction_turn_keeps_the_provider_error() -> TestResult {
             world.failed_turn_end(chat, error)?;
             let attempt = world.attempt(chat)?;
             assert_eq!(attempt.outcome.as_deref(), Some("failed"), "{chat}");
-            // The column keeps the first 500 characters.
             let kept: String = error.chars().take(500).collect();
             assert_eq!(attempt.error.as_deref(), Some(kept.as_str()), "{chat}: the provider error is lost");
         }
@@ -2543,7 +2361,6 @@ fn a_failed_compaction_turn_keeps_the_provider_error() -> TestResult {
 
 #[test]
 fn no_terminal_signal_within_the_limit_settles_as_unsettled() -> TestResult {
-    // The attempt starts at `WARM_SECONDS` and the limit is 300 seconds.
     for chat in FIRING_CHATS {
         let world = fired(chat)?;
         world.sweep_after(320);
@@ -2588,7 +2405,6 @@ fn an_unsettled_attempt_stops_further_attempts_on_that_launch() -> TestResult {
         world.turn(chat, LARGE)?;
         world.fire();
         assert_eq!(world.attempts(chat)?.len(), 1, "{chat}: a second attempt on the same launch");
-        // A new launch can try again.
         world.relaunch(chat)?;
         world.turn(chat, LARGE)?;
         world.fire();
@@ -2612,7 +2428,6 @@ fn the_next_reading_fills_after_a_compacted_attempt() -> TestResult {
         assert_eq!((filled.next_reading_id, filled.next_used_tokens), (Some(id), Some(used)), "{chat}");
         assert_eq!(used, i64::try_from(SMALL)?, "{chat}");
         assert!(id > filled.trigger_reading_id, "{chat}");
-        // A later reading does not replace it.
         world.turn(chat, 50_000)?;
         world.sweep_after(WARM_SECONDS + 2);
         assert_eq!(world.attempt(chat)?.next_reading_id, Some(id), "{chat}");
@@ -2653,7 +2468,6 @@ fn a_codex_reading_of_the_compaction_turn_is_not_the_next_reading() -> TestResul
     assert_eq!(settled.compaction_turn_id.as_deref(), Some(turn));
     let labeled = world.readings(CODEX_CHAT)?.into_iter().filter(|(_, reading_turn, _)| reading_turn.as_deref() == Some(turn)).count();
     assert_eq!(labeled, 2, "the readings of the compaction turn carry its turn id");
-    // Also with a time equal to the time of the boundary.
     let moved = world.sql(
         "UPDATE context_readings SET created_at=(SELECT settled_at FROM early_compaction_attempts WHERE session_id=?1)
          WHERE session_id=?1 AND turn_id=?2",
@@ -2674,7 +2488,6 @@ fn a_codex_reading_of_the_compaction_turn_is_not_the_next_reading() -> TestResul
 fn a_reading_of_a_later_launch_does_not_fill_the_attempt() -> TestResult {
     for (chat, harness) in [(CLAUDE_CHAT, "claude"), (CODEX_CHAT, "codex")] {
         let world = fired(chat)?;
-        // Launch A gets its boundary and stops before its next reading.
         if chat == CLAUDE_CHAT {
             let mut frames = claude_compaction_start();
             frames.push(claude_boundary(Some(POST_TOKENS)));
@@ -2683,7 +2496,6 @@ fn a_reading_of_a_later_launch_does_not_fill_the_attempt() -> TestResult {
             world.compaction(chat)?;
         }
         assert_eq!(world.attempt(chat)?.outcome.as_deref(), Some("compacted"), "{chat}");
-        // Launch B resumes the same provider session with the same model.
         world.relaunch(chat)?;
         world.turn(chat, LARGE)?;
         world.sweep_after(1);
@@ -2696,8 +2508,6 @@ fn a_reading_of_a_later_launch_does_not_fill_the_attempt() -> TestResult {
     Ok(())
 }
 
-/// A whole compaction of `chat`. On Claude, the reading after the result
-/// has `used` tokens. On Codex, the next turn gives the next reading.
 fn compaction_then_reading(world: &World, chat: &str, used: u64) -> TestResult {
     if chat == CLAUDE_CHAT {
         world.feed(chat, &claude_compaction_with(Some(POST_TOKENS), used))
@@ -2712,7 +2522,6 @@ fn a_next_reading_at_the_threshold_stops_further_attempts_on_that_launch() -> Te
     for chat in FIRING_CHATS {
         let world = fired(chat)?;
         compaction_then_reading(&world, chat, u64::try_from(at)?)?;
-        // This turn reads at the threshold too, so only the stop holds it.
         world.turn(chat, u64::try_from(at)?)?;
         world.fire();
         assert_eq!(world.attempt(chat)?.next_used_tokens, Some(at), "{chat}");
@@ -2772,12 +2581,10 @@ fn the_turn_end_after_a_boundary_does_not_change_the_settled_row() -> TestResult
 #[test]
 fn disable_does_not_skip_settlement() -> TestResult {
     for chat in FIRING_CHATS {
-        // By a frame.
         let world = fired(chat)?;
         world.switch(false)?;
         world.compaction(chat)?;
         assert_eq!(world.attempt(chat)?.outcome.as_deref(), Some("compacted"), "{chat}: frame");
-        // By the sweep.
         let world = fired(chat)?;
         world.switch(false)?;
         world.sweep_after(340);
@@ -2816,7 +2623,6 @@ fn with_the_switch_off_the_sweep_runs_no_sql() -> TestResult {
         assert!(traced.is_empty(), "{saved:?}: {traced:?}");
         assert!(world.mark(CLAUDE_CHAT).is_none(), "{saved:?}: the mark stayed");
     }
-    // The trace sees the sweep when the switch is on.
     let world = World::new()?;
     world.switch(true)?;
     world.inject_mark(CLAUDE_CHAT, "claude")?;
@@ -2854,7 +2660,6 @@ fn start_session_skips_an_aside_with_a_pending_fork() {
     let aside = "aside";
     {
         let db = core.db.lock().unwrap();
-        // The aside keeps the thread of its source and a pending fork.
         db.execute(
             "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth,kind,provider_session_id) VALUES(?1,'w','claude','Aside','stopped','reported',0,'direct','source-thread')",
             params![aside],
@@ -2871,7 +2676,6 @@ fn start_session_skips_an_aside_with_a_pending_fork() {
     assert!(warm_thread(&core, &started).is_some());
 }
 
-/// A chat whose folder is `path`, in a workspace on `branch` when given one.
 fn chat_in(core: &Arc<BridgeCore>, path: &Path, workspace_branch: Option<&str>) -> String {
     let chat = core.create_chat_id(&Harness::Claude, None, None).unwrap();
     let db = core.db.lock().unwrap();
@@ -2900,7 +2704,6 @@ fn a_chat_whose_recorded_worktree_is_gone_is_refused_with_its_branch_and_nothing
     let (dir, core, calls) = fixture();
     let gone = dir.path().join("worktrees").join("gone-task");
     let chat = chat_in(&core, &gone, None);
-    // Bridge cut it from a repository that is gone too, so it cannot be restored.
     crate::worktree_registry::register(
         &core.db.lock().unwrap(),
         &crate::worktree_registry::NewWorktree {
@@ -2924,7 +2727,6 @@ fn a_chat_whose_recorded_worktree_is_gone_is_refused_with_its_branch_and_nothing
     assert!(!gone.parent().unwrap().exists(), "nor any parent of it");
     assert_eq!(worktree_rows(&core), rows_before, "the recorded worktree row is untouched");
     assert!(calls.lock().unwrap().is_empty(), "the agent never started");
-    // The chat keeps its interrupted mark: no turn ran.
     let reason: Option<String> = core.db.lock().unwrap().query_row("SELECT stop_reason FROM sessions WHERE id=?1", [&chat], |row| row.get(0)).unwrap();
     assert_eq!(reason.as_deref(), Some("interrupted"));
 }
@@ -2972,7 +2774,6 @@ fn register_direct(core: &BridgeCore, repo_root: &Path, path: &Path, branch: &st
 #[test]
 fn a_chat_in_a_subfolder_of_a_gone_worktree_is_refused_and_nothing_is_created() {
     let (dir, core, calls) = fixture();
-    // The worktree is registered while it exists, as Bridge does when it cuts one.
     let worktree = dir.path().join("worktrees").join("nested-task");
     std::fs::create_dir_all(&worktree).unwrap();
     let inside = worktree.join("packages").join("api");
@@ -3017,8 +2818,6 @@ fn a_cut_off_chat_that_starts_again_loses_its_reason() {
 
 #[test]
 fn a_workspace_folder_bridge_never_recorded_as_a_worktree_is_still_created() {
-    // A workspace row alone is not proof a worktree was ever there, so the
-    // start keeps its old behaviour and makes the folder.
     let (dir, core, calls) = fixture();
     let folder = dir.path().join("plain-workspace");
     let chat = chat_in(&core, &folder, Some("bridge/task"));
@@ -3037,8 +2836,6 @@ fn a_chat_with_no_project_still_gets_its_folder_created() {
     assert_eq!(launches(&core, &calls, &chat).len(), 1);
     assert!(scratch.is_dir());
 
-    // A chat with no workspace and no recorded worktree at its folder has no
-    // project either, wherever its folder is.
     let (dir, core, calls) = fixture();
     let elsewhere = dir.path().join("loose-folder");
     let loose = chat_in(&core, &elsewhere, None);

@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "UsageCoverageState": {
-      "description": "Mirrors `bridge_core::analytics::CoverageState`.",
       "enum": [
         "complete",
         "partial",
@@ -15,7 +14,6 @@
       "type": "string"
     },
     "UsageHistoryScanOutcome": {
-      "description": "Mirrors `bridge_core::usage_import::SourceScanOutcome`.",
       "properties": {
         "agent": {
           "type": "string"
@@ -69,7 +67,6 @@
       "type": "object"
     },
     "UsageImporterCapability": {
-      "description": "Mirrors `bridge_core::analytics::ImporterCapability`.",
       "enum": [
         "supported",
         "unsupported"
@@ -77,7 +74,6 @@
       "type": "string"
     }
   },
-  "description": "Mirrors `bridge_core::usage_import::ScanReport`.",
   "properties": {
     "durationMs": {
       "format": "int64",

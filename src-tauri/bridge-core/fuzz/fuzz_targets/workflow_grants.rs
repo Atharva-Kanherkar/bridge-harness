@@ -1,20 +1,3 @@
-//! Per-person "always allow" on raw bytes: whoever is signed in (or last
-//! signed in, or nobody), whatever grants anyone holds and whatever tool a
-//! workflow step asks for, a call is accepted without a card exactly when the
-//! person on this Mac holds a grant for that exact tool identity, approves the
-//! workflow's current revision, and the step may write on its server. Another
-//! person's grant never accepts it, and an
-//! accepted effect names the person. Signing in claims `local`'s grants and
-//! nobody else's.
-//!
-//! The first input byte holds flags: bit 0 signed in, bit 1 a last person is
-//! recorded, bit 2 sign in afterwards (claim `local`), bit 3 the person on this
-//! Mac approves the current revision. The rest is split on
-//! 0xFF into: signed-in id, last person id, grants, the asked tool, the step's
-//! servers, the tool input text. Grants and servers are lists split on 0xFE;
-//! a grant's first byte picks its holder (signed-in, last, `local`, another),
-//! a server's first byte bit 0 turns writes on. An empty asked tool asks for
-//! the first grant's tool.
 #![no_main]
 
 use std::collections::BTreeSet;
@@ -62,7 +45,6 @@ fn definition(grants: Vec<wire::WorkflowGrant>) -> wire::WorkflowDefinition {
     }
 }
 
-/// One store and one running workflow session for the whole fuzz run.
 fn fixture() -> &'static Mutex<Fixture> {
     static FIXTURE: OnceLock<Mutex<Fixture>> = OnceLock::new();
     FIXTURE.get_or_init(|| {
@@ -99,8 +81,6 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// `mcp__<server>__<tool>`, split at the first `__` after the prefix; both
-/// parts non-empty. Written independently of `workflows::split_identity`.
 fn server_of(identity: &str) -> Option<&str> {
     let rest = identity.strip_prefix("mcp__")?;
     let at = rest.find("__")?;
@@ -108,7 +88,6 @@ fn server_of(identity: &str) -> Option<&str> {
     (!server.is_empty() && !tool.is_empty()).then_some(server)
 }
 
-/// The name the harness gives a configured server.
 fn sanitized(server: &str) -> String {
     server.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
@@ -151,13 +130,10 @@ fuzz_target!(|data: &[u8]| {
         workflows::LOCAL_PERSON.to_owned()
     };
     assert_eq!(workflows::current_person(db).unwrap(), person);
-    // Approval is the person's own: a grant skips a card only while its
-    // person approves the current revision (one a pull added waits for it).
     if approves {
         workflows::approve_as(db, &fixture.workflow_id, &fixture.revision_id, &person).unwrap();
     }
 
-    // The step's view of servers, stored on the run's revision.
     let servers: Vec<wire::WorkflowGrant> = if server_bytes.is_empty() {
         vec![wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask }]
     } else {
@@ -172,7 +148,6 @@ fuzz_target!(|data: &[u8]| {
             .collect()
     };
     let mut stored = definition(servers.clone());
-    // A definition's own list is never read, whatever it holds.
     stored.always_allow = vec![text(asked_bytes)];
     db.execute(
         "UPDATE workflow_revisions SET definition=?2 WHERE id=?1",
@@ -180,7 +155,6 @@ fuzz_target!(|data: &[u8]| {
     )
     .unwrap();
 
-    // Grants, held by whoever the first byte names.
     let mut held: BTreeSet<(String, String)> = BTreeSet::new();
     let mut first_identity = None;
     for entry in grant_bytes.split(|byte| *byte == 0xFE) {
@@ -226,7 +200,6 @@ fuzz_target!(|data: &[u8]| {
         let accepted = matches!(decision, Some(workflow_run::PermissionDecision::Accept(_)));
         assert_eq!(accepted, expected, "person {person:?} asked {identity:?}; grants {held:?}; decision {decision:?}");
         if !accepted {
-            // Without an accept nothing is recorded as allowed.
             assert!(workflow_run::effects(db, &fixture.run_id).unwrap().iter().all(|(_, decision, _)| decision != "always_allowed"));
         } else {
             let people = workflow_run::effect_people(db, &fixture.run_id).unwrap();
@@ -237,7 +210,6 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    // Signing in claims `local`'s grants, and only `local`'s.
     if claim_after {
         workflows::claim_local(db, &signed_id).unwrap();
         let expected: BTreeSet<(String, String)> = if signed_id == workflows::LOCAL_PERSON {

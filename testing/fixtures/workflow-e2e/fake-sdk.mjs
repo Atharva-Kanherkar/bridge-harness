@@ -1,8 +1,3 @@
-// A stand-in for @anthropic-ai/claude-agent-sdk, for the workflow end-to-end
-// tests in src-tauri/bridged/tests/workflows.rs. Same `query()` shape as the
-// SDK; the replies are scripted from markers in the run's instructions, and
-// every write that actually executes is appended to `writes.log` in the run's
-// folder, so a test can count them.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -27,9 +22,6 @@ function matchesRule(rule, name, input) {
   return name === "Bash" && bash && (input.command === bash[1] || input.command?.startsWith(`${bash[1]} `));
 }
 
-// Exercise the same authority boundary as the SDK: hooks precede settings
-// allows, and an allowed call never asks canUseTool. Never read real settings
-// in e2e: its sidecar wrapper supplies a disposable CLAUDE_CONFIG_DIR.
 export async function permissionDecision(options, name, input = {}, context = {}) {
   for (const matcher of options.hooks?.PreToolUse ?? []) {
     for (const hook of matcher.hooks ?? []) {
@@ -52,16 +44,10 @@ export async function permissionDecision(options, name, input = {}, context = {}
   return options.canUseTool ? options.canUseTool(name, input, context) : { behavior: "deny" };
 }
 
-// The account connectors this fake account has. As in Claude Code, they load
-// natively and signed in when the config is not strict; a copy handed over in
-// `mcpServers` under `strictMcpConfig` has no sign-in and comes up
-// `needs-auth` with no tools (measured live against claude.ai connectors).
 const ACCOUNT_CONNECTORS = ["claude.ai Slack", "claude.ai Linear", "claude.ai Gmail"];
 
 export function connectorStatus(options = {}, switchedOff = new Set()) {
   const denied = new Set((options.settings?.deniedMcpServers ?? []).map((entry) => entry?.serverName));
-  // Connectors the fake account has signed out of, as `claude mcp list` would
-  // report them: they load, and stay `needs-auth`.
   const signedOut = new Set((process.env.FAKE_SDK_SIGNED_OUT ?? "").split(",").map((name) => name.trim()).filter(Boolean));
   const statuses = [];
   for (const name of Object.keys(options.mcpServers ?? {})) {
@@ -77,8 +63,6 @@ export function connectorStatus(options = {}, switchedOff = new Set()) {
   return statuses;
 }
 
-/** Can the run call `name` at all? A built-in outside `tools`, or a tool of a
- * connector that is not connected, does not exist for the model. */
 function toolExists(options, name, switchedOff) {
   if (name.startsWith("mcp__")) {
     const wire = name.split("__")[1];
@@ -107,8 +91,6 @@ export function query({ prompt, options = {} }) {
     { type: "result", subtype: "success", is_error: false, session_id: sessionId, result: text, num_turns: 1, duration_ms: 5, total_cost_usd: 0, usage },
   ];
 
-  // The SDK's order: the tool call is streamed, then the gate is asked, then
-  // the tool runs (or not) and its result is streamed.
   async function* tool(name, input, effect) {
     const id = `toolu_${randomUUID()}`;
     yield assistant([{ type: "tool_use", id, name, input }]);
@@ -121,8 +103,6 @@ export function query({ prompt, options = {} }) {
       };
       return false;
     }
-    // As in the SDK, `canUseTool` is asked only when a call would prompt.
-    // Under `acceptEdits` a file edit does not, so it runs without asking.
     const verdict = await permissionDecision(options, name, input, { toolUseID: id, signal: new AbortController().signal });
     const allowed = verdict?.behavior === "allow";
     if (allowed) effect?.();
@@ -135,7 +115,6 @@ export function query({ prompt, options = {} }) {
     return allowed;
   }
 
-  /** `path:line` of every old-side line a unified diff removes or replaces. */
   function rewrittenLines(patch) {
     const lines = new Set();
     let file = null;
@@ -155,31 +134,23 @@ export function query({ prompt, options = {} }) {
     const brief = `${JSON.stringify(options.systemPrompt ?? "")}\n${text}`;
     const drafted = text.match(/The person wrote:\n"""\n([\s\S]*?)\n"""/);
     if (drafted) {
-      // A draft turn: the reply the real model gave this sentence, recorded.
       const known = drafts.find((draft) => draft.sentence === drafted[1].trim());
       yield* finish(known?.reply ?? "{}");
       return;
     }
     if (brief.includes("```bridge-connector-inbox")) {
-      // Inbox ingress: whatever the journey wrote to $BRIDGE_E2E_INGRESS, or
-      // a quiet inbox. Bridge parses this exactly as it parses a real read.
       const file = process.env.BRIDGE_E2E_INGRESS;
       const items = file && existsSync(file) ? readFileSync(file, "utf8").trim() : '{"items":[]}';
       yield* finish("```bridge-connector-inbox\n" + items + "\n```");
       return;
     }
     if (brief.includes("```bridge-workflow-events")) {
-      // An app trigger's read (Gmail, Linear, Notion): whatever the journey
-      // wrote to $BRIDGE_E2E_APP_EVENTS, or nothing new.
       const file = process.env.BRIDGE_E2E_APP_EVENTS;
       const items = file && existsSync(file) ? readFileSync(file, "utf8").trim() : '{"items":[]}';
       yield* finish("```bridge-workflow-events\n" + items + "\n```");
       return;
     }
     if (brief.includes("You review a pull request for Bridge")) {
-      // The PR reviewer (src-tauri/bridged/tests/reviews.rs): read the
-      // context, try to reach GitHub through a shell, which the read-only
-      // boundary must refuse, then answer with the findings contract.
       yield* tool("Read", { file_path: join(cwd, ".bridge-review-context/diff.patch") });
       const shell = yield* tool("Bash", { command: "gh pr view 103" });
       const review = {
@@ -191,11 +162,6 @@ export function query({ prompt, options = {} }) {
           confidence: 0.6,
         }],
       };
-      // A re-review (scripts/e2e-review-auto-incremental.mjs). An earlier
-      // finding counts as fixed only when incremental.patch rewrites the line
-      // it was on, the way a reviewer would check, so the E2E cannot pass on
-      // a commit that leaves the problem alone. The second-line finding above
-      // is raised again on purpose: Bridge must leave the repeat out.
       const prior = text.match(/`([^`]*prior_findings\.json)`/);
       if (prior) {
         const earlier = JSON.parse(readFileSync(join(cwd, prior[1]), "utf8"));
@@ -215,15 +181,12 @@ export function query({ prompt, options = {} }) {
       return;
     }
     if (brief.includes("E2E:live-budget")) {
-      // A real sidecar emits pre-result usage, then stays active until Bridge
-      // interrupts it. No result frame can supply usage for these runs.
       const message = { id: "live-budget-message", model: options.model, usage: { input_tokens: 100, output_tokens: 0 } };
       yield { type: "stream_event", session_id: sessionId, event: { type: "message_start", message } };
       yield { type: "stream_event", session_id: sessionId, event: { type: "message_delta", usage: { output_tokens: 8 } } };
       await new Promise((resolve) => { releaseHeldTurn = resolve; });
       return;
     }
-    // A marker, or what a drafted "post … on Slack" job asks for (manual QA).
     if (brief.includes("E2E:post") || (/\bpost\b/i.test(brief) && /slack/i.test(brief))) {
       yield* tool("mcp__claude_ai_Linear__list_issues", { updatedSince: "yesterday" });
       const posted = yield* tool(
@@ -232,7 +195,6 @@ export function query({ prompt, options = {} }) {
         () => appendFileSync(writes, "slack_send_message\n"),
       );
       if (posted && brief.includes("E2E:hold")) {
-        // A second write the person never answers: the run is mid-flight.
         yield* tool("mcp__claude_ai_Slack__slack_add_reaction", { channel: "#team", name: "white_check_mark" }, () => appendFileSync(writes, "slack_add_reaction\n"));
       }
       const summary = posted ? "Posted yesterday's Linear summary to #team." : "Would post yesterday's Linear summary to #team.";
@@ -240,8 +202,6 @@ export function query({ prompt, options = {} }) {
       return;
     }
     if (brief.includes("E2E:p2-triage")) {
-      // Step 1 of an event-triggered multi-step run: read Slack (its own connector)
-      // and carry the triggering event forward in its summary.
       const read = yield* tool("mcp__claude_ai_Slack__slack_read_thread", { channel: "#eng" }, () => appendFileSync(writes, "step 1 read slack\n"));
       const event = text.match(/```workflow-event\n([\s\S]*?)\n```/);
       const titles = event ? JSON.parse(event[1]).map((record) => record.title).join("; ") : "no event";
@@ -250,7 +210,6 @@ export function query({ prompt, options = {} }) {
       return;
     }
     if (brief.includes("E2E:step-read")) {
-      // Step 1 of a multi-step run: read Slack, which only this step has.
       const read = yield* tool("mcp__claude_ai_Slack__slack_read_thread", { channel: "#bugs" }, () => appendFileSync(writes, "step 1 read slack\n"));
       if (brief.includes("E2E:step-fail")) {
         yield* finish(`Slack had nothing.${resultBlock("not_done", "Slack had nothing to act on.")}`);
@@ -261,7 +220,6 @@ export function query({ prompt, options = {} }) {
       return;
     }
     if (brief.includes("E2E:step-write")) {
-      // Step 2: Slack belongs to step 1, so it must not be reachable here.
       yield* tool("mcp__claude_ai_Slack__slack_read_thread", { channel: "#bugs" }, () => appendFileSync(writes, "step 2 read slack\n"));
       const earlier = text.match(/```workflow-earlier-steps\n([\s\S]*?)\n```/);
       const handed = earlier ? JSON.parse(earlier[1]).map((entry) => entry.summary).join(" ") : "nothing";
@@ -271,8 +229,6 @@ export function query({ prompt, options = {} }) {
       return;
     }
     if (brief.includes("E2E:edit")) {
-      // A code workflow attempts a connector call even though it has no grants.
-      // The real sidecar's pre-tool hook must refuse it before any effect.
       yield* tool("mcp__claude_ai_Slack__slack_send_message", { text: "ungranted" }, () => appendFileSync(writes, "ungranted connector write\n"));
       const file = join(cwd, "CHANGELOG.md");
       const edited = yield* tool("Write", { file_path: file, content: "- Workflows can edit code.\n" }, () => writeFileSync(file, "- Workflows can edit code.\n"));
@@ -284,8 +240,6 @@ export function query({ prompt, options = {} }) {
       return;
     }
     if (brief.includes("E2E:slow")) {
-      // A run that takes a while, so a burst of runs overlaps and the queue
-      // has something to hold back.
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
     const event = text.match(/```workflow-event\n([\s\S]*?)\n```/);

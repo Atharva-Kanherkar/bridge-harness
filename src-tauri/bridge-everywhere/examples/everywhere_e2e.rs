@@ -1,16 +1,3 @@
-//! Practice-field E2E for Bridge Everywhere: the real native layer (an AppKit
-//! window, the key router, ghost text, Ask, the edge handle) talking to an
-//! embedded Bridge core on a scratch data dir through the same host bridge
-//! the desktop app uses. Model replies are fixtures unless `--live`, which
-//! uses the harness model (Claude Haiku) through the person's own sign-in.
-//!
-//! ```sh
-//! cargo run -p bridge-everywhere --features e2e --example everywhere_e2e -- \
-//!   --out /tmp/everywhere-e2e [--live] [--appearance dark|light]
-//! ```
-//!
-//! Writes `native-report.json`, `core-report.json` and screenshots to `--out`.
-
 use bridge_core::{api, BootConfig, BridgeCore};
 use bridge_everywhere::Backend;
 use bridge_protocol::messages as wire;
@@ -54,7 +41,6 @@ fn to_json<T: serde::Serialize, E: std::fmt::Display>(result: Result<T, E>) -> R
     result.map_err(|e| e.to_string()).and_then(|value| serde_json::to_value(value).map_err(|e| e.to_string()))
 }
 
-/// The desktop app's embedded dispatch, method for method.
 fn embedded(core: &Arc<BridgeCore>, method: &str, params: Value) -> Result<Value, String> {
     match method {
         "everywhere/everywhere_complete" => to_json(api::everywhere_complete(core, &parse(params)?)),
@@ -71,8 +57,6 @@ fn source(id: &str, kind: &str, app: &str, title: &str, link: Option<&str>) -> V
     json!({ "id": id, "kind": kind, "app": app, "title": title, "excerpt": title, "link": link })
 }
 
-/// Model replies for the fixture run. The params still go through the
-/// protocol's types, so a field the native layer gets wrong fails here.
 struct Fixture {
     serial: AtomicU64,
     outcomes: Mutex<Vec<Value>>,
@@ -100,7 +84,6 @@ impl Fixture {
             wire::EverywhereMode::Rewrite => return Err(format!("unexpected selection {:?}", field.selected_text)),
         };
         if params.mode != wire::EverywhereMode::Continue {
-            // Long enough to see the "Writing a reply…" chip.
             std::thread::sleep(Duration::from_millis(600));
         }
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
@@ -111,8 +94,6 @@ impl Fixture {
         let params: wire::EverywhereAskParams = parse(params)?;
         let front = params.front_app.as_ref().map(|front| front.app_name.clone()).unwrap_or_default();
         if params.question.contains("refund flow") {
-            // As core answers once the person allowed Codex's connectors: the
-            // reply lists every call Codex made.
             return Ok(json!({
                 "answer": "The refund flow for annual plans (PAY-19) is due December 12.",
                 "sources": [source("S1", "connector", "Linear", "PAY-19 Refund flow for annual plans", Some("https://linear.app/acme/issue/PAY-19"))],
@@ -166,8 +147,6 @@ fn wait_for_claude(core: &BridgeCore) -> Result<(), String> {
     Err("Claude did not become available for --live".into())
 }
 
-/// Everywhere on, as a person would set it, with the overlay visible to
-/// window captures so the screenshots show it (one step turns hiding on).
 fn turn_on(core: &Arc<BridgeCore>) -> Result<Vec<u8>, String> {
     let mut settings = api::get_everywhere_settings(core).map_err(|e| e.to_string())?.settings;
     settings.enabled = true;
@@ -182,7 +161,6 @@ fn turn_on(core: &Arc<BridgeCore>) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&saved).map_err(|e| e.to_string())
 }
 
-/// After the native run: the activity became a session, and deleting all history empties it.
 fn core_checks(core: &Arc<BridgeCore>) -> Result<Value, String> {
     let list = |query: Option<&str>| {
         api::list_everywhere_sessions(core, &wire::ListEverywhereSessionsParams { query: query.map(str::to_owned), limit: None })

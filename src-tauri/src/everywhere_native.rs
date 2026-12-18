@@ -1,8 +1,3 @@
-//! Bridge Everywhere's native layer in the Mac app. The Swift side
-//! (`bridge-everywhere`) watches keys and draws suggestions; everything it
-//! asks Bridge for is one of the versioned methods the webview uses, answered
-//! in-process or by `bridged`, so both hosts behave the same.
-// Off macOS there is no native layer to answer, only its status.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use crate::HostMode;
@@ -12,14 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tauri::Manager;
 
-/// Sent by the webview after it saves Everywhere settings, and by the shell
-/// when the native layer saved them itself (the edge handle). Either way the
-/// native layer rereads them, and so does Settings → Everywhere.
 pub const SETTINGS_CHANGED_EVENT: &str = "bridge-everywhere-settings-changed";
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// One protocol method through whichever host this process runs behind.
 fn call(app: &tauri::AppHandle, host: &OnceLock<HostMode>, method: &str, params: Value) -> Result<Value, String> {
     let name = MethodName::parse(method).ok_or_else(|| format!("{method} is not a Bridge method"))?;
     let params = (!params.is_null()).then_some(params);
@@ -43,8 +34,6 @@ fn to_json<T: serde::Serialize>(result: Result<T, bridge_core::BridgeError>) -> 
         .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
 }
 
-/// The embedded host's answers. Only Everywhere's own methods: the native
-/// layer's requests are already limited to these by `bridge_everywhere`.
 fn embedded(core: &Arc<bridge_core::BridgeCore>, method: MethodName, params: Value) -> Result<Value, String> {
     use bridge_core::api;
     match method {
@@ -69,8 +58,6 @@ impl bridge_everywhere::Backend for ShellBackend {
     }
 }
 
-/// Starts the native layer and keeps it on the stored settings. Returns
-/// whether it is running; off macOS there is none.
 pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -84,8 +71,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
         let handle = app.handle().clone();
         let backend = bridge_everywhere::Newest::new(ShellBackend { app: handle.clone(), host: host.clone() });
         let announce = handle.clone();
-        // A save the native layer made (the edge handle) reaches the webview
-        // and the listener below through the same event a webview save sends.
         let changed = Box::new(move || {
             if let Err(error) = announce.emit(SETTINGS_CHANGED_EVENT, ()) {
                 crate::diagnostics::record(&format!("Bridge Everywhere could not announce a settings change: {error}"));
@@ -93,8 +78,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
         });
         unsafe { bridge_everywhere::install(Arc::new(backend), changed) }?;
         INSTALLED.store(true, Ordering::Release);
-        // One reader, in order: a burst of saves collapses into one reread
-        // that sees the last of them.
         let (waker, woken) = mpsc::sync_channel::<()>(1);
         let signal = waker.clone();
         app.listen(SETTINGS_CHANGED_EVENT, move |_| wake(&signal));
@@ -111,8 +94,6 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
     }
 }
 
-/// Ask the reader for a reread. A full channel already holds one, which
-/// will see this change too.
 #[cfg(target_os = "macos")]
 fn wake(sender: &std::sync::mpsc::SyncSender<()>) {
     if let Err(std::sync::mpsc::TrySendError::Disconnected(())) = sender.try_send(()) {
@@ -120,7 +101,6 @@ fn wake(sender: &std::sync::mpsc::SyncSender<()>) {
     }
 }
 
-/// Read the stored settings and hand them to the native layer.
 #[cfg(target_os = "macos")]
 fn apply(app: &tauri::AppHandle, host: &OnceLock<HostMode>) {
     let snapshot = call(app, host, "everywhere/get_everywhere_settings", Value::Null)
@@ -135,7 +115,6 @@ fn apply(app: &tauri::AppHandle, host: &OnceLock<HostMode>) {
     }
 }
 
-/// Stops the key watcher and closes every panel. Runs on the main thread at exit.
 pub fn shutdown() {
     #[cfg(target_os = "macos")]
     if INSTALLED.swap(false, Ordering::AcqRel) {
@@ -151,13 +130,11 @@ fn status() -> bridge_everywhere::NativeStatus {
     }
 }
 
-/// Whether this app has a native layer, Accessibility, and a running watcher.
 #[tauri::command]
 fn everywhere_native_status() -> bridge_everywhere::NativeStatus {
     status()
 }
 
-/// Shows macOS's Accessibility prompt for Bridge, then reports the status.
 #[tauri::command]
 fn request_everywhere_access() -> bridge_everywhere::NativeStatus {
     if INSTALLED.load(Ordering::Acquire) {
@@ -167,7 +144,6 @@ fn request_everywhere_access() -> bridge_everywhere::NativeStatus {
     }
 }
 
-/// Opens the practice window: a Bridge window with a field to try Everywhere in.
 #[tauri::command]
 fn open_everywhere_practice() -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -182,8 +158,6 @@ fn open_everywhere_practice() -> Result<(), String> {
     Err("Bridge Everywhere runs in the Mac app.".into())
 }
 
-/// The commands the shell answers itself in every host mode: the native
-/// layer lives in this process, never in the daemon.
 pub const COMMANDS: &[&str] = &["everywhere_native_status", "request_everywhere_access", "open_everywhere_practice"];
 
 pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {

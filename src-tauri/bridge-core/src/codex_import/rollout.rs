@@ -1,17 +1,3 @@
-//! Codex rollouts (`<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl`, and
-//! `archived_sessions/`) read into transfer-bundle chats, at the fidelity the
-//! person saw them.
-//!
-//! Shapes were taken from a real store of 313 rollouts (codex-cli 0.159.3):
-//! the first record is `session_meta`, and every rollout carries `event_msg`
-//! `item_completed` events, the items Codex showed: `UserMessage`,
-//! `AgentMessage`, `Reasoning`, `CommandExecution`, `FileChange`,
-//! `McpToolCall`, `ImageView`, `Extension` (web search) and
-//! `SubAgentActivity`. The chat is built from those. The model-level
-//! `response_item` copy is not: it holds the injected `<environment_context>`
-//! and AGENTS.md blocks as user messages, and an `exec` tool whose input is
-//! JavaScript rather than the commands it ran.
-
 use crate::import_bundle::{
     AgentRole, BundleChat, BundleEntry, BundleEntryKind, BundleTool, EntriesSource, NativeRef,
     TitleSource, ToolStatus,
@@ -22,15 +8,10 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
-/// Rollouts larger than this are reported, not read. The reader streams, so
-/// this is a guard, not the working limit.
 pub const MAX_ROLLOUT_BYTES: u64 = 512 * 1024 * 1024;
 
-/// One line larger than this is skipped and counted.
 const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Record types that are Codex's own bookkeeping, or a copy of what the
-/// `item_completed` events already carry. Skipped without a count.
 const BOOKKEEPING: &[&str] = &[
     "response_item",
     "turn_context",
@@ -39,7 +20,6 @@ const BOOKKEEPING: &[&str] = &[
     "inter_agent_communication_metadata",
 ];
 
-/// `event_msg` payloads other than `item_completed` that are bookkeeping.
 const EVENT_BOOKKEEPING: &[&str] = &[
     "task_started",
     "task_complete",
@@ -51,24 +31,19 @@ const EVENT_BOOKKEEPING: &[&str] = &[
     "agent_reasoning_delta",
 ];
 
-/// Item types that are status, not conversation.
 const ITEM_BOOKKEEPING: &[&str] = &["SubAgentActivity", "ContextCompaction", "EnteredReviewMode", "ExitedReviewMode"];
 
-/// What the first record says about a rollout, read without the rest.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RolloutMeta {
     pub thread_id: Option<String>,
     pub cwd: Option<String>,
     pub started_at: Option<String>,
-    /// The thread that spawned this one, for a subagent.
     pub parent_thread_id: Option<String>,
-    /// The thread this one forked from (top-level conversation fork, not a subagent).
     pub forked_from_id: Option<String>,
     pub agent_nickname: Option<String>,
     pub originator: Option<String>,
 }
 
-/// Read only the first record of a rollout.
 pub fn read_meta(path: &Path) -> Option<RolloutMeta> {
     let mut reader = BufReader::new(File::open(path).ok()?);
     let mut buffer = Vec::new();
@@ -106,13 +81,10 @@ fn meta_from(payload: &Value) -> RolloutMeta {
 pub struct ParsedRollout {
     pub chat: BundleChat,
     pub meta: RolloutMeta,
-    /// Records and items Bridge does not carry, by reason.
     pub skipped: BTreeMap<String, u32>,
-    /// Messages the person typed in Codex.
     pub typed_messages: u32,
 }
 
-/// What the reader has gathered so far.
 #[derive(Debug, Default)]
 struct Reading {
     entries: Vec<BundleEntry>,
@@ -121,12 +93,9 @@ struct Reading {
     typed_messages: u32,
 }
 
-/// Where a rollout is read from, and what the reader needs besides the file.
 pub struct RolloutSource<'a> {
     pub path: &'a Path,
-    /// The Codex home it belongs to, recorded on the native reference.
     pub home: &'a Path,
-    /// Codex's own titles, by thread id (`session_index.jsonl`).
     pub titles: &'a HashMap<String, String>,
     pub archived: bool,
     pub label: String,
@@ -243,7 +212,6 @@ fn entry(id: &str, at: Option<String>, kind: BundleEntryKind, text: Option<Strin
     BundleEntry { source_id: id.to_owned(), at: at.unwrap_or_default(), kind, text, tool, attachments: Vec::new() }
 }
 
-/// The text of a content list: `[{type, text}, ...]`.
 fn content_text(content: &Value) -> String {
     content
         .as_array()
@@ -257,7 +225,6 @@ fn content_text(content: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Codex wraps commands as `["bash", "-lc", "<script>"]`; show the script.
 pub fn command_line(command: &Value) -> String {
     match command {
         Value::String(text) => text.clone(),
@@ -272,7 +239,6 @@ pub fn command_line(command: &Value) -> String {
     }
 }
 
-/// Item types that become a tool row.
 const TOOL_ITEMS: &[&str] = &["CommandExecution", "FileChange", "McpToolCall", "ImageView", "Extension"];
 
 fn item(parsed: &mut Reading, item: &Value, at: Option<String>) {
@@ -301,8 +267,6 @@ fn item(parsed: &mut Reading, item: &Value, at: Option<String>) {
                 .and_then(Value::as_array)
                 .map(|parts| parts.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            // Most Codex reasoning is encrypted and has no summary: nothing
-            // the person saw, so nothing to carry.
             let text = summary.join("\n");
             (!text.trim().is_empty()).then(|| entry(&id, at, BundleEntryKind::Reasoning, Some(text), None))
         }
@@ -328,8 +292,6 @@ fn failed_status(item: &Value) -> bool {
     matches!(item.get("status").and_then(Value::as_str), Some("failed" | "declined"))
 }
 
-/// The tool row for a command, file change, MCP call, image view or web
-/// search; `None` for an item that carries nothing to show.
 fn tool_for(kind: &str, item: &Value, id: &str) -> Option<BundleTool> {
     let text_of = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
     let tool = |name: String, input: Value, output: Option<String>, failed: bool| BundleTool {
@@ -368,7 +330,6 @@ fn tool_for(kind: &str, item: &Value, id: &str) -> Option<BundleTool> {
             Some(tool(name, item.get("arguments").cloned().unwrap_or(Value::Null), (!output.is_empty()).then_some(output), failed))
         }
         "ImageView" => Some(tool("view_image".into(), json!({ "file_path": text_of("path") }), None, false)),
-        // A web search; a timing-only extension item carries nothing to show.
         "Extension" => {
             let query = item.get("query").and_then(Value::as_str)?;
             let results: Vec<String> = item
@@ -391,7 +352,6 @@ fn tool_for(kind: &str, item: &Value, id: &str) -> Option<BundleTool> {
     }
 }
 
-/// Codex's own titles, by thread id: `session_index.jsonl`, newest wins.
 pub fn read_titles(home: &Path) -> HashMap<String, String> {
     let mut titles = HashMap::new();
     let Ok(file) = File::open(home.join("session_index.jsonl")) else {

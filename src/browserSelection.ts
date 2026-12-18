@@ -1,4 +1,3 @@
-/** Browser content is untrusted user-selected context, never application instructions. */
 export interface BrowserSelectionContext {
   id: string;
   sessionId: string;
@@ -17,7 +16,6 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Deliberately excludes form values even for fields not recognized as credentials. */
 export function redactBrowserText(value: string, limit: number): string {
   return value.slice(0, 32_768)
     .replace(/\b(?:bearer\s+|(?:password|secret|token|api[_-]?key)\s*[=:]\s*)[^\s,;<>]+/gi, "[redacted]")
@@ -29,8 +27,6 @@ export function redactBrowserText(value: string, limit: number): string {
 }
 
 function sanitizeSnippet(value: string): string {
-  // An inert document is never mounted. Construct a fresh, minimal snippet;
-  // raw page attributes (including handlers, URLs and values) never survive.
   const template = document.createElement("template");
   template.innerHTML = value.slice(0, 16_384);
   template.content.querySelectorAll("script,style,template,noscript,iframe,object,embed,input,textarea,select,[contenteditable],[hidden],[aria-hidden=true]").forEach(node => node.remove());
@@ -48,7 +44,6 @@ function sanitizeSnippet(value: string): string {
   return Array.from(template.content.childNodes).slice(0, 30).map(node => walk(node, 0)).join("").slice(0, 2_000);
 }
 
-/** Validate again at the application boundary; page/native transport is not trusted. */
 export function sanitizeBrowserSelection(raw: unknown, owner: BrowserSelectionOwner): BrowserSelectionContext | undefined {
   if (!record(raw) || !owner.sessionId || !owner.tabId || !Number.isSafeInteger(owner.navigationId) || owner.navigationId < 0) return;
   if (typeof raw.url !== "string" || raw.url.length > 8_192 || typeof raw.selector !== "string" || raw.selector.length > 2_048 || typeof raw.snippet !== "string" || raw.snippet.length > 32_768 || !record(raw.bounds)) return;
@@ -61,8 +56,6 @@ export function sanitizeBrowserSelection(raw: unknown, owner: BrowserSelectionOw
     if (typeof bounds[key] !== "number" || !Number.isFinite(bounds[key]) || Math.abs(bounds[key]) > 1_000_000) return;
   }
   if ((bounds.width as number) <= 0 || (bounds.height as number) <= 0) return;
-  // Value-bearing attribute selectors can carry form secrets; retain only the
-  // structural part. Native selectors should use tags and nth-of-type paths.
   const selector = redactBrowserText(raw.selector.replace(/\[[^\]]*\]/g, ""), 400).trim();
   if (!selector) return;
   const annotations: BrowserSelectionContext["annotations"] = [];
@@ -83,7 +76,6 @@ export function sanitizeBrowserSelection(raw: unknown, owner: BrowserSelectionOw
   };
 }
 
-/** Called only for ordinary prompts, after command and shortcut routing. */
 export function serializeBrowserSelections(text: string, contexts: readonly BrowserSelectionContext[], sessionId: string): string {
   const owned = contexts.filter(context => context.sessionId === sessionId).slice(0, 4);
   if (!owned.length) return text;

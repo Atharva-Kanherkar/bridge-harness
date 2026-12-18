@@ -73,9 +73,6 @@ impl CapabilityTier {
 pub enum RestorationMode {
     Hot,
     Native,
-    /// The session head asks its first cold start to fork a source provider
-    /// thread into a new one instead of resuming it — the Codex-native side
-    /// chat: full parent context, and the source thread is never written to.
     NativeFork,
     CheckpointRestored,
     #[default]
@@ -132,13 +129,6 @@ impl ResumeEligibility {
     }
 }
 
-/// Which harness runs a session.
-///
-/// Closed over the built-ins on purpose — each has a hand-written adapter and
-/// bespoke behaviour, so an exhaustive `match` must go on failing to compile
-/// until a new built-in is handled everywhere. The two open arms carry what a
-/// closed enum cannot express, and the wire type
-/// [`bridge_protocol::messages::HarnessId`] is open for the same reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Harness {
     Claude,
@@ -148,35 +138,11 @@ pub enum Harness {
     OpenCode,
     Pi,
     Shell,
-    /// Any other agent — installed from the registry and run through a
-    /// generic transport. Its id is validated on construction.
-    ///
-    /// **Construct only through [`Harness::parse`] or
-    /// [`Harness::from_stored`],** which route a built-in name to its own
-    /// variant first. `Agent(HarnessId("claude"))` built by hand would
-    /// serialize identically to [`Harness::Claude`] while comparing unequal to
-    /// it; the constructors cannot produce that.
     Agent(HarnessId),
-    /// A stored harness id this build cannot interpret — a row written by a
-    /// newer Bridge, or a corrupted one. The raw value is preserved so the
-    /// session still lists and replays under its own name.
-    ///
-    /// Unreachable from the wire: [`Harness::parse`] rejects what
-    /// [`Harness::from_stored`] tolerates. It is never a guess about what the
-    /// user meant, and it is never runnable — looking it up in the adapter
-    /// registry misses, which is the legible failure.
-    ///
-    /// **Construct only through [`Harness::from_stored`].** Building it
-    /// directly with an id that *does* parse — `Harness::Unknown("claude")` —
-    /// makes a value that serializes identically to [`Harness::Claude`] while
-    /// comparing unequal to it. `from_stored` cannot produce that, and
-    /// `a_stored_harness_id_is_idempotent_through_its_canonical_form` pins it.
     Unknown(String),
 }
 
 impl Harness {
-    /// The canonical id: the wire value, the `sessions.harness` column value,
-    /// and the adapter-registry key. One spelling, one place it comes from.
     pub fn id(&self) -> Cow<'static, str> {
         match self {
             Self::Claude => Cow::Borrowed("claude"),
@@ -191,19 +157,10 @@ impl Harness {
         }
     }
 
-    /// Parse an id supplied by a caller. Strict: exactly what the wire type
-    /// accepts, so the daemon and the Tauri host validate identically. An
-    /// unrecognized id is an error here, never [`Harness::Unknown`].
     pub fn parse(value: &str) -> Result<Self, HarnessIdError> {
         HarnessId::parse(value).map(Self::from)
     }
 
-    /// Interpret an id read back from storage. Total by necessity: a row that
-    /// this build cannot parse still has to load, so it becomes
-    /// [`Harness::Unknown`] carrying the raw value.
-    ///
-    /// This replaced a `_ => Harness::Shell` fallthrough, which turned a
-    /// corrupt or forward-dated row into a *runnable shell session*.
     pub fn from_stored(value: &str) -> Self {
         Self::parse(value).unwrap_or_else(|_| Self::Unknown(value.to_owned()))
     }
@@ -217,9 +174,6 @@ impl Harness {
             Self::OpenCode => Cow::Borrowed("OpenCode"),
             Self::Pi => Cow::Borrowed("Pi"),
             Self::Shell => Cow::Borrowed("Shell"),
-            // An agent Bridge has no bespoke adapter for has no display name
-            // of Bridge's invention; the id the user installed it by is what
-            // they are shown.
             Self::Agent(agent) => Cow::Owned(agent.as_str().to_owned()),
             Self::Unknown(raw) => Cow::Owned(raw.clone()),
         }
@@ -227,9 +181,6 @@ impl Harness {
 }
 
 impl From<HarnessId> for Harness {
-    /// Total. A built-in name routes to its own variant so the two spellings
-    /// can never both exist; everything else is an ordinary agent.
-    /// [`Harness::Unknown`] is not reachable through this conversion.
     fn from(id: HarnessId) -> Self {
         match id.as_str() {
             "claude" => Self::Claude,
@@ -247,20 +198,12 @@ impl From<HarnessId> for Harness {
 impl TryFrom<&Harness> for HarnessId {
     type Error = HarnessIdError;
 
-    /// Fallible in exactly one case: [`Harness::Unknown`] has no valid wire
-    /// id. That asymmetry is deliberate — such a session is still *serialized*
-    /// under its raw id so its history renders, but it can never be sent back
-    /// as a parameter, because nothing can be done with it.
     fn try_from(harness: &Harness) -> Result<Self, Self::Error> {
         HarnessId::parse(&harness.id())
     }
 }
 
 impl From<&Harness> for StoredHarnessId {
-    /// Total, unlike the [`HarnessId`] conversion. This is the result-side id:
-    /// every harness a session can be in has one, including
-    /// [`Harness::Unknown`], because a session must remain readable even when
-    /// its harness cannot be acted on.
     fn from(harness: &Harness) -> Self {
         StoredHarnessId::new(harness.id().into_owned())
     }
@@ -273,8 +216,6 @@ impl Serialize for Harness {
 }
 
 impl<'de> Deserialize<'de> for Harness {
-    /// Strict, matching the wire type. Storage reads use
-    /// [`Harness::from_stored`] instead.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::parse(&String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
@@ -332,34 +273,21 @@ pub struct ModelOption {
     pub id: String,
     pub label: String,
     pub tier: CapabilityTier,
-    /// Selectability is independent from promotion. Discovery can retain an
-    /// inaccessible entry for diagnostics without ever routing work to it.
     #[serde(default = "model_option_default_true")]
     pub available: bool,
-    /// A runtime may advertise a model whose protocol/tool contract Bridge
-    /// cannot satisfy. It remains visible but cannot be selected or promoted.
     #[serde(default = "model_option_default_true")]
     pub compatible: bool,
     #[serde(default)]
     pub lifecycle: ModelLifecycle,
     #[serde(default)]
     pub source: ModelCatalogSource,
-    /// Reasoning effort levels this model accepts, in the provider's order. Empty
-    /// when the model has no effort knob (e.g. Claude Haiku) or the provider does
-    /// not report one — the picker then hides or falls back to its fixed list.
     #[serde(default)]
     pub supported_effort_levels: Vec<String>,
-    /// Faster service tiers this model offers beyond standard speed, as the
-    /// provider listed them: Claude's fast mode, Codex's `serviceTiers`
-    /// (`priority` is Fast, `ultrafast` when listed). Empty means standard only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speed_tiers: Vec<SpeedTier>,
-    /// Bridge's promoted model for this tier, not merely the provider's
-    /// advertised default. Exactly one eligible entry per populated tier wins.
     pub default_for_tier: bool,
 }
 
-/// One faster service tier. `id` is what the provider takes back on launch.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeedTier {
@@ -430,9 +358,6 @@ impl ModelCatalogDiagnostics {
     }
 }
 
-/// Isolation level a worker runs under. The wire values match the sandbox names
-/// the router records on each candidate, so a descriptor's declaration and a
-/// route decision are directly comparable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
@@ -453,33 +378,18 @@ impl SandboxMode {
     pub const ALL: [Self; 3] = [Self::ReadOnly, Self::WorkspaceWrite, Self::DangerFullAccess];
 }
 
-/// Whether a provider's own credential store holds a usable credential —
-/// orthogonal to whether its CLI binary is installed. Derived from a
-/// presence/parse check only: Bridge never reads, stores, or logs the
-/// credential value itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthState {
     SignedIn,
     SignedOut,
-    /// The probe could not determine presence (e.g. an unreadable or
-    /// unparsable store). Never guessed as `SignedOut` — a probe error must
-    /// not read as "no credential".
     Unknown,
 }
 
-/// Which kind of problem an unavailable agent has, so a screen can tell
-/// whether signing in can help without reading the reason's English.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnavailableKind {
-    /// It cannot start whatever the person signs in to: no executable, a
-    /// version that cannot be read or is too old, no usable Node.js, no
-    /// sidecar, a binary that does not speak the agent protocol or failed its
-    /// probe, a harness disabled in Settings.
     CannotStart,
-    /// It starts but is not ready to chat yet: signed out, no connected or
-    /// usable models, still starting. Signing in may be the repair.
     NotReady,
 }
 
@@ -489,22 +399,12 @@ pub struct AdapterDescriptor {
     pub id: String,
     pub label: String,
     pub available: bool,
-    /// Independent of `available`: a provider whose binary cannot be
-    /// resolved still reports its own credential-store probe rather than a
-    /// forced `SignedOut`.
     pub auth_state: AuthState,
     pub version: Option<String>,
     pub capabilities: Vec<String>,
-    /// Sandbox modes this harness can actually start in, including transport
-    /// constraints. A harness that cannot run read-only must not advertise it:
-    /// the router uses this to exclude routes that are guaranteed to fail at
-    /// adapter startup instead of discovering the failure after spawning.
     #[serde(default)]
     pub sandbox_modes: Vec<SandboxMode>,
     pub unavailable_reason: Option<String>,
-    /// Set exactly when `unavailable_reason` is, by every adapter and by
-    /// anything else that marks a descriptor unavailable (routing's
-    /// "disabled in Settings" is `CannotStart`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_kind: Option<UnavailableKind>,
     pub models: Vec<ModelOption>,
@@ -514,8 +414,6 @@ pub struct AdapterDescriptor {
 }
 
 impl AdapterDescriptor {
-    /// An empty declaration is treated as "unconstrained" so third-party or
-    /// replayed descriptors are never silently excluded.
     pub fn supports_sandbox(&self, mode: SandboxMode) -> bool {
         self.sandbox_modes.is_empty() || self.sandbox_modes.contains(&mode)
     }
@@ -549,46 +447,23 @@ pub struct Session {
     pub title: Option<String>,
     pub kind: String,
     pub cwd: Option<String>,
-    /// Conversation lineage, not agent lineage: the chat this one was forked
-    /// from, and the entry the fork was cut at. A fork is a top-level chat —
-    /// `parent_session_id` stays `None` and `depth` stays the source's — so
-    /// these are the only honest way to tell a fork from a delegated worker.
     pub fork_parent_session_id: Option<String>,
     pub fork_parent_entry_id: Option<String>,
-    /// The extra Claude or Codex account this chat signs in with
-    /// (`provider_accounts`); `None` is the user's own login.
     pub account: Option<String>,
-    /// The chat's speed tier (`ModelOption::speed_tiers`); `None` is the
-    /// provider's standard speed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
-    /// `title` at several lengths, shortest first (`title_jobs`). Only served
-    /// while it still belongs to the stored title.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub title_ladder: Vec<String>,
-    /// Why a `stopped` chat stopped when nobody stopped it
-    /// (`session_interruption`). Served only while the chat is `stopped`;
-    /// `None` for a chat a person stopped, and for every other status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<crate::session_interruption::ServedStopReason>,
-    /// True when the chat runs in Auto mode (plan-approval gate followed by an
-    /// unattended run). Absent on normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode: Option<bool>,
-    /// Current lifecycle phase of an Auto mode chat. Absent on normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_run_state: Option<bridge_protocol::messages::AutoRunState>,
-    /// True once the human approves the Auto plan so downstream execution runs
-    /// without further confirmation prompts. Absent before approval and on
-    /// normal chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_non_interactive: Option<bool>,
-    /// Background tasks the chat's agent left running past its turn. Absent
-    /// when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<u32>,
-    /// True for an incognito chat (`crate::incognito`). Absent on ordinary
-    /// chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
 }
@@ -695,18 +570,12 @@ pub struct WorkerRuntimeRecord {
     pub worktree_branch: Option<String>,
     pub last_result: Option<serde_json::Value>,
     pub last_activity_at: Option<String>,
-    // Written by their own UPDATE statements, never by the upsert: the upsert
-    // races the approval and event paths that maintain them, and a stale DTO
-    // must not clobber a fresher observation.
     #[serde(default)]
     pub waiting_since: Option<String>,
     #[serde(default)]
     pub waiting_reason: Option<String>,
     #[serde(default)]
     pub progress_summary: Option<String>,
-    /// Bridge's own verdict on a failure — `stalled`, `protocol_invalid`,
-    /// `transient`, `permanent` — so the UI reads a classification rather
-    /// than pattern-matching the summary Bridge wrote.
     #[serde(default)]
     pub failure_class: Option<String>,
     pub updated_at: String,
@@ -792,19 +661,13 @@ pub struct UsageLedgerRow {
     pub task_family: Option<String>,
     pub restoration_mode: Option<String>,
     pub cross_harness_reuse: Option<String>,
-    /// Thinking tokens, already counted inside `output_tokens`. A breakdown,
-    /// never an addend.
     #[serde(serialize_with = "serialize_optional_js_safe_i64")]
     pub reasoning_tokens: Option<i64>,
-    /// The provider-reported reroute destination (Codex `model/rerouted`).
-    /// Older ledger rows may still hold the requested model in `model`.
     pub serving_model: Option<String>,
     #[serde(serialize_with = "serialize_optional_js_safe_i64")]
     pub context_window_tokens: Option<i64>,
     #[serde(serialize_with = "serialize_optional_js_safe_i64")]
     pub context_used_tokens: Option<i64>,
-    /// The provider's own id for this request (`message.id:requestId` for
-    /// Claude) so a row can be checked against an imported transcript.
     pub provider_record_id: Option<String>,
     #[serde(serialize_with = "serialize_optional_js_safe_i64")]
     pub cache_savings_microusd: Option<i64>,
@@ -854,7 +717,6 @@ pub struct PolicyLimits {
 pub struct SessionForestSnapshot {
     pub session_id: String,
     pub entries: Vec<SessionEntry>,
-    /// Latest running process snapshots, independent of the history window.
     #[serde(default)]
     pub active_process_entries: Vec<SessionEntry>,
     pub head: Option<SessionHead>,
@@ -870,33 +732,19 @@ pub struct SessionForestSnapshot {
     pub entry_window: SessionEntryWindowSummary,
 }
 
-/// The page of a branch just older than an entry the client holds: how a
-/// reader scrolls past the snapshot's window. Mirrors
-/// `bridge_protocol::messages::GetEarlierEntriesResult`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EarlierSessionEntries {
-    /// Oldest first, ending at the parent of the entry asked about.
     pub entries: Vec<SessionEntry>,
-    /// Whether the oldest entry returned still has a parent.
     pub has_more: bool,
-    /// Entries whose payload had oversized strings shortened for display.
     pub trimmed_payloads: i64,
 }
 
-/// How much of a session's history the snapshot actually carries.
-///
-/// A snapshot is a bounded frame, not the whole ledger, so the UI has to be
-/// able to say "showing the latest 1500 of 7344" rather than silently
-/// presenting a truncated conversation as the complete one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEntryWindowSummary {
-    /// Entries in this snapshot.
     pub returned: i64,
-    /// Entries the active branch has in total.
     pub total: i64,
-    /// Entries whose payload had oversized strings shortened for display.
     pub trimmed_payloads: i64,
 }
 

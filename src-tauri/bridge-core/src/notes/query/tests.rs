@@ -7,7 +7,6 @@ use crate::notes::doc::PropertyType;
 use crate::notes::service::tests::service;
 use crate::notes::service::{CreatePage, NewOption, NewProperty, NotesService, SchemaOp, UpdateNote, PERSON};
 
-/// A small deterministic generator, so a failure reproduces.
 pub(crate) struct Lcg(u64);
 
 impl Lcg {
@@ -20,7 +19,6 @@ impl Lcg {
     }
 }
 
-/// A database with one property of every type, and its ids by name.
 pub(crate) struct Fixture {
     pub notes: NotesService,
     pub _dir: tempfile::TempDir,
@@ -158,10 +156,6 @@ pub(crate) fn fixture(count: usize, seed: u64) -> Fixture {
     fixture
 }
 
-// ---------------------------------------------------------------------------
-// The reference: the same rules, evaluated directly over loaded rows.
-// ---------------------------------------------------------------------------
-
 fn lower(text: &str) -> String {
     text.to_ascii_lowercase()
 }
@@ -174,7 +168,6 @@ fn text_cell(value: Option<&str>) -> Option<String> {
     value.filter(|text| !text.is_empty()).map(str::to_owned)
 }
 
-/// Whether one row matches a filter, by the contract's rules.
 pub(crate) fn reference(filter: &Value, row: &Row, database: &DatabaseDoc, today: NaiveDate) -> bool {
     if let Some(items) = filter.get("and").and_then(Value::as_array) {
         return items.iter().all(|item| reference(item, row, database, today));
@@ -392,7 +385,6 @@ fn every_op_matches_a_reference_filter() {
     cases.push(cond("parent", "isNotEmpty", None));
     cases.push(cond("parent", "equals", Some(json!(fixture.db))));
     cases.push(cond("parent", "notEquals", Some(json!(fixture.db))));
-    // Nested groups, both ways round, and the empty group.
     cases.push(json!({"and": [cond(&p("Rating"), "gte", Some(json!(3))), {"or": [cond(&p("Genre"), "is", Some(json!(genre("Tech")))), cond(&p("Owned"), "is", Some(json!(true)))]}]}));
     cases.push(json!({"or": [cond("kind", "is", Some(json!("task"))), {"and": [cond(&p("Labels"), "isEmpty", None), cond(&p("Due"), "within", Some(json!("thisMonth")))]}]}));
     cases.push(json!({"and": []}));
@@ -443,7 +435,6 @@ fn notes_only_returns_the_same_rows_without_their_cells() {
     assert_eq!(full.next_cursor, bare.next_cursor);
     assert!(full.rows.iter().any(|row| !row.values.is_empty()), "the fixture has cells to leave behind");
     assert!(bare.rows.iter().all(|row| row.values.is_empty()), "no row carries a cell");
-    // What a row is, apart from its cells, is untouched.
     for (whole, bare) in full.rows.iter().zip(&bare.rows) {
         assert_eq!(whole.note, bare.note);
     }
@@ -517,7 +508,6 @@ fn sorts_are_total_and_empty_values_sort_last() {
         assert_eq!(present, sorted, "{direction}");
         let first_empty = ratings.iter().position(Option::is_none).unwrap_or(ratings.len());
         assert!(ratings[first_empty..].iter().all(Option::is_none), "empty ratings sort last when {direction}");
-        // Equal keys fall back to updated desc, then id desc.
         for pair in result.rows.windows(2) {
             let (a, b) = (&pair[0], &pair[1]);
             if a.values.get(&p("Rating")) == b.values.get(&p("Rating")) {
@@ -525,7 +515,6 @@ fn sorts_are_total_and_empty_values_sort_last() {
             }
         }
     }
-    // A status sorts by option order, not by its id or name.
     let result = query(&fixture, QuerySpec { sorts: Some(vec![SortDef { property: p("Status"), direction: "asc".into() }]), ..Default::default() });
     let order: Vec<usize> = database.schema[&p("Status")].options.iter().enumerate().map(|(index, _)| index).collect();
     let positions: Vec<usize> = result
@@ -535,7 +524,6 @@ fn sorts_are_total_and_empty_values_sort_last() {
         .map(|id| database.schema[&p("Status")].options.iter().position(|option| option.id == id).unwrap())
         .collect();
     assert!(positions.windows(2).all(|pair| pair[0] <= pair[1]), "{positions:?} in {order:?}");
-    // A title sort folds ASCII case and puts untitled pages last.
     let result = query(&fixture, QuerySpec { sorts: Some(vec![SortDef { property: "title".into(), direction: "asc".into() }]), ..Default::default() });
     let titles: Vec<Option<String>> = result.rows.iter().map(|row| by_id[row.note.id.as_str()].note.title.clone().filter(|title| !title.is_empty())).collect();
     let present: Vec<String> = titles.iter().flatten().map(|title| title.to_ascii_lowercase()).collect();
@@ -556,8 +544,6 @@ fn a_cursor_neither_skips_nor_repeats() {
     let first = page(None);
     assert_eq!(first.rows.len(), 10);
     assert_eq!(first.total, 37);
-    // Between reads: delete a row not yet seen, and add one that sorts after
-    // the cursor and one that sorts before it.
     let seen: Vec<String> = first.rows.iter().map(|row| row.note.id.clone()).collect();
     let unseen = full.rows.iter().map(|row| row.note.id.clone()).find(|id| !seen.contains(id) && full.rows.iter().position(|row| &row.note.id == id).unwrap() > 20).unwrap();
     fixture.notes.delete(&unseen, PERSON).unwrap();
@@ -580,11 +566,9 @@ fn a_cursor_neither_skips_nor_repeats() {
     assert!(!collected.contains(&unseen), "a deleted row is gone");
     let survivors: BTreeSet<String> = full.rows.iter().map(|row| row.note.id.clone()).filter(|id| id != &unseen).collect();
     assert!(survivors.iter().all(|id| collected.contains(id)), "every surviving row is seen exactly once");
-    // The order across pages is the one-page order.
     let now = fixture.notes.query_database(&fixture.db, &QuerySpec { sorts, limit: Some(500), ..Default::default() }).unwrap();
     let expected: Vec<String> = now.rows.iter().map(|row| row.note.id.clone()).filter(|id| id != &early).collect();
     assert_eq!(collected, expected);
-    // A cursor from another query shape is refused.
     let error = fixture.notes.query_database(&fixture.db, &QuerySpec { cursor: first.next_cursor, ..Default::default() }).unwrap_err().to_string();
     assert!(error.contains("cursor"), "{error}");
 }
@@ -598,7 +582,6 @@ fn groups_follow_option_order_and_multi_select_rows_repeat() {
     let group = |property: &str, bucket: Option<&str>, limit: Option<usize>| {
         query(&fixture, QuerySpec { group_by: Some(GroupByDef { property: property.into(), date_bucket: bucket.map(str::to_owned) }), group_limit: limit, ..Default::default() }).groups.unwrap()
     };
-    // Status: every option in order, then No value, counts from the rows.
     let groups = group(&p("Status"), None, None);
     let keys: Vec<String> = groups.iter().map(|group| group.key.clone()).collect();
     let mut expected: Vec<String> = database.schema[&p("Status")].options.iter().map(|option| option.id.clone()).collect();
@@ -610,7 +593,6 @@ fn groups_follow_option_order_and_multi_select_rows_repeat() {
         assert_eq!(group.rows.len(), count.min(DEFAULT_GROUP_LIMIT));
     }
     assert_eq!(groups.last().unwrap().label, "No value");
-    // Labels: a row with two labels is in both groups.
     let groups = group(&p("Labels"), None, Some(2));
     let total: usize = groups.iter().map(|group| group.count).sum();
     let expected_total: usize = rows
@@ -619,11 +601,9 @@ fn groups_follow_option_order_and_multi_select_rows_repeat() {
         .sum();
     assert_eq!(total, expected_total);
     assert!(groups.iter().all(|group| group.rows.len() <= 2), "groupLimit caps each group's rows");
-    // Checkbox: checked then unchecked, a missing cell counting as unchecked.
     let groups = group(&p("Owned"), None, None);
     assert_eq!(groups.iter().map(|group| group.key.as_str()).collect::<Vec<_>>(), vec!["true", "false"]);
     assert_eq!(groups.iter().map(|group| group.count).sum::<usize>(), rows.len());
-    // Dates: the occurring buckets, ascending, then No value.
     for bucket in ["day", "week", "month"] {
         let groups = group(&p("Due"), Some(bucket), None);
         let keys: Vec<&str> = groups.iter().map(|group| group.key.as_str()).filter(|key| !key.is_empty()).collect();
@@ -635,10 +615,8 @@ fn groups_follow_option_order_and_multi_select_rows_repeat() {
             }
         }
     }
-    // Kind: its fixed values in order.
     let groups = group("kind", None, None);
     assert_eq!(groups.iter().map(|group| group.key.as_str()).collect::<Vec<_>>(), vec!["note", "idea", "task", "question", "database", ""]);
-    // A text property cannot be grouped.
     let error = fixture.notes.query_database(&fixture.db, &QuerySpec { group_by: Some(GroupByDef { property: p("Note"), date_bucket: None }), ..Default::default() }).unwrap_err().to_string();
     assert!(error.contains("cannot be grouped"), "{error}");
 }
@@ -657,7 +635,6 @@ fn within_uses_the_callers_today() {
         let result = query(&fixture, QuerySpec { filter: Some(json!({"property": p("Due"), "op": "within", "value": window})), today: Some(today.into()), ..Default::default() });
         ids_of(&result.rows)
     };
-    // 2026-11-15 is a Sunday: its ISO week runs from Monday the 9th.
     assert_eq!(within("thisWeek", "2026-11-15"), BTreeSet::from([rows[1].clone(), rows[2].clone()]));
     assert_eq!(within("thisWeek", "2026-11-16"), BTreeSet::from([rows[3].clone()]));
     assert_eq!(within("thisMonth", "2026-11-30"), BTreeSet::from_iter(rows[..4].iter().cloned()));
@@ -740,9 +717,6 @@ fn the_system_views_return_todays_lists() {
     }
 }
 
-/// Three conditions, two sorts and a grouping over 1000 rows. The release
-/// bound is the contract's; a debug build only guards against a regression
-/// by an order of magnitude, so a slow CI debug run does not flake.
 #[test]
 fn performance_gate() {
     let (_dir, notes) = service();
@@ -797,8 +771,6 @@ fn performance_gate() {
     let bound = if cfg!(debug_assertions) { std::time::Duration::from_secs(2) } else { std::time::Duration::from_millis(200) };
     eprintln!("[performance_gate] best of five: {best:?} (bound {bound:?})");
     assert!(best < bound, "1000-row query took {best:?}, over {bound:?}");
-    // The heaviest call a board can make: the largest page and the largest
-    // groups, so every row's doc is decoded once.
     let widest = QuerySpec { limit: Some(MAX_LIMIT), group_limit: Some(MAX_GROUP_LIMIT), ..spec };
     let started = std::time::Instant::now();
     let result = notes.query_database(&id, &widest).unwrap();
@@ -807,8 +779,6 @@ fn performance_gate() {
     assert!(elapsed < bound * 3, "the widest call took {elapsed:?}");
 }
 
-/// Names in a shared case, as ids: properties, and option names in the
-/// values of the ops that take options.
 fn named_filter(tree: &Value, database: &DatabaseDoc) -> Value {
     if let Some(object) = tree.as_object() {
         for key in ["and", "or"] {
@@ -939,7 +909,6 @@ fn a_deleted_propertys_cells_are_not_row_values() {
     assert!(result.groups.unwrap().iter().flat_map(|group| group.rows.iter()).all(|row| !row.values.contains_key(&note)));
 }
 
-
 #[test]
 fn titles_sort_by_code_point_as_the_mock_does() {
     let fixture = fixture(0, 12);
@@ -972,7 +941,6 @@ fn an_out_of_range_day_is_refused_without_poisoning_the_lock() {
             .to_string();
         assert!(error.contains("YYYY-MM-DD"), "{today}: {error}");
     }
-    // The last day there is still compares and shifts without overflow.
     let result = fixture.notes.query_database(&fixture.db, &QuerySpec { filter: Some(json!({"property": "created", "op": "within", "value": "nextWeek"})), today: Some("9999-12-31".into()), ..Default::default() });
     assert!(result.is_ok(), "{result:?}");
     assert!(fixture.notes.list(&crate::notes::service::ListFilter::default()).is_ok(), "the notes database is still usable");

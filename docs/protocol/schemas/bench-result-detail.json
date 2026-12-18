@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "BenchEvidence": {
-      "description": "One command a tier ran, or the judge's reply.",
       "properties": {
         "label": {
           "type": "string"
@@ -43,7 +42,6 @@
     },
     "BenchModel": {
       "additionalProperties": false,
-      "description": "A harness and the model it runs.",
       "properties": {
         "harness": {
           "type": "string"
@@ -59,7 +57,6 @@
       "type": "object"
     },
     "BenchOutcomeSource": {
-      "description": "What shows the original change was accepted.",
       "enum": [
         "pull_request",
         "chat_snapshots"
@@ -67,36 +64,24 @@
       "type": "string"
     },
     "BenchPhase": {
-      "oneOf": [
-        {
-          "enum": [
-            "queued",
-            "replaying",
-            "grading",
-            "done",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The isolated copy of the repository is being made.",
-          "enum": [
-            "preparing"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "queued",
+        "preparing",
+        "replaying",
+        "grading",
+        "done",
+        "failed"
+      ],
+      "type": "string"
     },
     "BenchResult": {
       "properties": {
         "correctiveTurns": {
-          "description": "Follow-ups the simulated person had to send.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "costMicrousd": {
-          "description": "The model, its simulated person and its judge.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -114,7 +99,6 @@
           ]
         },
         "outsideLookups": {
-          "description": "Web, GitHub and remote lookups the model made. The sandbox hides the answer on this machine; it cannot hide a public repository.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
@@ -123,7 +107,6 @@
           "$ref": "#/definitions/BenchPhase"
         },
         "repositoryHead": {
-          "description": "Content stamp of the replay that was graded.",
           "type": [
             "string",
             "null"
@@ -140,8 +123,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "The strongest tier that ran."
+          ]
         },
         "tiers": {
           "items": {
@@ -150,7 +132,6 @@
           "type": "array"
         },
         "tokensIn": {
-          "description": "What the model itself used, cached input included.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -168,8 +149,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Absent until the task is graded."
+          ]
         },
         "wallMs": {
           "format": "uint64",
@@ -191,28 +171,16 @@
       "type": "object"
     },
     "BenchSpeaker": {
-      "oneOf": [
-        {
-          "enum": [
-            "agent",
-            "tool"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The original request, or a simulated follow-up.",
-          "enum": [
-            "person"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "person",
+        "agent",
+        "tool"
+      ],
+      "type": "string"
     },
     "BenchTask": {
-      "description": "A chat that can be replayed.",
       "properties": {
         "acceptedAt": {
-          "description": "When the accepted change landed (RFC 3339).",
           "type": [
             "string",
             "null"
@@ -234,8 +202,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "The harness and model the chat ran on."
+          ]
         },
         "originalTokens": {
           "format": "uint64",
@@ -246,13 +213,11 @@
           ]
         },
         "originalTurns": {
-          "description": "Messages the person sent in the original chat.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "pullRequest": {
-          "description": "The merged pull request the reference change comes from.",
           "format": "uint64",
           "minimum": 0.0,
           "type": [
@@ -267,7 +232,6 @@
           "$ref": "#/definitions/BenchOutcomeSource"
         },
         "startCommit": {
-          "description": "The commit the replay starts from.",
           "type": "string"
         },
         "taskId": {
@@ -294,33 +258,14 @@
       "type": "object"
     },
     "BenchTier": {
-      "description": "What the verdict rests on, weakest first.",
-      "oneOf": [
-        {
-          "description": "The repository's own checks for the changed files.",
-          "enum": [
-            "checks"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Test files from the accepted change, run on the replay.",
-          "enum": [
-            "hidden_tests"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A model of another family compared the replay with the accepted change.",
-          "enum": [
-            "reference_review"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "checks",
+        "hidden_tests",
+        "reference_review"
+      ],
+      "type": "string"
     },
     "BenchTierResult": {
-      "description": "What one tier said about one replay.",
       "properties": {
         "status": {
           "$ref": "#/definitions/BenchTierStatus"
@@ -340,22 +285,12 @@
       "type": "object"
     },
     "BenchTierStatus": {
-      "oneOf": [
-        {
-          "enum": [
-            "passed",
-            "failed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The tier could not say anything; `summary` says why.",
-          "enum": [
-            "unavailable"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "passed",
+        "failed",
+        "unavailable"
+      ],
+      "type": "string"
     },
     "BenchTranscriptEntry": {
       "properties": {
@@ -373,25 +308,14 @@
       "type": "object"
     },
     "BenchVerdict": {
-      "oneOf": [
-        {
-          "enum": [
-            "resolved",
-            "unresolved"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The agent, the sandbox or the grader failed. Says nothing about the model, and is left out of the success rate.",
-          "enum": [
-            "infra_error"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "resolved",
+        "unresolved",
+        "infra_error"
+      ],
+      "type": "string"
     }
   },
-  "description": "Everything behind one verdict.",
   "properties": {
     "evidence": {
       "items": {

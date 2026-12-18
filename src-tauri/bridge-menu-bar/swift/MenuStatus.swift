@@ -1,7 +1,5 @@
 import Foundation
 
-// One payload drives visible text, the tooltip and VoiceOver, following
-// CodexBar's MenuBarLayoutRenderedTitle / applyMenuBarLayoutContent boundary.
 struct MenuStatus {
     let title: String
     let accessibilityTitle: String

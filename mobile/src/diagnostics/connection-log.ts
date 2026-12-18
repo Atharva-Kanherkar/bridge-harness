@@ -1,11 +1,3 @@
-// What the connection did, for support: when it dialed, signed in, dropped
-// and why. Bounded and in memory only.
-//
-// Entries are built from a fixed event name and a detail the transport
-// chooses (an endpoint, an error code, a delay). Never a payload, a key, a
-// ticket, a device id or a proof: the callers never hand those over, and the
-// tests check a full session's log for them.
-
 export type LogEvent =
   | 'dial'
   | 'failed'
@@ -49,7 +41,6 @@ export class ConnectionLog {
     }
   }
 
-  /** Oldest first. The same array until the next entry, for useSyncExternalStore. */
   entries(): readonly LogEntry[] {
     return this.items
   }
@@ -67,7 +58,6 @@ export class ConnectionLog {
   }
 }
 
-/** The log as plain text to paste into a support message. */
 export function formatLog(entries: readonly LogEntry[], macName: (hostId: string) => string = (id) => id): string {
   return entries
     .map((entry) => {

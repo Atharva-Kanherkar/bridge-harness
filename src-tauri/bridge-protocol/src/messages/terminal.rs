@@ -1,12 +1,6 @@
-//! The terminal domain: the PTYs attached to a workspace. A workspace holds
-//! several shells — a dev server, a watcher, a prompt — each addressed by a
-//! client-chosen terminal id. Terminal bytes flow back as transient
-//! notifications, never as durable events.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Persistent terminal identity. A new process always gets a new generation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalRecord {
@@ -24,27 +18,18 @@ pub struct TerminalRecord {
     pub exit_code: Option<u32>,
     #[serde(default)]
     pub history_truncated: bool,
-    /// When the person closed it. A closed terminal keeps its output until
-    /// they delete it or the history budget trims it.
     #[serde(default)]
     pub closed_at: Option<String>,
-    /// The last output or start, for ordering terminals beside chats.
     #[serde(default)]
     pub last_active_at: Option<String>,
-    /// The first command typed into a plain shell, for its display title.
     #[serde(default)]
     pub command: Option<String>,
-    /// The chat whose dock or code block started this terminal.
     #[serde(default)]
     pub chat_id: Option<String>,
-    /// The agent CLI's own session id, so a restart resumes its conversation.
     #[serde(default)]
     pub agent_session_id: Option<String>,
-    /// What the agent calls its conversation, from its window title.
     #[serde(default)]
     pub agent_title: Option<String>,
-    /// When the agent was started inside this shell. Absent when the terminal
-    /// was launched as the agent.
     #[serde(default)]
     pub agent_started_at: Option<String>,
 }
@@ -58,7 +43,6 @@ pub struct CreateTerminalParams {
     pub cwd: Option<String>,
     #[serde(default)]
     pub restart: bool,
-    /// The chat that asked for this terminal, kept on its record.
     #[serde(default)]
     pub chat_id: Option<String>,
 }
@@ -123,8 +107,6 @@ pub struct TerminalFrame {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenTerminalParams {
     pub workspace_id: String,
-    /// Client-chosen shell identity within the workspace. Opening an id that
-    /// is already running is a no-op, which is what makes reattach safe.
     pub terminal_id: String,
 }
 
@@ -133,10 +115,7 @@ pub struct OpenTerminalParams {
 pub struct WriteTerminalParams {
     pub workspace_id: String,
     pub terminal_id: String,
-    /// Raw bytes to write to the PTY, exactly as typed.
     pub data: String,
-    /// `data` is a binary string: every char is one byte (0x00 to 0xFF), not
-    /// text to encode as UTF-8. xterm.js reports X10 mouse events this way.
     #[serde(default)]
     pub binary: bool,
 }
@@ -163,16 +142,12 @@ pub struct ListTerminalsParams {
     pub workspace_id: String,
 }
 
-/// The shells still running for a workspace, so a reopened window reattaches
-/// instead of respawning.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListTerminalsResult {
     pub terminal_ids: Vec<String>,
 }
 
-/// Every terminal the person had, closed ones included, newest activity
-/// first. Without `workspace_ids`, every workspace that still exists.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListTerminalHistoryParams {
@@ -186,8 +161,6 @@ pub struct ListTerminalHistoryResult {
     pub terminals: Vec<TerminalRecord>,
 }
 
-/// Bring a closed terminal back into its workspace with its saved output.
-/// Starts no process: the person chooses to start a shell or resume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReopenTerminalParams {
@@ -195,7 +168,6 @@ pub struct ReopenTerminalParams {
     pub terminal_id: String,
 }
 
-/// Forget a terminal and its saved output, ending its process first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeleteTerminalHistoryParams {
@@ -203,7 +175,6 @@ pub struct DeleteTerminalHistoryParams {
     pub terminal_id: String,
 }
 
-/// Saved terminal output containing `query`, one hit per terminal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchTerminalHistoryParams {
@@ -218,7 +189,6 @@ pub struct SearchTerminalHistoryParams {
 #[serde(rename_all = "camelCase")]
 pub struct TerminalSearchHit {
     pub record: TerminalRecord,
-    /// Plain text around the match; empty when only the title matched.
     pub snippet: String,
 }
 
@@ -257,7 +227,6 @@ mod tests {
             json!({"workspaceId": "w-1", "terminalId": "t1", "data": "ls -la\n", "binary": false})
         );
         assert_eq!(round_trip(&write), write);
-        // Clients that predate binary input omit the field; it means text.
         assert_eq!(
             serde_json::from_value::<WriteTerminalParams>(
                 json!({"workspaceId": "w-1", "terminalId": "t1", "data": "ls -la\n"})

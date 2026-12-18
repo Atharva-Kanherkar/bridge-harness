@@ -7,24 +7,13 @@ import { modKey } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { useLatest } from "../../useLatest";
 
-/**
- * One file from the Changes tab, opened for editing in place.
- *
- * Reviewing a diff and wanting to fix the thing you just read is the same
- * motion, so the fix happens here rather than in another tab. The write goes
- * through the same hash guard as the editor: an agent's concurrent edit turns
- * into a choice, never a silent overwrite.
- */
 export function InlineFileEditor({ workspaceId, path, onDirtyChange, onSaved }: {
   workspaceId: string;
   path: string;
-  /** Lifted so the row can keep this editor mounted while it holds unsaved
-   *  text, and say so on the collapsed row. */
   onDirtyChange?: (dirty: boolean) => void;
   onSaved?: () => void;
 }) {
   const [buffer, setBuffer] = useState<FileBuffer>();
-  // The live document lives outside React so typing re-renders nothing.
   const content = useRef("");
   const dirty = buffer ? isDirty(buffer) : false;
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
@@ -40,8 +29,6 @@ export function InlineFileEditor({ workspaceId, path, onDirtyChange, onSaved }: 
     return () => { live = false; };
   }, [path, workspaceId]);
 
-  // The latest buffer for callbacks fired between renders (⌘S and a click in
-  // one tick), and the write in flight; see CodePanel's `saving`.
   const latest = useLatest(buffer);
   const saving = useRef(false);
   const live = useRef(true);
@@ -58,7 +45,6 @@ export function InlineFileEditor({ workspaceId, path, onDirtyChange, onSaved }: 
     try {
       const next = await saveBuffer(workspaceId, current, text, force);
       if (next.state === "clean") onSaved?.();
-      // Text typed while the write was in flight is still unsaved.
       if (live.current) setBuffer(settleSave(next, content.current));
     } finally {
       saving.current = false;

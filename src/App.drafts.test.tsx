@@ -9,7 +9,6 @@ import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./a
 const writeActiveTurnInput = (activeTurnInput: "steer" | "queue") => acceptApplicationChatDefaults({ application: { revision: 1, defaults: { activeTurnInput } } });
 import { chordLabel } from "./keymap";
 
-// xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     options: Record<string, unknown> = {};
@@ -23,8 +22,6 @@ vi.mock("@xterm/xterm", () => ({
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
-// jsdom has no Web Animations API; Base UI's dialog asks for running
-// animations when it closes.
 if (typeof Element !== "undefined" && !Element.prototype.getAnimations) {
   Element.prototype.getAnimations = () => [];
 }
@@ -37,11 +34,6 @@ class MockResizeObserver {
   disconnect() {}
 }
 
-// One composer used to serve every chat: a half-written message or a pasted
-// image followed the user into whichever chat they opened next, and a failed
-// send put its words back over whatever had been typed since. These tests hold
-// each chat to its own draft.
-
 let container: HTMLDivElement;
 let root: Root;
 
@@ -51,10 +43,8 @@ async function settle(rounds = 6) {
   }
 }
 
-// Sidebar chat rows, by position: the two demo chats share a title.
 const chatRows = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-tip*=" — "]')]
   .filter(row => !(row.dataset.tip ?? "").startsWith("Usage"));
-/** The chat composer, not a worker's steer box or the welcome composer. */
 const composer = () => [...container.querySelectorAll<HTMLTextAreaElement>("textarea")]
   .find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
 
@@ -103,7 +93,6 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Two chats that each have the chat composer, by sidebar position. */
 const chatA = 0;
 const chatB = 1;
 
@@ -162,7 +151,6 @@ describe("drafts belong to their chat", () => {
 
     await open(chatA);
     expect(composer()!.value).toBe("draft for A");
-    // And the chat it went to was B, not A.
     const prepare = vi.spyOn(bridgeApi, "prepareTurn");
     await pressEnter();
     await settle(4);
@@ -195,7 +183,6 @@ describe("drafts belong to their chat", () => {
 describe("a send that finishes later takes only what it sent", () => {
   it("keeps an image pasted while a $harness shortcut is still opening its aside", async () => {
     await open(chatA);
-    // Creation answers 300 ms late: long enough to paste while it is open.
     const realCreate = bridgeApi.createAsideChat;
     vi.spyOn(bridgeApi, "createAsideChat").mockImplementation(async (...args) => {
       const created = await realCreate(...args);
@@ -217,9 +204,6 @@ describe("a send that finishes later takes only what it sent", () => {
 
 describe("a follow-up sent while the chat works", () => {
   it("keeps one bubble that says it is queued once the backend acknowledges it", async () => {
-    // Queue is chosen explicitly: every provider can now be steered. The
-    // queued row is published before submitInput even returns, so the
-    // optimistic bubble hands over at once.
     await act(async () => writeActiveTurnInput("queue"));
     const working = chatRows().findIndex(row => row.textContent?.includes("working"));
     expect(working, "the demo has a working chat").toBeGreaterThanOrEqual(0);
@@ -296,7 +280,6 @@ describe("a failed send never overwrites or loses the user's words", () => {
     vi.spyOn(bridgeApi, "prepareTurn").mockResolvedValue({ text: "/usage", interceptions: [] });
     vi.spyOn(bridgeApi, "state").mockRejectedValue(new Error("refresh failed"));
     await type("/usage");
-    // Discovery owns the first Enter; dismiss it to submit the bare command.
     await act(async () => { composer()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
     await pressEnter();
     await settle(6);

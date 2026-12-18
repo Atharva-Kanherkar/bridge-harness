@@ -1,6 +1,3 @@
-// POST /v1/telemetry:ingest (#1426): the parser, the level filter, and the
-// route against local D1 and the organization's telemetry store.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +13,6 @@ import { WorkosDirectoryFake } from "./workos-fake";
 const NOW = Date.parse("2026-12-09T12:00:00.000Z");
 const DEVICE = "device_mac_01";
 
-/** Every field the contract knows, for a kind. */
 function full(kind: EventKind, id = crypto.randomUUID()): Record<string, unknown> {
   return {
     event_id: id,
@@ -288,8 +284,6 @@ describe("the level filter", () => {
   });
 });
 
-// The route, against local D1 and the organization's store.
-
 let key: SigningKey;
 const { person, organization } = orgFixture(() => key);
 const storeOf = (orgId: string) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(orgId));
@@ -309,7 +303,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A fresh event the server will accept today. */
 function fresh(kind: EventKind, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     event_id: crypto.randomUUID(),
@@ -322,7 +315,6 @@ function fresh(kind: EventKind, overrides: Record<string, unknown> = {}): Record
   };
 }
 
-/** 65 replies whose text is long enough for R2: one more than a batch may keep. */
 const longReplies = () => Array.from({ length: 65 }, () => fresh("reply", { text: "r".repeat(2049) }));
 
 const ingest = (who: Person, events: unknown[], extra: Record<string, unknown> = {}) =>
@@ -388,7 +380,6 @@ describe("POST /v1/telemetry:ingest", () => {
   it("refuses a person no organization manages, and stores nothing", async () => {
     const org = await organization();
     await setLevel(org, 4);
-    // A guest: a member of the organization it does not manage.
     const answer = await ingest(org.member, [fresh("session.started")]);
     expect(answer).toEqual({ status: 403, body: { error: "not_managed" } });
     expect(await rows(org.id, "SELECT * FROM events")).toEqual([]);
@@ -431,7 +422,6 @@ describe("POST /v1/telemetry:ingest", () => {
       { kind: "prompt", text_inline: null, text_ref: null, tool: null, level: 1 },
       { kind: "tool.completed", text_inline: null, text_ref: null, tool: null, level: 1 },
     ]);
-    // Tool counts are Activity: a level 1 session shows none, not a call that never failed.
     const stored = await rows(org.id, "SELECT tool_calls, tool_failures, has_text FROM sessions");
     expect(stored).toEqual([{ tool_calls: 0, tool_failures: 0, has_text: 0 }]);
   });
@@ -563,8 +553,6 @@ describe("POST /v1/telemetry:ingest", () => {
   });
 });
 
-// The read API: aggregates of what was ingested, for org owners and admins.
-
 const read = <T = Record<string, unknown>>(org: Org, who: Person, path: string) =>
   callJson<T & { error?: string; detail?: string }>(`/v1/organizations/${org.id}/telemetry/${path}`, {
     token: who.token,
@@ -670,7 +658,6 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
     expect(page.body.quota).toEqual([
       expect.objectContaining({ harness: "claude", window: "5h", used_percent: 61, plan: "max" }),
     ]);
-    // A member with nothing sent yet reads as zeros; a stranger is not here at all.
     expect((await read(org, org.admin, `people/${org.owner.sub}`)).status).toBe(200);
     expect((await read(org, org.admin, "people/user_somebody_else")).status).toBe(404);
   });
@@ -704,9 +691,7 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       "sessions/s_m1",
     );
     expect(opened.body.session).toEqual(expect.objectContaining({ turns: 1, tokens_total: 150, estimated_microusd: 2000 }));
-    // Below Prompts no row says whether it holds text.
     expect(opened.body.session).not.toHaveProperty("has_text");
-    // Two people hold "shared": without a person it is no answer, with one it is theirs.
     expect((await read(org, org.admin, "sessions/shared")).status).toBe(404);
     const theirs = await read<{ session: { person_id: string; harness: string } }>(
       org,
@@ -740,7 +725,6 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
   });
 
   it("is closed to anyone outside the organization", async () => {
-    // Team admins and members get their own views: telemetry-access.test.ts.
     const org = await seeded();
     const other = await organization();
     const paths = ["overview", "people", `people/${org.member.sub}`, "sessions", "sessions/s_m1", "teams", "repositories"];
@@ -776,7 +760,6 @@ describe("GET /v1/organizations/:org_id/telemetry/...", () => {
       status: 400,
       body: { error: "bad_request", detail: "query.cursor: not a cursor from this list" },
     });
-    // A good cursor with what `atob` would also take: padding, '+', '/', a space.
     const people = await read<{ next_cursor: string }>(org, org.admin, "people?limit=1");
     expect(people.body.next_cursor).toMatch(/^[A-Za-z0-9_-]+$/);
     for (const damaged of [`${people.body.next_cursor}=`, `${people.body.next_cursor}%20`, `+${people.body.next_cursor}`, `/${people.body.next_cursor}`]) {

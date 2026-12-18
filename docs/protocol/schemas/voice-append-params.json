@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "data": {
-      "description": "Base64-encoded bytes in the encoding negotiated by `voice/start`.",
       "type": "string"
     },
     "samplesPerChannel": {

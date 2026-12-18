@@ -4,12 +4,6 @@ import { Check, FileText, LoaderCircle, MousePointer2, Pencil, Terminal, X } fro
 import HarnessMark from "../app/HarnessMark";
 import { typed, tween, usePlayback } from "./useInView";
 
-/*
- * The feature visuals. Each one is a short loop of the app at work: replies stream, tools
- * spin and settle, diffs count up, statuses move on. Every panel is a pure function of one
- * tick counter from `usePlayback`, so the server and the client draw the same frame and the
- * loop restarts cleanly. Markup and type scale are lifted from the app.
- */
 const frame = "relative overflow-hidden rounded-xl border border-border-card bg-background shadow-[0_0_0_1px_#000,0_30px_90px_-30px_rgba(0,0,0,0.9)]";
 const appear = "animate-entry-in motion-reduce:animate-none";
 
@@ -21,7 +15,6 @@ function Spinner({ size = 12 }: { size?: number }) {
   return <LoaderCircle size={size} className="shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden="true" />;
 }
 
-/** One activity row the way the transcript draws it: icon, label, and a spinner until it settles. */
 function Tool({ kind, label, running, meta }: { kind: "read" | "edit" | "run"; label: string; running?: boolean; meta?: React.ReactNode }) {
   const Icon = kind === "read" ? FileText : kind === "edit" ? Pencil : Terminal;
   return (
@@ -42,8 +35,6 @@ function Diff({ add, del }: { add: number; del: number }) {
   );
 }
 
-/* Mission Control ------------------------------------------------------------------------ */
-
 const fleet = [
   { harness: "claude", title: "Rotate refresh tokens", branch: "feat/token-rotation", file: "auth/session.ts", test: "bun test auth", add: 142, del: 38, end: "done", phase: 0 },
   { harness: "codex", title: "Fix flaky checkout test", branch: "fix/checkout-flake", file: "checkout.spec.ts", test: "bun test checkout", add: 12, del: 4, end: "needs you", phase: 34 },
@@ -59,7 +50,6 @@ function tileState(t: number, phase: number) {
   return { local, step: local < 8 ? 0 : local < 22 ? 1 : local < 40 ? 2 : local < 62 ? 3 : local < 90 ? 4 : 5 };
 }
 
-/** A fleet of chats, each on its own branch, each at a different point in its own loop. */
 export function Parallel() {
   const { ref, t } = usePlayback<HTMLDivElement>(FLEET_LOOP);
   const states = fleet.map(tile => tileState(t, tile.phase));
@@ -121,9 +111,6 @@ export function Parallel() {
   );
 }
 
-/* Switch harness ------------------------------------------------------------------------- */
-
-/** Codex answers, you ask for a stronger model, the picker moves to Claude, and Claude carries on. */
 export function SwitchHarness() {
   const { ref, t } = usePlayback<HTMLDivElement>(150);
   const codexReply = "Rotating on read means two concurrent reads can both mint a token. Rotation belongs in the write path.";
@@ -236,15 +223,12 @@ export function SwitchHarness() {
   );
 }
 
-/* Browser -------------------------------------------------------------------------------- */
-
 const checks = [
   { name: "build", at: 66 },
   { name: "test", at: 76 },
   { name: "Vercel preview", at: 88 },
 ];
 
-/** The agent asks for a signed-in tab, you allow it, and its cursor works the page live. */
 export function Browser() {
   const { ref, t } = usePlayback<HTMLDivElement>(160);
   const url = "github.com/acme/web/pull/214";
@@ -252,7 +236,6 @@ export function Browser() {
   const loaded = t >= 42;
   const onChecks = t >= 58;
 
-  // The agent's cursor walks from the middle of the page to the Checks tab, then to the preview link.
   const cursor = t < 46 ? { x: 55, y: 70 } : t < 100 ? { x: 47, y: 34 } : { x: 80, y: 86 };
   const clicking = (t >= 56 && t < 59) || (t >= 112 && t < 115);
   const narration =
@@ -355,11 +338,8 @@ export function Browser() {
   );
 }
 
-/* History and compaction ----------------------------------------------------------------- */
-
 const ledger = ["message.completed", "plan.updated", "tool.started", "tool.completed", "delegation.spawned", "delegation.result", "message.completed", "tool.completed"];
 
-/** Events stream in, the context meter fills, compaction drops it, and a restart resumes. */
 export function History() {
   const { ref, t } = usePlayback<HTMLDivElement>(170);
   const shown = Math.min(ledger.length, Math.floor(t / 10) + 1);
@@ -415,11 +395,8 @@ export function History() {
   );
 }
 
-/* Verification --------------------------------------------------------------------------- */
-
 const testLines = ["policy::scope::rejects_outside_write", "session_forest::fork_keeps_parent", "worktree::reclaim_on_archive", "auth::rotation_on_write", "auth::two_readers_one_mint"];
 
-/** Tests stream, the author's own family is refused, and a different family signs off. */
 export function Verify() {
   const { ref, t } = usePlayback<HTMLDivElement>(180);
   const testsDone = t >= 48;
@@ -503,9 +480,6 @@ export function Verify() {
   );
 }
 
-/* Memory --------------------------------------------------------------------------------- */
-
-/** You say it once in one chat; a different agent in a different repo already knows. */
 export function Memory() {
   const { ref, t } = usePlayback<HTMLDivElement>(180);
   const say = "Use bun, never npm. And never push straight to main.";
@@ -569,9 +543,6 @@ export function Memory() {
   );
 }
 
-/* Usage ---------------------------------------------------------------------------------- */
-
-/* The daily-cost series, one per harness. Fixed values so the curve never shifts. */
 const series = [
   { id: "claude", stroke: "stroke-harness-claude", fill: "fill-harness-claude/20", points: [6, 9, 22, 74, 38, 30, 52, 28, 18, 41, 15, 12, 9, 26, 58, 22, 16, 34, 12, 8, 18, 46, 68, 44, 30, 55, 38, 62, 24, 12] },
   { id: "codex", stroke: "stroke-harness-codex", fill: "fill-harness-codex/20", points: [2, 3, 4, 6, 5, 4, 8, 6, 3, 5, 4, 3, 2, 4, 6, 5, 4, 22, 14, 6, 4, 8, 12, 9, 6, 18, 11, 24, 9, 5] },
@@ -591,7 +562,6 @@ function path(points: number[], close: boolean) {
 
 const money = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/** The usage screen running live: the curves draw, then the totals tick up as requests land. */
 export function Usage() {
   const { ref, t } = usePlayback<HTMLDivElement>(160);
   const drawn = tween(t, 0, 40, 0, 1);

@@ -1,10 +1,3 @@
-/**
- * A6: page tokens for cloud sandbox agents. A person who edits a page mints
- * one for a harness; it reads and writes that page's updates and images and
- * nothing else, lives at most an hour, and stops at once when it is revoked,
- * the minter loses the page, sharing or policy changes, or the page is taken
- * down.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { signPageToken } from "../src/page-tokens";
@@ -52,7 +45,6 @@ async function minted(who: SignedIn, pageId: string): Promise<Minted> {
   return answer.body;
 }
 
-/** A call with the page token alone: no device header, as a sandbox makes it. */
 function withToken<T = Record<string, unknown>>(token: string, path: string, method = "GET", body?: unknown) {
   return callJson<T & { error?: string }>(path, { method, token, ...(body === undefined ? {} : { body }) });
 }
@@ -65,7 +57,6 @@ async function push(token: string, pageId: string, ownerId: string, text = "agen
   });
 }
 
-/** A team page the plain member edits, with a token they minted. */
 async function teamToken(): Promise<{ org: Org; pageId: string; token: Minted }> {
   const org = await fixture.organization();
   await join(org, org.member, org.teamA);
@@ -110,7 +101,6 @@ describe("minting", () => {
   it("refuses a viewer, a stranger, a device-less call and an organization that turned agents off", async () => {
     const org = await fixture.organization();
     const pageId = await page(org.teamAdmin, org.teamA);
-    // An org-wide member only views a team page they are not in.
     expect((await mint(org.member, pageId)).status).toBe(404);
     const stranger = await fixture.person("tok-stranger");
     expect((await mint(stranger, pageId)).status).toBe(404);
@@ -142,7 +132,6 @@ describe("using a token", () => {
     const { org, pageId, token } = await teamToken();
     const before = await pull(token.token, pageId);
     expect(before.status, JSON.stringify(before.body)).toBe(200);
-    // The body's actor is ignored: the token's is stored.
     const pushed = await push(token.token, pageId, org.teamA, "agent words", "person");
     expect(pushed.status, JSON.stringify(pushed.body)).toBe(200);
     const after = await pull(token.token, pageId);
@@ -156,7 +145,6 @@ describe("using a token", () => {
     const other = await page(org.teamAdmin, org.teamA);
     expect((await pull(token.token, other)).status).toBe(401);
     expect((await push(token.token, other, org.teamA)).status).toBe(401);
-    // A page that does not exist yet cannot be made with a token.
     expect((await push(token.token, newPageId(), org.teamA)).status).toBe(401);
     const made = await callJson<{ artifact: { id: string } }>(`/v1/pages/${pageId}/artifact`, {
       method: "POST",
@@ -269,7 +257,6 @@ describe("a token stops at once", () => {
     const pageId = await page(org.member, org.member.ownerId);
     const token = await minted(org.member, pageId);
     expect((await pull(token.token, pageId)).status).toBe(200);
-    // A stranger or plain team admin outside the personal owner cannot revoke it.
     expect((await call(`/v1/pages/${pageId}/tokens/${token.jti}`, { method: "DELETE", token: org.teamAdmin.token, device: org.teamAdmin.device })).status).toBe(404);
     const revoked = await call(`/v1/pages/${pageId}/tokens/${token.jti}`, { method: "DELETE", token: org.owner.token, device: org.owner.device });
     expect(revoked.status).toBe(200);

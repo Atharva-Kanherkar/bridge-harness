@@ -1,16 +1,3 @@
-//! The three lookups the model may ask Bridge for, and the cards they print.
-//!
-//! These are not provider tools: the model has none. It names a lookup in its
-//! reply, Bridge runs it here against the index, and the printed result goes
-//! back as the next turn. Every output is truncated before it is counted, so
-//! the model cannot overspend by asking for something large, and every string
-//! passes the same secret sanitizer a user turn does before it can reach a
-//! provider.
-//!
-//! Ids are shortened to eight characters so a card costs about 60 tokens.
-//! [`Shown`] remembers every id printed, and an answer can only name one of
-//! those: a chat the model was never shown cannot be suggested.
-
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -28,19 +15,14 @@ pub const OUTLINE_CHARS: usize = 300;
 pub const CARD_SNIPPET_CHARS: usize = 80;
 const SHORT_ID: usize = 8;
 
-/// Tokens a string costs the model, by the usual four-characters rule. Tool
-/// outputs are Bridge's own truncated text, so this is the measure of what is
-/// actually sent.
 pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(4)
 }
 
-/// Redact before a string can reach a provider.
 pub fn redact(text: &str) -> String {
     secret_interception::sanitize(text).text
 }
 
-/// Every chat id the model has been shown, by the short id it saw.
 #[derive(Debug, Default)]
 pub struct Shown {
     by_short: HashMap<String, String>,
@@ -48,8 +30,6 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// The short id for `candidate`, remembering it. Two chats that share a
-    /// prefix get a longer one rather than a collision.
     pub fn register(&mut self, candidate: &Candidate) -> String {
         let id = &candidate.session_id;
         if let Some((short, _)) = self.by_short.iter().find(|(_, full)| *full == id) {
@@ -68,8 +48,6 @@ impl Shown {
         short
     }
 
-    /// Resolve an id the model wrote, short or full. `None` means it was
-    /// never shown.
     pub fn resolve(&self, id: &str) -> Option<&Candidate> {
         let id = id.trim();
         let full = self.by_short.get(id).or_else(|| {
@@ -96,9 +74,6 @@ fn day(at: &str) -> &str {
     at.get(..10).unwrap_or(at)
 }
 
-/// One entry's searchable text, whole. Redaction runs on this before any
-/// window is cut: a window cut first could split a secret into a fragment no
-/// detector recognises.
 pub(crate) fn entry_body(db: &Connection, entry_id: &str) -> Result<Option<String>, BridgeError> {
     let sql = format!(
         "SELECT {} FROM session_entries WHERE id = ?1",
@@ -114,8 +89,6 @@ pub(crate) fn digest_body(db: &Connection, session_id: &str) -> Result<Option<St
         .optional()?)
 }
 
-/// `chars` characters of `body` around the first of `terms` it contains,
-/// rarest term first; the opening of `body` when none is found.
 pub fn window(body: &str, terms: &[String], chars: usize) -> String {
     let flat: Vec<char> = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if flat.len() <= chars {
@@ -147,8 +120,6 @@ pub fn window(body: &str, terms: &[String], chars: usize) -> String {
     out
 }
 
-/// The snippet a model may see for `candidate`: its best entry, else its
-/// digest, redacted whole and then windowed.
 pub fn model_snippet(db: &Connection, candidate: &Candidate, terms: &[String], chars: usize) -> String {
     let body = match &candidate.best_entry_id {
         Some(entry_id) => entry_body(db, entry_id),
@@ -160,7 +131,6 @@ pub fn model_snippet(db: &Connection, candidate: &Candidate, terms: &[String], c
     }
 }
 
-/// One ~60-token line: id, date, harness, title, and a short snippet.
 pub fn card(db: &Connection, shown: &mut Shown, candidate: &Candidate, terms: &[String]) -> String {
     let short = shown.register(candidate);
     let mut flags = String::new();
@@ -179,7 +149,6 @@ pub fn card(db: &Connection, shown: &mut Shown, candidate: &Candidate, terms: &[
     )
 }
 
-/// A tool call as the model writes it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "tool", rename_all = "snake_case")]
 pub enum ToolCall {
@@ -224,8 +193,6 @@ fn date(value: Option<&str>) -> Option<DateTime<Utc>> {
         })
 }
 
-/// Run one tool call. The output is printed text, already redacted and
-/// truncated to its per-tool bound; the caller then clips it to the budget.
 pub fn run(
     db: &Connection,
     shown: &mut Shown,
@@ -241,8 +208,6 @@ pub fn run(
             harness,
             limit,
         } => {
-            // The model's words go through the same parser a user's do, so a
-            // synonym it supplies is still just quoted FTS terms.
             let joined = terms.join(" ");
             let mut parsed = parse::parse(&joined, now);
             parsed.open_ended = false;
@@ -343,7 +308,6 @@ pub fn run(
     }
 }
 
-/// Clip `text` to `tokens` by the same estimate the budget counts with.
 pub fn clip_to_tokens(text: &str, tokens: usize) -> String {
     if estimate_tokens(text) <= tokens {
         return text.to_owned();

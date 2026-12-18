@@ -1,13 +1,3 @@
-//! Request dispatch: every method in the registry, validated against its
-//! contracted params type and routed to its `bridge_core::api` body.
-//!
-//! The `match` below is exhaustive over [`MethodName`], so adding a method to
-//! the registry stops this crate from compiling until the daemon serves it.
-//! Params are deserialized as the **wire** types from `bridge_protocol` — the
-//! same schemas clients generate against — so casing mistakes, unknown fields,
-//! and out-of-set enum values all fail here with `invalid_params` instead of
-//! deep inside the runtime.
-
 use bridge_core::model::Harness;
 use bridge_core::{api, learning_job, BridgeCore, BridgeError};
 use bridge_protocol::messages as wire;
@@ -17,14 +7,11 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 
-/// Handle one request. `params` is the request's raw params value, if any.
 pub fn dispatch(
     core: &Arc<BridgeCore>,
     method: MethodName,
     params: Option<Value>,
 ) -> Result<Value, RpcError> {
-    // The contract knows which methods are parameterless; enforce the absence
-    // here so a stray payload is a client error, not silently dropped data.
     if TypedMethod::for_method(method).params.is_none() && params.is_some() {
         return Err(RpcError::new(
             ErrorCode::InvalidParams,
@@ -699,8 +686,6 @@ pub fn dispatch(
         MethodName::GetConsolidationSettings => reply(api::get_consolidation_settings(core)),
         MethodName::UpdateConsolidationSettings => {
             let p: wire::UpdateConsolidationSettingsParams = decode(method, params)?;
-            // `harness` and `model` are deprecated mirrors; the memory model
-            // is set with memory/set_memory_model.
             reply(api::update_consolidation_settings(
                 core,
                 &p.mode,
@@ -825,7 +810,6 @@ pub fn dispatch(
         }
         MethodName::UnreadSummary => reply(api::unread_summary(core)),
         MethodName::Wait => {
-            // Long-lived: it holds this connection, never the database.
             let p: wire::WaitParams = decode(method, params)?;
             reply(api::wait_session(core, &p))
         }
@@ -1309,7 +1293,6 @@ pub fn dispatch(
         MethodName::GetChatSettings => { let p:wire::GetChatSettingsParams=decode(method,params)?; reply(api::get_chat_settings(core,&p.session_id)) },
         MethodName::UpdateChatOptions => { let p:wire::UpdateChatOptionsParams=decode(method,params)?; reply(api::update_chat_options(core,&p)) },
         MethodName::GetChatTools => { let p:wire::GetChatToolsParams=decode(method,params)?; reply(api::get_chat_tools(core,&p)) },
-        // The connection that asks owns the warm process: its close stops it.
         MethodName::PrewarmChat => {
             let p: wire::PrewarmChatParams = decode(method, params)?;
             reply(api::prewarm_chat(core, &p, bridge_core::chat_prewarm::thread_owner()))
@@ -2061,8 +2044,6 @@ pub fn dispatch(
     }
 }
 
-/// Deserialize a method's contracted params type. A method whose params are
-/// all optional accepts an omitted `params` key as the empty object.
 fn decode<T: DeserializeOwned>(method: MethodName, params: Option<Value>) -> Result<T, RpcError> {
     let value = params.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     serde_json::from_value(value).map_err(|error| {
@@ -2073,9 +2054,6 @@ fn decode<T: DeserializeOwned>(method: MethodName, params: Option<Value>) -> Res
     })
 }
 
-/// Convert a wire mirror into its core DTO through their (test-pinned)
-/// identical JSON representation. A failure here means the mirror drifted —
-/// an internal contract bug, never a client error.
 fn into_core<W: Serialize, T: DeserializeOwned>(method: MethodName, value: &W) -> Result<T, RpcError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
@@ -2090,8 +2068,6 @@ fn into_core<W: Serialize, T: DeserializeOwned>(method: MethodName, value: &W) -
         })
 }
 
-/// The wire string of a unit enum variant (e.g. `ApprovalDecision::Accept`
-/// → `"accept"`), for api functions that take the validated set as `&str`.
 fn unit_variant_wire_value<T: Serialize>(value: &T) -> String {
     serde_json::to_value(value)
         .ok()
@@ -2107,7 +2083,6 @@ fn external_trigger(kind: wire::ExternalLearningTriggerKind) -> learning_job::Le
     }
 }
 
-/// Serialize a fallible api result into the response value.
 fn reply<T: Serialize>(result: Result<T, BridgeError>) -> Result<Value, RpcError> {
     match result {
         Ok(value) => encode(value),
@@ -2115,9 +2090,6 @@ fn reply<T: Serialize>(result: Result<T, BridgeError>) -> Result<Value, RpcError
     }
 }
 
-/// Serialize a Factory result. A refusal keeps its stable reason code in the
-/// error's `data.reason` (`self_promotion`, `sha_mismatch`, `lease_held`, ...)
-/// under the generic `invalid` code; a storage failure keeps its own code.
 fn reply_factory<T: Serialize>(result: Result<T, bridge_core::factory::store::FactoryError>) -> Result<Value, RpcError> {
     match result {
         Ok(value) => encode(value),
@@ -2128,11 +2100,6 @@ fn reply_factory<T: Serialize>(result: Result<T, bridge_core::factory::store::Fa
     }
 }
 
-/// Serialize a managed-agent result, preserving its stable domain code.
-///
-/// A parallel of [`reply`] rather than a reuse of it: the seven managed-agent
-/// conditions live in their own error type precisely so they keep their own
-/// 3000-range codes instead of being flattened into `BridgeError::Invalid`.
 fn reply_managed<T: Serialize>(
     result: Result<T, bridge_core::managed_agents::ManagedAgentError>,
 ) -> Result<Value, RpcError> {
@@ -2142,9 +2109,6 @@ fn reply_managed<T: Serialize>(
     }
 }
 
-/// Serialize an artifacts result. An artifact condition keeps its own
-/// 3100-range code and carries its typed `ArtifactErrorDetail` in `data`; a
-/// runtime failure underneath keeps the runtime's code and no data.
 fn reply_artifact<T: Serialize>(result: Result<T, bridge_core::artifacts::ArtifactError>) -> Result<Value, RpcError> {
     match result {
         Ok(value) => encode(value),
@@ -2158,7 +2122,6 @@ fn reply_artifact<T: Serialize>(result: Result<T, bridge_core::artifacts::Artifa
     }
 }
 
-/// Serialize an infallible api result into the response value.
 fn encode<T: Serialize>(value: T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|error| {
         RpcError::new(ErrorCode::InternalError, format!("result failed to serialize: {error}"))
@@ -2220,8 +2183,6 @@ mod tests {
         copy_and_share_through_the_daemon(&core, &id, &approved);
         revoke_through_the_daemon(&core, &id, &approved);
 
-        // A run is dispatched for real. Turn Claude off first so it settles as
-        // a provider failure without ever starting a provider in a test.
         {
             let db = core.db.lock().unwrap();
             let mut claude = bridge_core::agent_config::harness_config(&db, "claude").expect("Claude's built-in config");
@@ -2251,9 +2212,6 @@ mod tests {
         assert!(codex["connectorsReason"].as_str().unwrap().contains("per-tool"));
     }
 
-    /// A personal workflow reads as writable and unowned; "Copy to personal"
-    /// answers a new, unapproved workflow; sharing refuses grants in its
-    /// params and needs Bridge Cloud.
     fn copy_and_share_through_the_daemon(core: &Arc<BridgeCore>, id: &str, approved: &Value) {
         assert_eq!(approved["workflow"]["readOnly"], false);
         assert!(approved["workflow"].get("owner").is_none());
@@ -2265,8 +2223,6 @@ mod tests {
         assert!(dispatch(&core, MethodName::ShareWorkflow, Some(json!({ "workflowId": id, "teamOwnerId": "own_t" }))).is_err());
     }
 
-    /// Revoking takes back only the caller's grant, writes no revision, keeps
-    /// approval, and logs the personal workflow for sync.
     fn revoke_through_the_daemon(core: &Arc<BridgeCore>, id: &str, approved: &Value) {
         let send = "mcp__claude_ai_Slack__slack_send_message";
         {
@@ -2288,7 +2244,6 @@ mod tests {
                 .unwrap();
             assert_eq!(logged, 1, "a revoked grant is logged for personal sync");
         }
-        // Again is a no-op, and unknown fields are refused.
         dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send }))).unwrap();
         let error = dispatch(&core, MethodName::RevokeAlwaysAllow, Some(json!({ "workflowId": id, "toolIdentity": send, "x": 1 }))).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
@@ -2296,9 +2251,6 @@ mod tests {
 
     }
 
-    /// Live: runs one real Claude workflow with no tools and waits for it to
-    /// settle. Spends a few hundred Haiku tokens, so it is run by hand:
-    /// `cargo test -p bridged --lib live_claude_workflow_run -- --ignored --nocapture`.
     #[test]
     #[ignore = "starts a real Claude session"]
     fn live_claude_workflow_run_settles_on_its_result_block() {
@@ -2332,7 +2284,6 @@ mod tests {
 
     #[test]
     fn both_hosts_start_the_trail_maintenance_loop() {
-        // Automatic adds and their toasts stop under a host that forgets it.
         for (host, source) in [("bridged", include_str!("lib.rs")), ("desktop", include_str!("../../src/lib.rs"))] {
             assert!(
                 source.contains("trails::live::start_trail_maintenance(core.clone())"),
@@ -2437,14 +2388,12 @@ mod tests {
             started["run"]["id"].as_str().unwrap().to_owned()
         };
         let (low, high) = (run("l1"), run("l3"));
-        // Only the local worktree: the container engine is never asked.
         let local = |run_id: &str| {
             let result = dispatch(&core, MethodName::PreflightFactorySandboxes, Some(json!({"provider": "localWorktree", "runId": run_id}))).unwrap();
             assert_eq!(result["providers"].as_array().unwrap().len(), 1);
             assert_eq!(result["providers"][0]["kind"], "localWorktree");
             assert_eq!(result["providers"][0]["egressEnforced"], false);
             assert_eq!(result["egressProxy"]["listening"], false);
-            // A narrowed preflight answers about one provider; it picks nothing.
             assert!(result.get("recommended").is_none() && result.get("recommendedReason").is_none(), "{result}");
             result["providers"][0]["admission"].clone()
         };
@@ -2638,8 +2587,6 @@ mod tests {
 
     #[test]
     fn both_hosts_start_the_workflow_maintenance_loop() {
-        // I-4: the daemon and the embedded desktop host must both tick, or
-        // schedules silently stop under one of them.
         for (host, source) in [("bridged", include_str!("lib.rs")), ("desktop", include_str!("../../src/lib.rs"))] {
             assert!(
                 source.contains("workflow_trigger::start_workflow_maintenance(core.clone())"),
@@ -2650,8 +2597,6 @@ mod tests {
 
     #[test]
     fn both_hosts_resume_an_interrupted_import() {
-        // An import Bridge quit in the middle of carries on under whichever
-        // host owns core next.
         for (host, source) in [("bridged", include_str!("lib.rs")), ("desktop", include_str!("../../src/lib.rs"))] {
             assert!(
                 source.contains("import_job::start_import_maintenance(core.clone())"),
@@ -2728,8 +2673,6 @@ mod tests {
         assert_eq!(board["latestRun"], Value::Null);
         assert_eq!(board["suggestions"]["state"], json!("not_configured"));
 
-        // The absence of params is contract, so a payload is a client error
-        // rather than something quietly ignored.
         let error = dispatch(&core, MethodName::GetWorkBoard, Some(json!({})))
             .expect_err("params must be refused");
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
@@ -2768,7 +2711,6 @@ mod tests {
         assert_eq!(unseen["items"], json!([]));
         assert_eq!(dispatch(&core, MethodName::UnreadSummary, None).unwrap()["total"], json!(0));
 
-        // Mark as unread brings the chat's dot and badge back; a second call has nothing to do.
         let unmarked = dispatch(&core, MethodName::MarkAttentionUnread, Some(json!({"sessionId": "s"}))).unwrap();
         assert_eq!(unmarked, json!({"updated": 1}));
         let unread = dispatch(&core, MethodName::UnreadSummary, None).unwrap();
@@ -2887,8 +2829,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let core = core(fixture.path());
 
-        // Both methods route into the core surface; an unknown session is a
-        // server-side disagreement rather than a transport failure.
         let error = dispatch(
             &core,
             MethodName::GetContextBreakdown,
@@ -2944,7 +2884,6 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO sessions(id,harness,label,status,kind,title) VALUES('chat-1','claude','Chat','ready','direct','Notes')", [])
             .unwrap();
-        // Early compaction is on until someone turns it off.
         let on = json!({"enabled": true, "globalEnabled": true, "sessionOptedOut": false, "sessionEligible": false});
         assert_eq!(dispatch(&core, MethodName::GetEarlyCompactionSettings, None).unwrap(), on);
         assert_eq!(
@@ -2972,7 +2911,6 @@ mod tests {
         let error = dispatch(&core, MethodName::GetEarlyCompactionSettings, Some(json!({"sessionId": "chat-1", "extra": 1}))).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams.code());
 
-        // A new boot reads the switch from the store, not the default.
         dispatch(&core, MethodName::SaveEarlyCompactionSettings, Some(json!({"enabled": false}))).unwrap();
         drop(core);
         let rebooted = self::core(fixture.path());

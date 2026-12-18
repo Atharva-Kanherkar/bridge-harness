@@ -6,7 +6,6 @@ import { CLIENT_ID, FakeWorkOS, makeKey, signIn } from "./helpers";
 
 const MIB = 1024 * 1024;
 
-/** A body of `chunks` MiB with no Content-Length, counting how much was pulled. */
 function streamedBody(chunks: number) {
   const state = { pulled: 0 };
   const stream = new ReadableStream<Uint8Array>({
@@ -38,7 +37,6 @@ describe("request body limit", () => {
     const error = await readJson(request).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(HttpError);
     expect((error as HttpError).status).toBe(413);
-    // 8 MiB is the limit: it stops within a chunk or two of it, not at 40.
     expect(state.pulled).toBeLessThanOrEqual(LIMITS.maxBodyBytes / MIB + 2);
   });
 

@@ -43,8 +43,6 @@ describe("seedReviews", () => {
   });
 
   it("lets a live update that landed during the read win over the read's older copy", () => {
-    // `gone` finished while the read was on its way: the read still has it as reviewing.
-    // `kept` moved on to posting: the live copy stays, not the read's.
     const live: ActiveReviews = new Map([["kept", job("kept", { status: "posting" })]]);
     const map = seedReviews(live, [job("gone"), job("kept", { status: "reviewing" }), job("new")], new Set(["gone", "kept"]));
     expect(ids(map)).toEqual(["kept", "new"]);

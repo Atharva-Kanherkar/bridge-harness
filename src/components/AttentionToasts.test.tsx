@@ -68,8 +68,6 @@ describe("AttentionToasts", () => {
   });
 
   it("keeps counting toward the original TTL when the parent re-renders with a new onDismiss identity", async () => {
-    // App re-renders on unrelated state (e.g. its git-stat poll) and always
-    // passes a fresh onDismiss closure. That must not restart the timer.
     vi.useFakeTimers();
     const firstDismiss = vi.fn();
     const secondDismiss = vi.fn();

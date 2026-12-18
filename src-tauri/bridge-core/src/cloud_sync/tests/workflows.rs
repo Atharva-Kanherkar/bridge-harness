@@ -1,6 +1,3 @@
-//! The `workflow` collection (opt-in portable workflow definition sync) between
-//! two Macs through the fake Cloud API.
-
 use super::*;
 use crate::cloud_sync::workflows::{parse_workflow, portability_refusal, Workflows};
 use crate::events::CoreEvent;
@@ -13,7 +10,6 @@ use rusqlite::{params, Connection};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// One Mac with the `workflow` collection enabled for `person`.
 struct Mac {
     _dir: tempfile::TempDir,
     core: Arc<BridgeCore>,
@@ -218,7 +214,6 @@ fn upgrade_starts_workflow_collection_off_and_queues_nothing() {
         .unwrap();
         let data_dir = core.database_path.parent().unwrap();
         let saved = workflows::save(&db, data_dir, None, &portable_schedule_workflow("Morning triage"), CreatedBy::User).unwrap();
-        // Other collections may be on, but workflow was never enabled.
         store::set_enabled(&db, "ana", "settings", true).unwrap();
         saved.workflow.id
     };
@@ -247,7 +242,6 @@ fn workflow_change_log_tracks_definition_writes_and_ignores_local_only_state() {
     assert_eq!(after_insert.len(), 1);
     assert_eq!(after_insert[0].0, id);
 
-    // Approving, enabling/disabling, and touching updated_at must NOT log a sync change.
     a.approve(&id, &saved.workflow.revision_id);
     a.set_enabled(&id, true);
     a.set_enabled(&id, false);
@@ -256,7 +250,6 @@ fn workflow_change_log_tracks_definition_writes_and_ignores_local_only_state() {
         .unwrap();
     assert_eq!(workflow_changes(&a.db()), after_insert, "local-only enable/approval edits must not log");
 
-    // Editing the definition (new current_revision_id) advances the change-log seq.
     let mut updated = portable_schedule_workflow("Daily digest v2");
     updated.expected_result = "Two concise bullets.".into();
     a.save(Some(&id), &updated);
@@ -264,7 +257,6 @@ fn workflow_change_log_tracks_definition_writes_and_ignores_local_only_state() {
     assert_eq!(after_edit.len(), 1);
     assert!(after_edit[0].1 > after_insert[0].1, "edit must advance change-log seq");
 
-    // Deleting the workflow advances the change-log seq again.
     a.delete(&id);
     let after_delete = workflow_changes(&a.db());
     assert_eq!(after_delete.len(), 1);
@@ -276,7 +268,6 @@ fn portable_workflow_syncs_both_ways_and_arrives_disabled_with_triggers_off() {
     let (cloud, a, b) = two_macs();
     let mut events_b = b.core.events.subscribe();
 
-    // Create, approve, and enable on Mac A.
     let def = portable_schedule_workflow("Morning standup");
     let saved = a.save(None, &def);
     let id = saved.workflow.id.clone();
@@ -287,7 +278,6 @@ fn portable_workflow_syncs_both_ways_and_arrives_disabled_with_triggers_off() {
     assert_eq!(a.outbox(), 0);
     assert!(a.error("ana").is_none());
 
-    // Wire payload carries only portable definition fields, never local state.
     let wire = payload_of(&cloud, &id);
     let keys: BTreeSet<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(
@@ -296,7 +286,6 @@ fn portable_workflow_syncs_both_ways_and_arrives_disabled_with_triggers_off() {
     );
     assert_eq!(wire["files"], json!("none"));
 
-    // Pull onto Mac B.
     b.sync(&cloud);
     let pulled = b.get(&id).expect("workflow synced to Mac B");
     assert_eq!(pulled.definition, def);
@@ -306,14 +295,12 @@ fn portable_workflow_syncs_both_ways_and_arrives_disabled_with_triggers_off() {
     assert!(pulled.approved_at.is_none());
     assert!(workflows::workflow_home(&b.data_dir(), &id).exists(), "workflow home created on apply");
 
-    // Triggers are off on Mac B (schedule due_occasions, next_run_at, manual claim).
     let future = Utc::now() + Duration::hours(2);
     assert!(workflow_trigger::due_occasions(&b.db(), future).unwrap().is_empty());
     assert!(workflow_trigger::next_run_at(&b.db(), &pulled, Utc::now()).unwrap().is_none());
     let claim = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_1"), false, Utc::now()).unwrap();
     assert!(matches!(claim, ClaimOutcome::Refused(ref reason) if reason.contains("synced from another device")), "{claim:?}");
 
-    // Event published on Mac B.
     let mut saw_event = false;
     while let Ok(event) = events_b.try_recv() {
         if matches!(event, CoreEvent::WorkflowsChanged { ref workflow_id } if workflow_id == &id) {
@@ -322,12 +309,10 @@ fn portable_workflow_syncs_both_ways_and_arrives_disabled_with_triggers_off() {
     }
     assert!(saw_event, "WorkflowsChanged event emitted on pull");
 
-    // Second sync on Mac B echoes nothing back.
     let before_pushes = pushes(&cloud);
     b.sync(&cloud);
     assert_eq!(pushes(&cloud), before_pushes, "no echo after pull");
 
-    // Edit on Mac B syncs back to Mac A (preserving Mac A's local enabled/approved state for non-widening edit).
     let mut edited = def.clone();
     edited.name = "Morning standup (updated)".into();
     b.save(Some(&id), &edited);
@@ -350,19 +335,16 @@ fn enabling_and_approving_pulled_workflow_turns_triggers_on_without_echo() {
     let pulled = b.get(&id).unwrap();
     assert!(!pulled.enabled && !pulled.approved);
 
-    // Approve and enable locally on Mac B.
     let approved = b.approve(&id, &pulled.revision_id);
     assert!(approved.approved);
     let enabled = b.set_enabled(&id, true);
     assert!(enabled.enabled);
     assert!(enabled.disabled_reason.is_none());
 
-    // Triggers now schedule and manual claims succeed.
     assert!(workflow_trigger::next_run_at(&b.db(), &enabled, Utc::now()).unwrap().is_some());
     let claim = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_ok"), false, Utc::now()).unwrap();
     assert!(matches!(claim, ClaimOutcome::Claimed(_)), "{claim:?}");
 
-    // Syncing Mac B does NOT push any echo to the cloud.
     let before = pushes(&cloud);
     b.sync(&cloud);
     assert_eq!(pushes(&cloud), before, "enabling/approving must not push");
@@ -414,30 +396,25 @@ fn workflow_with_project_or_workspace_id_is_refused_and_nothing_is_sent() {
         "/opt/repos/local-bridge/wt-1",
     );
 
-    // 1. Direct project_id + Worktree binding.
     let mut bound = portable_manual_workflow("Repo job", "Check git status.");
     bound.project_id = Some("proj_local_998877".into());
     bound.files = wire::WorkflowFiles::Worktree;
     let id_bound = a.save(None, &bound).workflow.id;
 
-    // 2. Explicit workspace_id / project_id text reference.
     let id_text_ref = a
         .save(None, &portable_manual_workflow("Workspace ref", "Inspect workspace_id=ws_custom_123 for diffs."))
         .workflow
         .id;
 
-    // 3. Local project ID from this device's DB embedded in instructions.
     let id_db_proj = a
         .save(None, &portable_manual_workflow("DB project id", "Summarize activity for proj_local_998877."))
         .workflow
         .id;
 
-    // 4. Local workspace ID from this device's DB embedded in expected_result.
     let mut db_ws = portable_manual_workflow("DB workspace id", "Summarize latest work.");
     db_ws.expected_result = "Report for ws_local_445566.".into();
     let id_db_ws = a.save(None, &db_ws).workflow.id;
 
-    // 5. Session ID text reference.
     let id_session = a
         .save(None, &portable_manual_workflow("Session ref", "Continue session_id=sess_12345."))
         .workflow
@@ -498,25 +475,21 @@ fn workflow_with_credential_reference_or_secret_is_refused_and_nothing_is_sent()
 fn workflow_with_connector_account_id_is_refused_and_nothing_is_sent() {
     let (cloud, a, b) = two_macs();
 
-    // 1. Account ID in instructions.
     let id_acct = a
         .save(None, &portable_manual_workflow("Acct prefix", "Query connector acct_9f8e7d6c for messages."))
         .workflow
         .id;
 
-    // 2. Explicit connector_account_id assignment.
     let id_assign = a
         .save(None, &portable_manual_workflow("Acct assign", "Use connector_account_id=team-alpha-42."))
         .workflow
         .id;
 
-    // 3. Slack team/user identity pair.
     let id_slack = a
         .save(None, &portable_manual_workflow("Slack identity", "Watch messages for T04AB12CD/U08EF90GH."))
         .workflow
         .id;
 
-    // 4. Account-scoped connector server name in grants.
     let mut scoped_grant = portable_manual_workflow("Scoped grant", "Summarize inbox.");
     scoped_grant.grants = vec![wire::WorkflowGrant {
         server: "slack@acme.com".into(),
@@ -525,7 +498,6 @@ fn workflow_with_connector_account_id_is_refused_and_nothing_is_sent() {
     }];
     let id_grant = a.save(None, &scoped_grant).workflow.id;
 
-    // 5. Portable event workflow with Gmail `from` email filter MUST sync (not false-positive).
     let mut gmail = portable_manual_workflow("Gmail alerts", "Summarize billing alerts.");
     gmail.trigger = wire::WorkflowTrigger::Event {
         event: wire::WorkflowEventKind::GmailMessageReceived,
@@ -578,7 +550,6 @@ fn fixing_or_deleting_refused_workflow_clears_refusal_and_keeps_other_refusals_v
     assert!(a.refusal("ana", &bad_b).is_some());
     assert!(a.error("ana").is_some());
 
-    // Fix Bad Alpha -> it now syncs, its refusal clears, but Bad Beta's refusal remains visible.
     a.save(Some(&bad_a), &portable_manual_workflow("Bad Alpha", "Summarize the weekly release notes."));
     a.sync(&cloud);
     assert!(a.refusal("ana", &bad_a).is_none(), "fixed workflow refusal cleared");
@@ -592,7 +563,6 @@ fn fixing_or_deleting_refused_workflow_clears_refusal_and_keeps_other_refusals_v
     assert!(b.get(&bad_a).is_some());
     assert!(b.get(&bad_b).is_none());
 
-    // Deleting Bad Beta clears its refusal and clears collection last_error completely.
     a.delete(&bad_b);
     a.sync(&cloud);
     assert!(a.refusal("ana", &bad_b).is_none());
@@ -608,11 +578,9 @@ fn workflow_edited_on_both_sides_offline_converges_without_echo() {
     b.sync(&cloud);
     assert_eq!(b.get(&id).unwrap().definition.name, "Weekly retro");
 
-    // Both Macs edit offline before syncing.
     a.save(Some(&id), &portable_manual_workflow("Weekly retro (A)", "Collect highlights from A."));
     b.save(Some(&id), &portable_manual_workflow("Weekly retro (B)", "Collect highlights from B."));
 
-    // Mac A pushes first, Mac B syncs (pulls A, rebases/pushes B or converges cleanly).
     a.sync(&cloud);
     b.sync(&cloud);
     a.sync(&cloud);
@@ -638,13 +606,11 @@ fn widening_pulled_update_clears_approval_while_non_widening_keeps_it() {
     a.sync(&cloud);
     b.sync(&cloud);
 
-    // Person on Mac B approves and enables it.
     let pulled = b.get(&id).unwrap();
     b.approve(&id, &pulled.revision_id);
     b.set_enabled(&id, true);
     assert!(b.get(&id).unwrap().approved);
 
-    // Non-widening edit on Mac A (tighter instructions / name change only).
     let mut non_widening = initial.clone();
     non_widening.name = "PR triage v2".into();
     a.save(Some(&id), &non_widening);
@@ -655,7 +621,6 @@ fn widening_pulled_update_clears_approval_while_non_widening_keeps_it() {
     assert!(after_narrow.approved, "non-widening pull preserves local approval");
     assert!(after_narrow.enabled, "non-widening pull preserves local enablement");
 
-    // Widening edit on Mac A (upgrades Slack grant to write = Ask).
     let mut widening = non_widening.clone();
     widening.grants[0].write = wire::WorkflowWriteAccess::Ask;
     a.save(Some(&id), &widening);
@@ -676,7 +641,6 @@ fn deleting_workflow_propagates_tombstone_and_removes_home_dir() {
 
     let home_b = workflows::workflow_home(&b.data_dir(), &id);
     assert!(home_b.exists());
-    // Seed a local run on Mac B to verify tombstone cleans up child rows too.
     let pulled = b.get(&id).unwrap();
     b.approve(&id, &pulled.revision_id);
     b.set_enabled(&id, true);
@@ -716,7 +680,6 @@ fn tombstone_for_workflow_with_live_run_session_stops_it_without_hanging_sync() 
     b.set_enabled(&id, true);
     let claimed = workflow_trigger::claim(&b.db(), &id, &Occasion::manual(&id, "req_live"), false, Utc::now()).unwrap();
     assert!(matches!(claimed, ClaimOutcome::Claimed(_)));
-    // The run started: it has a session the tombstone must stop after commit.
     b.db()
         .execute(
             "UPDATE workflow_runs SET status='running', session_id='sess_live_run' WHERE workflow_id=?1",
@@ -727,8 +690,6 @@ fn tombstone_for_workflow_with_live_run_session_stops_it_without_hanging_sync() 
     a.delete(&id);
     a.sync(&cloud);
 
-    // Stopping the run's session needs the database, so the engine must not
-    // still hold it when the collection's post-commit hook runs.
     let core = b.core.clone();
     let config = cloud.config.clone();
     let collections = b.collections();
@@ -736,7 +697,6 @@ fn tombstone_for_workflow_with_live_run_session_stops_it_without_hanging_sync() 
     std::thread::spawn(move || {
         let auth = FakeAuth::with("tok_b");
         let outcome = engine::run(&core, Some(&config), &auth, &collections, Utc::now());
-        // The receiver is gone only after the test already failed on a timeout.
         done_tx.send(matches!(outcome, Ok(Outcome::Synced { .. }))).ok();
     });
     let synced = done_rx
@@ -754,7 +714,6 @@ fn runs_effects_events_and_ingress_never_sync_and_no_payload_leaks_local_data() 
     a.approve(&id, &saved.workflow.revision_id);
     a.set_enabled(&id, true);
 
-    // Seed local-only run, effect, run step, event, and ingress rows with distinctive canary markers.
     let claimed = workflow_trigger::claim(&a.db(), &id, &Occasion::manual(&id, "req_iso"), false, Utc::now()).unwrap();
     let run = match claimed {
         ClaimOutcome::Claimed(run) => run,
@@ -830,7 +789,6 @@ fn malformed_or_non_portable_pulled_workflow_is_refused_without_stopping_page() 
     let (cloud, _a, b) = two_macs();
     let owner = owner_of("ana");
 
-    // Seed 3 records in cloud: one malformed, one non-portable (absolute path), and one valid.
     cloud.seed(&owner, "workflow", "wf_bad_shape", json!({ "name": "Broken", "steps": [] }));
     let mut bad_path = json!({
         "name": "Leaked Path",
@@ -974,8 +932,6 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
         notify: wire::WorkflowNotify { on_success: true },
     };
 
-    // "Always allow" is the person's grant; personal sync carries it as the
-    // record's `always_allow` and the definition itself stores none.
     let id = a.save(None, &def).workflow.id;
     assert!(workflows::grant(&a.db(), &id, "ana", "mcp__claude_ai_Slack__post_message").unwrap());
     a.sync(&cloud);
@@ -988,7 +944,6 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
     assert!(!pulled.enabled);
     assert!(!pulled.approved);
 
-    // Removing the grant on Mac B removes it on Mac A, with no new revision.
     let revision_on_a = a.get(&id).unwrap().revision;
     assert!(workflows::revoke(&b.db(), &id, "ana", "mcp__claude_ai_Slack__post_message").unwrap());
     b.sync(&cloud);
@@ -1000,10 +955,8 @@ fn multi_step_and_event_trigger_workflows_round_trip_cleanly() {
     a.sync(&cloud);
     b.sync(&cloud);
     assert_eq!(pushes(&cloud), before, "no echo after a grant change");
-    // Event listener list excludes disabled pulled workflows until enabled on Mac B.
     assert!(workflow_events::listening_workflows(&b.db()).unwrap().is_empty());
 
-    // Enabling on Mac B activates the event listener without echoing.
     b.approve(&id, &pulled.revision_id);
     b.set_enabled(&id, true);
     let listeners = workflow_events::listening_workflows(&b.db()).unwrap();
@@ -1073,25 +1026,18 @@ proptest::proptest! {
     }
 }
 
-// --- workflows shared by a team (P4.3, step 2) ---------------------------------
-
 const TEAM: &str = "own_team_ops";
 const SLACK_POST: &str = "mcp__claude_ai_Slack__post";
 
-/// Ana and Ben, both in the Ops team, each on their own Mac with workflow sync on.
 const SLACK_SEND: &str = "mcp__claude_ai_Slack__post_message";
 const SLACK_DELETE: &str = "mcp__claude_ai_Slack__delete_message";
 
-/// Slack read and write ("ask"), on Claude.
 fn writable_slack_workflow(name: &str) -> wire::WorkflowDefinition {
     let mut def = portable_schedule_workflow(name);
     def.grants[0].write = wire::WorkflowWriteAccess::Ask;
     def
 }
 
-/// Contract test 13 between two Macs: a grant given on one Mac reaches the
-/// other stored but waiting for the person's approval there, and both copies
-/// settle on the same list with no echo.
 #[test]
 fn a_grant_from_another_mac_waits_for_approval_and_settles_without_echo() {
     let (cloud, a, b) = two_macs();
@@ -1105,7 +1051,6 @@ fn a_grant_from_another_mac_waits_for_approval_and_settles_without_echo() {
     b.approve(&id, &on_b);
     assert_eq!(b.get(&id).unwrap().my_always_allow, Some(vec![SLACK_SEND.to_owned()]));
 
-    // Mac B always allows one more tool; Mac A pulls it.
     assert!(workflows::grant(&b.db(), &id, "ana", SLACK_DELETE).unwrap());
     b.sync(&cloud);
     a.sync(&cloud);
@@ -1115,7 +1060,6 @@ fn a_grant_from_another_mac_waits_for_approval_and_settles_without_echo() {
     assert!(!on_a.approved, "a pulled grant lapses approval on this Mac");
     assert!(b.get(&id).unwrap().approved, "the Mac where it was given keeps its own");
 
-    // Nothing is pushed back: both copies hold the same list.
     let before = pushes(&cloud);
     a.sync(&cloud);
     b.sync(&cloud);
@@ -1123,7 +1067,6 @@ fn a_grant_from_another_mac_waits_for_approval_and_settles_without_echo() {
     assert_eq!(pushes(&cloud), before, "no echo after a pulled grant");
     assert_eq!(b.get(&id).unwrap().my_always_allow, Some(vec![SLACK_DELETE.to_owned(), SLACK_SEND.to_owned()]));
 
-    // Revoking on Mac A removes it on Mac B, approval kept there.
     assert!(workflows::revoke(&a.db(), &id, "ana", SLACK_DELETE).unwrap());
     a.sync(&cloud);
     b.sync(&cloud);
@@ -1132,9 +1075,6 @@ fn a_grant_from_another_mac_waits_for_approval_and_settles_without_echo() {
     assert!(on_b.approved);
 }
 
-/// Contract test 14 between two Macs: taking a connector's write away drops
-/// its grants with the revision, the pushed record carries none, and the
-/// other Mac applies the edit instead of refusing it.
 #[test]
 fn taking_write_away_drops_grants_and_the_other_mac_applies_the_edit() {
     let (cloud, a, b) = two_macs();
@@ -1156,7 +1096,6 @@ fn taking_write_away_drops_grants_and_the_other_mac_applies_the_edit() {
     assert_eq!(on_b.my_always_allow, Some(vec![]));
     assert!(b.error("ana").is_none());
 
-    // A stale grant an older build left behind is never pushed.
     assert!(workflows::grant(&a.db(), &id, "ana", SLACK_SEND).unwrap());
     let mut renamed = read_only.clone();
     renamed.name = "Triage, renamed".into();
@@ -1170,8 +1109,6 @@ fn taking_write_away_drops_grants_and_the_other_mac_applies_the_edit() {
     assert!(b.error("ana").is_none());
 }
 
-/// The weekly org digest's action, with the harness's answer scripted and
-/// everything else real: the context from the cloud, the check, the post.
 struct ScriptedDigest {
     answer: String,
 }
@@ -1183,9 +1120,6 @@ impl crate::workflow_run::StepActions for ScriptedDigest {
     }
 }
 
-/// `bridge-org` (#1438) against the fake cloud: a member's tools find their
-/// one organization in the synced owners, read with their own token, carry
-/// their scope, and pass a refusal's reason through.
 #[test]
 fn bridge_org_tools_read_the_cloud_as_the_signed_in_member() {
     let cloud = cloud_with(&[("ana", "tok_a")]);
@@ -1215,7 +1149,6 @@ fn bridge_org_tools_read_the_cloud_as_the_signed_in_member() {
     assert!(missing["error"].as_str().unwrap().contains("not available to this person"));
     assert!(cloud.requests_matching("/v1/organizations/org_1/telemetry/query") >= 2);
 
-    // Team name resolution follows pagination and reports duplicate team names instead of picking silently.
     let (status, paged) = crate::org_tools::run(&mac.core, "team_usage", &json!({ "team": "Growth" }));
     assert_eq!(status, 200, "{paged}");
     assert_eq!(paged["team"]["name"], "Growth");
@@ -1224,9 +1157,6 @@ fn bridge_org_tools_read_the_cloud_as_the_signed_in_member() {
     assert!(dup["error"].as_str().unwrap().contains("Several teams"), "{dup}");
 }
 
-/// Issue acceptance 4: an org admin's Weekly org digest, from the template,
-/// fires once at Monday 09:00 in the org's time zone on a fake clock, and
-/// produces one stored insight and one Slack message against the fake server.
 #[test]
 fn the_weekly_digest_stores_one_insight_and_sends_one_slack_message() {
     let cloud = cloud_with(&[("ana", "tok_a")]);
@@ -1245,7 +1175,6 @@ fn the_weekly_digest_stores_one_insight_and_sends_one_slack_message() {
     mac.sync(&cloud);
     mac.confirm_with(&cloud, Arc::new(FakeAuth::with("tok_a")));
 
-    // The template, as an org admin is offered it.
     let orgs = crate::org_insights::digest_orgs(&mac.core);
     assert_eq!(orgs.len(), 1, "{orgs:?}");
     assert_eq!((orgs[0].org_id.as_str(), orgs[0].timezone.as_deref()), ("org_1", Some("Europe/Berlin")), "the org id and its decision-settings time zone");
@@ -1266,7 +1195,6 @@ fn the_weekly_digest_stores_one_insight_and_sends_one_slack_message() {
     mac.approve(&id, &saved.workflow.revision_id);
     let workflow = mac.set_enabled(&id, true);
 
-    // The fake clock: just past the next slot, which is a Monday at 09:00 in Berlin.
     let next = workflow_trigger::next_run_at(&mac.db(), &workflow, Utc::now()).unwrap().expect("scheduled");
     let slot = chrono::DateTime::parse_from_rfc3339(&next).unwrap().with_timezone(&Utc);
     let berlin = slot.with_timezone(&chrono_tz::Europe::Berlin);
@@ -1298,9 +1226,6 @@ fn the_weekly_digest_stores_one_insight_and_sends_one_slack_message() {
     assert_eq!((settled.status, settled.summary.as_deref()), (wire::WorkflowRunStatus::Succeeded, Some("Sessions were up 50%")));
 }
 
-/// W4: a weekly org digest reaches the person's other Mac intact, and an
-/// older build, which ignores the unknown `action` field, refuses that one
-/// record (its step has no instructions) instead of running it as an agent.
 #[test]
 fn older_payload_decoder_skips_an_action_step() {
     let (cloud, a, b) = two_macs();
@@ -1318,17 +1243,13 @@ fn older_payload_decoder_skips_an_action_step() {
     b.sync(&cloud);
     assert_eq!(b.get(&id).expect("pulled").definition, digest, "intact on the other Mac");
 
-    // An agent step's payload has no `action` key, as older builds wrote it.
     let plain = crate::cloud_sync::workflows::fuzz_payload(&portable_manual_workflow("Plain", "Do the thing."));
     assert!(plain["steps"][0].get("action").is_none());
 
-    // The older decoder: the same payload without the field it does not know.
     let mut older = payload.clone();
     older["steps"][0].as_object_mut().unwrap().remove("action");
     assert_eq!(parse_workflow("account", &older), None, "an action step read as an agent step is refused");
 
-    // This build refuses, rather than misreads, an action it does not know,
-    // and an action step with instructions or connectors.
     let mut unknown = payload.clone();
     unknown["steps"][0]["action"] = json!({ "kind": "send_report", "org_id": "org_a" });
     assert_eq!(parse_workflow("account", &unknown), None);
@@ -1350,8 +1271,6 @@ fn older_payload_decoder_skips_an_action_step() {
     ));
 }
 
-/// A record from an older build whose `always_allow` names a tool without
-/// write (or one twice) applies, with only the writable entries.
 #[test]
 fn a_pulled_record_with_stale_always_allow_applies_the_rest() {
     let (cloud, _a, b) = two_macs();
@@ -1371,7 +1290,6 @@ fn a_pulled_record_with_stale_always_allow_applies_the_rest() {
 
 fn team_macs() -> (FakeCloud, Mac, Mac) {
     let cloud = cloud_with(&[("ana", "tok_a"), ("ben", "tok_b")]);
-    // Ana, who shares, is the team's admin; Ben is a plain member.
     cloud.with(|state| {
         state.team_owners.push(TEAM.into());
         state.team_admins.insert(("ana".into(), TEAM.into()));
@@ -1379,7 +1297,6 @@ fn team_macs() -> (FakeCloud, Mac, Mac) {
     (cloud, Mac::new("ana", "tok_a"), Mac::new("ben", "tok_b"))
 }
 
-/// A manual workflow that may post to Slack after asking.
 fn slack_workflow(name: &str) -> wire::WorkflowDefinition {
     wire::WorkflowDefinition {
         grants: vec![wire::WorkflowGrant { server: "claude.ai Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask }],
@@ -1397,7 +1314,6 @@ impl Mac {
         crate::cloud_sync::orgs::edit_shared_workflow_with(&self.core, &cloud.config, &self.auth, person, record, def)
     }
 
-    /// `(id, owner id)` of every local workflow, by id.
     fn owned(&self) -> Vec<(String, Option<String>)> {
         let db = self.db();
         let mut statement = db.prepare("SELECT id, cloud_owner_id FROM workflows ORDER BY id").unwrap();
@@ -1418,7 +1334,6 @@ fn sharing_sends_no_grants_and_every_member_gets_it_off_unapproved_and_apart_fro
     assert_eq!(shared.team_owner_id, TEAM);
     assert_ne!(shared.workflow_id, id);
 
-    // The personal record still carries Ana's own grant; the team copy has none.
     assert_eq!(payload_of(&cloud, &id)["always_allow"], json!([SLACK_POST]));
     let team = cloud.records(TEAM);
     let copy = &team.get(&shared.workflow_id).expect("the team copy").payload;
@@ -1441,7 +1356,6 @@ fn sharing_sends_no_grants_and_every_member_gets_it_off_unapproved_and_apart_fro
     let grants: i64 = ben.db().query_row("SELECT COUNT(*) FROM workflow_grants", [], |row| row.get(0)).unwrap();
     assert_eq!(grants, 0, "sharing never hands out a grant");
 
-    // Ana gets the team copy too, beside her own workflow of the same name.
     ana.sync(&cloud);
     let mut both = vec![(id.clone(), None), (shared.workflow_id.clone(), Some(TEAM.to_owned()))];
     both.sort();
@@ -1453,7 +1367,6 @@ fn sharing_sends_no_grants_and_every_member_gets_it_off_unapproved_and_apart_fro
     assert!(!team_copy.approved, "her approval of her own workflow is not an approval of the team's");
     assert_eq!(team_copy.my_always_allow, Some(Vec::new()));
 
-    // The team copy is never pushed back as anyone's own.
     assert!(!cloud.records(&owner_of("ana")).contains_key(&shared.workflow_id));
     assert!(!cloud.records(&owner_of("ben")).contains_key(&shared.workflow_id));
 }
@@ -1467,7 +1380,6 @@ fn a_members_approval_and_grant_stay_theirs() {
     let id = shared.workflow_id;
     let revision = ben.get(&id).unwrap().revision_id;
 
-    // On Ben's Mac, Ana's approval and grant (as if she had used it) are hers only.
     workflows::approve_as(&ben.db(), &id, &revision, "ana").unwrap();
     workflows::grant(&ben.db(), &id, "ana", SLACK_POST).unwrap();
     let as_ben = workflows::get_for(&ben.db(), &id, "ben").unwrap().unwrap();
@@ -1477,13 +1389,11 @@ fn a_members_approval_and_grant_stay_theirs() {
     assert!(as_ana.approved);
     assert_eq!(as_ana.my_always_allow, Some(vec![SLACK_POST.to_owned()]));
 
-    // Ben approves, enables, and allows for himself: always allowed for a member.
     let approved = ben.approve(&id, &revision);
     assert!(approved.approved);
     assert!(ben.set_enabled(&id, true).enabled);
     workflows::grant(&ben.db(), &id, "ben", SLACK_POST).unwrap();
 
-    // None of it travels: no change logged, nothing pushed for the shared copy.
     assert!(workflow_changes(&ben.db()).iter().all(|(record, _)| record != &id));
     ben.sync(&cloud);
     assert!(!cloud.records(&owner_of("ben")).contains_key(&id));
@@ -1501,13 +1411,11 @@ fn a_project_bound_or_shared_workflow_is_refused_before_any_request() {
     assert_eq!(cloud.request_count(), before, "nothing was asked of Bridge Cloud");
     assert!(cloud.records(TEAM).is_empty());
 
-    // A team's workflow cannot be shared again as if it were one's own.
     let saved = ana.save(None, &slack_workflow("Standup"));
     let shared = ana.share(&cloud, &saved.workflow.id).unwrap();
     ben.sync(&cloud);
     assert!(ben.share(&cloud, &shared.workflow_id).unwrap_err().to_string().contains("Only your own workflows"));
 
-    // An approval-only team refuses a plain member with the taste rules' wording.
     cloud.with(|state| { state.approval_required_teams.insert(TEAM.into()); });
     let denied = ana.share(&cloud, &saved.workflow.id).unwrap_err();
     assert!(denied.to_string().contains("team admin"), "{denied}");
@@ -1523,7 +1431,6 @@ fn a_shared_definition_is_read_only_for_a_member_and_a_writers_edit_goes_to_the_
     let current = ben.get(&id).unwrap();
     ben.approve(&id, &current.revision_id);
 
-    // A member: refused locally and remotely, with nothing pushed.
     let local = workflows::save(&ben.db(), &ben.data_dir(), Some(&id), &slack_workflow("Renamed"), CreatedBy::User).unwrap_err();
     assert_eq!(local.to_string(), workflows::SHARED_READ_ONLY);
     let pushes_before = pushes(&cloud);
@@ -1532,14 +1439,12 @@ fn a_shared_definition_is_read_only_for_a_member_and_a_writers_edit_goes_to_the_
     assert_eq!(pushes(&cloud), pushes_before);
     assert_eq!(workflows::delete(&ben.db(), &ben.data_dir(), &id).unwrap_err().to_string(), workflows::SHARED_NOT_DELETABLE);
 
-    // "Copy to personal": a new personal workflow, approved by nobody.
     let copy = workflows::copy_to_personal(&ben.db(), &ben.data_dir(), &id).unwrap();
     assert_ne!(copy.workflow.id, id);
     assert!(copy.workflow.owner.is_none() && copy.workflow.read_only == Some(false));
     assert!(!copy.workflow.approved && copy.needs_approval);
     assert_eq!(copy.workflow.definition.name, "Standup");
 
-    // A team admin: a narrowing edit goes to the team and keeps Ben's approval.
     cloud.with(|state| { state.team_admin_owners.insert(TEAM.into()); });
     ben.sync(&cloud);
     assert_eq!(ben.get(&id).unwrap().read_only, Some(false));
@@ -1552,7 +1457,6 @@ fn a_shared_definition_is_read_only_for_a_member_and_a_writers_edit_goes_to_the_
     assert_eq!(team[&id].payload["shared_from"]["record_id"], saved.workflow.id.as_str());
     assert!(team[&id].payload.get("always_allow").is_none());
 
-    // A widening edit lapses it, for the editor too.
     let wider = wire::WorkflowDefinition {
         grants: vec![
             wire::WorkflowGrant { server: "claude.ai Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask },
@@ -1563,7 +1467,6 @@ fn a_shared_definition_is_read_only_for_a_member_and_a_writers_edit_goes_to_the_
     let widened = ben.edit_shared(&cloud, "ben", &id, &wider).unwrap();
     assert!(!widened.workflow.approved && widened.needs_approval);
 
-    // Ana's Mac follows, her copy still unapproved.
     ana.sync(&cloud);
     let at_ana = ana.get(&id).unwrap();
     assert_eq!(at_ana.definition.grants.len(), 2);
@@ -1594,7 +1497,6 @@ fn a_shared_update_lapses_each_persons_approval_only_when_it_widens() {
         { "server": "claude.ai Slack", "read": true, "write": "ask" },
         { "server": "claude.ai Linear", "read": true, "write": "never" },
     ]);
-    // A copy that tries to carry a grant still grants nothing.
     payload["always_allow"] = json!([SLACK_POST]);
     cloud.seed(TEAM, "workflow", &id, payload);
     ben.sync(&cloud);
@@ -1630,7 +1532,6 @@ fn a_removed_record_or_a_forgotten_team_removes_the_local_copy_and_its_runs() {
     assert_eq!(runs, 0);
     assert!(ben.get(&second).is_some());
 
-    // Leaving the team (the cloud no longer lists it) takes every copy of its workflows.
     cloud.with(|state| state.team_owners.clear());
     ben.sync(&cloud);
     assert!(ben.get(&second).is_none());
@@ -1656,8 +1557,6 @@ fn a_personal_tombstone_never_removes_a_shared_workflow_and_shared_ones_never_lo
     assert!(logged.iter().all(|(record, _)| record != &shared), "{logged:?}");
 }
 
-/// Contract test 10: runs, effects, steps and transcripts of a shared
-/// workflow never enter the sync outbox or any owner in Bridge Cloud.
 #[test]
 fn a_shared_workflows_runs_effects_and_transcripts_never_sync() {
     let (cloud, ana, ben) = team_macs();
@@ -1698,9 +1597,6 @@ fn a_shared_workflows_runs_effects_and_transcripts_never_sync() {
     assert!(!cloud.records(&owner_of("ben")).contains_key(&shared));
 }
 
-// --- removing a member takes effect at once (T9) -------------------------------
-
-/// An `Auth` that must never be asked: a run that needs no cloud never does.
 struct NeverAsked;
 
 impl Auth for NeverAsked {
@@ -1718,13 +1614,10 @@ impl Auth for NeverAsked {
 }
 
 impl Mac {
-    /// Runs on this Mac confirm membership with `cloud`, as `auth`.
     fn confirm_with(&self, cloud: &FakeCloud, auth: Arc<dyn Auth>) {
         self.core.sync.set_access(crate::cloud_sync::CloudAccess { config: Some(cloud.config.clone()), auth, account_available: true });
     }
 
-    /// This Mac's copy of a shared workflow, approved and on, with a run
-    /// claimed for it.
     fn claimed_shared_run(&self, workflow_id: &str, request: &str) -> workflow_trigger::ClaimedRun {
         let revision = self.get(workflow_id).unwrap().revision_id;
         self.approve(workflow_id, &revision);
@@ -1732,7 +1625,6 @@ impl Mac {
         self.claim(workflow_id, request)
     }
 
-    /// A claimed run whose plans are known to have room.
     fn claim(&self, workflow_id: &str, request: &str) -> workflow_trigger::ClaimedRun {
         match workflow_trigger::claim(&self.db(), workflow_id, &Occasion::manual(workflow_id, request), false, Utc::now()).unwrap() {
             ClaimOutcome::Claimed(mut run) => {
@@ -1752,8 +1644,6 @@ impl Mac {
     }
 }
 
-/// A Slack workflow on Claude, which can hold a connector's read apart from
-/// its writes, so its run gets as far as the membership check.
 fn runnable_slack_workflow(name: &str) -> wire::WorkflowDefinition {
     let mut definition = slack_workflow(name);
     for step in &mut definition.steps {
@@ -1763,7 +1653,6 @@ fn runnable_slack_workflow(name: &str) -> wire::WorkflowDefinition {
     definition
 }
 
-/// Ana shares "Standup" with Ops; Ben pulls his copy.
 fn shared_with_ben() -> (FakeCloud, Mac, Mac, String) {
     let (cloud, ana, ben) = team_macs();
     let standup = ana.save(None, &runnable_slack_workflow("Standup")).workflow.id;
@@ -1773,11 +1662,6 @@ fn shared_with_ben() -> (FakeCloud, Mac, Mac, String) {
     (cloud, ana, ben, shared)
 }
 
-/// Contract tests 8 and 16: a member the team removed cannot start its
-/// workflow. The refresh before the run finds the team gone: the run is
-/// settled failed with the membership sentence and published, whole, before
-/// the copy and the run go, so the open run view can show why. No agent ever
-/// starts.
 #[test]
 fn a_removed_member_cannot_start_a_run_of_the_teams_workflow() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -1790,7 +1674,6 @@ fn a_removed_member_cannot_start_a_run_of_the_teams_workflow() {
 
     crate::workflow_run::execute(&ben.core, run);
 
-    // The failed run is told first, then the workflow's removal.
     let mut order = Vec::new();
     while let Ok(event) = events.try_recv() {
         match event {
@@ -1820,9 +1703,6 @@ fn a_removed_member_cannot_start_a_run_of_the_teams_workflow() {
     );
 }
 
-/// Contract test 8: anything short of a confirmed membership fails the run
-/// closed, once, with `membership_unconfirmed`: signed out, offline, a cloud
-/// error or a refused sign-in. The copy stays for when it can be confirmed.
 #[test]
 fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
     enum Case {
@@ -1834,7 +1714,6 @@ fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
     for case in [Case::SignedOut, Case::Offline, Case::ServerError, Case::SignInRefused] {
         let (cloud, _ana, ben, shared) = shared_with_ben();
         let mut run = ben.claimed_shared_run(&shared, "req_closed");
-        // A plan whose usage is unknown is still marked so on the failed run.
         let quota_unknown = matches!(case, Case::ServerError);
         run.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Proceed { unknown: quota_unknown });
         let run_id = run.run.id.clone();
@@ -1852,13 +1731,11 @@ fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
             }
             Case::ServerError => {
                 cloud.with(|state| state.fail_with = Some(503));
-                // Asked once more before failing.
                 (2, team, "Bridge Cloud had a problem (error 503). Bridge will try again.")
             }
             Case::SignInRefused => {
                 *auth.token.lock().unwrap() = Some("tok_unknown".into());
                 *auth.refreshed.lock().unwrap() = None;
-                // Refused, then asked once more as a new device, as every pass does.
                 (2, team, "Bridge Cloud did not accept your sign-in. Sign in to Bridge again to sync.")
             }
         };
@@ -1881,8 +1758,6 @@ fn a_refresh_that_cannot_confirm_membership_fails_the_run_closed() {
     }
 }
 
-/// A member's run passes the check with one `/v1/me`; a personal workflow's
-/// never asks the cloud at all, not even for a token.
 #[test]
 fn a_member_passes_and_a_personal_workflow_never_asks_the_cloud() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -1904,10 +1779,6 @@ fn a_member_passes_and_a_personal_workflow_never_asks_the_cloud() {
     assert_eq!(cloud.request_count(), before, "no request for a personal run");
 }
 
-/// Contract tests 8 and 9: with every collection off, a pass still asks
-/// `/v1/me` for a person with team data here, and a team that no longer
-/// lists them takes its workflows and stops their live runs. Nothing is
-/// pulled or pushed.
 #[test]
 fn a_forgotten_team_stops_live_runs_even_with_every_collection_off() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -1936,14 +1807,11 @@ fn a_forgotten_team_stops_live_runs_even_with_every_collection_off() {
     let status: String = ben.db().query_row("SELECT status FROM sessions WHERE id='sess_shared_live'", [], |row| row.get(0)).unwrap();
     assert_eq!(status, "stopped", "its live run stopped");
 
-    // Nothing of a team is left here, so the next pass makes no request.
     let before = cloud.request_count();
     assert_eq!(engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now()), Ok(Outcome::Idle(Idle::NothingOn)));
     assert_eq!(cloud.request_count(), before);
 }
 
-/// A member still in the team, with every collection off, keeps the copy:
-/// the pass asks `/v1/me` and nothing else. Signed out, it asks nothing.
 #[test]
 fn a_member_with_every_collection_off_keeps_the_teams_workflow() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -1962,7 +1830,6 @@ fn a_member_with_every_collection_off_keeps_the_teams_workflow() {
     assert_eq!(cloud.request_count(), before);
 }
 
-/// A revoked Mac keeps no team record, and so no team workflow either.
 #[test]
 fn a_revoked_device_drops_the_teams_workflows() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -1985,8 +1852,6 @@ fn a_revoked_device_drops_the_teams_workflows() {
     assert_eq!(told, (true, true), "clients hear that shared records and the workflow went");
 }
 
-/// Membership is of the workflow's own owner: still being in another team
-/// confirms nothing.
 #[test]
 fn being_in_another_team_does_not_confirm_membership_of_this_one() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -1999,7 +1864,6 @@ fn being_in_another_team_does_not_confirm_membership_of_this_one() {
     assert!(crate::cloud_sync::orgs::membership_refusal(&ben.core, "own_team_other").is_none());
 }
 
-/// Every refusal Bridge Cloud gives a share says what happened, in words.
 #[test]
 fn every_workflow_share_refusal_has_its_own_words() {
     let cases = [
@@ -2019,8 +1883,6 @@ fn every_workflow_share_refusal_has_its_own_words() {
     }
 }
 
-/// Only a team may receive a share: an organization id is refused before
-/// anything is sent to it.
 #[test]
 fn sharing_with_an_organization_id_is_refused_before_the_share() {
     let (cloud, ana, _ben) = team_macs();
@@ -2032,14 +1894,11 @@ fn sharing_with_an_organization_id_is_refused_before_the_share() {
     assert_eq!(cloud.requests_matching("records:share"), 0);
 }
 
-/// A personal record changed in Bridge Cloud since this Mac last synced it
-/// stops a share with plain words, and shares nothing.
 #[test]
 fn a_stale_personal_record_stops_the_share() {
     let (cloud, ana, _ben) = team_macs();
     let saved = ana.save(None, &slack_workflow("Standup"));
     ana.sync(&cloud);
-    // This Mac's idea of the record is a revision the cloud no longer has.
     ana.db()
         .execute("UPDATE sync_record_revs SET rev = 7, synced_hash = 'old' WHERE record_id = ?1", params![saved.workflow.id])
         .unwrap();
@@ -2049,15 +1908,11 @@ fn a_stale_personal_record_stops_the_share() {
     assert!(cloud.records(TEAM).is_empty());
 }
 
-/// A shared copy keeps no `always_allow` in its stored definition, and is
-/// never gathered as the person's own, even from a forged change-log row or
-/// a first gather.
 #[test]
 fn a_shared_copy_stores_no_grants_and_is_never_gathered() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
     let mut payload = cloud.records(TEAM)[&shared].payload.clone();
     payload["always_allow"] = json!([SLACK_POST]);
-    // Straight into the local mirror, as if the cloud had let it through.
     {
         let mut db = ben.db();
         let record = store::shared_record(&db, TEAM, "workflow", &shared).unwrap().unwrap();
@@ -2075,10 +1930,6 @@ fn a_shared_copy_stores_no_grants_and_is_never_gathered() {
     }
 }
 
-// --- review fixes: sharing, unsharing, who sees a copy, the check's cost ------
-
-/// Contract test 17: sharing the same workflow again updates the team's copy
-/// instead of making another, and pushes nothing when it is unchanged.
 #[test]
 fn sharing_again_updates_the_teams_copy_instead_of_making_another() {
     let (cloud, ana, ben) = team_macs();
@@ -2087,7 +1938,6 @@ fn sharing_again_updates_the_teams_copy_instead_of_making_another() {
     let first = ana.share(&cloud, &id).unwrap();
     ana.sync(&cloud);
 
-    // Unchanged: same record, no push, no new copy.
     let pushes_before = pushes(&cloud);
     let again = ana.share(&cloud, &id).unwrap();
     assert_eq!(again.workflow_id, first.workflow_id);
@@ -2096,7 +1946,6 @@ fn sharing_again_updates_the_teams_copy_instead_of_making_another() {
     assert_eq!(cloud.records(TEAM).len(), 1);
     assert_eq!(cloud.records(TEAM)[&first.workflow_id].rev, 1);
 
-    // Changed: the same record moves to its next revision.
     ana.save(Some(&id), &slack_workflow("Standup, renamed"));
     let updated = ana.share(&cloud, &id).unwrap();
     assert_eq!(updated.workflow_id, first.workflow_id);
@@ -2114,8 +1963,6 @@ fn sharing_again_updates_the_teams_copy_instead_of_making_another() {
     assert_eq!(shared, vec![(first.workflow_id.clone(), Some(TEAM.to_owned()))], "one copy for Ben");
 }
 
-/// Contract test 17: a person who could not edit the result is refused
-/// before anything is uploaded or shared.
 #[test]
 fn a_member_who_cannot_write_the_team_cannot_share_with_it() {
     let (cloud, _ana, ben) = team_macs();
@@ -2134,35 +1981,27 @@ impl Mac {
     }
 }
 
-/// Contract test 17: a writer deletes a shared workflow for the whole team
-/// with a tombstone; a member cannot.
 #[test]
 fn a_writer_unshares_for_everyone_and_a_member_cannot() {
     let (cloud, ana, ben, shared) = shared_with_ben();
     ana.sync(&cloud);
     assert!(ana.get(&shared).is_some());
 
-    // Ben, a member: refused, nothing pushed, his copy stays.
     let pushes_before = pushes(&cloud);
     let refused = ben.delete_shared(&cloud, "ben", &shared).unwrap_err();
     assert_eq!(refused.to_string(), workflows::SHARED_NOT_DELETABLE);
     assert_eq!(pushes(&cloud), pushes_before);
     assert!(ben.get(&shared).is_some());
 
-    // Ana, the team's admin: a tombstone, and her copy goes at once.
     ana.delete_shared(&cloud, "ana", &shared).unwrap();
     assert!(cloud.records(TEAM)[&shared].deleted, "a tombstone in the team");
     assert!(ana.get(&shared).is_none());
     assert!(store::shared_record(&ana.db(), TEAM, "workflow", &shared).unwrap().is_none());
 
-    // Ben's next pass removes his.
     ben.sync(&cloud);
     assert!(ben.owned().iter().all(|(id, _)| id != &shared));
 }
 
-/// Contract test 18: a shared copy is there only for the signed-in person
-/// whose cached owners hold its owner. Signed out it cannot be listed, read,
-/// run or copied, and comes back with its runs when they sign in again.
 #[test]
 fn signed_out_a_shared_copy_is_not_there_and_comes_back_on_sign_in() {
     let (_cloud, _ana, ben, shared) = shared_with_ben();
@@ -2184,7 +2023,6 @@ fn signed_out_a_shared_copy_is_not_there_and_comes_back_on_sign_in() {
     hidden(&ben);
     assert!(ben.owned().iter().any(|(id, _)| id == &shared), "its rows stay");
 
-    // Ben signs in again: his copy and its run are there.
     ben.db()
         .execute(
             "INSERT INTO bridge_account(id, user_id, email, name, signed_in_at) VALUES(1, ?1, ?2, 'Test Person', 'now')",
@@ -2194,13 +2032,10 @@ fn signed_out_a_shared_copy_is_not_there_and_comes_back_on_sign_in() {
     assert!(ben.get(&shared).is_some());
     assert!(workflow_trigger::list_runs(&ben.db(), None, false, 50).unwrap().iter().any(|listed| listed.id == run));
 
-    // Someone else signs in on Ben's Mac: none of Ben's team is theirs.
     ben.db().execute("UPDATE bridge_account SET user_id='cy', email='cy@example.com'", []).unwrap();
     hidden(&ben);
 }
 
-/// Contract test 18: a shared copy whose owner the person's cached list
-/// lacks never shows the raw owner id as its name.
 #[test]
 fn a_badge_without_a_cached_owner_names_no_raw_id() {
     let (_cloud, _ana, ben, shared) = shared_with_ben();
@@ -2209,15 +2044,12 @@ fn a_badge_without_a_cached_owner_names_no_raw_id() {
     assert_eq!((owner.id.as_str(), owner.kind.as_str(), owner.name.as_str()), (TEAM, "team", ""));
 }
 
-/// Contract test 20: `has_team_data` is the person's own. Another person's
-/// leftover team rows make no request for someone who never joined a team.
 #[test]
 fn another_persons_team_data_makes_no_request() {
     let (cloud, _ana, ben, _shared) = shared_with_ben();
     assert!(store::has_team_data(&ben.db(), "ben").unwrap());
     ben.db().execute("UPDATE bridge_account SET user_id='cy', email='cy@example.com'", []).unwrap();
     assert!(!store::has_team_data(&ben.db(), "cy").unwrap());
-    // Cy's daily check for an organization that manages them already ran.
     store::management_checked(&ben.db(), "cy", Utc::now()).unwrap();
     let before = cloud.request_count();
     let outcome = engine::run(&ben.core, Some(&cloud.config), &ben.auth, &ben.collections(), Utc::now());
@@ -2225,8 +2057,6 @@ fn another_persons_team_data_makes_no_request() {
     assert_eq!(cloud.request_count(), before, "no request for cy");
 }
 
-/// Contract test 20: an edit that leaves the team's definition as it is
-/// (here, one that only carries `alwaysAllow`) pushes nothing.
 #[test]
 fn an_unchanged_shared_edit_pushes_nothing() {
     let (cloud, ana, _ben, shared) = shared_with_ben();
@@ -2239,15 +2069,12 @@ fn an_unchanged_shared_edit_pushes_nothing() {
     assert_eq!(cloud.records(TEAM)[&shared].rev, 1, "no team revision");
     assert_eq!(result.workflow.revision, current.revision, "no local revision");
 
-    // A real change still goes.
     let renamed = wire::WorkflowDefinition { name: "Standup (renamed)".into(), ..current.definition };
     ana.edit_shared(&cloud, "ana", &shared, &renamed).unwrap();
     assert_eq!(pushes(&cloud), pushes_before + 1);
     assert_eq!(cloud.records(TEAM)[&shared].rev, 2);
 }
 
-/// Contract test 19: the membership check asks with the sync lock free, so
-/// a slow cloud holds up no pass, share or owner list behind a run.
 #[test]
 fn the_membership_check_asks_without_the_sync_lock() {
     let (cloud, _ana, ben, _shared) = shared_with_ben();
@@ -2267,8 +2094,6 @@ fn the_membership_check_asks_without_the_sync_lock() {
     assert_eq!(check.join().unwrap(), None, "and the member was confirmed");
 }
 
-/// Contract test 19: one failing answer is asked once more before a run
-/// fails, and the check gives up well before a pass would.
 #[test]
 fn one_failed_membership_answer_is_asked_again() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -2291,8 +2116,6 @@ fn one_failed_membership_answer_is_asked_again() {
     assert!(MEMBERSHIP_TIMEOUT <= std::time::Duration::from_secs(8) && MEMBERSHIP_CONNECT_TIMEOUT < MEMBERSHIP_TIMEOUT);
 }
 
-/// Contract test 17: each of a person's shared workflows maps to its own
-/// team copy, so sharing one again never updates another's.
 #[test]
 fn sharing_again_finds_that_workflows_own_team_copy() {
     let (cloud, ana, _ben) = team_macs();
@@ -2307,7 +2130,6 @@ fn sharing_again_finds_that_workflows_own_team_copy() {
     assert_eq!(cloud.requests_matching("records:share"), 2);
     assert_eq!(cloud.records(TEAM).len(), 2);
 
-    // Another person's copy of a workflow with the same id is not this one's.
     {
         let db = ana.db();
         let mut record = store::shared_record(&db, TEAM, "workflow", &first_copy).unwrap().unwrap();
@@ -2318,8 +2140,6 @@ fn sharing_again_finds_that_workflows_own_team_copy() {
     assert_eq!(cloud.requests_matching("records:share"), 3, "a copy shared from someone else's space is not this one's");
 }
 
-/// A member's delete of a shared workflow is refused here, before any
-/// request or any need for a configured cloud.
 #[test]
 fn a_members_delete_is_refused_without_a_request() {
     let (cloud, _ana, ben, shared) = shared_with_ben();
@@ -2330,8 +2150,6 @@ fn a_members_delete_is_refused_without_a_request() {
     assert!(ben.get(&shared).is_some());
 }
 
-/// Two team payloads that differ only in grants or provenance hold the same
-/// definition; any change to what runs does not.
 #[test]
 fn a_team_payloads_definition_is_compared_without_grants_or_provenance() {
     use crate::cloud_sync::workflows::{fuzz_payload, same_shared_definition};

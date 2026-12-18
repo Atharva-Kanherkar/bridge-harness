@@ -2,11 +2,9 @@ import type { SlashCommand } from "./types";
 
 export type ComposerSlashToken = { start: number; end: number; query: string; leading: boolean };
 
-/** Only an explicit, whitespace-delimited slash at the caret opens discovery. */
 export function composerSlashToken(text: string, start = text.length, end = start): ComposerSlashToken | undefined {
   if (start !== end || start < 0 || start > text.length) return;
   const prefix = text.slice(0, start);
-  // Slash-shaped text inside quoted code is literal, as are URLs and paths.
   if ((prefix.match(/`/g)?.length ?? 0) % 2) return;
   const match = /(?:^|\s)\/([\w:-]*)$/.exec(prefix);
   if (!match) return;

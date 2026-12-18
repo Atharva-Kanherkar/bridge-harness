@@ -1,6 +1,3 @@
-//! Release-bundle contract: version, DMG target, and the Claude sidecar path
-//! the adapter already looks for inside a macOS .app.
-
 use serde_json::Value;
 use std::path::Path;
 

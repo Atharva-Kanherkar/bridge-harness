@@ -1,6 +1,3 @@
-// The plan decision queue (#1435) through the Worker: who reads and decides,
-// who may request, what a body must hold, the 409s, and the audit rows.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,7 +71,6 @@ async function named(who: Person, name: string) {
   await env.DB.prepare("UPDATE persons SET email = ?2, name = ?3 WHERE id = ?1").bind(who.sub, `${name.toLowerCase()}@acme.test`, name).run();
 }
 
-/** Acme with Ada and Bo as members, an outsider org beside it. */
 async function world() {
   const org = await organization();
   const ada = await person("ada");
@@ -169,7 +165,6 @@ describe("who reads and decides", () => {
     expect((await call(`/v1/organizations/${org.id}/decisions/dec_nothex:approve`, { method: "POST", ...as(org.owner), body: {} })).status).toBe(404);
     expect((await call(`/v1/organizations/${org.id}/decisions/dec_${"0".repeat(32)}:hold`, { method: "POST", ...as(org.owner), body: {} })).status).toBe(404);
     expect((await call(`/v1/organizations/${org.id}/decisions?status=all`, as(org.owner))).status).toBe(400);
-    // Nothing the outsiders tried reached the queue or the ledger.
     expect((await queue(org)).decisions[0]?.status).toBe("pending");
     expect(await openSeats(org)).toEqual([]);
   });
@@ -210,10 +205,8 @@ describe("seat requests", () => {
     const again = await ask(org, ada, { kind: "new_seat", harness: "claude", plan: "max5x", reason: "Actually bigger" });
     expect(again.status).toBe(409);
     expect(again.body.error).toBe("decision_pending");
-    // A held request still counts as open.
     expect((await act(org, org.owner, first.body.decision.decision_id, "hold")).status).toBe(200);
     expect((await ask(org, ada, { kind: "new_seat", harness: "claude", plan: "max5x", reason: "Still" })).body.error).toBe("decision_pending");
-    // Another harness, or another person, is fine.
     expect((await ask(org, ada, { kind: "new_seat", harness: "codex", plan: "chatgpt_plus", reason: "For reviews" })).status).toBe(201);
     await openSeat(org, bo);
     const beside = await ask(org, bo, { kind: "new_seat", harness: "claude", plan: "max5x", reason: "More room" });
@@ -247,7 +240,6 @@ describe("seat requests", () => {
     const twice = await act(org, ada, id, "withdraw");
     expect(twice.status).toBe(409);
     expect(twice.body.error).toBe("decision_closed");
-    // Withdrawn frees the harness for a new request.
     expect((await ask(org, ada, { kind: "cancel", seat_id: seat.seat_id, reason: "Moving teams" })).status).toBe(201);
   });
 });
@@ -288,7 +280,6 @@ describe("deciding", () => {
       approved_by: "Olu",
     });
     expect((await openSeats(org)).map((seat) => seat.seat_id)).toEqual([approved.body.seat?.seat_id]);
-    // The decision now names the seat it opened, as History shows it.
     expect(approved.body.decision.seat_id).toBe(approved.body.seat?.seat_id);
     expect((await queue(org, "history")).decisions[0]).toMatchObject({ seat_id: approved.body.seat?.seat_id, seat: { plan: "max20x", ended_on: null } });
     const twice = await act(org, org.owner, id, "approve", { monthly_microusd: 1, billing_source: "personal" });
@@ -461,7 +452,6 @@ describe("runs and settings", () => {
     const logged = vi.spyOn(console, "log");
     const due = Date.now() - 1000;
     const before = Date.now();
-    // D1 refuses the store's writes while the run is applied.
     const held = await runInDurableObject(store, async (instance: OrgTelemetry, state) => {
       const target = instance as unknown as { env: Env };
       target.env = { ...target.env, DB: { prepare: () => { throw new Error("D1 unavailable: id org_x, row aud_y"); } } as unknown as D1Database };
@@ -481,7 +471,6 @@ describe("runs and settings", () => {
     expect(held.alarm).toBeGreaterThanOrEqual(before + 30_000);
     expect(logged.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ event: "org_store", code: "audit_failed" }));
     const lastRun = (await queue(org)).last_run;
-    // The alarm again: the row goes, the run is not applied again.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await runInDurableObject(store, async (instance: OrgTelemetry) => {
         await instance.alarm();
@@ -565,7 +554,6 @@ describe("the audit log", () => {
     expect(rows[0]?.detail).toMatchObject({ decision_id: a, kind: "change", source: "request", person_id: ada.sub, harness: "claude", seat_id: seat.seat_id, plan: "max5x" });
     expect(rows[4]?.detail).toMatchObject({ decision_id: b, status: "dismissed", comment: "Next quarter" });
     expect(rows[6]?.detail).toMatchObject({ decision_id: c, kind: "cancel", status: "approved", ended: { seat_id: seat.seat_id, ended_on: TODAY() }, opened: null });
-    // A reason a member typed is theirs to see in the queue, never copied into the log.
     expect(JSON.stringify(rows)).not.toContain("More room");
   });
 });

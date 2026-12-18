@@ -24,7 +24,6 @@ describe("reconcileOptions", () => {
 });
 
 describe("option writes", () => {
-  /** Hold the second schema write until released, as a slow request would. */
   function holdSecondWrite() {
     const real = bridgeApi.updateDatabaseSchema.bind(bridgeApi);
     let release!: () => void;
@@ -81,4 +80,3 @@ describe("option writes", () => {
     expect(write).toHaveBeenCalledTimes(3);
   });
 });
-

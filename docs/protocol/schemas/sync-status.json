@@ -11,7 +11,6 @@
           "type": "boolean"
         },
         "lastError": {
-          "description": "A problem with this collection: a change that was refused, or one that could not be applied. In plain words.",
           "type": [
             "string",
             "null"
@@ -24,13 +23,11 @@
           ]
         },
         "pending": {
-          "description": "Local changes still to send.",
           "format": "uint32",
           "minimum": 0.0,
           "type": "integer"
         },
         "policyReason": {
-          "description": "Set when the organization that manages the signed-in person keeps this collection off: why, in plain words. The collection is off and cannot be turned on while this is set.",
           "type": [
             "string",
             "null"
@@ -45,10 +42,8 @@
       "type": "object"
     },
     "SyncManagedNotice": {
-      "description": "A company manages this account: people who sign in with a company identity, or whom its directory provisioned. Until `acknowledged`, sync holds and the Account page explains what that means.",
       "properties": {
         "acknowledged": {
-          "description": "The person read the notice; sync runs again.",
           "type": "boolean"
         },
         "organizationName": {
@@ -62,23 +57,19 @@
       "type": "object"
     },
     "SyncTelemetry": {
-      "description": "The capture level the managing organization set, after the ceilings of the person's teams. Read only: the organization's admins set it.",
       "properties": {
         "level": {
-          "description": "0 Off, 1 Usage, 2 Activity, 3 Prompts, 4 Transcripts. Each level records everything below it.",
           "format": "uint8",
           "minimum": 0.0,
           "type": "integer"
         },
         "noticePending": {
-          "description": "The level rose since the person last read about it, so the Account page says what is now recorded. Lowering it never sets this.",
           "type": "boolean"
         },
         "organizationName": {
           "type": "string"
         },
         "repositories": {
-          "description": "`owner/name` patterns Activity and above are recorded in. Absent is every repository; empty is none. Usage is never limited by it.",
           "items": {
             "type": "string"
           },
@@ -98,18 +89,15 @@
   },
   "properties": {
     "available": {
-      "description": "A cloud address exists, this host can sign in, and someone is signed in. False leaves Bridge working exactly as it does without sync.",
       "type": "boolean"
     },
     "collections": {
-      "description": "Every collection this build can sync, on or off.",
       "items": {
         "$ref": "#/definitions/SyncCollectionStatus"
       },
       "type": "array"
     },
     "lastError": {
-      "description": "What went wrong with the last pass, in plain words.",
       "type": [
         "string",
         "null"
@@ -123,18 +111,15 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The company that manages the signed-in person's cloud copy, once Bridge Cloud says one does. Absent for everyone else."
+      ]
     },
     "reason": {
-      "description": "Why it is not available, in words a person can act on.",
       "type": [
         "string",
         "null"
       ]
     },
     "syncing": {
-      "description": "A pass is running now.",
       "type": "boolean"
     },
     "telemetry": {
@@ -145,8 +130,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "What the company that manages the signed-in person records of their agent work, as Bridge Cloud last said. Absent for everyone else."
+      ]
     }
   },
   "required": [

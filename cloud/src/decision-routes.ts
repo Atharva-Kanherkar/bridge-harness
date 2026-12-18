@@ -11,13 +11,6 @@ import { isMember } from "./seats";
 import type { Seat } from "./seat-cost";
 import { ORG_ID, readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * The plan decision queue's routes (#1435). Org owners and org admins read
- * the queue, run the rules and decide; anyone else gets 404 there, as for
- * Seats. Every member of the organization may request a seat or a change of
- * their own and withdraw it. Every write is an `audit_events` row.
- */
-
 const DECISION_ID = /^dec_[0-9a-f]{32}$/;
 const SEAT_ID = /^seat_[0-9a-f]{32}$/;
 const MAX_JSON_BYTES = 16 * 1024;
@@ -38,10 +31,6 @@ const nowIso = (ctx: Context) => new Date(ctx.now).toISOString();
 
 type Answer<K extends keyof OrgTelemetry> = OrgTelemetry[K] extends (...args: never[]) => Promise<infer R> ? Exclude<R, OtherOrganization> : never;
 
-/**
- * The store's answer, typed as the store declares it: RPC types a decision's
- * free-form `evidence` as `never`, which would erase the whole answer.
- */
 async function answered<K extends keyof OrgTelemetry>(pending: Promise<unknown>): Promise<Answer<K>> {
   const result = await pending;
   if (typeof result === "object" && result !== null && "refused" in result) {
@@ -57,7 +46,6 @@ async function adminStore(ctx: Context) {
   return { access, orgId: access.org.id, store: storeFor(ctx, access.org.id) };
 }
 
-/** Any member of the organization, whatever their role. */
 async function memberStore(ctx: Context): Promise<{ access: OrgAccess; orgId: string; store: ReturnType<typeof storeFor> }> {
   const orgId = ctx.params[0] ?? "";
   if (!ORG_ID.test(orgId)) throw notFound();
@@ -105,7 +93,6 @@ function dayField(value: unknown, field: string, day: string): string {
   return value;
 }
 
-/** Names and emails of everyone a list mentions, members or not. */
 async function namesOf(db: D1Database, ids: (string | null)[]): Promise<Record<string, { name: string | null; email: string | null }>> {
   const wanted = [...new Set(ids.filter((id): id is string => id !== null))];
   if (wanted.length === 0) return {};
@@ -116,7 +103,6 @@ async function namesOf(db: D1Database, ids: (string | null)[]): Promise<Record<s
   return Object.fromEntries(rows.results.map((row) => [row.id, { name: row.name, email: row.email }]));
 }
 
-/** How the caller is named on a seat they approved. */
 async function approverName(ctx: Context): Promise<string | null> {
   const row = await ctx.env.DB.prepare("SELECT COALESCE(name, email) AS name FROM persons WHERE id = ?1").bind(ctx.caller.personId).first<{ name: string | null }>();
   return row?.name?.slice(0, 128) ?? null;
@@ -144,7 +130,6 @@ const decisionDetail = (decision: DecisionView) => ({
   seat_id: decision.seat_id,
 });
 
-/** GET /v1/organizations/:org_id/decisions?status=open|history */
 export async function listDecisionsHandler(ctx: Context): Promise<Response> {
   const { orgId, store } = await adminStore(ctx);
   const raw = strictQuery(ctx.url, ["status"]).get("status") ?? "open";
@@ -154,7 +139,6 @@ export async function listDecisionsHandler(ctx: Context): Promise<Response> {
   return json(200, { status: raw, today: today(ctx), ...list, people });
 }
 
-/** POST /v1/organizations/:org_id/decisions:run[?dry_run=1] */
 export async function runDecisionsHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await adminStore(ctx);
   const flag = strictQuery(ctx.url, ["dry_run"]).get("dry_run");
@@ -168,14 +152,12 @@ export async function runDecisionsHandler(ctx: Context): Promise<Response> {
   return json(200, { report, people });
 }
 
-/** GET /v1/organizations/:org_id/decisions/settings */
 export async function decisionSettingsHandler(ctx: Context): Promise<Response> {
   const { orgId, store } = await adminStore(ctx);
   strictQuery(ctx.url, []);
   return json(200, { settings: await answered<"decisionSettings">(store.decisionSettings(orgId)) });
 }
 
-/** PUT /v1/organizations/:org_id/decisions/settings: any of the settings; the rest stay. */
 export async function updateDecisionSettingsHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await adminStore(ctx);
   strictQuery(ctx.url, []);
@@ -188,11 +170,6 @@ export async function updateDecisionSettingsHandler(ctx: Context): Promise<Respo
 
 const APPROVE_KEYS = ["on", "plan", "plan_label", "monthly_microusd", "billing_source", "payment_ref", "note", "comment"];
 
-/**
- * POST /v1/organizations/:org_id/decisions/:decision_id:approve. A plan
- * change or a new seat takes the plan and price given here, else the ones
- * proposed; a cancel ends the seat on `on`; a budget warning is acknowledged.
- */
 export async function approveDecisionHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await adminStore(ctx);
   strictQuery(ctx.url, []);
@@ -213,10 +190,8 @@ export async function approveDecisionHandler(ctx: Context): Promise<Response> {
   } else {
     const seat = decision.seat;
     if (kind === "change" && (!seat || seat.ended_on !== null)) refused("seat_ended");
-    // Another plan than proposed takes its own latest price, never the proposal's.
     const otherPlan = body.plan !== undefined && body.plan !== decision.plan;
     let price: unknown = body.monthly_microusd ?? (otherPlan ? null : decision.monthly_microusd);
-    // A plan that is not the harness's is left for the field check to name.
     if (price === null && otherPlan && isSeatHarness(decision.harness) && isPlanFor(decision.harness, body.plan)) {
       price = body.plan === OTHER_PLAN ? null : await answered<"planPrice">(store.planPrice(orgId, decision.harness, body.plan));
       if (price === null) throw badRequest("body.monthly_microusd: no seat on that plan has a price yet; send the monthly price");
@@ -237,7 +212,6 @@ export async function approveDecisionHandler(ctx: Context): Promise<Response> {
     );
     if ("reasons" in checked) throw badRequest(`body.${checked.reasons[0]}`);
     const { harness, started_on: startedOn, ...change } = checked.fields;
-    // A request outlives its person's membership; a seat for them may not. Ending their seat still works.
     if (!(decision.person_id && (await isMember(ctx.env.DB, access.orgOwnerId, decision.person_id)))) {
       throw new HttpError(409, "person_left", "This person is no longer in the organization.");
     }
@@ -257,12 +231,10 @@ export async function approveDecisionHandler(ctx: Context): Promise<Response> {
   return json(200, result);
 }
 
-/** POST /v1/organizations/:org_id/decisions/:decision_id:hold */
 export async function holdDecisionHandler(ctx: Context): Promise<Response> {
   return closeDecision(ctx, "held");
 }
 
-/** POST /v1/organizations/:org_id/decisions/:decision_id:dismiss, with an optional `comment`. */
 export async function dismissDecisionHandler(ctx: Context): Promise<Response> {
   return closeDecision(ctx, "dismissed");
 }
@@ -279,7 +251,6 @@ async function closeDecision(ctx: Context, to: "held" | "dismissed"): Promise<Re
   return json(200, { decision: result });
 }
 
-/** GET /v1/organizations/:org_id/decisions/mine: the caller's open seats, their requests, and the plans they may ask for. */
 export async function myDecisionsHandler(ctx: Context): Promise<Response> {
   const { orgId, store } = await memberStore(ctx);
   strictQuery(ctx.url, []);
@@ -290,7 +261,6 @@ export async function myDecisionsHandler(ctx: Context): Promise<Response> {
 
 const REQUEST_KEYS = ["kind", "harness", "seat_id", "plan", "plan_label", "reason"];
 
-/** POST /v1/organizations/:org_id/decisions/requests: a new seat, a change of plan or a cancel of one of the caller's seats. */
 export async function requestDecisionHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await memberStore(ctx);
   strictQuery(ctx.url, []);
@@ -311,7 +281,6 @@ export async function requestDecisionHandler(ctx: Context): Promise<Response> {
   let plan: string | null = null;
   let planLabel: string | null = null;
   if (kind !== "cancel") {
-    // A change names the plan for the seat's harness, read from the seat itself.
     const forHarness = harness ?? (await seatHarness(store, orgId, seatId, ctx.caller.personId));
     if (!isSeatHarness(forHarness) || !isPlanFor(forHarness, body.plan)) throw badRequest(`body.plan: for ${forHarness}, one of ${isSeatHarness(forHarness) ? plansFor(forHarness).join(", ") : ""}`);
     plan = body.plan;
@@ -327,7 +296,6 @@ export async function requestDecisionHandler(ctx: Context): Promise<Response> {
   return json(201, { decision: made });
 }
 
-/** The harness of one of the caller's open seats; someone else's or an ended one is not found. */
 async function seatHarness(store: ReturnType<typeof storeFor>, orgId: string, seatId: string | null, personId: string): Promise<string> {
   const mine = await answered<"myDecisions">(store.myDecisions(orgId, personId));
   const seat = mine.seats.find((row) => row.seat_id === seatId);
@@ -335,7 +303,6 @@ async function seatHarness(store: ReturnType<typeof storeFor>, orgId: string, se
   return seat.harness;
 }
 
-/** POST /v1/organizations/:org_id/decisions/:decision_id:withdraw: the caller's own open request. */
 export async function withdrawDecisionHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await memberStore(ctx);
   strictQuery(ctx.url, []);

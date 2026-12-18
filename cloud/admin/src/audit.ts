@@ -1,8 +1,3 @@
-/**
- * Every action an audit row may carry, the same list as `AUDIT_ACTIONS` in
- * `cloud/src/audit.ts` (a test reads that file and compares), with what each
- * one means in words.
- */
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "organization.create": "Created the organization",
   "organization.rename": "Renamed the organization",
@@ -94,7 +89,6 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_ACTION_LABELS);
 
-/** A UTC day (`YYYY-MM-DD`) as the API's bound: its first moment, or the next day's for `to`. */
 export function dayBound(day: string, end: boolean): string | undefined {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return undefined;
   const start = Date.parse(`${day}T00:00:00.000Z`);

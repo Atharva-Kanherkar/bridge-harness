@@ -1,11 +1,3 @@
-/**
- * Writes testing/fixtures/org-playbooks/eval-contexts.json: the 8 contexts the
- * gated playbook eval (bridge-core `org_playbooks_eval`) hands a real harness.
- * Each digest is rendered by the cloud's own `renderPlaybookDigest`, and
- * cloud/test/playbook-context.test.ts fails when a stored digest drifts from it.
- *
- *   bun cloud/scripts/playbook-eval-contexts.ts
- */
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { renderPlaybookDigest, type PlaybookFigures } from "../src/playbook-context";
@@ -34,12 +26,9 @@ const session = (label: string, repo: string, turns: number, failures: number, o
 
 interface EvalCase {
   name: string;
-  /** What the context plants, for a reader of the eval's table. */
   planted: string;
   figures: PlaybookFigures;
-  /** Labels one of which a proposal should cite; null where nothing is planted. */
   cite: string[] | null;
-  /** Whether `none` is a good answer. */
   none_ok: boolean;
 }
 

@@ -10,13 +10,11 @@ fn install() -> (tempfile::TempDir, Arc<BridgeCore>) {
     (dir, core)
 }
 
-/// Turned on, with a listener reported on `port`.
 fn listening(core: &BridgeCore) {
     save_settings(core, &PhoneLinkSettings { enabled: true, port: DEFAULT_PORT }).unwrap();
     core.phone_link.report(Some(DEFAULT_PORT), None);
 }
 
-/// A real handshake against the core's host key, as the listener runs it.
 fn session(core: &BridgeCore) -> Bytes32 {
     let host = host_key(core).unwrap();
     let client = ClientHandshake::new(&mut OsRng, host.public_key(), LinkContext::direct()).unwrap();
@@ -58,7 +56,6 @@ fn off_by_default_and_settings_round_trip_without_syncing() {
     assert!(host_key::path(&crate::acp_agents::data_dir(&core)).exists());
     assert!(save_settings(&core, &PhoneLinkSettings { enabled: true, port: 80 }).is_err());
 
-    // Stored beside the companion settings, outside every synced table.
     let db = core.db.lock().unwrap();
     let kind: String = db.query_row("SELECT kind FROM configuration_entries WHERE kind='phone_link'", [], |row| row.get(0)).unwrap();
     assert_eq!(kind, "phone_link");
@@ -118,8 +115,6 @@ fn an_offer_carries_the_host_key_and_stores_only_the_tickets_hash() {
     let (_dir, core) = install();
     listening(&core);
     if status(&core).unwrap().endpoints.is_empty() {
-        // A machine with no private address (some CI runners) cannot make
-        // an offer; the refusal is the behaviour under test there.
         assert!(create_offer(&core).err().unwrap().to_string().contains("no address"));
         return;
     }
@@ -144,7 +139,6 @@ fn an_offer_carries_the_host_key_and_stores_only_the_tickets_hash() {
     assert!(!dump.contains(&offer.ticket));
 }
 
-/// Registry behaviour, without needing a network address for the offer.
 fn offer_row(core: &BridgeCore, device_id: &str, expires_in: i64) -> String {
     let (ticket, hash) = new_ticket(&mut OsRng);
     let now = now_ms();
@@ -193,12 +187,10 @@ fn refusals_say_only_what_the_presenter_may_know() {
     listening(&core);
     let key = DeviceKey::generate(&mut OsRng);
 
-    // Unknown device.
     let mut stranger = manual_offer(&core, "dev-x", 60_000);
     stranger.device_id = "nobody".into();
     assert_eq!(rejected(redeem(&core, &stranger, &key)), RejectCode::UnknownDevice);
 
-    // Wrong ticket on an expired offer: the expiry is not revealed.
     let mut expired = manual_offer(&core, "dev-old", -1);
     let real_ticket = expired.ticket.clone();
     expired.ticket = new_ticket(&mut OsRng).0;
@@ -206,19 +198,16 @@ fn refusals_say_only_what_the_presenter_may_know() {
     expired.ticket = real_ticket;
     assert_eq!(rejected(redeem(&core, &expired, &key)), RejectCode::TicketExpired);
 
-    // A proof over another session.
     let offer = manual_offer(&core, "dev-b", 60_000);
     let th = session(&core);
     let other = session(&core);
     let request = AuthRequest::ticket(&key, &other, &offer.device_id, &offer.ticket, "Phone", PHONE_API_VERSION);
     assert_eq!(rejected(sign_in(&core, &request, &th)), RejectCode::BadProof);
 
-    // A device key that is not the paired one.
     assert_eq!(redeem(&core, &offer, &key).unwrap(), "dev-b");
     let impostor = DeviceKey::generate(&mut OsRng);
     assert_eq!(rejected(again(&core, "dev-b", &impostor)), RejectCode::BadProof);
 
-    // An offer nobody redeemed has no key to prove.
     let _ = manual_offer(&core, "dev-c", 60_000);
     assert_eq!(rejected(again(&core, "dev-c", &key)), RejectCode::UnknownDevice);
 }
@@ -232,7 +221,6 @@ fn a_new_offer_cancels_the_unredeemed_one() {
     let second = manual_offer(&core, "dev-2", 60_000);
     assert_eq!(rejected(redeem(&core, &first, &key)), RejectCode::UnknownDevice);
     assert_eq!(redeem(&core, &second, &key).unwrap(), "dev-2");
-    // Pairing survives the next offer.
     let _ = manual_offer(&core, "dev-3", 60_000);
     assert_eq!(again(&core, "dev-2", &key).unwrap(), "dev-2");
 }
@@ -246,14 +234,12 @@ fn a_cancelled_offer_and_one_left_when_the_link_turns_off_stop_working() {
     cancel_offer(&core, "dev-c").unwrap();
     assert_eq!(rejected(redeem(&core, &cancelled, &key)), RejectCode::UnknownDevice);
 
-    // A cancel aimed at a paired phone leaves it paired; a second cancel is fine.
     let paired = manual_offer(&core, "dev-p", 60_000);
     redeem(&core, &paired, &key).unwrap();
     cancel_offer(&core, "dev-p").unwrap();
     cancel_offer(&core, "dev-c").unwrap();
     assert_eq!(again(&core, "dev-p", &key).unwrap(), "dev-p");
 
-    // Off and on again inside the ten minutes: the code left on screen is dead.
     let left = manual_offer(&core, "dev-l", 60_000);
     save_settings(&core, &PhoneLinkSettings { enabled: false, port: DEFAULT_PORT }).unwrap();
     listening(&core);

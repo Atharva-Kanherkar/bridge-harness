@@ -7,12 +7,6 @@ import { useLook } from "@/components/ui/look";
 import { useLatest } from "../useLatest";
 import { useNoticePlace } from "./NoticeTray";
 
-// The one card every toast draws: an icon, a body that opens what it is about,
-// an optional action area, and the X. In a chat it is a glass card; on an app
-// screen it is a line across the page, under the toolbar. It also owns the
-// timer, so every kind expires the same way.
-
-/** Toasts of one kind shown at once; the rest are counted, not stacked. */
 export const TOASTS_SHOWN = 3;
 
 export function ToastCard({
@@ -30,31 +24,22 @@ export function ToastCard({
   style,
 }: {
   toastKey: string;
-  /** A fresh occurrence of the same key restarts the timer. */
   firedAt?: number;
-  /** How long it stays once shown; `null` until the person dismisses it. */
   durationMs: number | null;
   onDismiss: (key: string) => void;
   icon: ReactNode;
   body: ReactNode;
-  /** The body button's accessible name, "<headline> — <where it goes>". */
   openLabel?: string;
-  /** Without it the body is plain text. */
   onOpen?: () => void;
   footer?: ReactNode;
-  /** The class that animates it in. */
   entrance?: string;
   className?: string;
   style?: CSSProperties;
 }) {
-  // Parents recreate `onDismiss` on every render (App's git poll renders every
-  // few seconds), which is not a reason to restart the timer. Only a new key
-  // or occurrence is.
   const onDismissRef = useLatest(onDismiss);
   const app = useLook() === "app";
   const { ref, folded } = useNoticePlace<HTMLDivElement>();
   useEffect(() => {
-    // A folded notice gets its full time once it is shown.
     if (durationMs === null || folded) return;
     const timer = window.setTimeout(() => onDismissRef.current(toastKey), durationMs);
     return () => window.clearTimeout(timer);
@@ -100,14 +85,11 @@ export function ToastCard({
   </div>;
 }
 
-/** One kind's toasts, stacked: cards at the right edge in a chat, lines on an
- *  app screen. */
 export function ToastGroup({ label, children }: { label?: string; children: ReactNode }) {
   const app = useLook() === "app";
   return <div role={label ? "region" : undefined} aria-label={label} className={app ? "flex flex-col" : "pointer-events-none flex flex-col items-end gap-2"}>{children}</div>;
 }
 
-/** The count of toasts of one kind waiting behind the shown ones. */
 export function ToastOverflow({ count }: { count: number }) {
   const app = useLook() === "app";
   if (count <= 0) return null;

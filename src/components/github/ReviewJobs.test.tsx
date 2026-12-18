@@ -53,19 +53,16 @@ describe("ReviewJobs", () => {
     expect(posted.textContent).toContain("1 critical");
     expect(posted.querySelector("a")!.getAttribute("href")).toBe("https://github.com/o/r/pull/7#pullrequestreview-1");
 
-    // A job started elsewhere appears, newest first, and moves on as it runs.
     emit(reviewJob({ id: "new", status: "queued", createdAt: "2026-11-24T10:00:00.000Z" }));
     expect([...host!.querySelectorAll("[data-review-job]")].map(item => item.getAttribute("data-review-job"))).toEqual(["new", "old"]);
     expect(row("new")!.textContent).toContain("Queued");
     emit(reviewJob({ id: "new", status: "reviewing", harnesses: ["claude", "codex"] }));
     expect(row("new")!.textContent).toContain("Reviewing");
     expect(row("new")!.textContent).toContain("Codex");
-    // Another PR's job, or another workspace's, never shows here.
     emit(reviewJob({ id: "elsewhere", number: 8 }));
     emit(reviewJob({ id: "other-workspace", workspaceId: "w2" }));
     expect(row("elsewhere")).toBeNull();
     expect(row("other-workspace")).toBeNull();
-    // A draft opens its triage.
     await act(async () => { emit(reviewJob({ id: "new", status: "drafted" })); await flush(); });
     expect(host!.querySelector('[data-review-draft="new"]')).not.toBeNull();
   });
@@ -117,7 +114,6 @@ describe("ReviewJobs", () => {
     expect(row("done")!.textContent).toContain("just now");
     await act(async () => { vi.advanceTimersByTime(3 * 60 * 60 * 1000); await flush(); });
     expect(row("done")!.textContent).toContain("3h ago");
-    // The review began two hours ago; the post did not.
     emit(reviewJob({ id: "posting", status: "posting", startedAt: "2026-11-24T10:01:10.000Z", createdAt: "2026-11-24T10:01:10.000Z" }));
     expect(row("posting")!.textContent).toContain("Posting");
     expect(row("posting")!.textContent).not.toMatch(/\d+[hms]/);
@@ -130,7 +126,6 @@ describe("ReviewJobs", () => {
     vi.spyOn(bridgeApi, "getReview").mockImplementation(async id => emptyDetail(reviewJob({ id, status: "drafted" })));
     await mount(<ReviewJobs workspaceId="w" number={7} />);
     await act(async () => { emit(reviewJob({ id: "j", status: "drafted" })); await flush(); });
-    // The list read the job a moment before it drafted.
     await act(async () => { resolve({ jobs: [reviewJob({ id: "j", status: "reviewing" }), reviewJob({ id: "older", status: "posted", createdAt: "2026-11-24T08:00:00.000Z" })] }); await flush(); });
     expect(row("j")!.textContent).toContain("Draft ready");
     expect(row("older"), "the list still fills in what no event touched").not.toBeNull();

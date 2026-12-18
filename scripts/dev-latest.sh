@@ -1,12 +1,4 @@
 #!/bin/sh
-# One-command dev loop: pull latest main, install deps if the lockfile
-# changed, and launch the Tauri app in dev mode. Refuses to run on a dirty
-# working tree instead of stashing, so local work never gets silently
-# clobbered by the pull.
-#
-# Use this for iterating on Bridge code, not as a daily driver: dev builds keep
-# workspace crates unoptimized (~20x slower JSON encoding than release). For
-# day-to-day use, run a release bundle (see docs/latency.md).
 set -eu
 
 case "${1:-}" in

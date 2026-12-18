@@ -12,25 +12,17 @@ import { clsx as cn } from "clsx";
 import { RowButton } from "@/components/ui/row";
 import { useResetOnChange } from "../../useResetOnChange";
 
-// A trail at a glance, from wherever a chat names its trail: the sidebar row's
-// trail button and the chat header's trail chip. It opens on hover or focus
-// after a beat, so passing over the sidebar never flashes one.
-
 const LATEST = 4;
 const OPEN_ITEMS = 2;
 
-// The last detail read per trail: a second look paints at once and reads
-// again behind it, the way a reload keeps the last data on screen.
 const lastRead = new Map<string, TrailDetail>();
 
-/** For tests: forget what earlier peeks read. */
 export function resetTrailPeekCache() {
   lastRead.clear();
 }
 
 type Read = { detail: TrailDetail | null; failed: boolean };
 
-/** Read the trail's stored detail (no GitHub refresh) while the card is open. */
 function useTrailDetail(trailId: string, open: boolean, updatedAt: string): Read {
   const [read, setRead] = useState<Read>(() => ({ detail: lastRead.get(trailId) ?? null, failed: false }));
   useResetOnChange([trailId, open, updatedAt], () => { if (open) setRead({ detail: lastRead.get(trailId) ?? null, failed: false }); });
@@ -48,7 +40,6 @@ function useTrailDetail(trailId: string, open: boolean, updatedAt: string): Read
   return read;
 }
 
-/** The card's body: a compressed trail page. Exported so it renders without the hover. */
 export function TrailPeekCard({ trail, detail, failed, onOpen }: {
   trail: TrailSummary;
   detail: TrailDetail | null;
@@ -148,14 +139,8 @@ export function TrailPeekCard({ trail, detail, failed, onOpen }: {
   );
 }
 
-/**
- * Wraps a trigger (a button) so hovering or focusing it shows the trail's
- * card. The trigger keeps its own click; "Open trail" in the card calls
- * `onOpen` and closes it.
- */
 export function TrailPeek({ trail, trigger, onOpen, side = "right", align = "start", delay = 350 }: {
   trail: TrailSummary;
-  /** The element that opens the card: a `<button>`; it keeps its own props and click. */
   trigger: ReactElement;
   onOpen: (trailId: string) => void;
   side?: "top" | "right" | "bottom" | "left";
@@ -166,7 +151,6 @@ export function TrailPeek({ trail, trigger, onOpen, side = "right", align = "sta
   const read = useTrailDetail(trail.id, open, trail.updatedAt);
   return (
     <PreviewCard.Root open={open} onOpenChange={setOpen}>
-      {/* The trigger's own click (open the trail) goes elsewhere: the card goes with it. */}
       <PreviewCard.Trigger render={trigger} delay={delay} closeDelay={150} onClick={() => setOpen(false)} />
       <PreviewCard.Portal>
         <PreviewCard.Positioner side={side} align={align} sideOffset={8} collisionPadding={8} className="z-50">

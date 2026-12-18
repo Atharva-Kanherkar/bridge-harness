@@ -24,8 +24,6 @@ const STATUS_OPTIONS: Option[] = (["all", "active", "waiting", "failed"] as Chat
 function groupByOptions(allowProject: boolean): Option[] {
   const ids: ChatGroupBy[] = allowProject
     ? ["date", "project", "agent", "status", "none"]
-    // Nothing in Home has a project, so grouping by one would offer a single
-    // "No project" bucket and call it a grouping.
     : ["date", "agent", "status", "none"];
   return ids.map(id => ({ id, label: CHAT_GROUP_BY_LABELS[id] }));
 }
@@ -34,14 +32,11 @@ const SORT_BY_OPTIONS: Option[] = (["recency", "name", "manual"] as ChatSortBy[]
 const ALL_LABEL = "All";
 
 const MENU_WIDTH = 190;
-/** Enough to keep the tallest panel (Group by, five options) on screen. */
 const MENU_HEIGHT_ESTIMATE = 210;
 
 export type SidebarFilterMenuProps = {
   view: ChatView;
-  /** Harnesses present in the unfiltered list, for the Agent panel. */
   agents: Option[];
-  /** False in Home, where no chat has a project to group by. */
   allowProjectGrouping: boolean;
   onChange: (view: ChatView) => void;
 };
@@ -50,7 +45,6 @@ export function SidebarFilterMenu({ view, agents, allowProjectGrouping, onChange
   const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: MENU_HEIGHT_ESTIMATE });
   const [panel, setPanel] = useState<Panel>("root");
 
-  // Reopening always starts at the top level rather than wherever it was left.
   useResetOnChange([menu.open], () => { if (!menu.open) setPanel("root"); });
 
   const agentLabel = view.agent === "all"

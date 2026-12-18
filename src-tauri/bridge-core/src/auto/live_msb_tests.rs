@@ -1,14 +1,3 @@
-//! Live microsandbox E2E tests for unattended Auto sandbox runs.
-//!
-//! Ignored by default because they boot a real `msb` VM and install packages
-//! over `EgressPolicy::guardrail()`. Run manually on Apple Silicon macOS or
-//! Linux KVM with `msb` on `PATH`:
-//!
-//! ```sh
-//! BRIDGE_FACTORY_LIVE_MSB=1 cargo test --manifest-path src-tauri/Cargo.toml \
-//!   -p bridge-core --lib -- --ignored auto::live_msb_tests
-//! ```
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -839,8 +828,6 @@ mod harness_e2e {
             run_live_feature("antigravity", None, secrets, &executor, "agy");
             return;
         }
-        // Without GEMINI_API_KEY, still verify real agy install + version + ledger capture
-        // + PipedShellInstall flag + clean non-hanging headless auth failure inside msb.
         let base_ref = std::env::var(BASE_ENV).unwrap_or_else(|_| "master".into());
         let slug_str = std::env::var(SLUG_ENV)
             .unwrap_or_else(|_| "Atharva-Kanherkar/anime-vocab-coach".into());

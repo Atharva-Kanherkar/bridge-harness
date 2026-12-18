@@ -1,5 +1,3 @@
-//! Approved, durable append proposals for Bridge-owned shared role guidance.
-
 use crate::{
     prompt_compiler::PromptCompiler,
     prompt_mutation_policy::{self, PromptMutationDecision},
@@ -47,7 +45,6 @@ impl PromptMutationRequest {
         if self.rationale.trim().is_empty() || self.rationale.len() > MAX_RATIONALE_BYTES {
             return invalid("Prompt change rationale must be nonempty and at most 4 KiB");
         }
-        // Rationale is durable and visible as well; don't persist secret material.
         PromptCompiler::new("prompt_change")
             .stable_section("guidance", &self.guidance)
             .stable_section("rationale", &self.rationale)
@@ -78,8 +75,6 @@ pub struct ParsedPromptMutation {
     pub visible_text: String,
 }
 
-/// Only an unquoted, top-level, exact control fence is executable. Examples
-/// nested inside other markdown fences and block quotes are ordinary content.
 pub fn parse_assistant_control(text: &str) -> Result<Option<ParsedPromptMutation>, BridgeError> {
     let mut ordinary_fence: Option<(u8, usize)> = None;
     let mut control_start = None;
@@ -274,8 +269,6 @@ pub fn propose(
     validate_identifier(actor_session_id, "actor session")?;
     validate_identifier(actor_turn_id, "actor turn")?;
     let tx = db.unchecked_transaction()?;
-    // Replays are looked up before liveness checks: a completed control turn
-    // may be redelivered, but its immutable request cannot acquire new power.
     if let Some(existing) = for_turn(&tx, actor_session_id, actor_turn_id)? {
         let stored: String = tx.query_row(
             "SELECT request_json FROM prompt_mutation_proposals WHERE id=?1",
@@ -534,9 +527,6 @@ fn resolution_payload(proposal: &PromptMutationProposal, reason: &str) -> Value 
     payload
 }
 
-/// Settle before workspace deletion removes its approval cards and sessions.
-/// The immutable proposal plus durable event remain after forest cleanup, and
-/// archived requests cannot permanently consume the pending-proposal budget.
 pub(crate) fn deny_pending_for_workspace_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,

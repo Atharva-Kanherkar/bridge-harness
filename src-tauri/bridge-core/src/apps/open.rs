@@ -1,28 +1,3 @@
-//! Opening a locked personal app, and every call its view makes.
-//!
-//! An open has an owner, stored with it:
-//! - a **chat**: `apps_open` binds one chat to one exact locked version (its
-//!   content hash) and the model's prefill. Reads follow the chat's access
-//!   mode, and the chat's own process may carry calls;
-//! - a **Surface**: the person opened the app from the Store or the launcher
-//!   (`apps/open_personal_app_surface`, a protocol method only the Bridge UI
-//!   calls; no MCP tool reaches it). Reads are allowed, calls never ride a
-//!   chat's process, and there is at most one per app.
-//!
-//! A caller names the owner by passing a session id or none, and it must equal
-//! the stored one, so no caller can pick the more permissive owner. Every open
-//! carries the app's generation; a deleted and recreated app is a new
-//! generation, and old opens never attach to it. The card reloads that binding, never the model's
-//! tool input. Each call from the view comes back here, where the binding,
-//! the hash and the allowlist are rechecked:
-//! - a read goes through the router (access mode, current annotations);
-//! - a write never runs on its first call. Its arguments are canonicalized
-//!   once and held behind a single-use token; the card shows exactly that
-//!   canonical JSON, and approving sends exactly it, parsed back;
-//! - anything else is refused.
-//!
-//! Every call leaves one ledger row, never with arguments or results.
-
 use super::{
     personal::{self, LockedVersion},
     registry,
@@ -38,9 +13,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// How long an approval sheet's token stays good.
 pub const APPROVAL_TTL_SECS: i64 = 600;
-/// How many locked apps the `apps_open` description names.
 pub const LISTED_APPS: usize = 20;
 const MAX_PREFILL_BYTES: usize = 32 * 1024;
 const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
@@ -64,8 +37,6 @@ pub fn install_store(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Migration 84: opens get an owner and a generation, and every locked app a
-/// generation. Pending approvals are dropped; they live ten minutes at most.
 pub fn install_owners(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS personal_app_generations(
@@ -97,8 +68,6 @@ pub fn install_owners(tx: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The locked apps a chat's `apps_open` description names: id, name, intent.
-/// Apps that are off are left out.
 pub fn listing(db: &Db) -> Result<Vec<Value>, BridgeError> {
     Ok(personal::list(db)?
         .into_iter()
@@ -138,7 +107,6 @@ fn connection(manifest: &personal::Manifest) -> Connection {
     }
 }
 
-/// A version whose stored content still hashes to its recorded hash.
 fn verified(version: LockedVersion) -> Result<LockedVersion, BridgeError> {
     personal::validate(&version.manifest).map_err(invalid)?;
     if personal::content_hash(&version.manifest) != version.content_hash {
@@ -147,7 +115,6 @@ fn verified(version: LockedVersion) -> Result<LockedVersion, BridgeError> {
     Ok(version)
 }
 
-/// `bridge.apps_open`: bind this chat to the app's latest locked version.
 pub fn create(core: &Arc<BridgeCore>, session: &str, args: Value) -> Result<Value, BridgeError> {
     if !super::draft::eligible(&*core.try_db()?, session)? {
         return Err(invalid("Personal apps need a top-level chat in Claude Code, Codex, OpenCode or Cursor"));
@@ -183,8 +150,6 @@ pub fn create(core: &Arc<BridgeCore>, session: &str, args: Value) -> Result<Valu
     }))
 }
 
-/// The latest locked, hash-verified version of an app that is on, its current
-/// generation, and proof its server is connected for `caller` to open it.
 fn openable(core: &Arc<BridgeCore>, app_id: &str, caller: Caller<'_>) -> Result<(LockedVersion, String), BridgeError> {
     let (version, generation) = {
         let db = core.try_db()?;
@@ -212,16 +177,12 @@ fn openable(core: &Arc<BridgeCore>, app_id: &str, caller: Caller<'_>) -> Result<
 const TURNED_OFF: &str = "This app is turned off. Turn it on in the Store to use it";
 const DELETED: &str = "This app was deleted";
 
-/// `apps/open_personal_app_surface`: the person opens an app themselves. It
-/// replaces the app's previous Surface open, and with it any write waiting
-/// on that open.
 pub fn open_surface(core: &Arc<BridgeCore>, app_id: &str) -> Result<PersonalAppSurfaceOpen, BridgeError> {
     personal::validate_id(app_id).map_err(invalid)?;
     let (version, generation) = openable(core, app_id, Caller::Surface)?;
     let open_id = uuid::Uuid::new_v4().to_string();
     let db = core.try_db()?;
     let tx = db.unchecked_transaction()?;
-    // The app may have been turned off or deleted while its server was asked.
     if personal::generation(&tx, app_id)?.as_deref() != Some(generation.as_str()) {
         return Err(invalid(DELETED));
     }
@@ -238,10 +199,6 @@ pub fn open_surface(core: &Arc<BridgeCore>, app_id: &str) -> Result<PersonalAppS
     Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash })
 }
 
-/// `apps/open_page_app_block`: the person's own app in one block of their
-/// page (A9). A Surface open in every rule but two: there is one per block,
-/// replacing that block's earlier one, and it never replaces the Store's.
-/// Without `snapshot`, any reads kept for the block are deleted.
 pub fn open_page_block(core: &Arc<BridgeCore>, p: &OpenPageAppBlockParams) -> Result<PersonalAppSurfaceOpen, BridgeError> {
     personal::validate_id(&p.app_id).map_err(invalid)?;
     let id_like = |text: &str| (1..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
@@ -280,7 +237,6 @@ pub fn open_page_block(core: &Arc<BridgeCore>, p: &OpenPageAppBlockParams) -> Re
     Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash })
 }
 
-/// One open, its page-block row and any write waiting on it.
 fn drop_open(db: &Db, open_id: &str) -> Result<(), BridgeError> {
     db.execute("DELETE FROM personal_app_write_approvals WHERE open_id=?1", [open_id])?;
     db.execute("DELETE FROM personal_app_page_opens WHERE open_id=?1", [open_id])?;
@@ -288,7 +244,6 @@ fn drop_open(db: &Db, open_id: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The Store's Surface open of an app, leaving its page-block opens.
 fn remove_store_surface(db: &Db, app_id: &str) -> Result<(), BridgeError> {
     let pages = "SELECT open_id FROM personal_app_page_opens";
     db.execute(
@@ -299,10 +254,6 @@ fn remove_store_surface(db: &Db, app_id: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// `apps/close_personal_app_surface`: the pane closed. `true` when it was open.
-/// It also closes a reader's open of someone else's app block
-/// ([`super::artifact_open`]): open ids are random and never shared, and the
-/// reader's block closes the same way a page block does.
 pub fn close_surface(db: &Db, open_id: &str) -> Result<bool, BridgeError> {
     if super::artifact_open::close(db, open_id)? {
         return Ok(true);
@@ -318,8 +269,6 @@ pub fn close_surface(db: &Db, open_id: &str) -> Result<bool, BridgeError> {
     Ok(removed)
 }
 
-/// Surface opens (page blocks' included) and their pending writes, for one
-/// app or (at daemon start) all of them.
 pub fn remove_surfaces(db: &Db, app_id: Option<&str>) -> Result<(), BridgeError> {
     db.execute(
         "DELETE FROM personal_app_write_approvals WHERE open_id IN
@@ -331,9 +280,6 @@ pub fn remove_surfaces(db: &Db, app_id: Option<&str>) -> Result<(), BridgeError>
     Ok(())
 }
 
-/// The app was turned off: every write waiting on it is revoked and its
-/// Surface open closed, in the caller's transaction. Chat opens stay, and
-/// are refused until it is on again.
 pub fn revoke_app(db: &Db, app_id: &str) -> Result<(), BridgeError> {
     db.execute(
         "DELETE FROM personal_app_write_approvals WHERE open_id IN (SELECT open_id FROM personal_app_opens WHERE app_id=?1)",
@@ -352,7 +298,6 @@ struct Opened {
     prefill: Option<Value>,
 }
 
-/// The app an open is for must still be this generation and on.
 fn still_usable(db: &Db, app_id: &str, generation: &str) -> Result<(), BridgeError> {
     if personal::generation(db, app_id)?.as_deref() != Some(generation) {
         return Err(invalid(DELETED));
@@ -415,7 +360,6 @@ pub(super) fn digest(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
 }
 
-/// One call from an opened app's view.
 pub fn call(core: &Arc<BridgeCore>, p: &CallPersonalAppToolParams) -> Result<PersonalAppCallResult, BridgeError> {
     let owner = caller(p.session_id.as_deref());
     let opened = load(&*core.try_db()?, owner, &p.open_id, &p.content_hash)?;
@@ -426,7 +370,6 @@ pub fn call(core: &Arc<BridgeCore>, p: &CallPersonalAppToolParams) -> Result<Per
     if manifest.reads.contains(&p.tool) {
         check_arguments(&p.arguments)?;
         let result = router::read(core, owner, &connection, &p.tool, &p.arguments);
-        // A read changes nothing, so a read that errored simply failed.
         ledger("read", Outcome::of(&result, false));
         if let (Ok(value), Caller::Surface) = (&result, owner) {
             let kept = core.try_db().and_then(|db| super::published::record_read(&db, &p.open_id, &opened.version.app_id, &opened.version.content_hash, &p.tool, &p.arguments, value));
@@ -480,9 +423,6 @@ pub(super) fn check_arguments(arguments: &Value) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Hold one write behind a fresh token. The canonical JSON is computed once,
-/// here; it is what the sheet shows and what approving sends. A newer write
-/// from the same open replaces an older pending one.
 fn offer(core: &Arc<BridgeCore>, p: &CallPersonalAppToolParams, now: DateTime<Utc>) -> Result<(String, String), BridgeError> {
     let canonical = crate::mcp_apps::canonical_json(&p.arguments);
     let token = uuid::Uuid::new_v4().to_string();
@@ -497,12 +437,6 @@ fn offer(core: &Arc<BridgeCore>, p: &CallPersonalAppToolParams, now: DateTime<Ut
     Ok((token, canonical))
 }
 
-/// Use a token once: it must be this open's, this owner's and this tool's, be
-/// fresh, and hold arguments that still hash to their digest. The app must
-/// still be this generation and on, checked in the same transaction that
-/// uses the token, so turning it off or deleting it either comes first and
-/// refuses this, or comes after the write was already let through. Returns
-/// the arguments parsed from the stored canonical text.
 fn claim(db: &Db, p: &CallPersonalAppToolParams, token: &str, now: DateTime<Utc>) -> Result<Value, BridgeError> {
     let tx = db.unchecked_transaction()?;
     let row: Option<(String, String, String, String, String, String)> = tx
@@ -533,21 +467,14 @@ fn claim(db: &Db, p: &CallPersonalAppToolParams, token: &str, now: DateTime<Utc>
     serde_json::from_str(&arguments).map_err(|_| invalid("This approval is unreadable"))
 }
 
-/// What became of a call, as far as Bridge can know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// The server answered without an MCP error.
     Confirmed,
-    /// Refused before anything was sent, or the server answered `isError`.
     Failed,
-    /// Sending began and then the transport failed: it may have run.
     Unknown,
 }
 
 impl Outcome {
-    /// Adapters return a server's MCP error inside `Ok`, so `Ok` alone does
-    /// not mean it worked. `dispatched` is whether sending began (see
-    /// [`super::control::Dispatch`]): an `Err` before it sent nothing.
     pub fn of(result: &Result<Value, BridgeError>, dispatched: bool) -> Self {
         match result {
             Ok(value) if value.get("isError") == Some(&Value::Bool(true)) => Self::Failed,

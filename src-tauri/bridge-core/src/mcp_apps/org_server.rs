@@ -1,11 +1,3 @@
-//! The `bridge-org` MCP server (#1438): newline-delimited JSON-RPC 2.0 over
-//! stdio, run as `bridged --bridge-mcp-org` beside a chat's `bridge` server.
-//!
-//! It holds no data and no credentials. It reaches the core over the chat's
-//! loopback route and token, the same ones `bridge` uses: `GET org/tools` for
-//! what to list and `POST org/<tool>` for each call. The core calls Bridge
-//! Cloud as the signed-in person, so the cloud's access decides every answer.
-
 use std::io::{BufRead, Write};
 
 use serde_json::{json, Value};
@@ -27,13 +19,10 @@ fn failure(id: &Value, code: i64, message: &str) -> Value {
 }
 
 impl OrgServer {
-    /// A server that reaches the core through `core`, or lists nothing without it.
     pub fn new(core: Option<Box<dyn NotesTransport>>) -> Self {
         Self { core }
     }
 
-    /// The core's listing, or nothing when it cannot be asked: a tool that
-    /// would only fail is worse than no tool.
     fn listing(&self) -> Value {
         self.core
             .as_ref()
@@ -59,7 +48,6 @@ impl OrgServer {
         }
     }
 
-    /// Handle one JSON-RPC message. `None` for notifications.
     pub fn handle(&mut self, message: &Value) -> Option<Value> {
         let Some(object) = message.as_object() else {
             return Some(failure(&Value::Null, -32600, "expected a JSON-RPC request object"));
@@ -108,7 +96,6 @@ impl OrgServer {
         })
     }
 
-    /// Serve until EOF.
     pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
         for line in input.lines() {
             let line = line?;

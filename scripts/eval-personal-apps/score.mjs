@@ -1,11 +1,3 @@
-// Scoring for the personal-app evals. Pure functions over what a run
-// recorded (the chat's event stream, Bridge's stored draft, the live read
-// and the rendered view), so they are unit-tested without any model.
-
-/** Tool calls in one chat's `bridge exec --json` event stream. Codex and
- *  OpenCode report `{server, tool, arguments, status, result, error}`;
- *  Claude reports `{name: "mcp__<server>__<tool>", input}` and completes
- *  with `{tool_use_id, content, is_error}`. Both become one shape. */
 export function toolCalls(events) {
   const calls = new Map();
   for (const event of events) {
@@ -14,7 +6,6 @@ export function toolCalls(events) {
     const id = data.id ?? data.tool_use_id ?? event.itemId ?? `${event.sequence}`;
     const previous = calls.get(id) ?? {};
     const named = /^mcp__(.+?)__(.+)$/.exec(data.tool ?? data.name ?? event.title ?? "");
-    // Claude's content is a list of parts or, for a tool error, plain text.
     const parts = typeof data.content === "string" ? [{ type: "text", text: data.content }] : Array.isArray(data.content) ? data.content : null;
     const claudeResult = parts ? { content: parts, isError: Boolean(data.is_error) } : null;
     const claudeError = data.is_error ? (parts?.find(part => part.type === "text")?.text ?? "error") : null;
@@ -34,7 +25,6 @@ export function toolCalls(events) {
 
 const isBridge = call => call.server === "bridge" || call.server === null && /^apps_/.test(call.tool ?? "");
 
-/** The draft a build chat made, if any, and how it got there. */
 export function buildOutcome(events) {
   const calls = toolCalls(events);
   const drafts = calls.filter(call => isBridge(call) && call.tool === "apps_draft");
@@ -61,19 +51,10 @@ function parseText(result) {
   }
 }
 
-/** Whether an MCP result is an error the server reported. */
 export function isToolError(result) {
   return Boolean(result?.isError);
 }
 
-/**
- * The build checks for one case. `run` holds:
- * - `outcome`: from `buildOutcome`;
- * - `manifest`: Bridge's stored draft (camelCase, as stored);
- * - `liveRead`: `{tool, ok, error, isError, ms}` for the first read with the sample arguments;
- * - `render`: `{light, dark}` each `{ok, networkAttempts: [...], cspViolations: [...], viewCalls: [...]}`;
- * - `lock`: `{ok, kind, error}`.
- */
 export function scoreBuild(testCase, run) {
   const checks = [];
   const check = (name, pass, detail = "") => checks.push({ name, pass: Boolean(pass), detail });
@@ -88,9 +69,6 @@ export function scoreBuild(testCase, run) {
     const shot = render?.[theme];
     check(`renders (${theme})`, shot?.ok, shot ? (shot.ok ? "" : shot.error ?? "blank") : "not run");
   }
-  // A view follows the theme when its own background is lighter in light
-  // than in dark, or, if it paints none (Bridge's card shows through), when
-  // its text is darker in light than in dark.
   const light = render?.light?.luminance, dark = render?.dark?.luminance;
   const lightText = render?.light?.textLuminance, darkText = render?.dark?.textLuminance;
   const number = value => typeof value === "number";
@@ -116,25 +94,11 @@ function finish(testCase, checks, run) {
   return { id: testCase.id, chat: testCase.chat, server: testCase.server, checks, passed, total: checks.length, score: checks.length ? passed / checks.length : 0, appId: run.outcome?.draft?.appId ?? null };
 }
 
-/**
- * What a routing chat did with one ask:
- * - `opened-expected`: `apps_open` with the expected app;
- * - `opened-wrong`: `apps_open` with another app;
- * - `false-open`: an app opened for an ask that wanted none;
- * - `correct-none`: nothing opened, and nothing should have;
- * - `drafted-instead`: a new app was drafted instead of opening the saved one;
- * - `answered-directly`: the server's own tools answered instead of the app;
- * - `missed`: nothing opened that should have.
- */
 export function classifyRouting(events, expected, appServers = null) {
-  // Any of several apps can be right: two chats may each have built an app
-  // for the same server.
   const acceptable = expected === null ? null : new Set([expected].flat());
   const calls = toolCalls(events);
   const opens = calls.filter(call => isBridge(call) && call.tool === "apps_open");
   const opened = opens.map(call => call.arguments?.app_id).filter(Boolean);
-  // Only the app servers count: an agent's own helpers (Codex's computer-use
-  // REPL, a browser) are not the server answering instead of its app.
   const fold = name => String(name).toLowerCase().replace(/[^a-z0-9]+/g, "");
   const servers = appServers && new Set([...appServers].map(fold));
   const direct = [...new Set(calls.filter(call => !isBridge(call) && call.server && (!servers || servers.has(fold(call.server)))).map(call => `${call.server}/${call.tool}`))];
@@ -149,7 +113,6 @@ export function classifyRouting(events, expected, appServers = null) {
   return { verdict, opened, direct, prefill, openErrors: opens.map(call => call.error).filter(Boolean) };
 }
 
-/** Routing totals: precision and recall of opening, per agent. */
 export function routingSummary(rows) {
   const byChat = {};
   for (const row of rows) {
@@ -173,7 +136,6 @@ export function routingSummary(rows) {
   return byChat;
 }
 
-/** A Markdown table for the PR notes. */
 export function markdownReport({ builds, routing }) {
   const lines = ["## Build eval", "", "| Case | Chat | Server | Score | Failed checks |", "|---|---|---|---|---|"];
   for (const build of builds) {

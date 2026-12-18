@@ -1,18 +1,3 @@
-//! Durable launch ledger for provider child processes.
-//!
-//! Rust destructors do not run when a supervisor is SIGKILLed, crashes, or is
-//! an aborted test binary, so any child spawned by that supervisor survives
-//! re-parented to PID 1. The session table's adapter claims (migration 12)
-//! cover exactly one process per session row; discovery and control servers
-//! were never registered anywhere. This module records every such launch in a
-//! file per child under `<data_dir>/process-ledger/` the moment it is spawned,
-//! removes the file on verified stop, and reaps survivors at the next boot.
-//!
-//! The reaper fails closed twice over: an entry is only acted on when its
-//! recorded supervisor is verifiably gone, and a kill is only issued when the
-//! live child's identity (`ps` start time + command) matches the recorded one
-//! exactly. PID reuse therefore clears the entry without a kill.
-
 use crate::{adapters, diagnostics, BridgeError};
 use chrono::Utc;
 use rusqlite::{params, Connection};
@@ -20,9 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-/// Where launch records live. A lock rather than a `OnceLock` because
-/// [`crate::BridgeCore::boot`] can run more than once in a process and the
-/// most recent boot owns the ledger.
 static LEDGER_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 const RECORD_SCHEMA_VERSION: u32 = 1;
@@ -53,9 +35,6 @@ pub struct LaunchRecord {
     pub created_at: String,
 }
 
-/// Removes its ledger file when dropped — the normal-stop half of the
-/// contract. Abnormal supervisor death skips the drop and leaves the file for
-/// boot recovery to act on.
 #[derive(Default)]
 pub struct LaunchGuard {
     path: Option<PathBuf>,
@@ -69,10 +48,6 @@ impl Drop for LaunchGuard {
     }
 }
 
-/// Record a freshly spawned child in the registered ledger. Best effort by
-/// design: an unregistered ledger or an unverifiable identity yields an empty
-/// guard rather than an error, because refusing to launch over bookkeeping
-/// would be worse than the leak the ledger exists to close.
 pub fn record_launch(kind: &str, label: &str, pid: u32) -> LaunchGuard {
     let Some(root) = ledger_root() else {
         return LaunchGuard::default();
@@ -114,13 +89,6 @@ pub fn record_launch_in_dir(root: &Path, kind: &str, label: &str, pid: u32) -> L
     LaunchGuard { path: Some(path) }
 }
 
-/// Record how long a harness took from child spawn to the readiness boundary
-/// it names, so cold-start regressions show up in logs without instrumenting
-/// every call site by hand. `boundary` is what was actually awaited — the
-/// harnesses do not all observe the same thing, and a number whose boundary is
-/// unstated is a number nobody can compare. Stderr, like every other
-/// diagnostic this app prints: the workspace installs no tracing subscriber,
-/// so a `tracing::info!` here would be discarded before it reached anyone.
 pub fn log_spawn_to_ready(harness: &str, boundary: &str, spawned_at: std::time::Instant) {
     diagnostics::record(&format!(
         "bridge: adapter spawn-to-ready harness={harness} boundary={boundary} elapsed_ms={}",
@@ -134,9 +102,6 @@ pub struct RecoveryOutcome {
     pub cleared: usize,
 }
 
-/// Reap ledgered children whose supervisor is gone. Called at boot, with the
-/// explicit directory rather than the process-global registration, before the
-/// adapter registry spawns anything new.
 pub fn recover_in_dir(db: &Connection, root: &Path) -> Result<RecoveryOutcome, BridgeError> {
     let mut outcome = RecoveryOutcome::default();
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -151,8 +116,6 @@ pub fn recover_in_dir(db: &Connection, root: &Path) -> Result<RecoveryOutcome, B
             .ok()
             .and_then(|bytes| serde_json::from_slice::<LaunchRecord>(&bytes).ok());
         let Some(record) = record else {
-            // Our directory, our schema: anything unreadable is a torn write
-            // from a dead supervisor, not evidence of a live child.
             let _ = std::fs::remove_file(&path);
             outcome.cleared += 1;
             continue;
@@ -162,8 +125,6 @@ pub fn recover_in_dir(db: &Connection, root: &Path) -> Result<RecoveryOutcome, B
             outcome.cleared += 1;
             continue;
         }
-        // Never touch a child whose recorded supervisor is still the process
-        // that recorded it — including ourselves after an in-process reboot.
         if record.supervisor_pid == std::process::id() {
             continue;
         }
@@ -171,11 +132,6 @@ pub fn recover_in_dir(db: &Connection, root: &Path) -> Result<RecoveryOutcome, B
         if supervisor_identity.as_deref() == Some(record.supervisor_identity.as_str()) {
             continue;
         }
-        // A `None` identity is how a dead supervisor looks — and also how a
-        // transient probe failure looks. Only a clean listing that shows the
-        // PID gone counts as dead; anything else keeps the entry for the next
-        // boot instead of risking a live supervisor's child. A differing
-        // identity is the PID verifiably reused, which is the supervisor gone.
         if supervisor_identity.is_none()
             && !process_is_verifiably_gone(record.supervisor_pid)
         {
@@ -188,8 +144,6 @@ pub fn recover_in_dir(db: &Connection, root: &Path) -> Result<RecoveryOutcome, B
                 let _ = std::fs::remove_file(&path);
                 outcome.killed += 1;
             } else {
-                // Keep the file so the next boot retries; a stuck process is
-                // not a reason to abort this one.
                 record_recovery_event(db, "process.orphan_kill_failed", &record)?;
             }
         } else {
@@ -203,9 +157,6 @@ pub fn recover_in_dir(db: &Connection, root: &Path) -> Result<RecoveryOutcome, B
     Ok(outcome)
 }
 
-/// True only when a clean `ps` run lists nothing for the PID. A probe that
-/// cannot run at all returns false, so callers treat the process as possibly
-/// alive and fail closed.
 fn process_is_verifiably_gone(pid: u32) -> bool {
     let Ok(output) = std::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "pid="])
@@ -240,10 +191,6 @@ fn record_recovery_event(
 
 pub const LEGACY_SWEEP_DISABLE_ENV: &str = "BRIDGE_SKIP_LEGACY_ORPHAN_SWEEP";
 
-/// Terminate `opencode serve` processes that predate the ledger: exact Bridge
-/// argv shape, re-parented to PID 1, and running from a Bridge checkout. This
-/// is the one-time remediation for orphans accumulated before this module
-/// existed; the ledger and the parent-death watchdog prevent new ones.
 #[cfg(unix)]
 pub fn sweep_legacy_opencode_orphans(db: &Connection) -> Result<usize, BridgeError> {
     if std::env::var_os(LEGACY_SWEEP_DISABLE_ENV).is_some() {
@@ -264,7 +211,6 @@ pub fn sweep_legacy_opencode_orphans(db: &Connection) -> Result<usize, BridgeErr
     let cwds = query_working_directories(candidates.iter().map(|(pid, _)| *pid));
     let mut killed = 0;
     for (pid, command) in candidates {
-        // No verifiable working directory means no kill.
         let Some(cwd) = cwds.get(&pid) else { continue };
         if !cwd_is_bridge_checkout(cwd) {
             continue;
@@ -286,8 +232,6 @@ pub fn sweep_legacy_opencode_orphans(_db: &Connection) -> Result<usize, BridgeEr
     Ok(0)
 }
 
-/// Pairs of (pid, command) for processes re-parented to PID 1 whose command
-/// line is exactly the shape Bridge spawns.
 fn parse_orphan_candidates(listing: &str) -> Vec<(u32, String)> {
     listing
         .lines()
@@ -303,9 +247,6 @@ fn parse_orphan_candidates(listing: &str) -> Vec<(u32, String)> {
         .collect()
 }
 
-/// Exactly `<path to an executable named opencode> serve --hostname 127.0.0.1
-/// --port <digits>` — anything else (extra flags, another hostname, another
-/// binary name) is not ours to touch.
 fn legacy_command_matches(command: &str) -> bool {
     let Some((executable, rest)) = command.split_once(" serve --hostname 127.0.0.1 --port ")
     else {
@@ -326,7 +267,6 @@ fn cwd_is_bridge_checkout(cwd: &str) -> bool {
         .any(|component| component.as_os_str() == "src-tauri")
 }
 
-/// Working directories for the given pids via one batched `lsof` call.
 #[cfg(unix)]
 fn query_working_directories(
     pids: impl Iterator<Item = u32>,
@@ -362,7 +302,6 @@ mod tests {
     use super::*;
     use std::process::{Command, Stdio};
 
-    /// Serializes tests that touch the process-global ledger root.
     static LEDGER_ROOT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn test_db() -> Connection {
@@ -415,8 +354,6 @@ mod tests {
         let db = test_db();
         let mut child = spawn_sleeper();
         let ledger = record_launch_in_dir(scratch.path(), "opencode.control", "test", child.id());
-        // Rewrite the record's supervisor to a dead identity so the entry
-        // reads as abandoned even though this test process is alive.
         let path = std::fs::read_dir(scratch.path())
             .expect("readable")
             .flatten()
@@ -434,8 +371,6 @@ mod tests {
         assert_eq!(outcome.killed, 1);
         assert_eq!(recovery_events(&db, "process.orphan_killed"), 1);
         assert_eq!(std::fs::read_dir(scratch.path()).expect("readable").count(), 0);
-        // A kill outcome means the group is verifiably down, so this returns
-        // immediately instead of sitting out the sleep.
         let status = child.wait().expect("the killed child is reapable");
         assert!(!status.success(), "the child was terminated, not finished");
     }
@@ -444,7 +379,6 @@ mod tests {
     fn recover_skips_live_supervisor() {
         let scratch = tempfile::tempdir().expect("tempdir");
         let db = test_db();
-        // A long-lived stand-in supervisor that is verifiably alive.
         let mut supervisor = spawn_sleeper();
         let mut child = spawn_sleeper();
         let ledger = record_launch_in_dir(scratch.path(), "opencode.session", "test", child.id());
@@ -610,9 +544,6 @@ mod tests {
 
     #[test]
     fn global_root_registration_round_trips() {
-        // Other tests boot cores and launch background adapters that also use
-        // this global root. A test-only mutex cannot exclude those writers;
-        // exercise the registration in a process with no other fixtures.
         const CHILD: &str = "BRIDGE_TEST_LEDGER_ROOT_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let output = Command::new(std::env::current_exe().expect("test executable"))

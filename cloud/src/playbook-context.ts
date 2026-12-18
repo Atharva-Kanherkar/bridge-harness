@@ -1,16 +1,3 @@
-/**
- * What a model reads to draft a playbook (#1440 P1): the target's last 28
- * days of structured telemetry, rendered as a short digest. No prompt or tool
- * output text, and no person: people are only counted. Every string that came
- * from a device (tool names, error classes, repositories, harnesses) or from a
- * person (a team's name, a declined title) is stripped to a safe character
- * set, written inside quotes, and listed as untrusted, so the proposal check
- * can refuse a proposal that copies one.
- *
- * Findings and sample sessions get `E` labels and live rules `L` labels; the
- * cloud keeps which id each stands for, and a proposal names labels only.
- */
-
 import { FAILURE_REASONS } from "./failure-reasons";
 import type { RuleKind } from "./playbook-store";
 
@@ -27,7 +14,6 @@ export const PLAYBOOK_CONTEXT_LIMITS = {
   title: 120,
   text: 300,
   ttlMs: 24 * 60 * 60 * 1000,
-  /** How long the store reuses a target's telemetry figures, and for how many targets. */
   figuresTtlMs: 10 * 60 * 1000,
   figuresMax: 64,
 } as const;
@@ -37,7 +23,6 @@ export const PLAYBOOK_CONTEXT_ID = /^pctx_[0-9a-f]{32}$/;
 const DAY_MS = 86_400_000;
 const EMAIL = /[^\s@"]+@[^\s@"]+\.[^\s@"]+/g;
 
-/** Every control character (U+0000 to U+001F and U+007F) as a space. */
 function withoutControls(value: string): string {
   let out = "";
   for (const char of value) {
@@ -47,7 +32,6 @@ function withoutControls(value: string): string {
   return out;
 }
 
-/** A device string as the digest shows it: letters, digits, space and `._/-` (anything else dropped), at most 64. */
 export function deviceText(value: string | null | undefined): string {
   const kept = withoutControls(value ?? "")
     .replace(/\s+/g, " ")
@@ -59,7 +43,6 @@ export function deviceText(value: string | null | undefined): string {
   return kept === "" ? "unnamed" : kept;
 }
 
-/** A person's words (a rule, a title, a reason): one line, no quotes or controls, emails masked. */
 export function personText(value: string | null | undefined, max: number): string {
   const line = withoutControls((value ?? "").replace(EMAIL, "[email]").replace(/["`]/g, "'"))
     .replace(/\s+/g, " ")
@@ -69,9 +52,6 @@ export function personText(value: string | null | undefined, max: number): strin
 
 const quoted = (value: string) => `"${value}"`;
 
-// ------------------------------------------------------------------ the store's rows
-
-/** What the store reads for one target, before labels. Strings are raw. */
 export interface PlaybookRaw {
   sessions: number;
   people: number;
@@ -82,17 +62,13 @@ export interface PlaybookRaw {
     merged: { sessions: number; turns: number; tool_failures: number };
     closed: { sessions: number; turns: number; tool_failures: number };
   }[];
-  /** The session most worth reading for each of the first tool rows and each repository outcome. */
   samples: { session_id: string; harness: string | null; repo: string | null; turns: number; tool_failures: number; outcome: "merged" | "closed" | null; why: string }[];
   findings: { finding_id: string; severity: string; title: string; asked: boolean }[];
   live: { playbook_id: string; title: string; text: string; rule_kind: RuleKind | null; path_globs: string[] }[];
   declined: { title: string; comment: string | null }[];
 }
 
-/** The part of a context read from raw events, which the store keeps for a while. */
 export type PlaybookTelemetry = Omit<PlaybookRaw, "findings" | "live" | "declined">;
-
-// ------------------------------------------------------------------ figures
 
 export interface PlaybookFigures {
   target: { kind: "team" | "org"; name: string };
@@ -114,10 +90,8 @@ interface Outcome {
   tool_failures: number;
 }
 
-/** What a label stands for, as the cloud keeps it. */
 export type ContextLabel = { kind: "finding" | "session"; id: string; text: string } | { kind: "playbook"; id: string };
 
-/** The 28 days a context covers, ending today (UTC). */
 export function contextPeriod(nowMs: number): { from: string; to: string } {
   return {
     from: new Date(nowMs - (PLAYBOOK_CONTEXT_LIMITS.windowDays - 1) * DAY_MS).toISOString().slice(0, 10),
@@ -133,7 +107,6 @@ function sampleText(sample: PlaybookRaw["samples"][number]): string {
   return `${where} on ${quoted(deviceText(sample.harness))}: ${sample.turns} turns, ${sample.tool_failures} tool failures${outcome} (${personText(sample.why, 80)})`;
 }
 
-/** Labels and safe strings for what the store read. */
 export function playbookFigures(
   raw: PlaybookRaw,
   target: { kind: "team" | "org"; name: string },
@@ -210,9 +183,6 @@ export function playbookFigures(
   };
 }
 
-// ------------------------------------------------------------------ the digest
-
-/** The digest a model reads, and the strings in it that came from a device or a person. */
 export function renderPlaybookDigest(figures: PlaybookFigures): { digest: string; untrusted: string[] } {
   const untrusted = new Set<string>();
   const q = (value: string) => {
@@ -268,7 +238,6 @@ export function renderPlaybookDigest(figures: PlaybookFigures): { digest: string
   lines.push("");
   lines.push("Live rules on this target (name one in `replaces` to replace it):");
   if (figures.live.length === 0) lines.push("- none");
-  // A person wrote these: a proposal may not copy them (#1595 review).
   for (const rule of figures.live) {
     const paths = rule.path_globs.length === 0 ? "" : ` (paths: ${rule.path_globs.map(q).join(", ")})`;
     lines.push(`- ${rule.label} [${rule.rule_kind ?? "code_prefer"}] ${q(rule.title)}: ${q(rule.text)}${paths}`);

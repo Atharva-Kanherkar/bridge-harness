@@ -12,7 +12,6 @@
     },
     "sessionId": {
       "default": null,
-      "description": "Present: `false` opts that chat out, null removes the opt-out, and `true` is refused. Absent: set the global switch, which `enabled` must then carry.",
       "type": [
         "string",
         "null"

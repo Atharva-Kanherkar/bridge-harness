@@ -1,6 +1,3 @@
-//! Bound retained idle provider processes across all harnesses. Active turns,
-//! approvals, workers, pending results/input and lifecycle operations are never victims.
-//! History and provider session IDs remain on disk for the normal resume path.
 use crate::{
     adapters::ShutdownReason, events::CoreEvent, runtime::BridgeCore,
     session_supervisor::SessionSupervisor,
@@ -14,33 +11,19 @@ use std::{
 
 const MAX_IDLE_RUNTIMES: usize = 2;
 pub(crate) const IDLE_TTL: Duration = Duration::from_secs(120);
-/// How long an open harness subagent may stay silent and still hold its chat's
-/// process. A live Claude or Codex child streams far more often than this (a
-/// single shell call is capped at ten minutes); one the provider never closed
-/// stops pinning the process once it has been quiet this long.
 const SUBAGENT_QUIET_WINDOW_MINUTES: i64 = 30;
 
-/// The statuses in which the idle release can stop a process.
 const RELEASE_STATUSES: &[&str] = &["ready", "idle", "stopped"];
 
-/// What holds one session, from one read. Each field is one clause of the
-/// idle check, so a caller that refuses a change can say why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Activity {
-    /// No parent and the kind `direct` or `orchestrator`.
     pub(crate) chat: bool,
     pub(crate) status: String,
-    /// The status is in the list of the caller.
     pub(crate) status_fits: bool,
     pub(crate) active_turn: bool,
-    /// A worker result or a `worker.result` outbox row that is not
-    /// delivered yet.
     pub(crate) worker_result: bool,
     pub(crate) queued_input: bool,
-    /// A harness subagent that waits for a person, or one that is open and
-    /// spoke inside the quiet window.
     pub(crate) subagent: bool,
-    /// A background task of the chat or of one of its harness subagents.
     pub(crate) background_task: bool,
 }
 
@@ -56,11 +39,6 @@ impl Activity {
     }
 }
 
-/// The process is the only place a harness subagent or a background shell
-/// runs. A chat that is idle in Bridge's eyes, because its own turn ended,
-/// can still own both, and releasing it kills them mid-run. Bridge workers
-/// were always protected; harness children and background tasks now are too.
-/// `None` when the session does not exist.
 pub(crate) fn activity(
     db: &rusqlite::Connection,
     id: &str,
@@ -104,8 +82,6 @@ pub(crate) fn activity(
     .optional()
 }
 
-/// The shared idle check: a top-level chat in one of `statuses` that nothing
-/// holds. The idle release and the save of a tool choice both use it.
 pub(crate) fn idle_for_change(db: &rusqlite::Connection, id: &str, statuses: &[&str]) -> bool {
     activity(db, id, statuses).ok().flatten().is_some_and(|activity| activity.idle())
 }
@@ -144,7 +120,6 @@ impl IdleRuntimes {
     }
 
     pub(crate) fn maintain(&mut self, core: &Arc<BridgeCore>) {
-        // Never queue resource housekeeping ahead of user input or DB work.
         let Ok(_input_lease) = core.input_activity.try_write() else {
             return;
         };
@@ -188,13 +163,8 @@ impl IdleRuntimes {
                 adapters.remove(&id)
             };
             if let Some(mut runtime) = runtime {
-                // No network abort or model-generated summary: this process is
-                // already idle. Release it directly, outside database/map locks.
                 drop(_input_lease);
                 runtime.stop(ShutdownReason::Completed);
-                // The reader was deactivated above, so its exit path will not
-                // close what died with the process. A child left open here
-                // (quiet past the window) would read as running forever.
                 let closed = match core.try_db() {
                     Ok(db) => crate::harness_subagents::close_with_process(&db, &id),
                     Err(error) => {
@@ -207,8 +177,6 @@ impl IdleRuntimes {
                 }
                 self.seen.remove(&id);
                 core.events.publish(CoreEvent::StateChanged);
-                // One release per tick bounds housekeeping and lets new input
-                // proceed while process shutdown finishes.
                 return;
             }
         }
@@ -308,7 +276,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(pool.candidates(&idle, now).len(), 2);
         assert_eq!(pool.candidates(&idle, now + IDLE_TTL).len(), 4);
-        // Active/approval/startup sessions are absent from the eligible set.
         assert!(pool.candidates(&[], now + IDLE_TTL).is_empty());
         assert!(pool.seen.is_empty());
     }
@@ -331,8 +298,6 @@ mod tests {
     }
     #[test]
     fn a_chat_running_harness_subagents_or_background_shells_is_not_idle() {
-        // Live 2026-11-17: background agents died about two minutes after the
-        // chat's turn ended, every time, because this check let it go.
         let dir = tempfile::tempdir().unwrap();
         let core = BridgeCore::for_tests(dir.path());
         let db = core.db.lock().unwrap();
@@ -342,12 +307,9 @@ mod tests {
         started.data = serde_json::json!({"subtype":"task_started","taskId":"a98","subagent":{"sessionId":"agent-call","title":"Hunt"}});
         crate::harness_subagents::route(&db, "chat", &started, &serde_json::json!({})).unwrap();
         assert!(!can_release(&db, "chat"), "a working background agent holds the process");
-        // Idle and quiet past the window: a child the provider never closed
-        // must not pin the process forever.
         db.execute("UPDATE sessions SET status='ready' WHERE kind='harness_subagent'", []).unwrap();
         db.execute("UPDATE session_entries SET created_at='2020-01-01T00:00:00+00:00' WHERE session_id IN (SELECT id FROM sessions WHERE kind='harness_subagent')", []).unwrap();
         assert!(can_release(&db, "chat"));
-        // Except a child waiting on a person's approval.
         db.execute("UPDATE sessions SET status='waiting' WHERE kind='harness_subagent'", []).unwrap();
         assert!(!can_release(&db, "chat"), "an open approval holds the process however quiet");
         db.execute("UPDATE sessions SET status='ready' WHERE kind='harness_subagent'", []).unwrap();
@@ -356,7 +318,6 @@ mod tests {
         done.data = serde_json::json!({"subagent":{"sessionId":"agent-call"}});
         crate::harness_subagents::route(&db, "chat", &done, &serde_json::json!({})).unwrap();
         assert!(can_release(&db, "chat"));
-        // A background shell, the chat's own or a child's, holds it too.
         for owner in ["chat", "child-shell"] {
             let mut shell = crate::agent::NormalizedEvent::new("tool.started");
             shell.item_id = Some(format!("background-task:{owner}"));
@@ -373,8 +334,6 @@ mod tests {
             assert!(can_release(&db, "chat"), "{owner}");
         }
     }
-    /// The idle SQL of `can_release` before the shared check, without its
-    /// one SQL comment.
     const OLD_CAN_RELEASE: &str = "SELECT parent_session_id IS NULL AND kind IN ('direct','orchestrator')
          AND status IN ('ready','idle','stopped') AND active_turn_id IS NULL
          AND NOT EXISTS(SELECT 1 FROM worker_runtime WHERE parent_session_id=sessions.id AND result_status='pending')
@@ -397,7 +356,6 @@ mod tests {
             .unwrap_or(false)
     }
 
-    /// Each blocker, and whether a ready chat with only that blocker is idle.
     const BLOCKERS: &[(&str, bool)] = &[
         ("none", true),
         ("worker_pending", false),
@@ -482,7 +440,6 @@ mod tests {
             serial += 1;
             format!("s{serial:04}")
         };
-        // The shape of a session: status, kind, parent and active turn.
         for status in statuses {
             for kind in ["direct", "orchestrator", "harness_subagent", "workflow"] {
                 for parent in [None, Some("root")] {
@@ -492,7 +449,6 @@ mod tests {
                 }
             }
         }
-        // Each blocker on each status of a top-level chat.
         let mut ready_chats = Vec::new();
         for status in statuses {
             for kind in ["direct", "orchestrator"] {
@@ -506,8 +462,6 @@ mod tests {
                 }
             }
         }
-        // The fixtures reach each clause: a blocker holds a ready chat, and
-        // a blocker that is over leaves it idle.
         for (id, blocker, idle) in &ready_chats {
             assert_eq!(old_can_release(&db, id, OLD_CAN_RELEASE), *idle, "{blocker}");
         }
@@ -533,8 +487,6 @@ mod tests {
     #[test]
     fn can_release_keeps_its_behaviour_with_the_shared_fragment() -> Result<(), Box<dyn std::error::Error>> {
         use crate::early_compaction::Probe;
-        // The blockers that the early compaction reads as live children and
-        // as queued input. Each other blocker leaves the chat idle.
         const CHILDREN: &[&str] = &[
             "worker_pending",
             "outbox_pending",
@@ -561,7 +513,6 @@ mod tests {
             let state = crate::early_compaction::attempts::chat_state(&db, &id, "ready");
             assert_eq!(state.children, probe(CHILDREN.contains(blocker)), "{blocker}");
             assert_eq!(state.queue, probe(QUEUE.contains(blocker)), "{blocker}");
-            // Each blocker that holds the release holds the early compaction.
             assert_eq!(!idle, CHILDREN.contains(blocker) || QUEUE.contains(blocker), "{blocker}");
         }
         Ok(())

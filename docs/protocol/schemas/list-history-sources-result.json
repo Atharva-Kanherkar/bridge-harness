@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "UsageCoverageState": {
-      "description": "Mirrors `bridge_core::analytics::CoverageState`.",
       "enum": [
         "complete",
         "partial",
@@ -22,7 +21,6 @@
       "type": "string"
     },
     "UsageHistorySource": {
-      "description": "A history source the importers know how to look for, with what has been indexed from it. Mirrors `bridge_core::usage_history::UsageHistorySource`.",
       "properties": {
         "agent": {
           "type": "string"
@@ -87,7 +85,6 @@
           "type": "string"
         },
         "recordsImported": {
-          "description": "Indexed local records, or cached events for a dashboard source.",
           "format": "int64",
           "type": "integer"
         },
@@ -109,7 +106,6 @@
       "type": "object"
     },
     "UsageImporterCapability": {
-      "description": "Mirrors `bridge_core::analytics::ImporterCapability`.",
       "enum": [
         "supported",
         "unsupported"

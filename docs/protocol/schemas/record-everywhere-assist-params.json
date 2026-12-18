@@ -4,49 +4,18 @@
   "additionalProperties": false,
   "definitions": {
     "EverywhereAssistOutcome": {
-      "description": "What happened to a suggestion.",
-      "oneOf": [
-        {
-          "description": "All of it was kept.",
-          "enum": [
-            "accepted"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Some of it was kept, a phrase or a word at a time.",
-          "enum": [
-            "partial"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Esc.",
-          "enum": [
-            "dismissed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The person kept typing.",
-          "enum": [
-            "ignored"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A written reply was taken back with Esc.",
-          "enum": [
-            "undone"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "accepted",
+        "partial",
+        "dismissed",
+        "ignored",
+        "undone"
+      ],
+      "type": "string"
     }
   },
   "properties": {
     "acceptedText": {
-      "description": "The part of the suggestion that went into the field.",
       "type": "string"
     },
     "assistId": {
@@ -54,7 +23,6 @@
     },
     "finalText": {
       "default": null,
-      "description": "The field's text once the person moved on. Becomes a writing sample for that place when the capture level allows text from the app.",
       "type": [
         "string",
         "null"

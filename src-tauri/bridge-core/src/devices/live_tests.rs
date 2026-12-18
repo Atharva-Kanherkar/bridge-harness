@@ -1,6 +1,3 @@
-//! The whole path against a real device. Run by hand:
-//! `BRIDGE_DEVICE=<avd or serial> cargo test -p bridge-core --lib devices::live_tests -- --ignored --nocapture`
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,7 +28,6 @@ fn a_real_device_streams_and_takes_input() {
     let session = Session::start(runner.clone(), &sdk, &serial, &jar).unwrap();
     println!("session in {:?}, size {:?}", started.elapsed(), session.size());
 
-    // A settings search field takes typed and pasted text.
     let shell = |args: &[&str]| std::process::Command::new(&sdk.adb).args(["-s", &serial, "shell"]).args(args).output().unwrap();
     shell(&["am", "start", "-a", "android.settings.APP_SEARCH_SETTINGS"]);
     std::thread::sleep(Duration::from_secs(5));
@@ -108,7 +104,6 @@ fn a_real_device_is_driven_through_the_service_and_its_socket() {
     assert!(first[0].is_text() && first[1].clone().into_data()[0] == 1 && first[2].clone().into_data()[0] == 2);
     assert!(other.read().unwrap().is_text());
 
-    // A finger from the pane: the app drawer opens on a swipe up from home.
     devices.press(&open.serial, "home").unwrap();
     std::thread::sleep(Duration::from_secs(1));
     let touch = |phase: &str, y: f64| Message::text(format!(r#"{{"type":"touch","phase":"{phase}","x":0.5,"y":{y}}}"#));
@@ -132,7 +127,6 @@ fn a_real_device_is_driven_through_the_service_and_its_socket() {
         std::fs::copy(&shot, path).unwrap();
     }
     assert!(devices.launch(&open.serial, "com.no.such.app", None).is_err());
-    // `BRIDGE_DEVICE_APK` is an APK to install, `BRIDGE_DEVICE_APP` its package.
     if let (Ok(apk), Ok(package)) = (std::env::var("BRIDGE_DEVICE_APK"), std::env::var("BRIDGE_DEVICE_APP")) {
         devices.install(&open.serial, apk.as_ref(), true).unwrap();
         devices.launch(&open.serial, &package, None).unwrap();

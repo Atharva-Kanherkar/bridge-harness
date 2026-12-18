@@ -12,19 +12,13 @@ import { Button } from "@/components/ui/button";
 import { SkeletonDot } from "@/components/ui/skeleton";
 import { useResetOnChange } from "../../useResetOnChange";
 
-// The PR's review jobs, newest first, kept current by `reviews/job_updated`:
-// a review started here, from another window, or while another chat was open
-// shows where it is without a refresh. A draft opens its triage underneath.
-
 const STATUS = REVIEW_STATUS;
 
 const TERMINAL: ReadonlySet<ReviewJobStatus> = new Set(["posted", "failed", "cancelled", "interrupted"]);
 const RETRYABLE: ReadonlySet<ReviewJobStatus> = new Set(["failed", "interrupted", "cancelled"]);
 
-/** Is the job still doing something on its own (not waiting for a person)? */
 const running = (job: ReviewJob) => !TERMINAL.has(job.status) && job.status !== "drafted";
 
-/** `1m 05s`, `42s`, `1h 03m`. */
 export function formatElapsed(milliseconds: number): string {
   const seconds = Math.max(0, Math.round(milliseconds / 1000));
   if (seconds < 60) return `${seconds}s`;
@@ -33,16 +27,10 @@ export function formatElapsed(milliseconds: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** How long the status line keeps showing that the newest review failed. */
 const FAILURE_SHOWN_MS = 24 * 60 * 60 * 1000;
 
-/** Finished jobs past this many fold under "Show N more". */
 const FINISHED_SHOWN = 10;
 
-/** How long a running job has been at it, or when a finished one ended. A
- *  finished job's duration would include however long the draft waited for
- *  the person, so it says when instead. A posting job has no clock: its
- *  `startedAt` is when the review began, not the post. */
 function elapsed(job: ReviewJob, now: number): string | undefined {
   if (job.status === "posting") return undefined;
   if (running(job)) {
@@ -78,7 +66,6 @@ function JobRow({ job, now, onChanged }: { job: ReviewJob; now: number; onChange
       status.tone === "failed" && "text-destructive", status.tone === "done" && "text-success", status.tone === "waiting" && "font-medium text-foreground",
       (status.tone === "running" || status.tone === "quiet") && "text-muted-foreground")}>
       {status.tone === "running" ? <SkeletonDot /> : Icon && <Icon size={12} aria-hidden="true" />}
-      {/* Only the label is announced; the clock beside it changes every second. */}
       <span role="status">{status.label}</span>
       {time && <span className="font-mono tabular-nums text-caption text-muted-foreground">{time}</span>}
     </span>
@@ -102,20 +89,13 @@ function JobRow({ job, now, onChanged }: { job: ReviewJob; now: number; onChange
   </div>;
 }
 
-/** A PR's review jobs, newest first, live. One subscription per PR detail:
- *  the status line under the actions and the Reviews section share it. */
 export function usePullRequestReviews(workspaceId: string, number: number, started?: ReviewJob) {
   const [jobs, setJobs] = useState<ReviewJob[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string>();
   const [now, setNow] = useState(() => Date.now());
-  // Every change re-reads the clock, so no time on screen is older than it.
   const update = useCallback((job: ReviewJob) => { setNow(Date.now()); setJobs(current => upsert(current, job)); }, []);
 
-  // Subscribe, wait until the subscription is live, then list. Every change
-  // after that arrives as an event, so a job's latest event is never older
-  // than the list's copy of it: the list fills in only jobs no event has
-  // touched.
   useResetOnChange([workspaceId, number], () => { setJobs([]); setLoaded(false); setError(undefined); });
   useEffect(() => {
     let active = true;
@@ -141,15 +121,11 @@ export function usePullRequestReviews(workspaceId: string, number: number, start
     return () => { active = false; unlisten?.(); };
   }, [workspaceId, number, update]);
 
-  // A job this pane just started joins the list with a fresh clock reading,
-  // which render must not take.
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- update stamps the clock as it folds the job in
     if (started && started.workspaceId === workspaceId && started.number === number) update(started);
   }, [started, workspaceId, number, update]);
 
-  // Every second while a job runs (its timer), else every 30 seconds so a
-  // finished job's "when" keeps ageing.
   const ticking = jobs.some(running);
   const hasJobs = jobs.length > 0;
   useEffect(() => {
@@ -167,18 +143,15 @@ export function ReviewJobs({ workspaceId, number, repositoryUrl, started }: {
   workspaceId: string;
   number: number;
   repositoryUrl?: string;
-  /** A job the pane just started (or got back from an idempotent start). */
   started?: ReviewJob;
 }) {
   const reviews = usePullRequestReviews(workspaceId, number, started);
   return <ReviewJobsView reviews={reviews} repositoryUrl={repositoryUrl} />;
 }
 
-/** The Reviews section: every job of the PR, a draft's triage under it. */
 export function ReviewJobsView({ reviews, repositoryUrl, reveal, sectionRef }: {
   reviews: PullRequestReviews;
   repositoryUrl?: string;
-  /** Changes when the status line asks to show this section. */
   reveal?: number;
   sectionRef?: React.RefObject<HTMLElement>;
 }) {
@@ -188,7 +161,6 @@ export function ReviewJobsView({ reviews, repositoryUrl, reveal, sectionRef }: {
   const ref = sectionRef ?? ownRef;
   useEffect(() => {
     if (!reveal) return;
-    // After the tab switch has mounted the section.
     const frame = window.requestAnimationFrame(() => {
       ref.current?.scrollIntoView({ block: "start", behavior: "smooth" });
       ref.current?.focus({ preventScroll: true });
@@ -196,8 +168,6 @@ export function ReviewJobsView({ reviews, repositoryUrl, reveal, sectionRef }: {
     return () => window.cancelAnimationFrame(frame);
   }, [reveal, ref]);
 
-  // A job that still needs the person, or is still working, always shows;
-  // finished ones past the first few fold away.
   const shown = useMemo(() => {
     if (showAll) return jobs;
     const kept: typeof jobs = [];
@@ -228,17 +198,12 @@ export function ReviewJobsView({ reviews, repositoryUrl, reveal, sectionRef }: {
   </section>;
 }
 
-/** What the PR's reviews are doing, right under its actions and on every
- *  tab: a start never goes unanswered, and a ready draft or a failure is
- *  one click from where it is handled. */
 export function ReviewStatusLine({ reviews, onShow }: { reviews: PullRequestReviews; onShow: () => void }) {
   const { jobs, now, update } = reviews;
   const [busy, setBusy] = useState(false);
   const active = jobs.filter(job => running(job));
   const drafts = jobs.filter(job => job.status === "drafted");
-  // The newest job decides whether a failure is still news.
   const latest = jobs[0];
-  // A failure stays news for a day, until another review starts.
   const failedAt = latest ? Date.parse(latest.finishedAt ?? latest.createdAt) : NaN;
   const failed = latest && STATUS[latest.status].tone === "failed" && now - failedAt < FAILURE_SHOWN_MS ? latest : undefined;
   if (!active.length && !drafts.length && !failed) return null;
@@ -253,13 +218,10 @@ export function ReviewStatusLine({ reviews, onShow }: { reviews: PullRequestRevi
     const [job] = drafts;
     lines.push({ key: job.id, tone: "waiting", text: `Draft ready from ${who(job)}: ${findings(job.findingCounts.total)}`, action: "Triage", onAction: onShow });
   } else if (drafts.length > 1) {
-    // One line for every waiting draft: the Reviews section lists them.
     const total = drafts.reduce((sum, job) => sum + job.findingCounts.total, 0);
     lines.push({ key: "drafts", tone: "waiting", text: `${drafts.length} drafts ready: ${findings(total)}`, action: "Triage", onAction: onShow });
   }
   if (failed && !active.length) {
-    // The reason is the job's raw error made plain; a reason that only reads
-    // like code is dropped rather than shown.
     const reason = failed.error ? friendlyError(failed.error, "") : "";
     lines.push({
       key: failed.id, tone: "failed", text: `Review with ${who(failed)} ${failed.status === "interrupted" ? "was interrupted" : "failed"}.${reason ? ` ${reason}` : ""}`, action: "Retry",
@@ -281,12 +243,9 @@ export function ReviewStatusLine({ reviews, onShow }: { reviews: PullRequestRevi
   </div>;
 }
 
-/** What starting `harnesses` again would hit: a job of this PR with that very
- *  set that is still live (a start returns it rather than queue another). */
 export function activeJobFor(jobs: ReviewJob[], harnesses: string[]): ReviewJob | undefined {
   const key = [...harnesses].sort().join(",");
   return jobs.find(job => !TERMINAL.has(job.status) && [...job.harnesses].sort().join(",") === key);
 }
 
-/** Reviews of the PR still running on their own. */
 export const runningCount = (jobs: ReviewJob[]) => jobs.filter(running).length;

@@ -3,15 +3,9 @@ import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { replyPreview, type ReplyTarget } from "@/replyTo";
 
-/**
- * The reply the composer answers, attached to the top of its frame like the
- * work shelf: "Replying to" and how the message starts, which jumps back to it,
- * and ✕ to let it go. Modeled on T3 Code's reply banner.
- */
 export function ComposerReplyBanner({ target, onCancel, onReveal }: {
   target: ReplyTarget;
   onCancel?: () => void;
-  /** Scroll to the message being answered; absent when it has no entry to find. */
   onReveal?: () => void;
 }) {
   const preview = replyPreview(target);
@@ -27,11 +21,6 @@ export function ComposerReplyBanner({ target, onCancel, onReveal }: {
   </div>;
 }
 
-/**
- * The message or passage a sent message replies to, at the top of its bubble: how it
- * starts, two lines at most. Clicking it scrolls to the original and
- * highlights it. Modeled on T3 Code's `ResponseReplyCard`.
- */
 export function ReplyQuoteCard({ target, onReveal }: { target: ReplyTarget; onReveal?: (entryId: string) => void }) {
   const preview = replyPreview(target);
   const body = <span className="block min-w-0 whitespace-normal rounded-lg bg-foreground/5 px-2.5 py-1.5 text-left text-meta text-muted-foreground transition-colors group-hover/reply:bg-foreground/10">

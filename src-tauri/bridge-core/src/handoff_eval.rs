@@ -1,27 +1,3 @@
-//! Offline eval for the model-switch handoff: what a model taking over a chat
-//! is handed, and what it can read back.
-//!
-//! Seeds the labeled chats in `testing/evals/model-switch-handoff/cases.json`
-//! through the same writers the adapters use (forest messages, normalized tool
-//! events in each adapter's own shape), then builds the handoff for three
-//! incoming windows and scores it, with no model:
-//!
-//! - every labeled file and link is in the facts block;
-//! - the goal line holds the latest ask;
-//! - the newest tool run is named in a `tools:` line;
-//! - the fact said early is reachable: in the handoff, or in a `chats_history`
-//!   page read back from the `before` the handoff names;
-//! - no handoff and no page holds twelve characters of a credential planted in
-//!   a tool command or output;
-//! - the handoff is within the incoming model's budget.
-//!
-//! ```text
-//! cargo test -p bridge-core --lib handoff_eval -- --nocapture
-//! ```
-//!
-//! The live half runs against the real daemon: see
-//! `testing/evals/model-switch-handoff/README.md`.
-
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -75,8 +51,6 @@ enum Step {
     },
 }
 
-/// The credentials `{{secret:NAME}}` stands for, generated so no token-shaped
-/// literal is committed.
 fn secrets() -> Vec<(&'static str, String)> {
     vec![
         ("anthropic", format!("sk-ant-api03-{}", "Hq7wP2xLr9".repeat(4))),
@@ -94,7 +68,6 @@ fn substitute(text: &str) -> String {
     out
 }
 
-/// Whether any twelve characters of `secret` appear in `output`.
 fn leaked(output: &str, secret: &str) -> bool {
     let chars: Vec<char> = secret.chars().collect();
     chars.windows(12.min(chars.len())).any(|piece| output.contains(&piece.iter().collect::<String>()))
@@ -110,7 +83,6 @@ fn tool(db: &Connection, session: &str, kind: &str, item: &str, title: Option<&s
     crate::store::session_event(db, session, &event, &json!({})).unwrap();
 }
 
-/// Write `case` into `session` the way each adapter would have.
 fn seed(db: &Connection, session: &str, case: &Case) {
     db.execute(
         "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES(?1,NULL,'claude','eval','idle','reported','direct')",
@@ -172,7 +144,6 @@ fn seed(db: &Connection, session: &str, case: &Case) {
     }
 }
 
-/// Every page of `chats_history` from `before` back to the start.
 fn read_back(db: &Connection, session: &str, before: i64) -> Vec<String> {
     let mut pages = Vec::new();
     let mut next = Some(before);
@@ -186,7 +157,6 @@ fn read_back(db: &Connection, session: &str, before: i64) -> Vec<String> {
     pages
 }
 
-/// The `before` an `earlier:` line names.
 fn named_before(handoff: &str) -> Option<i64> {
     let line = handoff.lines().find(|line| line.starts_with("earlier: "))?;
     let rest = line.split("before=").nth(1)?;
@@ -269,7 +239,6 @@ fn offline() {
             if !reachable {
                 failures.push("early fact unreachable".into());
             }
-            // The newest page too: what a model reads first when it pages back.
             outputs.push(history_tools::run(&db, &session, history_tools::HISTORY, &json!({}), chrono::Utc::now()).unwrap().to_string());
             for secret in &planted {
                 for output in &outputs {

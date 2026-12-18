@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-// Workflows Phase 2 end to end, in the real React UI linked to a real
-// `bridged --listen` (testing/feat-workflows-p2-e2e.md). Fully offline:
-// only the models and CLIs are fake (testing/fixtures/workflow-e2e).
-// Walks from a fresh install in both light and dark color schemes:
-//   Templates -> Customize -> project + 3 steps (Claude -> Codex -> Claude)
-//   -> Save & Repo file card -> Approve -> Slack event via production ingress
-//   -> Inbox pending write approval -> Allow once -> Finished result in Inbox
-//   -> Multi-step Run view -> Detail view with event label & steps list.
-//
-//   BRIDGED_BIN=<path to bridged> node scripts/e2e-workflows-p2.mjs [--out <dir>]
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -40,7 +30,6 @@ const waitFor = async (check, what, ms = 60_000) => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
-/** One-shot JSON-RPC call over bridged's Unix socket. */
 function rpcCall(socketPath, token, method, params = null) {
   return new Promise((resolve, reject) => {
     const sock = net.createConnection(socketPath);
@@ -159,7 +148,6 @@ try {
     await waitFor(() => daemonLog.includes("WebSocket") && fs.existsSync(path.join(data, "daemon.token")) && fs.existsSync(sock), `bridged (${scheme})`);
     const token = fs.readFileSync(path.join(data, "daemon.token"), "utf8").trim();
 
-    // Register the real git repository as a project (as "Add project" does).
     await rpcCall(sock, token, "projects/add_project", { path: repo });
 
     const page = await browser.newPage({ viewport: { width: 1440, height: 920 }, colorScheme: scheme });
@@ -167,12 +155,10 @@ try {
     page.on("pageerror", error => errors.push(String(error)));
 
     await page.goto(`${origin}/#bridge-daemon=${encodeURIComponent(`ws://127.0.0.1:${daemonPort}`)}&bridge-token=${encodeURIComponent(token)}`);
-    // Ensure theme follows colorScheme even if app defaults otherwise.
     await page.evaluate((mode) => {
       document.documentElement.classList.toggle("dark", mode === "dark");
     }, scheme);
 
-    // 1. Open Apps -> Workflows -> Templates -> Customize "Triage each Slack mention".
     await page.getByText("Apps", { exact: true }).first().click({ timeout: 30_000 });
     await page.getByText("Workflows", { exact: true }).first().click({ timeout: 15_000 });
     await page.getByRole("tab", { name: "Templates" }).click({ timeout: 30_000 });
@@ -181,7 +167,6 @@ try {
     await page.screenshot({ path: path.join(out, `${scheme}-1-templates.png`) });
     await card.getByRole("button", { name: "Customize" }).click();
 
-    // 2. Customize into a project-bound 3-step multi-agent workflow.
     const dialog = page.getByRole("dialog");
     await dialog.waitFor({ timeout: 15_000 });
     await dialog.getByLabel("Workflow name").fill("Slack Mention to Worktree");
@@ -189,14 +174,12 @@ try {
     await dialog.getByLabel("Channel filter").fill("eng");
     await dialog.getByLabel("Workflow instructions").fill("E2E:p2-triage Triage the Slack mention.");
 
-    // Step 2: Codex in worktree.
     await dialog.getByRole("button", { name: "Add a step" }).click();
     await dialog.getByRole("checkbox", { name: "Work in a worktree" }).click();
     await dialog.getByRole("checkbox", { name: "Step 2 works in the worktree" }).click();
     await selectOption(page, "Step 2 agent", /Codex/);
     await dialog.getByLabel("Step 2 instructions").fill("Patch CODEX_FIX.md in the worktree.");
 
-    // Step 3: Claude with Linear write-ask.
     await dialog.getByRole("button", { name: "Add a step" }).click();
     await dialog.getByRole("checkbox", { name: "Write claude.ai Linear" }).click();
     await dialog.getByRole("checkbox", { name: "Step 1 uses claude.ai Linear" }).click();
@@ -208,13 +191,11 @@ try {
     await saveBtn.click();
     await dialog.waitFor({ state: "hidden", timeout: 30_000 });
 
-    // 3. Verify WorkflowDetail: 3 steps across Claude -> Codex -> Claude + exported Repo file card.
     await page.getByText(".bridge/workflows/slack-mention-to-worktree.toml").waitFor({ timeout: 30_000 });
     await page.getByText(/3 steps · claude → codex → claude/).waitFor({ timeout: 15_000 });
     assert.ok(fs.existsSync(path.join(repo, ".bridge/workflows/slack-mention-to-worktree.toml")), "repo file exists on disk");
     await page.screenshot({ path: path.join(out, `${scheme}-2-detail.png`) });
 
-    // 4. Deliver a Slack mention through production ingress; the real daemon trigger loop fires it.
     const arrived = new Date(Date.now() + 1000).toISOString();
     fs.writeFileSync(ingress, JSON.stringify({
       items: [{
@@ -234,7 +215,6 @@ try {
       return (inbox.items ?? []).some(item => item.channelId === "C-eng" && item.author === "Priya");
     }, "Slack mention arrival", 60_000);
 
-    // 5. Go to Inbox tab and wait for Step 3's write approval card ("Allow once").
     await page.getByRole("button", { name: "Workflows", exact: true }).click();
     await page.getByRole("tab", { name: /Inbox/ }).click();
     const allowBtn = page.getByRole("button", { name: "Allow once" });
@@ -242,13 +222,11 @@ try {
     await page.screenshot({ path: path.join(out, `${scheme}-3-inbox-approval.png`) });
     await allowBtn.click();
 
-    // 6. Wait for the finished result in Inbox -> Results with event title & New badge.
     const resultRow = page.getByRole("button", { name: /Slack Mention to Worktree · succeeded/ });
     await resultRow.waitFor({ timeout: 90_000 });
     assert.match(await resultRow.innerText(), /#eng · Priya/);
     await page.screenshot({ path: path.join(out, `${scheme}-4-inbox-result.png`) });
 
-    // 7. Open the run: verify all 3 steps across Claude and Codex are shown.
     await resultRow.click();
     const stepsList = page.getByLabel("Steps");
     await stepsList.waitFor({ timeout: 30_000 });
@@ -259,7 +237,6 @@ try {
     assert.ok(!fs.existsSync(path.join(repo, "CODEX_FIX.md")), "main checkout untouched by Codex worktree edit");
     await page.screenshot({ path: path.join(out, `${scheme}-5-run-view.png`) });
 
-    // 8. Back to WorkflowDetail: verify Last runs labels the event run with the event title (not "schedule").
     await page.getByRole("button", { name: "Slack Mention to Worktree" }).click();
     await page.getByText("#eng · Priya").first().waitFor({ timeout: 15_000 });
     await page.screenshot({ path: path.join(out, `${scheme}-6-detail-after-run.png`) });

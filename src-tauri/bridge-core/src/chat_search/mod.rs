@@ -1,20 +1,3 @@
-//! Find a chat from a vague memory, across every chat.
-//!
-//! A funnel, cheapest stage first:
-//!
-//! - **T0** [`parse`]: time phrases, harness words, phrases and terms, ranked
-//!   by rarity from the FTS vocabulary. No model.
-//! - **T1** [`retrieve`]: one global MATCH over entries and one over the
-//!   per-chat [`index`] digests, fused per chat. Tens of milliseconds, no
-//!   model, and most queries stop here.
-//! - **T2** [`agent`]: only when the index is unsure and the caller asked. A
-//!   hidden, tool-free Claude turn sees small cards, may ask Bridge for three
-//!   bounded lookups ([`tools`]), and names chats it was shown. Every budget is
-//!   enforced here, not by the prompt.
-//!
-//! Search is read-only end to end. It asks the policy engine for nothing, and
-//! a result widens nothing: opening a hit is an ordinary navigation.
-
 pub mod agent;
 pub mod index;
 pub mod live;
@@ -29,7 +12,6 @@ mod eval;
 #[cfg(test)]
 mod eval_codex;
 
-/// The hidden session a deep search runs its model turns in.
 pub const CHAT_SEARCH_SESSION_KIND: &str = "chat_search";
 
 use std::sync::{Arc, Mutex};
@@ -45,11 +27,9 @@ use crate::{BridgeCore, BridgeError};
 use agent::{Budget, Outcome, SearchInput, SearchModel, SEED_CARDS};
 use retrieve::Candidate;
 
-/// Whether the model stage may run, decided before any model is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeepGate {
     Allowed,
-    /// Why not, in words a user can act on.
     Unavailable(String),
 }
 
@@ -80,9 +60,6 @@ fn resolve_limit(limit: Option<u32>) -> Result<usize, BridgeError> {
     }
 }
 
-/// The whole funnel against one database. `start_model` is only called when
-/// the model stage will actually run, so a shallow or confident search never
-/// starts a provider.
 pub fn search_with(
     db: &crate::runtime::DbLock,
     params: &SearchChatsParams,
@@ -108,7 +85,6 @@ fn search_with_budget(
     let (terms, retrieval) = {
         let db = db.lock().unwrap();
         let (terms, unknown) = parse::rank_terms_counted(&db, &parsed)?;
-        // The model sees more candidates than the user does.
         let mut retrieval = retrieve::retrieve(&db, &parsed, &terms, limit.max(SEED_CARDS), now)?;
         retrieval.unknown_terms = unknown;
         (terms, retrieval)
@@ -147,7 +123,6 @@ fn search_with_budget(
                         || retrieval.candidates.first().is_some_and(|first| !first.covered_all),
                 };
                 let run = agent::run(db, model.as_mut(), &input, budget, now);
-                // Stop the provider before answering, not after.
                 drop(model);
                 result.tool_calls = run.tool_calls;
                 result.model_tokens = u32::try_from(run.model_tokens).unwrap_or(u32::MAX);
@@ -189,7 +164,6 @@ fn search_with_budget(
     Ok(result)
 }
 
-/// Whether this host can run the model stage right now.
 pub fn deep_gate(core: &Arc<BridgeCore>, settings: &wire::ChatSearchSettings) -> DeepGate {
     if !settings.deep_search {
         return DeepGate::Unavailable("Deeper search is off in Settings → Composer.".into());
@@ -197,10 +171,6 @@ pub fn deep_gate(core: &Arc<BridgeCore>, settings: &wire::ChatSearchSettings) ->
     claude_gate(core)
 }
 
-/// How long a Claude availability answer is reused. Search runs on every
-/// debounced keystroke and a descriptor spawns child processes (a version
-/// probe, a Keychain lookup); asking each time stalled typing and every other
-/// call queued behind it.
 const GATE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn claude_gate(core: &Arc<BridgeCore>) -> DeepGate {
@@ -232,16 +202,12 @@ pub fn search(core: &Arc<BridgeCore>, params: &SearchChatsParams) -> Result<Sear
     let result = search_with(&core.db, params, Utc::now(), gate, || {
         live::take_or_start(core, &model).map(|model| Box::new(model) as Box<dyn SearchModel>)
     })?;
-    // The index is unsure and the user may press Enter next: start the model
-    // now, off the request, so Enter pays for turns rather than a cold start.
     if !params.deep && result.deep_available {
         live::prewarm(core, &model);
     }
     Ok(result)
 }
 
-/// A plain-text reply for `/find`, index only. The composer opens the
-/// sidebar search instead; this answers clients that submit it directly.
 pub fn format_reply(result: &SearchChatsResult) -> String {
     if result.hits.is_empty() {
         return format!("No chats match \"{}\".", result.query);

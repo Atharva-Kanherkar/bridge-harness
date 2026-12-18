@@ -1,9 +1,4 @@
 #!/bin/sh
-# A stand-in for the xAI Grok Build CLI (`grok`), for the discovery, probe,
-# and session execution tests in bridge-core's grok_adapter module.
-#
-# Behaviour is controlled by environment variables and flags so one fixture
-# covers every test case.
 
 set -u
 
@@ -20,8 +15,6 @@ if [ "${1:-}" = "--version" ]; then
     exit 0
 fi
 
-# Verify the launch arguments. Grok ACP launch is expected to be:
-# grok agent --no-leader stdio
 if [ "$mode" = "terminal" ] || [ "${1:-}" != "agent" ]; then
     printf '\033[?1049h\033[2J\033[H'
     printf 'Grok Build %s\n' "$version"
@@ -30,7 +23,6 @@ if [ "$mode" = "terminal" ] || [ "${1:-}" != "agent" ]; then
     exit 1
 fi
 
-# If mode requires validating --no-leader
 if [ "${2:-}" != "--no-leader" ] || [ "${3:-}" != "stdio" ]; then
     if [ "$mode" = "reject_missing_no_leader" ] || [ "${BRIDGE_GROK_REQUIRE_NO_LEADER:-1}" = "1" ]; then
         printf 'Error: bridge requires "agent --no-leader stdio" for supervised execution\n' >&2
@@ -115,7 +107,6 @@ while IFS= read -r line; do
             printf '}}\n'
             ;;
         *'"method":"session/prompt"'*)
-            # Send sample turn stream and finish
             printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"grok-session-1","update":{"type":"text","content":"Hello from Grok"}}}\n'
             printf '{"jsonrpc":"2.0","id":"%s","result":{"stopReason":"end_turn"}}\n' "$id"
             ;;

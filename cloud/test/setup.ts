@@ -4,16 +4,8 @@ import { afterAll, expect } from "vitest";
 import { CONSOLE_ROUTE } from "../src/console";
 import { ROUTES } from "../src/routes";
 
-// Storage is isolated per test file; migrations run once per file.
 await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 
-/**
- * Every console line any test in the suite causes, checked by shape when the
- * file ends: only fixed keys, a known route template, a constant code. A line
- * built that way cannot carry a token, payload, email or id. The capture
- * replaces console methods directly (not with vi.spyOn), so a test's
- * vi.restoreAllMocks() leaves it in place.
- */
 const captured: string[] = [];
 for (const method of ["log", "info", "warn", "error", "debug"] as const) {
   console[method] = (...args: unknown[]) => {
@@ -24,7 +16,6 @@ for (const method of ["log", "info", "warn", "error", "debug"] as const) {
 const ROUTE_NAMES = new Set([...ROUTES.map((route) => route.name), "unmatched", CONSOLE_ROUTE]);
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"]);
 const KEYS = new Set(["event", "method", "route", "status", "code", "error", "ms"]);
-/** The org store's own jobs and the only codes each logs. */
 const STORE_JOB_CODES: Record<string, string[]> = {
   decisions: ["run_failed"],
   org_store: ["audit_failed"],
@@ -38,13 +29,11 @@ const STORE_JOB_CODES: Record<string, string[]> = {
 afterAll(() => {
   for (const line of captured) {
     const parsed = JSON.parse(line) as Record<string, unknown>;
-    // A room's own line carries a constant code and a count, nothing else.
     if (parsed.event === "page_room") {
       expect(Object.keys(parsed).toSorted(), line).toEqual(["code", "event", "failures"]);
       expect(parsed.code, line).toMatch(/^[a-z_]+$/);
       continue;
     }
-    // A store job's line: one of that job's codes, nothing else.
     const jobCodes = STORE_JOB_CODES[String(parsed.event)];
     if (jobCodes) {
       expect(Object.keys(parsed).toSorted(), line).toEqual(["code", "event"]);

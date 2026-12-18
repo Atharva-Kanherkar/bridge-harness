@@ -1,8 +1,6 @@
 use super::*;
 use crate::opencode_import::fixture::{replied, said, Fixture, CANARY};
 
-/// A store with a chat and its subagent, an untitled chat in another
-/// folder, a background run in the temp folder and a Bridge title run.
 fn store(data_home: &Path) -> Fixture {
     let fixture = Fixture::new(data_home);
     fixture.session("ses_b_child", Some("ses_a_parent"), "/work/app", Some("Audit (@general subagent)"), 1_790_000_000_200);

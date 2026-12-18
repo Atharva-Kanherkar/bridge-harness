@@ -1,11 +1,5 @@
-// The controls above a view: Filter, Sort and Group, editing an unsaved
-// override that applies at once, plus "Save for everyone" and "Reset" while
-// it differs from the saved view.
-
 import { useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, Filter, Layers, Plus, X } from "lucide-react";
-// clsx rather than cn: tailwind-merge does not know the text-ui and
-// text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
@@ -28,9 +22,7 @@ export interface ViewToolbarProps {
   workspaces?: Workspace[];
 }
 
-
 export function ViewToolbar({ database, view, query, dirty, onChange, onSave, onReset, workspaces }: ViewToolbarProps) {
-  // A reset reloads the filter builder from the saved view.
   const [generation, setGeneration] = useState(0);
   const filters = countConditions(readFilter(query.filter));
   return <div role="toolbar" aria-label="View options" className="mb-2 flex flex-wrap items-center gap-1">

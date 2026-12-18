@@ -10,7 +10,6 @@
       "type": "array"
     },
     "discoveryId": {
-      "description": "References a discovery this daemon actually walked — a client cannot substitute its own `approvedRoots`/`artifacts` by hand-building one.",
       "type": "string"
     }
   },

@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// The Insights tab contract: the stored report loads without running a model;
-// "Analyse" is the only thing that does; every chart is drawn from Bridge's
-// figures with the harness's colour; the states without a report say why.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,12 +61,9 @@ describe("UsageInsights", () => {
     expect(text).toContain("60%");
     expect(text).toContain("Route reviews to Codex.");
     expect(text).toContain("Busiest at 15:00");
-    // GitHub tiles from Bridge's own figures.
     expect(container.querySelector('[aria-label="GitHub and recommendations"]')?.textContent).toContain("Failing checks");
-    // Series colour follows the harness.
     expect(container.querySelector('[aria-label="Processed tokens by harness"] .bg-chart-claude')).not.toBeNull();
     expect(container.querySelector('[aria-label="Processed tokens by harness"] .bg-chart-codex')).not.toBeNull();
-    // Nothing yellow.
     expect(container.innerHTML).not.toMatch(/warning/);
 
     const button = [...container.querySelectorAll("button")].find(item => item.textContent?.includes("Analyse again"))!;
@@ -97,7 +91,6 @@ describe("UsageInsights", () => {
     await settle();
     expect(container.textContent).toContain("Insights need a harness");
     expect(container.textContent).toContain("Insights need Claude Code installed.");
-    // Nothing to click when no harness can run it.
     expect([...container.querySelectorAll("button")].some(item => item.textContent?.includes("Analyse"))).toBe(false);
   });
 

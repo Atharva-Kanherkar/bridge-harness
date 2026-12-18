@@ -59,9 +59,6 @@ async function runSidecar(t, mode, { config, closeOutput = false } = {}) {
   if (closeOutput) {
     child.stdout.destroy();
   } else {
-    // Keep stdin open and let the stdout pipe fill before reading. Each chunk
-    // then yields, like a parent busy persisting the preceding provider event.
-    // Attach immediately: Node drains unconsumed child streams on early exit.
     child.stdout.on("data", (chunk) => {
       chunks.push(chunk);
       child.stdout.pause();
@@ -123,7 +120,6 @@ test("a closed parent output pipe terminates the sidecar", { timeout: 15000 }, a
   assert.equal(result.signal, null);
   assert.equal(result.code, 1);
 });
-
 
 test("task activity continues to reach Rust after the assistant result", { timeout: 15000 }, async (t) => {
   const output = frames(await runSidecar(t, "background"), 0);

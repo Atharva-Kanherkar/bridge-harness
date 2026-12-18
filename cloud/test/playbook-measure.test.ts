@@ -1,6 +1,3 @@
-// Whether a playbook helped (#1440): the estimate, its interval, every
-// verdict and every reason there is too little data, on known numbers.
-
 import { describe, expect, it } from "vitest";
 import {
   afterDaysFor,
@@ -22,14 +19,11 @@ const DAY = 86_400_000;
 const PUBLISHED = "2026-11-01T00:00:00.000Z";
 const at = (days: number) => Date.parse(PUBLISHED) + days * DAY;
 const FAILURES = { kind: "turn_failure_rate" } as const;
-/** A binomial variance with one success and one failure added. */
 const adjustedVariance = (num: number, den: number) => ((num + 1) / (den + 2)) * (1 - (num + 1) / (den + 2)) / (den + 2);
 
-/** A window of `den` turns with `num` failures, from `sessions` sessions of `people` people. */
 const win = (num: number, den: number, sessions = 200, people = 10, daily: number[] = []): WindowStats => ({ num, den, sessions, people, daily });
 const group = (prior: WindowStats, before: WindowStats, after: WindowStats): GroupStats => ({ prior, before, after });
 const flat = (rate: number) => win(rate * 2000, 2000);
-/** A mean over days: one session a day, each worth its value. */
 const days = (values: number[]) => win(values.reduce((sum, value) => sum + value, 0), values.length, 200, 10, values);
 
 function input(overrides: Partial<MeasureInput> = {}): MeasureInput {
@@ -52,8 +46,6 @@ describe("the estimate", () => {
   it("is the treatment's change minus the comparison's, with a 95% interval", () => {
     const did = differenceInDifferences(FAILURES, { earlier: win(40, 200), later: win(20, 200) }, { earlier: win(40, 200), later: win(40, 200) });
     expect(did?.estimate).toBeCloseTo(-0.1, 10);
-    // Two windows at 0.2 and one at 0.1, each binomial over 200 trials, with
-    // one success and one failure added to each (Agresti and Caffo).
     const spread = Math.sqrt(3 * adjustedVariance(40, 200) + adjustedVariance(20, 200));
     expect(did?.interval[0]).toBeCloseTo(-0.1 - 1.96 * spread, 10);
     expect(did?.interval[1]).toBeCloseTo(-0.1 + 1.96 * spread, 10);
@@ -95,11 +87,8 @@ describe("the verdict", () => {
       [{ treatment: group(flat(0.2), win(40, 200, 29, 10), flat(0.1)) }, "too_few_sessions"],
       [{ comparison: group(flat(0.2), flat(0.2), win(40, 200, 200, 4)) }, "too_few_people"],
       [{ adherence: { in_scope: 100, reporting: 100, delivered: 29 } }, "not_adopted"],
-      // Enough sessions, but only 29 failed-or-not turns in one window.
       [{ treatment: group(flat(0.2), win(6, 29), flat(0.1)) }, "too_few_observations"],
-      // Below Activity nobody reports a delivery: adoption is unknown, not zero.
       [{ adherence: { in_scope: 100, reporting: 0, delivered: 0 } }, "delivery_unknown"],
-      // The treatment was already falling faster before it was published.
       [{ treatment: group(flat(0.4), flat(0.2), flat(0.1)) }, "pretrend"],
     ];
     for (const [overrides, reason] of cases) {
@@ -130,7 +119,6 @@ describe("the #1591 review: sparse counts and sessions that cannot report", () =
     const sparse = measure(input({ metric: tool, treatment: group(one(0), one(0), one(1)), comparison: group(one(0), one(0), one(0)) }));
     expect([sparse.verdict, sparse.reason]).toEqual(["not_enough_data", "too_few_observations"]);
     expect(sparse.interval).toBeUndefined();
-    // At the boundary (every call failed after, none before) the interval is not a point.
     const did = differenceInDifferences(tool, { earlier: win(0, 40), later: win(40, 40) }, { earlier: win(0, 40), later: win(0, 40) });
     const [low, high] = did?.interval ?? [0, 0];
     expect(high - low).toBeGreaterThan(0.1);
@@ -141,7 +129,6 @@ describe("the #1591 review: sparse counts and sessions that cannot report", () =
     const result = measure(input({ now_ms: at(20), after_days: 20, adherence: usageOnly, last_used: null }));
     expect([result.adoption, result.adherence, result.never_used]).toEqual(["unknown", null, false]);
     expect(flagReasonOf(result, "rule", PUBLISHED, at(20))).toBeNull();
-    // 29 sessions that could report are still too few to call it unused.
     const thin = measure(input({ now_ms: at(20), after_days: 20, adherence: { in_scope: 400, reporting: 29, delivered: 0 }, last_used: null }));
     expect([thin.adoption, thin.never_used, flagReasonOf(thin, "rule", PUBLISHED, at(20))]).toEqual(["unknown", false, null]);
   });
@@ -149,7 +136,6 @@ describe("the #1591 review: sparse counts and sessions that cannot report", () =
 
 describe("the desktop's team section", () => {
   it("renders a rule's line as taste::chat_rules::team_line does", () => {
-    // The same line `chat_rules_tests.rs` expects from the desktop.
     expect(teamLine({ id: "pbk_optional", required: false, owner_name: "Platform", path_globs: [], rule_kind: "code_prefer", text: "Prefer small PRs" })).toBe(
       "[pbk_opti] team rule (Platform): Prefer: Prefer small PRs",
     );

@@ -107,7 +107,6 @@ describe('host connection', () => {
       if (!hang) {
         return realDial(url, wireEvents)
       }
-      // A socket that opens nothing and never answers, as on a Wi-Fi that drops packets.
       hungOpen++
       return { sendText: () => {}, sendBinary: () => {}, close: () => hungOpen-- }
     }
@@ -120,7 +119,6 @@ describe('host connection', () => {
     expect(hungOpen).toBe(0)
     hang = false
     connection.setForeground(true)
-    // Well inside the dial's 10 s deadline: the abandoned dial does not hold the next one back.
     await reach(connection, 'online', 500)
   })
 
@@ -145,11 +143,9 @@ describe('host connection', () => {
     const { connection, log } = supervise(credential, network)
     connection.start()
     await reach(connection, 'online')
-    // A quiet Mac that answers the ping stays connected.
     await vi.advanceTimersByTimeAsync(LIVENESS_IDLE_MS + 10)
     expect(mac.calls.filter((method) => method === 'health/health')).toHaveLength(1)
     expect(connection.getState().status).toBe('online')
-    // One that hangs is dropped after the ping's timeout.
     mac.silent = true
     await vi.advanceTimersByTimeAsync(LIVENESS_IDLE_MS + LIVENESS_TIMEOUT_MS + 10)
     expect(events(log)).toContain('watchdog timeout')
@@ -176,7 +172,6 @@ describe('host connection', () => {
 
   it('a Mac that throttled this address is waited out, not taken for unreachable', async () => {
     const { mac, network, credential } = await pairedPhone()
-    // Someone else on the Wi-Fi guessing: the Mac shuts the address out.
     for (let index = 0; index < THROTTLE_FAILURES; index++) {
       mac.signIn('not a sign-in', new Uint8Array(32))
     }
@@ -185,7 +180,6 @@ describe('host connection', () => {
     await reach(connection, 'waiting')
     expect(connection.getState()).toMatchObject({ status: 'waiting', reason: 'throttled' })
     expect(events(log)).toContain(`retry throttled in ${THROTTLED_RETRY_MS}ms`)
-    // One knock, then quiet until the wait is over: no backoff through the block.
     const dials = network.dialed.length
     await vi.advanceTimersByTimeAsync(THROTTLED_RETRY_MS - 1)
     expect(network.dialed.length).toBe(dials)
@@ -224,7 +218,6 @@ describe('host connection', () => {
     await reach(second.connection, 'blocked')
     expect(second.connection.getState()).toEqual({ status: 'blocked', reason: 'update_mac' })
 
-    // A refused handshake names the Mac's version: the side behind is the one to update.
     for (const [refuseRpcAt, reason] of [
       [{ major: 1, minor: 101 }, 'update_mac'],
       [{ major: 1, minor: 140 }, 'update_phone'],

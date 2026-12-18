@@ -1,5 +1,3 @@
-// jsdom has no PointerEvent, and Base UI's controls construct one on click.
-// A MouseEvent subclass carries everything those handlers read.
 if (typeof window !== "undefined" && typeof window.PointerEvent === "undefined") {
   class PointerEventPolyfill extends MouseEvent {
     readonly pointerId: number;

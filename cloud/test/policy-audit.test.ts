@@ -1,8 +1,3 @@
-/**
- * Slice O3: organization policy, locked rules, and the audit log (read,
- * filter, page, export), plus the guarantees that keep the log honest: a fixed
- * list of actions and no path that edits or deletes a row.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUDIT_ACTIONS, csvCell } from "../src/audit";
@@ -11,7 +6,6 @@ import { call, callJson, change, FakeWorkOS, makeKey, pull, push, signIn, type S
 import README from "../README.md?raw";
 import { WorkosDirectoryFake } from "./workos-fake";
 
-// Vite inlines these at build time, so the scans below read the shipped source.
 const SOURCES = import.meta.glob("../src/*.ts", { query: "?raw", import: "default", eager: true }) as Record<
   string,
   string
@@ -42,7 +36,6 @@ interface Org {
   teamId: string;
 }
 
-/** An organization with an owner, an org admin, a team admin and a member. */
 async function organization(): Promise<Org> {
   const owner = await person("owner");
   const created = await callJson<{ organization: { id: string }; owner: { id: string } }>("/v1/organizations", {
@@ -87,7 +80,6 @@ function readLog(org: Org, who: Person, query = "") {
   return callJson<AuditPage>(`/v1/organizations/${org.id}/audit${query}`, { token: who.token, device: who.device });
 }
 
-/** Write `n` audit rows straight to D1, one millisecond apart, oldest first. */
 async function seed(orgId: string, n: number, base = Date.parse("2026-01-01T00:00:00Z"), action = "records.push") {
   const statements = [];
   for (let i = 0; i < n; i += 1) {
@@ -219,7 +211,6 @@ describe("audit log", () => {
     expect(csv.headers.get("content-type")).toContain("text/csv");
     const rows = (await csv.text()).trim().split("\r\n");
     expect(rows[0]).toBe("id,at,action,actor_person_id,actor_device_id,target_kind,target_id,detail");
-    // Every seeded row, the org's own rows, and both exports (this one first, newest).
     expect(rows.length).toBeGreaterThan(10_001);
     expect(rows[1]).toContain(",audit.export,");
     expect(rows.find((row) => row.includes("_009999"))).toContain('"{""n"":9999}"');
@@ -248,19 +239,15 @@ describe("audit log", () => {
     const written = new Set<string>();
     for (const [file, source] of Object.entries(SOURCES)) {
       if (file.endsWith("/audit.ts")) {
-        // The list itself; its own export row is checked below.
         written.add("audit.export");
         continue;
       }
-      // SQL literals in statements that insert into audit_events.
       for (const statement of source.split(/`/).filter((text) => /INSERT INTO audit_events/.test(text))) {
         for (const match of statement.matchAll(/'([a-z_]+\.[a-z_]+)'/g)) written.add(match[1] as string);
       }
-      // Actions handed to the audit helpers or queued by the record store.
       for (const match of source.matchAll(/action:\s*([^,\n}]+)/g)) {
         for (const literal of (match[1] as string).matchAll(/"([a-z_]+\.[a-z_]+)"/g)) written.add(literal[1] as string);
       }
-      // Actions picked in a helper call: auditEach(..., "x.y", ...), audit("x.y"), and the like.
       for (const match of source.matchAll(/audit\w*\([^)]*?"([a-z_]+\.[a-z_]+)"/g)) written.add(match[1] as string);
     }
     expect(written.size).toBeGreaterThan(15);
@@ -316,7 +303,6 @@ const DEFAULT_POLICY: PolicyView = {
   artifact_agent_comments: "owner_approve",
 };
 
-/** What a `policy.update` row holds: the policy without its telemetry keys. */
 function syncPart(policy: PolicyView): Record<string, unknown> {
   return Object.fromEntries(Object.entries(policy).filter(([name]) => !name.startsWith("telemetry_")));
 }
@@ -355,7 +341,6 @@ describe("policy", () => {
 
   it("policy_write_validates_and_audits", async () => {
     const org = await organization();
-    // Internal keys a policy write must leave alone.
     await env.DB.prepare(
       `UPDATE organizations SET policy = json_set(policy,
          '$.pending_invites', json(?2), '$.team_share_approval', json(?3)) WHERE id = ?1`,
@@ -392,7 +377,6 @@ describe("policy", () => {
     const second = await writePolicy(org, org.admin, { about_me_memory: "off" });
     expect(second.body.policy.about_me_memory).toBe("off");
     expect(second.body.policy.personal_sync).toBe("off");
-    // Unchanged, and the same set in another order: no row.
     expect((await writePolicy(org, org.admin, { about_me_memory: "off" })).status).toBe(200);
     expect((await writePolicy(org, org.admin, { collections_allowed: ["taste_rule", "settings"] })).status).toBe(200);
     expect((await writePolicy(org, org.admin, {})).body.policy).toEqual(second.body.policy);
@@ -470,7 +454,6 @@ describe("policy", () => {
     expect(blocked.body.error).toBe("approval_required");
     expect((await share(open.id)).status).toBe(201);
 
-    // A team's own false outranks the default.
     const patched = await callJson(`/v1/organizations/${org.id}/teams/${org.teamId}`, {
       method: "PATCH",
       token: org.teamAdmin.token,
@@ -483,7 +466,6 @@ describe("policy", () => {
   });
 });
 
-/** Make `who` managed by `org`, as an SSO sign-in or the directory would: their own owner moves inside it. */
 async function manage(org: Org, who: Person) {
   await env.DB.batch([
     env.DB.prepare("UPDATE persons SET managed_org_id = ?2 WHERE id = ?1").bind(who.sub, org.id),
@@ -517,9 +499,7 @@ describe("policy enforcement", () => {
     expect((await push(org.admin, [memory("m4")], org.ownerId)).body.results.map(outcome)).toEqual([
       "policy_collections_allowed",
     ]);
-    // Only refusals: the store is never asked, the answer still comes back.
     expect((await push(org.member, [memory("m5")])).body.results.map(outcome)).toEqual(["policy_collections_allowed"]);
-    // A guest's own owner sits outside the organization.
     expect((await push(guest, [memory("m6")])).body.results.map(outcome)).toEqual(["applied"]);
 
     const teamRecords = (await pull(guest, "", org.teamId)).body.records.map((record) => record.id);
@@ -571,7 +551,6 @@ describe("policy enforcement", () => {
     expect(shareBlocked.status).toBe(403);
     expect(shareBlocked.body.error).toBe("policy_personal_sync");
 
-    // The guest's own owner, and the team the managed person reads, carry on.
     const guest = org.teamAdmin;
     expect((await push(guest, [rule("g1")])).body.results.map(outcome)).toEqual(["applied"]);
     expect((await pull(guest)).body.records.map((record) => record.id)).toContain("g1");
@@ -602,7 +581,6 @@ describe("policy enforcement", () => {
     await push(org.member, [memory("own_m"), rule("own_t")]);
     await push(guest, [memory("guest_m")]);
     await writePolicy(org, org.owner, { collections_allowed: ["taste_rule"] });
-    // Setting the policy deleted nothing.
     expect((await pull(guest, "", org.teamId)).body.records.filter((record) => record.deleted)).toEqual([]);
 
     const remove = (who: Person) =>
@@ -624,14 +602,12 @@ describe("policy enforcement", () => {
     expect(memorySeq).toBeGreaterThan(team.find((record) => record.id === "team_t")?.seq ?? Infinity);
     expect((await pull(org.member)).body.records.find((record) => record.id === "own_m")?.deleted).toBe(true);
     expect((await pull(guest)).body.records.find((record) => record.id === "guest_m")?.deleted).toBe(false);
-    // A locked org record removed by policy clears its lock so it can be recreated once re-allowed.
     const orgTombstone = (await pull(org.admin, "", org.ownerId)).body.records.find((record) => record.id === "org_m");
     expect(orgTombstone).toMatchObject({ deleted: true, locked: false, rev: 3, payload: null });
 
     await writePolicy(org, org.owner, { personal_sync: "off" });
     expect((await remove(org.owner)).body.removed).toEqual({ taste_rule: 1 });
 
-    // Re-allowing memory lets org_m be recreated cleanly instead of staying permanently locked.
     await writePolicy(org, org.owner, { collections_allowed: null });
     expect((await push(org.admin, [{ ...memory("org_m"), base_rev: 3 }], org.ownerId)).body.results.map(outcome)).toEqual([
       "applied",
@@ -668,7 +644,6 @@ describe("locked records", () => {
     expect(pulled).toMatchObject({ locked: true, rev: 2, deleted: false });
     expect(pulled?.payload).toEqual({ kind: "prefer", body: "Rule org_t" });
 
-    // Nobody pushes over a lock, org owner and admin included; a push cannot clear it.
     for (const who of [org.admin, org.owner]) {
       const edit = await push(who, [{ ...rule("org_t"), base_rev: 2 }], org.ownerId);
       expect(edit.body.results.map(outcome)).toEqual(["locked"]);

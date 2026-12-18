@@ -1,8 +1,3 @@
-//! Live mobile devices beside a chat: Android emulators and adb phones.
-//!
-//! Ported from Orca's mobile emulator (MIT, see THIRD_PARTY_NOTICES.md),
-//! revision 1744fa6834dd0e10361c424062b6ec4ca472cbd4.
-
 pub mod android;
 pub mod scrcpy;
 pub mod service;
@@ -12,7 +7,6 @@ mod live_tests;
 
 use serde::Serialize;
 
-/// Stable codes: agents and the pane branch on them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceErrorCode {
@@ -46,25 +40,20 @@ pub type Result<T> = std::result::Result<T, DeviceError>;
 pub enum DeviceState {
     Shutdown,
     Booted,
-    /// A phone whose owner has not allowed USB debugging from this Mac yet.
     Unauthorized,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DeviceKind {
-    /// A running emulator.
     Emulator,
-    /// A phone or tablet over adb.
     Physical,
-    /// A virtual device that is not running.
     Avd,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
-    /// The adb serial of a running device, or the AVD name of a stopped one.
     pub id: String,
     pub name: String,
     pub state: DeviceState,
@@ -99,7 +88,6 @@ pub struct ScreenSize {
     pub height: u32,
 }
 
-/// A point on the screen, 0..1 on each axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f64,
@@ -107,7 +95,6 @@ pub struct Point {
 }
 
 impl Point {
-    /// The last addressable pixel is `dimension - 1`.
     pub fn to_pixels(self, size: ScreenSize) -> (i32, i32) {
         let axis = |at: f64, length: u32| (at * f64::from(length)).round().clamp(0.0, f64::from(length.saturating_sub(1))) as i32;
         (axis(self.x, size.width), axis(self.y, size.height))

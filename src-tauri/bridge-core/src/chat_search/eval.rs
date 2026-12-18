@@ -1,16 +1,3 @@
-//! The search funnel measured against a labelled corpus.
-//!
-//! `testing/fixtures/chat_search/corpus.json` holds 200 chats (40 labelled
-//! targets, 10 same-topic twins at another time, 150 background chats built
-//! from overlapping engineering words) and 40 queries in three classes:
-//! exact keywords, vague topics, and a topic with a time phrase. Every chat is
-//! padded with shared filler to 100 entries, so the index holds 20,000.
-//!
-//! `index_recall_on_the_labelled_corpus` runs in `cargo test` and asserts the
-//! index-only numbers. The model stage needs a provider, so CI measures what
-//! it would be sent rather than what it would answer. `bench` (ignored) scales
-//! the corpus to 100k entries for latency and the three baselines.
-
 use std::time::Instant;
 
 use chrono::{DateTime, Duration, Utc};
@@ -58,14 +45,11 @@ fn now(corpus: &Corpus) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(&corpus.now).unwrap().with_timezone(&Utc)
 }
 
-/// Load `copies` copies of the corpus. Copy 0 keeps the labelled ids; later
-/// copies are suffixed background noise that only makes the index bigger.
 fn load(corpus: &Corpus, copies: usize) -> (tempfile::TempDir, Connection) {
     let dir = tempfile::tempdir().unwrap();
     let mut db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
     let now = now(corpus);
     let transaction = db.transaction().unwrap();
-    // A small deterministic generator so filler placement is stable.
     let mut state: u64 = 762;
     let mut next = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -77,8 +61,6 @@ fn load(corpus: &Corpus, copies: usize) -> (tempfile::TempDir, Connection) {
             let title = if copy == 0 {
                 chat.title.clone()
             } else {
-                // Copies carry background words only, so they compete for
-                // common terms without duplicating any target's topic.
                 format!("Copy {copy} of routine work")
             };
             let started = now - Duration::days(chat.days_ago) - Duration::hours(2);
@@ -97,8 +79,6 @@ fn load(corpus: &Corpus, copies: usize) -> (tempfile::TempDir, Connection) {
                 )
                 .unwrap();
             for sequence in 0..corpus.entries_per_chat {
-                // Keys land on the first message and then spread through the
-                // chat, the way a topic recurs.
                 let text = match sequence {
                     0 => keys.first().map(|key| key.to_string()),
                     sequence if sequence % 30 == 7 => keys.get(sequence / 30 + 1).map(|key| key.to_string()),
@@ -239,30 +219,21 @@ fn index_recall_on_the_labelled_corpus() {
     let results = measure(&db, &corpus);
     println!("{}", report(&results));
 
-    // Exact keywords and time-scoped topics are the index's job.
     let (exact, exact_total) = recall(&results, Some("exact"));
     let (time, time_total) = recall(&results, Some("time"));
     assert!(exact * 10 >= exact_total * 9, "exact recall@4 {exact}/{exact_total}\n{}", report(&results));
     assert!(time * 10 >= time_total * 9, "time recall@4 {time}/{time_total}\n{}", report(&results));
-    // Vague queries are where words the user remembers were never typed; the
-    // index's share there is the bar the model stage and any future
-    // embeddings are measured against, so it is pinned rather than hoped for.
     let (vague, _) = recall(&results, Some("vague"));
     assert!(vague >= VAGUE_INDEX_FLOOR, "vague recall@4 regressed to {vague}\n{}", report(&results));
-    // The gate may send a clear query to the model, but it must never keep
-    // a wrong answer from it: Enter opens a confident top hit directly.
     let confident_wrong = results.iter().filter(|result| result.confident && !result.top_is_expected()).count();
     assert_eq!(confident_wrong, 0, "{}", report(&results));
-    // A first model turn stays within the budget the issue set.
     for result in results.iter().filter(|result| !result.confident) {
         assert!(result.t2_first_turn_tokens <= 1_500, "{} tokens", result.t2_first_turn_tokens);
     }
 }
 
-/// The measured index-only floor for the vague class; see the PR report.
 const VAGUE_INDEX_FLOOR: usize = 6;
 
-/// `cargo test -p bridge-core --lib chat_search::eval::bench -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn bench() {
@@ -273,7 +244,6 @@ fn bench() {
     let results = measure(&db, &corpus);
     println!("{}", report(&results));
 
-    // (a) Titles only: every title in one prompt.
     let titles: String = db
         .prepare("SELECT coalesce(title,'') FROM sessions")
         .unwrap()
@@ -284,7 +254,6 @@ fn bench() {
         .join("\n");
     println!("baseline (a) titles-only prompt: {} tokens per query", estimate_tokens(&titles));
 
-    // (b) Per-session recall over every chat, one query each.
     let ids: Vec<String> = db
         .prepare("SELECT id FROM sessions")
         .unwrap()
@@ -303,7 +272,6 @@ fn bench() {
         started.elapsed().as_secs_f64() * 1000.0 / 10.0
     );
 
-    // (c) Every digest in one prompt.
     let digests: String = db
         .prepare("SELECT body FROM chat_digests")
         .unwrap()
@@ -321,17 +289,6 @@ fn bench() {
     println!("digest index size: {} bytes over {} chats", digest_bytes, ids.len());
 }
 
-/// One live deep search per query against a copy of a real database, on the
-/// selected live harness. Never run against the live file: the store migrates
-/// what it opens.
-///
-/// `BRIDGE_CHAT_SEARCH_LIVE_DB=/tmp/copy/bridge.db cargo test -p bridge-core --lib
-/// chat_search::eval::live -- --ignored --nocapture`, with queries in
-/// `BRIDGE_CHAT_SEARCH_LIVE_QUERIES` separated by `|`.
-///
-/// It builds the core without `BridgeCore::boot` on purpose: boot reaps the
-/// adapter processes a database records, and a copy's records name the live
-/// app's processes.
 #[test]
 #[ignore]
 fn live() {
@@ -363,7 +320,6 @@ fn live() {
     }
     let queries = std::env::var("BRIDGE_CHAT_SEARCH_LIVE_QUERIES").unwrap_or_else(|_| "plugins catalog stall".into());
     let model = std::env::var("BRIDGE_CHAT_SEARCH_LIVE_MODEL").unwrap_or_else(|_| super::eval_codex::DEFAULT_MODEL.into());
-    // Claude goes through the production entry point and its fixed budget.
     let budget = if harness == "codex" { live_budget() } else { super::agent::Budget::default() };
     println!("live harness={harness} wall_budget={}s (production=8s)", budget.wall.as_secs());
     for query in queries.split('|') {
@@ -404,11 +360,6 @@ fn live() {
     println!("unsettled chat_search sessions: {visible}");
 }
 
-/// The whole funnel on the labelled corpus with the model stage live on
-/// the selected harness: the numbers CI cannot produce. Synthetic chats only, so nothing
-/// real is sent to a provider.
-///
-/// `cargo test -p bridge-core --lib chat_search::eval::live_fixture -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn live_fixture() {
@@ -442,8 +393,6 @@ fn live_fixture() {
     if harness == "codex" {
         println!("evaluation-only codex exec: native tools rejected; per-turn CLI startup and harness overhead included");
     }
-    // Seconds between typing and Enter. The warm start overlaps this, and a
-    // cold start longer than it still shows up in the measured time.
     let think_seconds: u64 = std::env::var("BRIDGE_CHAT_SEARCH_THINK_SECONDS").ok().and_then(|value| value.parse().ok()).unwrap_or(3);
     let now = now(&corpus);
     let mut found = [0usize; 3];
@@ -454,8 +403,6 @@ fn live_fixture() {
     let mut fallbacks = 0;
     for query in &corpus.queries {
         let class = ["exact", "vague", "time"].iter().position(|class| *class == query.class).unwrap();
-        // As the sidebar does it: the typed query hits the index, an unsure
-        // answer prewarms the model, and Enter follows a moment later.
         let shallow = super::search_with(
             &core.db,
             &SearchChatsParams { query: query.query.clone(), limit: None, deep: false },
@@ -565,8 +512,6 @@ fn live_budget() -> super::agent::Budget {
     budget
 }
 
-/// Where a deep search's time goes: provider start, then each model turn.
-/// `cargo test -p bridge-core --lib chat_search::eval::live_timing -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn live_timing() {

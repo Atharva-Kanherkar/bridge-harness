@@ -1,10 +1,3 @@
-//! Wait until a chat finishes, fails, needs the person, or goes idle.
-//!
-//! The attention ledger already decides what those moments are; a waiter
-//! follows it. A wait holds no database lock while it waits: it follows the
-//! core event bus, re-reads briefly when something moved, and re-reads every
-//! two seconds anyway because the bus is lossy.
-
 use crate::attention::{self, AttentionKind, AttentionRow};
 use crate::{BridgeCore, BridgeError};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -31,7 +24,6 @@ pub struct WaitOutcome {
     pub item: Option<AttentionRow>,
 }
 
-/// What the chat looks like right now, read in one short lock.
 #[derive(Debug)]
 struct Snapshot {
     in_flight: bool,
@@ -40,7 +32,6 @@ struct Snapshot {
 }
 
 fn snapshot(db: &Connection, session_id: &str, pin: i64) -> Result<Snapshot, BridgeError> {
-    // The same "a turn exists" test the input path uses (`turn_is_active`).
     let in_flight: Option<bool> = db
         .query_row(
             "SELECT active_turn_id IS NOT NULL OR status IN ('working','checkpointing')
@@ -59,9 +50,6 @@ fn snapshot(db: &Connection, session_id: &str, pin: i64) -> Result<Snapshot, Bri
     })
 }
 
-/// Whether `until` is satisfied. `vouched` means the caller pinned the
-/// sequence before sending, or a turn was already in flight at the call: only
-/// then can a turn end after the pin be the turn being waited for.
 fn evaluate(now: &Snapshot, until: &[WaitState], vouched: bool, pinned_by_caller: bool) -> Option<(WaitState, Option<AttentionRow>)> {
     if until.contains(&WaitState::NeedsYou) {
         if let Some(row) = &now.open_request {
@@ -79,8 +67,6 @@ fn evaluate(now: &Snapshot, until: &[WaitState], vouched: bool, pinned_by_caller
             }
         }
     }
-    // A sent turn that has not started yet is not idle, so a caller's own pin
-    // needs the turn's end first (above).
     if !pinned_by_caller && until.contains(&WaitState::Idle) && !now.in_flight && now.open_request.is_none() {
         return Some((WaitState::Idle, None));
     }
@@ -95,8 +81,6 @@ fn current(now: &Snapshot) -> WaitState {
     }
 }
 
-/// Wait on one chat. `after_sequence` is the caller's pin (read before it
-/// sent); without it the pin is the ledger's newest sequence now.
 pub fn wait(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -108,7 +92,6 @@ pub fn wait(
         return Err(BridgeError::Invalid("say what to wait for: finished, failed, needsYou or idle".into()));
     }
     let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT).min(MAX_TIMEOUT);
-    // Subscribe before the first read, so nothing between them is missed.
     let mut events = core.events.subscribe();
     let pinned_by_caller = after_sequence.is_some();
     let (pin, first) = {
@@ -123,8 +106,6 @@ pub fn wait(
     if let Some((state, item)) = evaluate(&first, until, vouched, pinned_by_caller) {
         return Ok(WaitOutcome { state, matched: true, item });
     }
-    // Nothing is running and the caller sent nothing: no state in `until` can
-    // still arrive.
     if !vouched {
         return Ok(WaitOutcome { state: current(&first), matched: false, item: None });
     }
@@ -204,11 +185,9 @@ mod tests {
     #[test]
     fn a_turn_that_starts_after_the_call_does_not_match() {
         let (_scratch, core) = core();
-        // An earlier turn finished before the call.
         record(&core, "turn.completed", json!({"status": "completed"}));
         let outcome = wait(&core, "chat", &[WaitState::Finished], Some(Duration::from_secs(5)), None).unwrap();
         assert_eq!((outcome.state, outcome.matched), (WaitState::Idle, false), "nothing running, nothing sent: return at once");
-        // A caller that pinned before sending does see its own turn end.
         let pin = attention::latest_sequence(&core.db.lock().unwrap()).unwrap();
         let writer = later(&core, 100, |core| record(core, "turn.completed", json!({"status": "failed"})));
         let outcome = wait(&core, "chat", &[WaitState::Finished, WaitState::Failed], Some(Duration::from_secs(5)), Some(pin)).unwrap();
@@ -233,7 +212,6 @@ mod tests {
         let (_scratch, core) = core();
         let outcome = wait(&core, "chat", &[WaitState::Idle], Some(Duration::from_secs(5)), None).unwrap();
         assert_eq!((outcome.state, outcome.matched), (WaitState::Idle, true));
-        // A just-sent turn has not started: with the caller's pin, idle waits for its end.
         let pin = attention::latest_sequence(&core.db.lock().unwrap()).unwrap();
         let writer = later(&core, 300, |core| record(core, "turn.completed", json!({"status": "completed"})));
         let started = Instant::now();
@@ -271,7 +249,6 @@ mod tests {
             })
             .collect();
         std::thread::sleep(Duration::from_millis(200));
-        // Readers and writers go straight through while eight waiters wait.
         let started = Instant::now();
         for _ in 0..20 {
             let _ = attention::latest_sequence(&core.db.lock().unwrap()).unwrap();

@@ -1,24 +1,15 @@
-//! Canonical JSON and SHA-256 for anything the Factory pins or chains.
-//!
-//! Canonical means: object keys sorted by their UTF-8 bytes, no whitespace,
-//! arrays in their given order, strings and numbers as `serde_json` writes
-//! them. Two documents that differ only in key order or whitespace produce
-//! the same bytes, so the same hash.
-
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::BridgeError;
 
-/// The canonical text of `value`.
 pub fn canonical_json(value: &Value) -> String {
     let mut out = String::new();
     write_canonical(value, &mut out);
     out
 }
 
-/// The canonical text of anything that serializes.
 pub fn canonical_json_of<T: Serialize>(value: &T) -> Result<String, BridgeError> {
     let value = serde_json::to_value(value).map_err(|error| BridgeError::Invalid(format!("cannot serialize: {error}")))?;
     Ok(canonical_json(&value))
@@ -54,7 +45,6 @@ fn write_canonical(value: &Value, out: &mut String) {
     }
 }
 
-/// Lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
@@ -64,7 +54,6 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// True for a 64-character lowercase hex string.
 pub fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }

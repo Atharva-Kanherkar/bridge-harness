@@ -5,7 +5,6 @@
   "properties": {
     "keep": {
       "default": [],
-      "description": "Suggested memories to keep and not suggest again.",
       "items": {
         "type": "string"
       },
@@ -13,7 +12,6 @@
     },
     "retire": {
       "default": [],
-      "description": "Suggested memories to move to Retired. Restorable.",
       "items": {
         "type": "string"
       },

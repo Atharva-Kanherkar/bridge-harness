@@ -32,7 +32,6 @@ function adapter(authState: AdapterDescriptor["authState"] = "signed_in"): Adapt
   };
 }
 
-/** The runtime block of a harness detail page, over one fixed agent list. */
 function Detail({ agents, agentId, adapters }: { agents: ManagedAgentStatus[]; agentId: string; adapters?: AdapterDescriptor[] }) {
   const state = useManagedAgents(agents);
   return <>
@@ -59,7 +58,6 @@ function view(host: HTMLElement, root: { unmount: () => void }) {
   };
 }
 
-/** The list, with a fixed agent list, bypassing the initial fetch. */
 async function render(
   agents: ManagedAgentStatus[],
   onOpen?: (agentId: string) => void,
@@ -73,7 +71,6 @@ async function render(
   return view(host, root);
 }
 
-/** One agent's detail block, which is where the destructive actions live. */
 async function renderDetail(agents: ManagedAgentStatus[], agentId = agents[0].agentId, adapters?: AdapterDescriptor[]) {
   const host = document.createElement("div");
   document.body.append(host);
@@ -82,8 +79,6 @@ async function renderDetail(agents: ManagedAgentStatus[], agentId = agents[0].ag
   return view(host, root);
 }
 
-// React only treats `act` as authoritative when this is set, otherwise every
-// render logs a warning that buries real output.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = ""; });
@@ -150,8 +145,6 @@ describe("the runtime list", () => {
     await view.unmount();
   });
 
-  // Installed and Available answer different questions, so they are different
-  // groups rather than one 3800px scroll.
   it("separates what Bridge can start from what it can install", async () => {
     const view = await render([
       agent({ agentId: "codex", label: "Codex" }),
@@ -163,9 +156,6 @@ describe("the runtime list", () => {
   });
 
   it("a_list_row_offers_install_or_repair_and_nothing_destructive", async () => {
-    // No Start anywhere on purpose: starting an agent means starting a session,
-    // which already has a surface. Remove lives on the detail page, because a
-    // destructive action belongs on the page about the thing.
     const cases: Array<[Partial<ManagedAgentStatus>, string[]]> = [
       [{ state: "not_installed", backing: "none", removable: false, executable: undefined, version: undefined }, ["Install"]],
       [{ state: "ready", backing: "managed", removable: true }, []],
@@ -181,9 +171,6 @@ describe("the runtime list", () => {
     }
   });
 
-  // Bridge applies updates itself, so a row never asks the person to: an
-  // update that is due shows nothing, and one in progress says so with the
-  // release it moves to.
   it("an_update_is_bridges_to_apply_and_shows_only_while_it_runs", async () => {
     const install = vi.spyOn(bridgeApi, "installManagedAgent");
     const due = await render([agent({ updateAvailable: true, pinnedVersion: "0.155.1" })]);
@@ -222,8 +209,6 @@ describe("the runtime list", () => {
     for (const overrides of [
       { updateAvailable: false, pinnedVersion: "0.147.0" },
       { state: "external", backing: "external", removable: false, updateAvailable: false } as const,
-      // Repair comes first: a drifted payload is not an out-of-date one, and
-      // offering both would ask the user to choose between them.
       { state: "repairable", backing: "managed", updateAvailable: true } as const,
     ]) {
       const view = await render([agent(overrides)]);
@@ -289,9 +274,6 @@ describe("the runtime list", () => {
   });
 
   it("concurrent_operations_do_not_clear_each_others_busy_state", async () => {
-    // One busy slot used to mean the first row to finish cleared the second
-    // row's indicator while its RPC was still in flight, re-enabling actions
-    // mid-operation.
     const releases: Record<string, (result: never) => void> = {};
     vi.spyOn(bridgeApi, "installManagedAgent").mockImplementation(
       (agentId: string) => new Promise(resolve => { releases[agentId] = resolve as never; }));
@@ -308,8 +290,6 @@ describe("the runtime list", () => {
     expect(view.host.querySelector('[data-testid="agent-busy-codex"]')).not.toBeNull();
     expect(view.host.querySelector('[data-testid="agent-busy-opencode"]')).not.toBeNull();
 
-    // Finish only codex. opencode must still be busy and must not have its
-    // Install button back.
     await act(async () => {
       releases.codex({
         agentId: "codex", kind: "install", outcome: "installed",
@@ -340,7 +320,6 @@ describe("the runtime list", () => {
     const busy = view.host.querySelector('[data-testid="agent-busy-codex"]');
     expect(busy?.textContent).toContain("Installing");
     expect(busy?.getAttribute("role")).toBe("status");
-    // Indeterminate on purpose: no percentage to invent, and no cancel to fake.
     expect(view.text()).not.toMatch(/\d+%/);
     expect(view.button("Cancel")).toBeNull();
     expect(view.host.querySelector("progress")).toBeNull();
@@ -359,7 +338,6 @@ describe("the runtime list", () => {
 
     const alert = view.host.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain("no vendor build");
-    // Still usable: the failure did not strand the row in a busy state.
     expect(view.host.querySelector('[data-testid="agent-busy-codex"]')).toBeNull();
     expect(view.button("Install")).not.toBeNull();
     await view.unmount();
@@ -375,7 +353,6 @@ describe("the runtime list", () => {
     expect(detail.host.querySelector('[data-testid="agent-blocker-codex"]')?.textContent).toBe(reason);
     expect(detail.text()).toContain("Cannot start");
     await detail.unmount();
-    // A ready agent has nothing to explain.
     const ready = await render([agent()], undefined, [adapter()]);
     expect(ready.host.querySelector('[data-testid="agent-blocker-codex"]')).toBeNull();
     expect(ready.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Ready");
@@ -388,7 +365,6 @@ describe("the runtime list", () => {
     const list = await render([installedAgent], undefined, [old]);
     expect(list.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Cannot start");
     expect(list.text()).not.toContain("Working");
-    // Sign-in is a separate fact and may stay.
     expect(list.host.querySelector('[data-testid="agent-auth-codex"]')?.textContent).toBe("Signed in");
     await list.unmount();
     const detail = await renderDetail([installedAgent], "codex", [old]);
@@ -406,17 +382,11 @@ describe("the runtime list", () => {
 describe("the runtime block of a harness detail page", () => {
   it("each_state_offers_its_contracted_actions", async () => {
     const cases: Array<[Partial<ManagedAgentStatus>, string[]]> = [
-      // Nothing installed: install is the only thing to do.
       [{ state: "not_installed", backing: "none", removable: false, executable: undefined, version: undefined }, ["Install"]],
-      // Bridge owns it and it is healthy: removal is available.
       [{ state: "ready", backing: "managed", removable: true }, ["Remove"]],
       [{ state: "installed", backing: "managed", removable: true }, ["Remove"]],
-      // Bridge owns drifted bytes: repair, and removal is still Bridge's to offer.
       [{ state: "repairable", backing: "managed", removable: true }, ["Repair", "Remove"]],
-      // The person's own copy: it already works and Bridge keeps it current, so
-      // there is nothing to press, and never a Remove.
       [{ state: "external", backing: "external", removable: false }, []],
-      // Unusable and Bridge's: repair it, or remove it.
       [{ state: "broken", backing: "managed", removable: true }, ["Repair", "Remove"]],
     ];
     for (const [overrides, expected] of cases) {
@@ -430,8 +400,6 @@ describe("the runtime block of a harness detail page", () => {
     for (const backing of ["external", "explicit", "bundled"] as const) {
       const view = await renderDetail([agent({ backing, removable: false, state: "external" })]);
       expect(view.button("Remove"), `${backing} must not be removable`).toBeNull();
-      // And it says whose it is, so a working runtime is never presented as
-      // Bridge-managed.
       expect(view.host.querySelector('[data-testid="agent-source-codex"]')?.textContent)
         .toMatch(backing === "bundled" ? /Bridge/ : /Your own copy/);
       await view.unmount();
@@ -439,8 +407,6 @@ describe("the runtime block of a harness detail page", () => {
   });
 
   it("a_working_user_install_reads_as_settled_not_pending", async () => {
-    // A working install states that it works, whose it is, and what Bridge does
-    // about updates, with nothing to press.
     const view = await renderDetail([agent({ state: "external", backing: "external", removable: false })]);
     expect(view.text()).toContain("Working");
     expect(view.text()).toContain("Your own copy");
@@ -448,8 +414,6 @@ describe("the runtime block of a harness detail page", () => {
     expect(view.buttons()).toEqual([]);
     await view.unmount();
 
-    // Without a supported download for this computer, Bridge does not promise
-    // to install its own copy on future releases.
     const unsupported = await renderDetail([agent({ state: "external", backing: "external", removable: false, pinnedVersion: null })]);
     expect(unsupported.text()).toContain("you update it yourself");
     expect(unsupported.text()).not.toContain("Bridge installs its own copy");
@@ -457,14 +421,12 @@ describe("the runtime block of a harness detail page", () => {
   });
 
   it("removal_is_driven_by_the_removable_field_not_the_state_string", async () => {
-    // An unrecognized state must not open the destructive path...
     const unknown = await renderDetail([agent({ state: "some-future-state", removable: false })]);
     expect(unknown.button("Remove")).toBeNull();
     expect(unknown.host.querySelector('[data-testid="agent-state-codex"]')?.textContent)
       .toBe("some-future-state");
     await unknown.unmount();
 
-    // ...and the same unrecognized state does when the API says Bridge owns it.
     const owned = await renderDetail([agent({ state: "some-future-state", removable: true })]);
     expect(owned.button("Remove")).not.toBeNull();
     await owned.unmount();
@@ -485,13 +447,11 @@ describe("the runtime block of a harness detail page", () => {
 
     const dialog = view.host.querySelector('[data-testid="remove-confirmation"]');
     expect(dialog).not.toBeNull();
-    // Named precisely: which agent, which version, which path.
     expect(dialog?.textContent).toContain("Codex");
     expect(dialog?.textContent).toContain("0.147.0");
     expect(dialog?.textContent).toContain("/managed-runtimes/agents/codex/installations/abc123/payload/bin/codex");
     expect(dialog?.getAttribute("aria-modal")).toBe("true");
 
-    // Dismissing calls nothing.
     await view.click(view.button("Keep it", view.dialog()));
     expect(view.host.querySelector('[data-testid="remove-confirmation"]')).toBeNull();
     expect(uninstall).not.toHaveBeenCalled();
@@ -505,12 +465,10 @@ describe("the runtime block of a harness detail page", () => {
     });
     const view = await renderDetail([agent()]);
     await view.click(view.button("Remove"));
-    // The dialog's Remove, not the one that opened it.
     await view.click(view.button("Remove", view.dialog()));
 
     expect(uninstall).toHaveBeenCalledTimes(1);
     expect(uninstall).toHaveBeenCalledWith("codex");
-    // The new state came from the result, not from an optimistic guess.
     expect(view.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Not installed");
     expect(view.button("Remove")).toBeNull();
     expect(view.button("Install")).not.toBeNull();
@@ -518,14 +476,11 @@ describe("the runtime block of a harness detail page", () => {
   });
 
   it("the_confirmation_focuses_keep_not_remove", async () => {
-    // A dialog that autofocuses its destructive action turns a stray Enter into
-    // an uninstall.
     const uninstall = vi.spyOn(bridgeApi, "uninstallManagedAgent");
     const view = await renderDetail([agent()]);
     await view.click(view.button("Remove"));
 
     expect(view.focused()).toBe("Keep it");
-    // And Keep it comes first in tab order for the same reason.
     const order = [...(view.dialog()?.querySelectorAll("button") ?? [])].map(node => node.textContent?.trim());
     expect(order).toEqual(["Keep it", "Remove"]);
     expect(uninstall).not.toHaveBeenCalled();
@@ -533,7 +488,6 @@ describe("the runtime block of a harness detail page", () => {
   });
 
   it("install_success_applies_the_returned_status", async () => {
-    // The absent to installed transition, driven by the result rather than a guess.
     const installed = agent({ state: "ready", backing: "managed", removable: true, version: "0.147.0" });
     vi.spyOn(bridgeApi, "installManagedAgent").mockResolvedValue({
       agentId: "codex", kind: "install", outcome: "installed", status: installed,
@@ -543,7 +497,6 @@ describe("the runtime block of a harness detail page", () => {
 
     expect(view.host.querySelector('[data-testid="agent-state-codex"]')?.textContent).toBe("Ready");
     expect(view.host.querySelector('[data-testid="agent-source-codex"]')?.textContent).toContain("Kept up to date by Bridge");
-    // Now Bridge's, so removal is offered where it was not before.
     expect(view.button("Remove")).not.toBeNull();
     await view.unmount();
   });
@@ -552,15 +505,12 @@ describe("the runtime block of a harness detail page", () => {
     const vendorMessage = "Not logged in. Run `codex login` to authenticate with your ChatGPT account.";
     const view = await renderDetail([agent({ state: "installed", vendorMessage })]);
     expect(view.host.querySelector('[data-testid="agent-vendor-codex"]')?.textContent).toBe(vendorMessage);
-    // Surfaced, not owned: nothing here collects a credential.
     expect(view.host.querySelector("input")).toBeNull();
     expect(view.buttons().join(" ").toLowerCase()).not.toMatch(/log ?in|log ?out|sign ?in|api key/);
     await view.unmount();
   });
 
   it("never_renders_a_credential_control", async () => {
-    // Swept across every state, because the boundary has to hold in all of them,
-    // not just the one that displays vendor text.
     for (const state of ["not_installed", "installed", "ready", "repairable", "running", "external"]) {
       const view = await renderDetail([agent({
         state,
@@ -578,31 +528,15 @@ describe("the runtime block of a harness detail page", () => {
 });
 
 describe("ManagedAgentsPanel styling", () => {
-  // The review found this panel using `var(--text)`, `var(--text-muted)`, and
-  // `var(--danger)` — none of which exist in index.css, so that text rendered
-  // with an invalid colour. A visual pass would have caught it; this catches it
-  // permanently, which a one-off eyeball does not.
   it("every_colour_class_resolves_to_a_declared_theme_token", async () => {
-    // Paths from the project root: import.meta.url is not a file URL under the
-    // vite test transform.
     const source = readFileSync("src/components/ManagedAgentsPanel.tsx", "utf8");
     const css = readFileSync("src/index.css", "utf8");
 
-    // Nothing may reach for a raw variable: the theme utilities are the contract.
     expect(source).not.toMatch(/var\(--/);
 
-    // A declared token is still not automatically a *text* colour, but Graphite
-    // & Paper swapped which half of each pair is safe: `--destructive` and
-    // `--warning` are now status ink, legible on any resting surface, while
-    // `*-foreground` is the paper laid on top of that ink. Used as text on a
-    // card a `*-foreground` token resolves to near-paper and disappears — the
-    // mirror image of the bug this originally caught, and just as invisible to
-    // the declared-token check below.
     expect(source).not.toMatch(/\btext-destructive-foreground\b/);
     expect(source).not.toMatch(/\btext-warning-foreground\b/);
 
-    // Tailwind's own palette (text-red-400) is built in; a bare name
-    // (text-foreground) has to be a project token.
     const PALETTE = /^(?:red|rose|amber|orange|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|slate|gray|zinc|neutral|stone)-\d{2,3}$/;
     const NOT_A_COLOUR = ["xs", "sm", "base", "lg", ...TYPE_SCALE, "left", "center", "right", "black", "white", "transparent", "current", "inherit"];
     const used = [...source.matchAll(/\b(?:text|bg|border)-([a-z][a-z0-9-]*)/g)]
@@ -619,8 +553,6 @@ describe("ManagedAgentsPanel styling", () => {
   });
 
   it("renders_without_throwing_in_every_state", async () => {
-    // Server-render each state too: a hook-order or undefined-field mistake in a
-    // branch the DOM tests happen not to hit still fails here.
     for (const state of ["not_installed", "installed", "ready", "repairable", "broken", "running", "external"]) {
       const list = renderToStaticMarkup(
         <ManagedAgentsPanel initialAgents={[agent({ state, backing: state === "external" ? "external" : "managed" })]} />,

@@ -1,7 +1,3 @@
-// The seat ledger (#1431), through the Worker: who reaches it, one open seat
-// per person and harness, ending and changing, the CSV import that refuses a
-// whole file for one bad row, detected seats, flags, prorated cost, audit.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,7 +62,6 @@ async function setEmail(who: Person, email: string, name: string) {
   await env.DB.prepare("UPDATE persons SET email = ?2, name = ?3 WHERE id = ?1").bind(who.sub, email, name).run();
 }
 
-/** Acme with Ada, Bo and Cy as members, each managed, capture at Usage. */
 async function world(): Promise<World> {
   const org = await organization();
   const ada = await person("ada");
@@ -267,7 +262,6 @@ describe("the seat ledger", () => {
     const seat = (await openSeat(org, seatBody(ada))).body.seat;
     const store = env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(org.id));
     const change = { plan: "pro", plan_label: null, monthly_microusd: -1, billing_source: "personal", payment_ref: null, approved_by: null, note: null };
-    // Inside the object, so the refusal reaches the test instead of the runtime.
     await runInDurableObject(store, async (instance: OrgTelemetry) => {
       await expect(instance.changeSeat(org.id, seat.seat_id, TODAY(), change, new Date().toISOString())).rejects.toThrow(/CHECK constraint/);
     });
@@ -334,7 +328,6 @@ describe("the seat ledger", () => {
       { kind: "quota.reading", at: new Date(Date.now() - 60_000).toISOString(), harness: "claude", quota: { window: "7d", used_percent: 40, plan: "Max (20x)" } },
       { kind: "quota.reading", at: new Date(Date.now() - 60_000).toISOString(), harness: "codex", quota: { window: "5h", used_percent: 10, plan: "plus" } },
     ]);
-    // Bo has a reading too, but already a seat for it.
     await send(bo, [{ kind: "quota.reading", at: new Date(Date.now() - 60_000).toISOString(), harness: "claude", quota: { window: "7d", used_percent: 5, plan: "Max (20x)" } }]);
     const detected = await callJson<{ detected: Record<string, unknown>[] }>(`/v1/organizations/${org.id}/seats/detected`, as(org.owner));
     expect(detected.body.detected).toEqual([
@@ -356,7 +349,6 @@ describe("the seat ledger", () => {
     const flag = (who: Person) => listed.seats.find((seat) => seat.person_id === who.sub);
     expect(flag(ada)).toMatchObject({ flag: null, last_seen: TODAY() });
     expect(flag(bo)).toMatchObject({ flag: "stale", last_seen: dayAgo(20) });
-    // Cy used Codex, not Claude: the Claude seat is unconfirmed.
     expect(flag(cy)).toMatchObject({ flag: "unconfirmed", last_seen: null });
     expect(listed.summary).toMatchObject({ open: 3, stale: 1, unconfirmed: 1 });
   });

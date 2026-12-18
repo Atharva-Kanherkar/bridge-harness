@@ -1,6 +1,3 @@
-//! Host-derived authorization for proposing changes to shared role guidance.
-//! Provider permission convenience settings and routing scores are not inputs.
-
 use crate::{agent_config, delegation::WorkerRole, prompts::PromptTarget, BridgeError};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -64,8 +61,6 @@ impl SessionAuthority {
     }
 
     fn worker(&self) -> Option<WorkerRole> {
-        // Old reservations used the default orchestrator kind; a worker runtime
-        // and matching parent/depth, never the label, establish worker identity.
         if !matches!(self.kind.as_str(), "worker" | "workspace" | "orchestrator")
             || self.depth != 1
             || self.parent.is_none()
@@ -78,8 +73,6 @@ impl SessionAuthority {
     }
 }
 
-/// Revalidation permits an already-proposed actor to finish; a new proposal
-/// always needs a live, host-bound turn. Both paths recheck grants/ownership.
 pub fn decide(
     db: &Connection,
     actor_session_id: &str,

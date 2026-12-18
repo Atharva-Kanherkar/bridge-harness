@@ -6,7 +6,6 @@ import { PURGE_LIMITS, type PurgeQueue, type PurgeResult } from "../src/purge-qu
 let n = 0;
 const queue = () => env.PURGE_QUEUE.get(env.PURGE_QUEUE.idFromName(`queue-${++n}`));
 
-/** Drive the queue by hand: record each purge and answer it as told. */
 async function withQueue<T>(answer: (tags: string[]) => PurgeResult, run: (q: PurgeQueue, sent: string[][], state: DurableObjectState) => Promise<T>): Promise<T> {
   return runInDurableObject(queue(), async (instance: PurgeQueue, state) => {
     const sent: string[][] = [];
@@ -18,7 +17,6 @@ async function withQueue<T>(answer: (tags: string[]) => PurgeResult, run: (q: Pu
   });
 }
 const ok = (): PurgeResult => ({ success: true, errors: [] });
-/** Alarms in the past fire at once, so tests count from an hour ahead. */
 const base = () => Date.now() + 3_600_000;
 
 describe("purge queue", () => {
@@ -91,7 +89,6 @@ describe("purge queue", () => {
       const t = base();
       await q.enqueue(["u:user_x"], t);
       const flushing = q.flush(t);
-      // A new revocation for the same tag lands while the first purge is out.
       await q.enqueue(["u:user_x"], t + 1);
       release?.(ok());
       await flushing;

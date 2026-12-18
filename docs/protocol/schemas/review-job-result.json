@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ReviewFindingCounts": {
-      "description": "Findings on a job, by severity.",
       "properties": {
         "critical": {
           "format": "uint32",
@@ -73,21 +72,18 @@
           ]
         },
         "handoffNote": {
-          "description": "Why the review was not sent, when handoff is on.",
           "type": [
             "string",
             "null"
           ]
         },
         "handoffSessionId": {
-          "description": "The chat the review was sent to (see `ReviewJobSettings::handoff`).",
           "type": [
             "string",
             "null"
           ]
         },
         "harnesses": {
-          "description": "The harness of each pass: the one that actually ran when a fallback replaced the one asked for, else the one asked for. Two entries mean a second opinion.",
           "items": {
             "type": "string"
           },
@@ -100,7 +96,6 @@
           "type": "string"
         },
         "incrementalFromSha": {
-          "description": "A re-review: the head of the PR's last posted review. The reviewer looks at the commits since it, remembering earlier findings.",
           "type": [
             "string",
             "null"
@@ -127,7 +122,6 @@
           ]
         },
         "prTitle": {
-          "description": "The PR's title and author, once the job has prepared.",
           "type": [
             "string",
             "null"
@@ -140,14 +134,12 @@
           ]
         },
         "repoOwner": {
-          "description": "The repository, for views that list reviews across repositories.",
           "type": [
             "string",
             "null"
           ]
         },
         "retryOf": {
-          "description": "The job this one retried.",
           "type": [
             "string",
             "null"
@@ -184,69 +176,34 @@
       "type": "object"
     },
     "ReviewJobStatus": {
-      "description": "Where a review job is. `posted`, `failed`, `cancelled` and `interrupted` are terminal. `drafted` waits for a person to triage and post.",
-      "oneOf": [
-        {
-          "enum": [
-            "queued",
-            "preparing",
-            "reviewing",
-            "drafted",
-            "posting",
-            "posted",
-            "failed",
-            "cancelled"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge stopped while the job was in flight. Retry starts it again.",
-          "enum": [
-            "interrupted"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "queued",
+        "preparing",
+        "reviewing",
+        "drafted",
+        "posting",
+        "posted",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "type": "string"
     },
     "ReviewPostMode": {
-      "description": "Whether findings wait for triage or post as soon as they are drafted.",
-      "oneOf": [
-        {
-          "description": "Findings land in the pane; nothing reaches GitHub until a person posts.",
-          "enum": [
-            "draft"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Bridge posts the review as soon as it is drafted.",
-          "enum": [
-            "auto"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "draft",
+        "auto"
+      ],
+      "type": "string"
     },
     "ReviewTrigger": {
-      "description": "What started a review.",
-      "oneOf": [
-        {
-          "enum": [
-            "manual"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A new head commit on a watched PR (opt-in auto-review).",
-          "enum": [
-            "push"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "manual",
+        "push"
+      ],
+      "type": "string"
     }
   },
-  "description": "One job: the answer to start, cancel and retry, and the payload of `reviews/job_updated`.",
   "properties": {
     "job": {
       "$ref": "#/definitions/ReviewJob"

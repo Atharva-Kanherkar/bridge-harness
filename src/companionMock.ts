@@ -1,7 +1,3 @@
-// Paired iPhones outside the desktop app (the dev server, component tests):
-// one phone, switches that stick, and a pairing code that "connects" a second
-// phone a few seconds after it is shown. Available only while the mock
-// account is signed in, as in the app.
 import { mockAccountStatus } from "./accountMock";
 import type { Companion, CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 
@@ -21,7 +17,6 @@ export function mockListCompanions(): CompanionList {
   return { available: true, companions: [...companions], settings };
 }
 
-/** A finder pattern in each corner: enough to look like a QR code in the dev server. */
 export function fakeQr(size = 25): string[] {
   const finder = (x: number, y: number) => {
     const ring = Math.max(Math.abs(x - 3), Math.abs(y - 3));

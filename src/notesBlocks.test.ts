@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { keepUntouched, splitTitleHeading, type BlockCodec } from "./notesBlocks";
 
-// A stand-in for the editor: blocks are separated by blank lines, and its
-// style is `-` bullets, `**bold**` and single spaces.
 const codec: BlockCodec = {
   split: markdown => {
     const blocks = markdown.match(/[\s\S]*?(?:\n\n+|$)/g)?.filter(Boolean) ?? [];
@@ -10,7 +8,6 @@ const codec: BlockCodec = {
   },
   canon: block => block.trim().replace(/^\* /gm, "- ").replace(/__(.+?)__/g, "**$1**").replace(/ {2,}/g, " "),
 };
-/** What the editor writes for a whole document. */
 const write = (markdown: string) => markdown.split(/\n\n+/).map(block => codec.canon(block)).filter(Boolean).join("\n\n");
 
 const source = "Intro  with __bold__.\n\n\n* one\n* two\n\nMiddle para\n\nLast  one\n";

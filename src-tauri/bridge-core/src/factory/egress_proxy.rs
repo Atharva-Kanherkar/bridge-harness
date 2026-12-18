@@ -1,20 +1,3 @@
-//! Bridge's egress proxy: the only way out of a Factory sandbox.
-//!
-//! A task container has no route to anything but its forwarder sidecar, which
-//! relays TCP to this listener. Two kinds of request arrive:
-//!
-//! - `CONNECT host:port` with `Proxy-Authorization`: an HTTPS tunnel. The
-//!   proxy checks the name against the sandbox's [`EgressPolicy`], resolves it
-//!   itself, checks every address, and connects to an address it checked.
-//! - `/git/<owner>/<name>.git/...` with `Authorization`: the git gateway. The
-//!   route must name the sandbox's repository, a push may only update its
-//!   branch, and the call is forwarded to GitHub with the ephemeral token,
-//!   which never enters the sandbox.
-//!
-//! Anything else is refused. Both kinds authenticate with the sandbox's id
-//! and pass, compared in constant time. Every input here comes from the
-//! sandbox, so heads, bodies and chunk framing are bounded.
-
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -32,9 +15,7 @@ use super::egress::{Denial, Destination, EgressPolicy};
 use super::git_gateway::{self, GatewayRefusal, GitCall, GitService, GATEWAY_PREFIX, MAX_COMMAND_BYTES, MAX_PKT_LEN};
 use super::git_tokens::{EphemeralToken, RepoSlug, TaskBranch};
 
-/// The largest request head the proxy reads.
 pub const MAX_HEAD_BYTES: usize = 16 * 1024;
-/// Header lines one request may carry.
 pub const MAX_HEADERS: usize = 100;
 const MAX_DENIALS_KEPT: usize = 256;
 const MAX_CHUNK_LINE: usize = 1024;
@@ -42,13 +23,10 @@ const POLL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
-    /// How long a client has to send its request head.
     pub head_timeout: Duration,
     pub connect_timeout: Duration,
-    /// A tunnel with no bytes either way for this long is closed.
     pub idle_timeout: Duration,
     pub max_connections: usize,
-    /// The largest push or fetch request body the gateway accepts.
     pub max_body_bytes: u64,
     pub upstream_timeout: Duration,
 }
@@ -66,7 +44,6 @@ impl Default for ProxyConfig {
     }
 }
 
-/// Resolves names for the proxy. Tests substitute their own answers.
 pub trait Resolver: Send + Sync {
     fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<IpAddr>>;
 }
@@ -79,7 +56,6 @@ impl Resolver for SystemResolver {
     }
 }
 
-/// Opens the upstream connection to an address the policy already checked.
 pub trait Dialer: Send + Sync {
     fn dial(&self, addr: SocketAddr, timeout: Duration) -> io::Result<TcpStream>;
 }
@@ -92,18 +68,14 @@ impl Dialer for SystemDialer {
     }
 }
 
-/// The repository and branch a sandbox's git may reach, and the token the
-/// gateway adds upstream.
 pub struct GitRoute {
     pub repo: RepoSlug,
     pub branch: TaskBranch,
     /// `https://github.com` outside tests.
     pub upstream: String,
-    /// `None` when no GitHub App is configured: public fetches still work.
     pub token: Option<Arc<EphemeralToken>>,
 }
 
-/// What one sandbox may do through the proxy.
 pub struct SandboxGrant {
     pub sandbox_id: String,
     pub pass: Zeroizing<String>,
@@ -111,7 +83,6 @@ pub struct SandboxGrant {
     pub git: Option<GitRoute>,
 }
 
-/// One refused request, kept per sandbox for status and audit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenialRecord {
     pub host: String,
@@ -137,7 +108,6 @@ struct Inner {
     shutdown: AtomicBool,
 }
 
-/// The listener. Dropping it stops accepting; open tunnels end on their own.
 pub struct EgressProxy {
     inner: Arc<Inner>,
     addr: SocketAddr,
@@ -178,14 +148,11 @@ impl EgressProxy {
         self.addr
     }
 
-    /// Let a sandbox through, replacing any grant it had.
     pub fn register(&self, grant: SandboxGrant) {
         let id = grant.sandbox_id.clone();
         self.inner.grants.lock().unwrap_or_else(PoisonError::into_inner).insert(id, Arc::new(grant));
     }
 
-    /// Shut a sandbox out. Its next request is refused; a tunnel already open
-    /// runs until it closes or idles out.
     pub fn unregister(&self, sandbox_id: &str) -> bool {
         self.inner.denials.lock().unwrap_or_else(PoisonError::into_inner).remove(sandbox_id);
         self.inner.grants.lock().unwrap_or_else(PoisonError::into_inner).remove(sandbox_id).is_some()
@@ -201,7 +168,6 @@ impl EgressProxy {
         ids
     }
 
-    /// The most recent refusals for a sandbox, oldest first, and the total.
     pub fn denials(&self, sandbox_id: &str) -> (Vec<DenialRecord>, u64) {
         self.inner
             .denials
@@ -214,7 +180,6 @@ impl EgressProxy {
 
     pub fn shutdown(&self) {
         if !self.inner.shutdown.swap(true, Ordering::SeqCst) {
-            // Wake the accept loop so it sees the flag.
             TcpStream::connect_timeout(&self.addr, Duration::from_millis(200)).ok();
         }
     }
@@ -251,14 +216,10 @@ fn accept_loop(inner: &Arc<Inner>, listener: &TcpListener) {
             handle(&worker, stream);
         });
         if spawned.is_err() {
-            // The closure, and the guard it would have made, never ran.
             inner.active.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Request heads
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestHead {
@@ -268,7 +229,6 @@ pub struct RequestHead {
 }
 
 impl RequestHead {
-    /// The first header named `name`, case-insensitively.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
     }
@@ -289,9 +249,6 @@ fn is_token(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
-/// Parse a request head (request line and headers, without the final blank
-/// line). Strict: one space between request-line parts, HTTP/1.0 or 1.1,
-/// token header names, no folded lines, at most [`MAX_HEADERS`].
 pub fn parse_head(bytes: &[u8]) -> Result<RequestHead, HeadError> {
     let text = std::str::from_utf8(bytes).map_err(|_| HeadError::Malformed("the head is not UTF-8"))?;
     let mut lines = text.split("\r\n");
@@ -338,7 +295,6 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-/// Read a head from `stream`. Returns it and any bytes already read past it.
 pub fn read_head(stream: &mut impl Read) -> Result<(RequestHead, Vec<u8>), HeadError> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
@@ -360,7 +316,6 @@ pub fn read_head(stream: &mut impl Read) -> Result<(RequestHead, Vec<u8>), HeadE
     }
 }
 
-/// `host:port` or `[v6]:port`, as `CONNECT` names its target.
 pub fn split_authority(target: &str) -> Option<(&str, u16)> {
     let (host, port) = match target.strip_prefix('[') {
         Some(rest) => {
@@ -379,11 +334,6 @@ pub fn split_authority(target: &str) -> Option<(&str, u16)> {
     (!host.is_empty()).then_some((host, port))
 }
 
-// ---------------------------------------------------------------------------
-// Bodies
-
-/// Decodes `Transfer-Encoding: chunked`. Chunk-size lines are bounded;
-/// extensions are ignored; trailers are read and dropped.
 pub struct ChunkedReader<R> {
     inner: R,
     remaining: u64,
@@ -416,7 +366,6 @@ impl<R: BufRead> ChunkedReader<R> {
         }
         self.remaining = u64::from_str_radix(size, 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "chunk size"))?;
         if self.remaining == 0 {
-            // Trailers, up to the blank line.
             for _ in 0..MAX_HEADERS {
                 if self.line()?.is_empty() {
                     self.done = true;
@@ -462,7 +411,6 @@ enum Spooled {
     TooLarge,
 }
 
-/// Copy a request body into an anonymous temp file, refusing past `limit`.
 fn spool(head: &RequestHead, leftover: Vec<u8>, stream: &TcpStream, limit: u64) -> io::Result<Spooled> {
     let raw = io::Cursor::new(leftover).chain(stream.try_clone()?);
     let mut body: Box<dyn Read> = match (head.header("transfer-encoding"), head.header("content-length")) {
@@ -491,9 +439,6 @@ fn spool(head: &RequestHead, leftover: Vec<u8>, stream: &TcpStream, limit: u64) 
     Ok(Spooled::File(file))
 }
 
-// ---------------------------------------------------------------------------
-// Responses and auth
-
 fn respond(stream: &mut TcpStream, status: u16, reason: &str, extra: &[(&str, &str)], body: &str) -> io::Result<()> {
     let mut head = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
     for (name, value) in extra {
@@ -505,13 +450,10 @@ fn respond(stream: &mut TcpStream, status: u16, reason: &str, extra: &[(&str, &s
     stream.flush()
 }
 
-/// Constant-time equality for equal-length secrets; a length mismatch is
-/// not equal.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// `Basic base64(id:pass)` to the pair.
 fn basic_credentials(value: Option<&str>) -> Option<(String, Zeroizing<String>)> {
     let encoded = value?.strip_prefix("Basic ")?.trim();
     let decoded = Zeroizing::new(STANDARD.decode(encoded).ok()?);
@@ -618,8 +560,6 @@ fn now_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Relay bytes both ways until either side closes or nothing moves for
-/// `idle`.
 fn splice(client: TcpStream, upstream: TcpStream, idle: Duration) {
     let start = Instant::now();
     let last = Arc::new(AtomicU64::new(0));
@@ -663,9 +603,6 @@ fn splice(client: TcpStream, upstream: TcpStream, idle: Duration) {
         upward.join().ok();
     }
 }
-
-// ---------------------------------------------------------------------------
-// The git gateway
 
 fn gateway(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: Vec<u8>) {
     let Some(grant) = inner.authenticate(head.header("authorization")) else {
@@ -716,8 +653,6 @@ fn gateway(inner: &Inner, mut client: TcpStream, head: &RequestHead, leftover: V
     forward(inner, client, head, route, call, body);
 }
 
-/// Read the command list from the spooled push, decompressing if the client
-/// gzipped it, and check every ref.
 fn check_push(head: &RequestHead, file: &File, branch: &TaskBranch) -> Result<(), GatewayRefusal> {
     let mut reader = file.try_clone().map_err(|_| GatewayRefusal::MalformedPush("the push could not be read"))?;
     reader.seek(SeekFrom::Start(0)).ok();
@@ -733,10 +668,6 @@ fn check_push(head: &RequestHead, file: &File, branch: &TaskBranch) -> Result<()
     git_gateway::check_ref_updates(&updates, branch)
 }
 
-/// Headers a client may pass upstream. Everything else, `Authorization`
-/// above all, is dropped.
-/// `Accept-Encoding` stays behind so the response body is what GitHub sent,
-/// whatever compression features reqwest was built with.
 const FORWARDED_HEADERS: [&str; 4] = ["content-type", "content-encoding", "accept", "git-protocol"];
 const RETURNED_HEADERS: [&str; 3] = ["content-type", "content-encoding", "cache-control"];
 
@@ -759,7 +690,6 @@ fn forward(inner: &Inner, mut client: TcpStream, head: &RequestHead, route: &Git
         request = request.header("Authorization", token.basic_auth().as_str());
     }
     if let Some(mut body) = body {
-        // The push check read through a clone that shares this offset.
         if body.seek(SeekFrom::Start(0)).is_err() {
             respond(&mut client, 500, "Internal Server Error", &[], "The request body could not be re-read.\n").ok();
             return;

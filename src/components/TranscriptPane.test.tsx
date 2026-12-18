@@ -7,8 +7,6 @@ import { asWireKind } from "../transcript/wire";
 import type { SessionHead } from "../protocol/generated/protocol";
 import { TRANSCRIPT_PAGE_SIZE, TranscriptPane, type TranscriptLoader } from "./TranscriptPane";
 
-// Contract: testing/feat-dock-transcript.md §1–§3.
-
 const event = (id: number, sequence: number, kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent => ({
   id, sessionId: "s", sequence, protocolVersion: 1, kind: asWireKind(kind), itemId: null, role: null, status: null,
   title: null, text: null, data: {}, providerMeta: {}, createdAt: "2026-08-25T10:00:00Z", ...overrides,
@@ -145,7 +143,6 @@ describe("TranscriptPane inspector", () => {
     const rows = [...container.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
     await click(rows[0]);
     expect(container.querySelector("pre")!.textContent).toContain('"command": "bun test"');
-    // The payload is content under the select-none app shell; the row is a control.
     expect(selectable(container.querySelector("pre")!)).toBe(true);
     expect(selectable(rows[0])).toBe(false);
 
@@ -206,8 +203,6 @@ describe("TranscriptPane entries", () => {
   });
 });
 
-// Contract: testing/feat-session-observability.md §C1–C7.
-
 describe("TranscriptPane observability", () => {
   const busyStream = () => [
     event(1, 1, "turn.started"),
@@ -235,8 +230,6 @@ describe("TranscriptPane observability", () => {
   });
 
   it("reports the problem count while a different facet is selected", async () => {
-    // The whole point: a reader who never clicks Problems still learns there
-    // is one.
     await mountStream();
     expect(chip("Problems")?.textContent).toBe("Problems1");
     await click(chip("Messages")!);
@@ -261,9 +254,6 @@ describe("TranscriptPane observability", () => {
     await mountStream();
     await click(chip("Tools")!);
     const search = container.querySelector('input[type="search"]') as HTMLInputElement;
-    // React tracks the last value it saw on the node, so assigning `.value`
-    // directly is silently ignored the second time. Go through the native
-    // setter, which is what updates the tracker.
     const type = async (value: string) => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
       await act(async () => {
@@ -326,7 +316,6 @@ describe("TranscriptPane observability", () => {
     expect(container.textContent).toContain("Couldn't export the transcript. The disk is full.");
     const failure = [...container.querySelectorAll("p")].find(p => p.textContent?.includes("The disk is full."))!;
     expect(selectable(failure)).toBe(true);
-    // Still a working pane, not a dead one.
     await click(chip("Problems")!);
     expect(container.textContent).toContain("1 of 5 events");
   });

@@ -17,8 +17,6 @@ export function useAttributionSettings(): {
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The last server-confirmed value. A rejected save rolls the switch back
-  // to this instead of leaving an unpersisted value on screen.
   const confirmedRef = useRef(false);
 
   useEffect(() => {
@@ -54,8 +52,6 @@ export function useAttributionSettings(): {
         confirmedRef.current = value;
       })
       .catch(cause => {
-        // Roll back to the last confirmed value so the switch never shows
-        // an unpersisted state as if the backend had accepted it.
         setHideState(confirmedRef.current);
         setError(friendlyError(cause, "Couldn't save the attribution setting."));
       })

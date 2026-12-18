@@ -260,7 +260,6 @@ fn subagent_chats_import_as_children_of_their_parent() {
     let mut child = chat("agent-1", "claude", Some("agent-1"), vec![entry("c", BundleEntryKind::UserMessage, "search the repo")]);
     child.parent_chat_key = Some("main".into());
     child.agent_role = Some(AgentRole::Subagent);
-    // Child listed first: resolution must still write the parent first.
     bundle.chats.push(child);
     bundle.chats.push(chat("main", "claude", Some("main-session"), rich_entries()));
     let db = database();
@@ -308,9 +307,6 @@ fn a_missing_or_cyclic_parent_keeps_the_chat_at_the_top_level() {
     assert_eq!(lowered.candidates.len(), 3);
 }
 
-/// A subagent read in a later batch than its parent (Codex keeps each in
-/// its own file) still lands under it: the writer finds the parent in the
-/// store by its native key.
 #[test]
 fn a_child_whose_parent_was_imported_earlier_finds_it_by_native_key() {
     let db = database();
@@ -344,10 +340,8 @@ fn reimporting_through_another_tool_is_a_no_op_and_a_changed_chat_asks_first() {
     let mut claude = TransferBundle::new(source("claude_code"));
     claude.chats.push(chat("s1", "claude", Some("same"), rich_entries()));
     assert_eq!(import(&db, vec![claude.clone()]).imported, 1);
-    // The same file again: the ledger catches it.
     let again = import(&db, vec![claude]);
     assert_eq!((again.imported, again.skipped), (0, 1));
-    // The same native session through Conductor, same content.
     let mut conductor = TransferBundle::new(source("conductor"));
     conductor.chats.push(chat("ws", "claude", Some("same"), rich_entries()));
     let via_conductor = import(&db, vec![conductor]);
@@ -356,7 +350,6 @@ fn reimporting_through_another_tool_is_a_no_op_and_a_changed_chat_asks_first() {
         via_conductor.candidate_results[0].diagnostics[0].code,
         "native_session_already_imported"
     );
-    // The session grew: changed source, nothing written without a choice.
     let mut grown = TransferBundle::new(source("conductor"));
     let mut entries = rich_entries();
     entries.push(entry("later", BundleEntryKind::UserMessage, "one more thing"));
@@ -605,8 +598,6 @@ fn arbitrary_chat() -> impl Strategy<Value = BundleChat> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
-    /// Fuzz: any mix of bundles resolves and lowers without panicking, keeps
-    /// one chat per identity with parents first, and a commit is all or nothing.
     #[test]
     fn arbitrary_bundles_resolve_lower_and_commit_atomically(
         groups in proptest::collection::vec(
@@ -676,7 +667,6 @@ fn exclusions_merge_by_category_label_and_reason_and_ignore_zero() {
         ("attachment".into(), "a.jsonl".into(), 1, "not an image".into()),
         ("chat".into(), "a.jsonl".into(), 1, "too big".into()),
     ]);
-    // Exclusions from several bundles add up in the resolved import.
     let mut other = TransferBundle::new(source("conductor"));
     other.exclude("attachment", "a.jsonl", 4, "too big");
     let resolved = resolve(vec![bundle, other]).unwrap();
@@ -700,7 +690,6 @@ fn a_native_chat_with_no_entries_does_not_beat_a_tool_copy_with_some() {
     t3.chats.push(copy);
     let resolved = resolve(vec![claude, t3]).unwrap();
     assert_eq!(resolved.chats[0].chat.entries_source, EntriesSource::ToolCopy);
-    // And a longer native transcript beats a shorter native one.
     let mut a = TransferBundle::new(source("claude_code"));
     a.chats.push(chat("s", "claude", Some("y"), vec![entry("1", BundleEntryKind::UserMessage, "one")]));
     let mut b = TransferBundle::new(source("conductor"));
@@ -747,7 +736,6 @@ fn a_merged_chat_keeps_the_earliest_start_the_latest_update_and_any_flag() {
     assert_eq!(merged.agent_role, Some(AgentRole::Worker));
     assert_eq!(merged.pull_requests.len(), 2, "pull requests are unioned without repeats");
     assert_eq!(merged.entries.len(), rich_entries().len(), "chats with no transcript never replace one that has it");
-    // Flags that are already set stay set.
     let mut d = TransferBundle::new(source("claude_code"));
     let mut set = chat("x", "claude", Some("flags"), rich_entries());
     set.archived = true;
@@ -836,8 +824,6 @@ fn entries_a_source_marked_as_none_never_beat_a_real_tool_copy() {
 fn a_secret_cut_by_the_output_cap_is_redacted_before_cutting() {
     let body = "MIIEowIBAAKCAQEAimportSentinelKeyBody0123456789";
     let pem = format!("-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----");
-    // The END delimiter lands past the 20,000-character cap.
-    // Place the key so its END line starts 4 characters before the cap.
     let before_end = pem.find("-----END").unwrap();
     let output = format!("{}{pem}", "x".repeat(MAX_TOOL_OUTPUT_CHARS - before_end - 4));
     let cut: String = output.chars().take(MAX_TOOL_OUTPUT_CHARS).collect();
@@ -876,8 +862,6 @@ fn parent_of(db: &Connection, title: &str) -> (Option<String>, i64) {
 
 #[test]
 fn a_child_of_a_skipped_parent_attaches_to_the_existing_parent() {
-    // (a) The parent came over through Claude Code; Conductor later brings the
-    // same parent (a duplicate) and a new child.
     let db = database();
     let mut claude = TransferBundle::new(source("claude_code"));
     claude.chats.push(chat("main", "claude", Some("main-session"), rich_entries()));
@@ -892,8 +876,6 @@ fn a_child_of_a_skipped_parent_attaches_to_the_existing_parent() {
     assert_eq!((commit.imported, commit.skipped), (1, 1));
     assert_eq!(parent_of(&db, "late child"), (Some(existing.clone()), 1));
 
-    // (b) The parent grew, so it is a changed source and skipped by default,
-    // and a new child arrives with it.
     let db = database();
     let mut first = TransferBundle::new(source("claude_code"));
     first.chats.push(chat("main", "claude", Some("grown"), rich_entries()));
@@ -920,7 +902,6 @@ fn a_session_bridge_ran_stays_bridges_after_a_harness_switch() {
         [],
     )
     .unwrap();
-    // The person switches the chat to Codex: the real routine clears the old id.
     let switched = crate::sessions::persist_chat_model_selection(
         &db,
         "direct",
@@ -965,7 +946,6 @@ fn setup_is_deduplicated_per_project_and_keeps_its_project() {
         bundle.projects.push(BundleProject { key: key.into(), name: key.into(), repo_root: root.into(), remote_url: None });
         bundle.setup.push(BundleSetup { key: format!("setup-{key}"), kind: CandidateKind::Script, scope: "project".into(), project_key: Some(key.into()), name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: format!("{root}/conductor.json"), source_label: format!("{key}/conductor.json"), warnings: Vec::new() });
     }
-    // The same script at global scope is a third, separate item.
     bundle.setup.push(BundleSetup { key: "setup-global".into(), kind: CandidateKind::Script, scope: "global".into(), project_key: None, name: "setup".into(), body: Some("bun install".into()), config: None, source_ref: "/home/conductor.json".into(), source_label: "conductor.json".into(), warnings: Vec::new() });
     let resolved = resolve(vec![bundle]).unwrap();
     assert_eq!(resolved.setup.len(), 3);
@@ -982,7 +962,6 @@ fn image_entry(id: &str, base64: String) -> BundleEntry {
     message
 }
 
-/// Base64 text for an image of exactly `bytes` bytes, padded like a real encoder.
 fn base64_of(bytes: usize) -> String {
     let groups = bytes.div_ceil(3);
     let padding = (3 - bytes % 3) % 3;
@@ -1038,7 +1017,6 @@ fn an_imported_compaction_is_native_not_a_bridge_checkpoint() {
     assert_eq!(payload["data"]["harness"], "claude");
     assert_eq!(payload["data"]["summary"], "Summary of the first hour");
     assert_eq!(payload["title"], "Context compacted");
-    // The forest reads it back as a valid typed entry.
     let entries = crate::session_forest::SessionForest::new(&db).active_branch(
         &db.query_row("SELECT id FROM sessions", [], |row| row.get::<_, String>(0)).unwrap(),
     );
@@ -1052,7 +1030,6 @@ fn independent_memories_import_alongside_each_other_and_existing_ones() {
     let mut first = TransferBundle::new(source("claude_code"));
     first.memories.push(memory("a", "billing uses pnpm"));
     assert_eq!(import(&db, vec![first]).imported, 1);
-    // Under the quick flow's policy two more, unrelated, both come over too.
     let mut bundle = TransferBundle::new(source("claude_code"));
     bundle.memories.push(memory("b", "docs build with astro"));
     bundle.memories.push(memory("c", "deploys go through fly"));
@@ -1095,11 +1072,8 @@ fn setup_bundle(roots: &[&str]) -> TransferBundle {
 #[test]
 fn setup_conflicts_are_per_scope_and_project() {
     let db = database();
-    // Two projects, the same script: not a conflict under Skip.
     let both = import(&db, vec![setup_bundle(&["/nonexistent/api", "/nonexistent/web"])]);
     assert_eq!((both.imported, both.conflicted), (2, 0), "{both:?}");
-    // The same project's script from another file (another tool's settings):
-    // that is a real conflict with what is already there.
     let mut again = setup_bundle(&["/nonexistent/api"]);
     again.setup[0].body = Some("pnpm install".into());
     again.setup[0].source_ref = "/nonexistent/api/.conductor/settings.toml".into();
@@ -1119,7 +1093,6 @@ fn memories_deduplicate_by_the_real_project() {
     assert_eq!(resolved.projects.len(), 2);
     let projects: Vec<Option<String>> = resolved.memories.iter().map(|(_, memory)| memory.project_key.clone()).collect();
     assert_eq!(projects, vec![Some("project:/nonexistent/one".into()), Some("project:/nonexistent/two".into())]);
-    // The same project through two tools is still one memory.
     let same = resolve(vec![bundle_for("conductor", "/nonexistent/one"), bundle_for("t3code", "/nonexistent/one")]).unwrap();
     assert_eq!(same.memories.len(), 1);
 }

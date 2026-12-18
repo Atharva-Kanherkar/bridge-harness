@@ -64,13 +64,10 @@ describe("viewModel", () => {
     tree = setJoin(tree, [], "or");
     tree = setCondition(tree, [1, 0], { property: "p-status", op: "isNot", value: "o-done" });
     expect(writeFilter(tree)).toEqual({ or: [{ property: "p-rating", op: "gte", value: 4 }, { and: [{ property: "p-status", op: "isNot", value: "o-done" }, { property: "p-owned", op: "is", value: true }] }] });
-    // A group that empties goes.
     tree = removeAt(removeAt(tree, [1, 1]), [1, 0]);
     expect(writeFilter(tree)).toEqual({ or: [{ property: "p-rating", op: "gte", value: 4 }] });
-    // Reading back the planner's JSON, a bare condition included.
     expect(readFilter({ property: "kind", op: "is", value: "task" })).toEqual({ join: "and", items: [{ property: "kind", op: "is", value: "task" }] });
     expect(writeFilter(readFilter({ and: [{ or: [{ property: "chats", op: "isEmpty" }] }] }))).toEqual({ and: [{ or: [{ property: "chats", op: "isEmpty" }] }] });
-    // At most 20 conditions.
     for (let index = 0; index < 30; index += 1) tree = addCondition(tree, [], { property: "p-rating", op: "eq", value: index });
     expect(countConditions(tree)).toBe(20);
     expect(canAdd(tree)).toBe(false);

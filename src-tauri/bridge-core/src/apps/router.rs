@@ -1,24 +1,9 @@
-//! The personal-app router: one door for every agent.
-//!
-//! A chat on any supported agent drafts and previews apps through Bridge's own
-//! MCP tools. Each app is bound to a connection, `{harness, account, server}`,
-//! and every MCP request for it comes here. The router decides authority,
-//! then picks a path:
-//! - the chat's own live runtime, when the chat *is* that connection (same
-//!   agent and account), which also keeps that chat's project MCPs;
-//! - otherwise a warm connection runtime for exactly that connection
-//!   ([`super::runtimes`]).
-//!
-//! Adapters only carry requests. A call never reaches another account,
-//! because both paths are chosen by the full connection identity.
-
 use super::{control::{self, Dispatch}, runtimes};
 use crate::{delegation::WriteMode, runtime::BridgeCore, BridgeError};
 use rusqlite::{Connection as Db, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// Agents whose top-level chats can draft and open personal apps.
 pub const CHAT_HARNESSES: &[&str] = &["claude", "codex", "opencode", "cursor"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,17 +13,11 @@ pub enum Op {
     Write,
 }
 
-/// How an agent can carry one operation for a connection it owns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
-    /// Bridge calls the agent's own MCP client with no model turn.
     Direct,
-    /// A hidden session of the agent makes the call, and Bridge approves the
-    /// agent's own permission prompt only on an exact match (`courier`).
     GatedCourier,
-    /// Only the server's connection status is known, not its tools.
     Partial,
-    /// Not available from this agent yet; the reason names what to do.
     Unsupported,
 }
 
@@ -51,10 +30,8 @@ pub fn capability(harness: &str, op: Op) -> Capability {
     }
 }
 
-/// Why an OpenCode connection is refused while the person has not opted in.
 pub const OPENCODE_OFF: &str = "Personal apps through OpenCode are off. They are less safe: OpenCode reaches MCP servers only through its code mode, which can also make network requests Bridge cannot approve. You can turn them on in Settings, Permissions, at your own discretion, or connect this server in Claude Code or Codex";
 
-/// Whether the person turned on personal apps through OpenCode.
 pub fn opencode_allowed(db: &Db) -> bool {
     crate::app_preferences::read(db).map(|prefs| prefs.values.allow_opencode_app_courier == Some(true)).unwrap_or(false)
 }
@@ -78,14 +55,9 @@ pub fn agent_label(harness: &str) -> &str {
     }
 }
 
-/// Who a call is for. The open's stored owner decides this, never the caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Caller<'a> {
-    /// A chat: its access mode governs reads, and its own process may carry
-    /// the call when it is exactly the connection.
     Chat(&'a str),
-    /// The person opened the app themselves from the Store or the launcher.
-    /// Reads are allowed; calls never ride a chat's process.
     Surface,
 }
 
@@ -93,9 +65,6 @@ pub enum Caller<'a> {
 pub struct Connection {
     pub harness: String,
     pub account: Option<String>,
-    /// The project folder the server resolves in, or `None` for user-wide.
-    /// A project can configure a server under a user-wide server's name, so
-    /// the same name on the same account can be a different server here.
     pub cwd: Option<String>,
     pub server: String,
 }
@@ -104,7 +73,6 @@ fn invalid(text: impl Into<String>) -> BridgeError {
     BridgeError::Invalid(text.into())
 }
 
-/// The chat's own agent, account and project folder.
 struct ChatIdentity {
     harness: String,
     account: Option<String>,
@@ -123,17 +91,12 @@ fn chat_identity(core: &Arc<BridgeCore>, chat: &str) -> Result<ChatIdentity, Bri
     Ok(ChatIdentity { harness, account, cwd: project_cwd(cwd.as_deref(), scratch_root.as_deref()) })
 }
 
-/// A chat's folder when it is a real project; a chat's own scratch folder
-/// resolves exactly as the user-wide configuration does.
 fn project_cwd(cwd: Option<&str>, scratch_root: Option<&std::path::Path>) -> Option<String> {
     let cwd = cwd.filter(|cwd| !cwd.is_empty())?;
     let inside_scratch = scratch_root.is_some_and(|root| std::path::Path::new(cwd).starts_with(root));
     (!inside_scratch).then(|| cwd.to_owned())
 }
 
-/// A connector read is allowed where the chat's own access mode would let its
-/// model read: Full yes, Ask (Shared) and the restricted modes no. A chat with
-/// no stored mode launches as Full, so it reads as Full.
 pub fn may_read(db: &Db, chat: &str) -> Result<(), BridgeError> {
     match crate::chat_defaults::root_write_mode(db, chat)? {
         None | Some(WriteMode::Full) => Ok(()),
@@ -143,7 +106,6 @@ pub fn may_read(db: &Db, chat: &str) -> Result<(), BridgeError> {
     }
 }
 
-/// Whether `caller` may read: a chat by its access mode, a Surface always.
 pub fn may_read_as(db: &Db, caller: Caller<'_>) -> Result<(), BridgeError> {
     match caller {
         Caller::Chat(chat) => may_read(db, chat),
@@ -151,12 +113,10 @@ pub fn may_read_as(db: &Db, caller: Caller<'_>) -> Result<(), BridgeError> {
     }
 }
 
-/// Send one app-control request for `connection`, on behalf of `caller`.
 fn send(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection, request: &Value) -> Result<Value, BridgeError> {
     send_tracked(core, caller, connection, request, None)
 }
 
-/// [`send`], marking `dispatch` once the request was written.
 fn send_tracked(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection, request: &Value, dispatch: Option<&Dispatch>) -> Result<Value, BridgeError> {
     if capability(&connection.harness, Op::Inventory) != Capability::Direct {
         return Err(invalid(format!(
@@ -181,8 +141,6 @@ fn send_tracked(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connect
     runtimes::request_tracked(&key, request, &runtimes::launcher(core), dispatch)
 }
 
-/// The chat's own process only when it resolves servers exactly as the
-/// connection did: same agent, same account, same project folder.
 fn live_chat_matches(core: &Arc<BridgeCore>, chat: &str, connection: &Connection) -> Result<bool, BridgeError> {
     let identity = chat_identity(core, chat)?;
     Ok(identity.harness == connection.harness
@@ -203,35 +161,23 @@ pub fn inventory(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connec
     send(core, caller, connection, &json!({"kind": "inventory", "server": connection.server}))
 }
 
-/// [`inventory`], asking again while a fresh Codex runtime's server is still
-/// starting, so a server that is coming up is not taken for one that is not
-/// connected. Claude's statuses are never waited on.
 pub fn settled_inventory(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection) -> Result<Value, BridgeError> {
     settle_for(connection, || inventory(core, caller, connection))
 }
 
-/// Ask `ask` again while `connection` is a Codex one whose server is still starting.
 pub(crate) fn settle_for(connection: &Connection, ask: impl FnMut() -> Result<Value, BridgeError>) -> Result<Value, BridgeError> {
     until_settled(ask, |answer| connection.harness == "codex" && settling(&answer["status"]))
 }
 
-/// One allowlisted read. The caller has already checked the tool against the
-/// app's stored, hash-verified allowlist; the caller's read policy is checked
-/// here so no path can skip it.
 pub fn read(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection, tool: &str, arguments: &Value) -> Result<Value, BridgeError> {
     may_read_as(&*core.try_db()?, caller)?;
     gate(core, connection)?;
     if capability(&connection.harness, Op::Read) == Capability::GatedCourier {
-        // No annotations exist to recheck; the read vocabulary still applies,
-        // and the courier holds the agent to exactly this call.
         if !super::personal::is_app_read_tool(tool) {
             return Err(invalid("This tool is not a read"));
         }
-        // A read changes nothing, so whether it was dispatched does not matter.
         return super::courier::opencode_call(core, &key_for(connection), tool, arguments, &Dispatch::default());
     }
-    // A fresh Codex runtime may still be starting the server when the read
-    // checks its tools; that check waits, the read itself is sent once.
     read_with(connection, tool, arguments, |request| {
         if request["kind"] == "inventory" && connection.harness == "codex" {
             until_settled(|| send(core, caller, connection, request), |answer| settling(&answer["status"]))
@@ -241,10 +187,6 @@ pub fn read(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection,
     })
 }
 
-/// The read itself, after the server's *current* inventory says the tool is
-/// still a safe read. A draft can outlive a server update that turns a tool
-/// destructive, and Codex runs `mcpServer/tool/call` with no approval of its
-/// own, so the annotations are checked on the same path before every call.
 pub fn read_with(
     connection: &Connection,
     tool: &str,
@@ -268,11 +210,6 @@ pub fn read_with(
     send(&json!({"kind": "read", "server": connection.server, "tool": tool, "arguments": arguments}))
 }
 
-/// One approved write. Callers reach this only with a claimed, single-use
-/// approval of these exact arguments (see [`super::open`]); nothing here asks
-/// again. Claude sends it from a one-shot exact-action launch, Codex with a
-/// direct call on the connection's runtime. `dispatch` is marked once the
-/// call left Bridge; an error with it unmarked sent nothing.
 pub fn write(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection, tool: &str, arguments: &Value, dispatch: &Dispatch) -> Result<Value, BridgeError> {
     preflight_write(core, connection)?;
     match connection.harness.as_str() {
@@ -283,8 +220,6 @@ pub fn write(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection
     }
 }
 
-/// Every refusal a write meets before anything is sent. An error after this
-/// passes may have come after the call ran.
 pub fn preflight_write(core: &Arc<BridgeCore>, connection: &Connection) -> Result<(), BridgeError> {
     gate(core, connection)?;
     match connection.harness.as_str() {
@@ -310,9 +245,6 @@ fn key_for(connection: &Connection) -> runtimes::Key {
     }
 }
 
-/// The connections to try for a server a chat names, in order: the chat's own
-/// agent and account when it can run apps directly, then the person's own
-/// Claude Code and Codex logins.
 pub fn candidates(chat_harness: &str, chat_account: Option<&str>, chat_cwd: Option<&str>, server: &str, opencode: bool) -> Vec<Connection> {
     let mut list = Vec::new();
     let usable = match chat_harness {
@@ -327,8 +259,6 @@ pub fn candidates(chat_harness: &str, chat_account: Option<&str>, chat_cwd: Opti
             server: server.into(),
         });
     }
-    // Other agents are asked user-wide: a project's servers belong to the
-    // agent the person opened that project in.
     for harness in ["claude", "codex"] {
         let candidate = Connection { harness: harness.into(), account: None, cwd: None, server: server.into() };
         if !list.contains(&candidate) {
@@ -338,11 +268,6 @@ pub fn candidates(chat_harness: &str, chat_account: Option<&str>, chat_cwd: Opti
     list
 }
 
-/// The first candidate with `server` connected, and its inventory. A name
-/// no agent has is corrected when exactly one connected server matches it
-/// ignoring case and punctuation (`openai-developer-docs` for
-/// `openaiDeveloperDocs`); otherwise the refusal names what each agent has
-/// connected, so the chat can ask again with a real name.
 pub fn choose(core: &Arc<BridgeCore>, chat: &str, server: &str) -> Result<(Connection, Value), BridgeError> {
     let identity = chat_identity(core, chat)?;
     let opencode = opencode_allowed(&*core.try_db()?);
@@ -363,20 +288,12 @@ pub fn choose(core: &Arc<BridgeCore>, chat: &str, server: &str) -> Result<(Conne
     }
 }
 
-/// How long a fresh Codex runtime's servers get to finish starting. A
-/// remote bundle (`codex_apps`, hundreds of connector tools) connects
-/// seconds after a local server does; asked too early it is `starting`.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(12);
 
-/// A Codex server that is still coming up. Claude defers its servers to the
-/// first turn, so waiting on Claude would never end; only Codex's statuses
-/// count.
 fn settling(status: &Value) -> bool {
     matches!(status.as_str(), Some("starting" | "notStarted"))
 }
 
-/// Ask again while the answer says a server is still starting, until
-/// [`SETTLE`] passes.
 fn until_settled(mut ask: impl FnMut() -> Result<Value, BridgeError>, still_starting: impl Fn(&Value) -> bool) -> Result<Value, BridgeError> {
     let started = std::time::Instant::now();
     loop {
@@ -393,8 +310,6 @@ fn choose_among(core: &Arc<BridgeCore>, chat: &str, list: &[Connection]) -> Resu
         list,
         |connection| {
             let found = settled_inventory(core, Caller::Chat(chat), connection);
-            // A runtime started only to look for a server that is not there
-            // is stopped now, not kept warm for ten minutes.
             if !found.as_ref().is_ok_and(|inventory| inventory["status"] == "connected") {
                 runtimes::retire(&runtimes::Key {
                     harness: connection.harness.clone(),
@@ -408,10 +323,6 @@ fn choose_among(core: &Arc<BridgeCore>, chat: &str, list: &[Connection]) -> Resu
     )
 }
 
-/// The connected servers each direct agent among `list` has, by agent:
-/// names only. Runtimes started just to ask are stopped again.
-/// A connected server one agent has, and the connectors a bundled server
-/// (Codex's `codex_apps`) serves under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     pub harness: String,
@@ -454,9 +365,6 @@ pub enum NameMatch {
     None,
 }
 
-/// A connected server whose name equals `requested` ignoring case and
-/// everything but letters and digits; failing that, the one server that
-/// serves a connector by that name ("notion" in Codex's `codex_apps`).
 pub fn correct_name(requested: &str, connected: &[Listed]) -> NameMatch {
     let fold = |name: &str| name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
     let wanted = fold(requested);
@@ -561,8 +469,6 @@ mod tests {
         core.db.lock().unwrap().execute_batch("INSERT INTO sessions(id,harness,label,status,cwd) VALUES('chat','codex','Chat','ready','/repo/a')").unwrap();
         let identity = chat_identity(&core, "chat").unwrap();
         assert_eq!(identity.cwd.as_deref(), Some("/repo/a"));
-        // With no live adapter registered both fall through to a warm runtime
-        // keyed by the folder; the identity is what decides, shown here.
         let same = Connection { harness: "codex".into(), account: None, cwd: Some("/repo/a".into()), server: "review".into() };
         let user_wide = Connection { cwd: None, ..same.clone() };
         assert!(identity.harness == same.harness && identity.account == same.account && identity.cwd == same.cwd);
@@ -580,7 +486,6 @@ mod tests {
         let twins = vec![listed("codex", "my-docs", &[]), listed("claude", "My Docs", &[])];
         assert_eq!(correct_name("mydocs", &twins), NameMatch::Several(vec!["My Docs".into(), "my-docs".into()]), "an ambiguous name is never picked");
         assert_eq!(listing(&connected), "in Codex: openaiDeveloperDocs, railway; in Claude Code: claude.ai Claude Docs");
-        // Codex bundles connectors into one server; a connector's name finds it.
         let bundled = vec![listed("codex", "codex_apps", &["gmail", "notion"]), listed("codex", "railway", &[])];
         assert_eq!(correct_name("Notion", &bundled), NameMatch::One("codex_apps".into()));
         assert_eq!(correct_name("railway", &bundled), NameMatch::One("railway".into()), "a real server name wins");

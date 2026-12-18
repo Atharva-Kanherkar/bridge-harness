@@ -8,14 +8,6 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 
-// The pane's one confirm surface for every write that is not a merge: approve,
-// request changes, close, comment, labels, checkout — a sheet that rises from
-// the bottom of the GitHub pane and dims only that pane, never the chat beside
-// it. It names the action, says the consequence in one sentence, keeps the
-// exact `gh` command behind a disclosure, and labels the button with the verb.
-// The app-wide Dialog is reserved for setup flows (connecting a repository);
-// no PR action opens one.
-
 export type ActionSheetTone = "neutral" | "success" | "destructive";
 
 export type ActionSheetProps = {
@@ -23,15 +15,11 @@ export type ActionSheetProps = {
   tone?: ActionSheetTone;
   title: string;
   consequence: string;
-  /** The exact `gh` command behind the "Exact command" disclosure. Actions
-   *  that are not a single gh invocation (checkout) omit it. */
   command?: string;
-  /** Extra, quieter context under the header (checkout's worktree note). */
   note?: string;
   requiresBody?: boolean;
   body?: string;
   onBody?: (value: string) => void;
-  /** The body was already composed elsewhere — show it, don't ask for it. */
   readOnlyBody?: boolean;
   confirmLabel: string;
   destructive?: boolean;
@@ -49,16 +37,11 @@ const BADGE_TONE: Record<ActionSheetTone, string> = {
   destructive: "bg-destructive/12 text-destructive",
 };
 
-/** One focusable element list for the trap, in DOM order. */
 function focusables(sheet: HTMLElement): HTMLElement[] {
   return [...sheet.querySelectorAll<HTMLElement>("button, textarea, input, [href], summary, [tabindex]:not([tabindex='-1'])")]
     .filter(element => !element.hasAttribute("disabled") && element.offsetParent !== null);
 }
 
-/** Stable portal point for pane-scoped overlays. Renders an invisible anchor,
- *  resolves the pane root once (`[data-gh-pane-root]`), and portals an
- *  AnimatePresence into it — so the sheet's exit motion survives the one
- *  render where the pending action clears. */
 export function ActionSheetHost({ children }: { children: ReactNode }) {
   const anchor = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -70,18 +53,13 @@ export function ActionSheetHost({ children }: { children: ReactNode }) {
   </div>;
 }
 
-/** The sheet surface itself. Render it inside an `ActionSheetHost` and toggle
- *  it with the pending action; the host's AnimatePresence plays the exit. */
 export function ActionSheet(props: ActionSheetProps) {
   return <SheetSurface {...props} />;
 }
 
-/** The sheet itself. Nested inside an AnimatePresence so its exit motion has
- *  one render to play in; children stagger at the mockup's 40ms. */
 function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, command, note, requiresBody, body, onBody, readOnlyBody, confirmLabel, destructive, busy, onCancel, onConfirm }: ActionSheetProps) {
   const reduced = useReducedMotion();
   const sheetRef = useRef<HTMLDivElement>(null);
-  // Focus came from the trigger; it goes back there when the sheet leaves.
   const returnFocus = useRef<Element | null>(null);
 
   useEffect(() => {
@@ -96,7 +74,6 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
       const target = returnFocus.current;
       if (target instanceof HTMLElement && target.isConnected) target.focus();
     };
-    // The open body is fixed for a sheet's lifetime; a new action is a new sheet.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -104,8 +81,6 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
     const onKeyDown = (event: KeyboardEvent) => {
       const sheet = sheetRef.current;
       if (!sheet) return;
-      // The scrim covers this pane only; keys typed elsewhere in the app
-      // (the chat composer, other panes) are not the sheet's.
       const pane = sheet.closest("[data-gh-pane-root]") ?? sheet.parentElement;
       const target = event.target;
       const inPane = target === document.body || (target instanceof Node && pane?.contains(target));
@@ -118,7 +93,6 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
       }
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         const ready = !requiresBody || (body ?? "").trim().length > 0;
-        // The chord is the sheet's alone; the merge box behind never sees it.
         event.preventDefault();
         event.stopPropagation();
         if (ready && !busy) onConfirm();
@@ -139,8 +113,6 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
         }
       }
     };
-    // Capture: the pane behind keeps its own Escape (collapsing the merge
-    // step), which must not double-fire while the sheet is up.
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [busy, onCancel, onConfirm, requiresBody, body]);

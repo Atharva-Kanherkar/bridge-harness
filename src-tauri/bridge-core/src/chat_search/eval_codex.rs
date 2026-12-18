@@ -1,11 +1,3 @@
-//! Evaluation-only Codex CLI transport for the shared search funnel.
-//!
-//! This is not production briefing support. The CLI runs in an empty scratch
-//! directory with read-only sandboxing, no user config, and native integrations
-//! disabled. Each turn replays this search's text history to `codex exec`, so
-//! elapsed time includes a CLI launch per turn and provider tokens include its
-//! remaining harness overhead. A native tool event rejects the run.
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -225,7 +217,6 @@ impl Drop for CodexEvalModel {
 }
 
 fn total_tokens(event: &Value) -> u64 {
-    // Codex input already includes cache reads; do not add cached_input_tokens again.
     ["input_tokens", "output_tokens"]
         .iter()
         .filter_map(|key| {
@@ -259,7 +250,6 @@ fn event_error(event: &Value) -> Option<String> {
         )),
         Some("item.started" | "item.completed") => {
             let kind = event.pointer("/item/type").and_then(Value::as_str)?;
-            // A startup diagnostic can be informational; failed turns use turn.failed.
             (!matches!(kind, "agent_message" | "reasoning" | "error"))
                 .then(|| format!("Codex attempted a native tool ({kind}); this evaluator accepts text only"))
         }

@@ -1,13 +1,3 @@
-//! Codex rollouts: `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`.
-//!
-//! A rollout is a stream of typed events. `token_count` events carry the
-//! per-turn delta in `last_token_usage` and a cumulative `total_token_usage`
-//! that must never be summed. They carry no model: that arrives on the
-//! preceding `turn_context`, so the reducer carries it forward. A forked or
-//! subagent rollout opens with the parent's history copied in and re-stamped
-//! to the fork instant; that burst was already counted from the parent's own
-//! file and is dropped.
-
 use super::scan::LineOutcome;
 use super::{json_count, location_fingerprint, parse_rfc3339, ParsedUsage, SourceEnv};
 use crate::analytics::{
@@ -22,9 +12,6 @@ use std::path::Path;
 pub const AGENT: &str = "codex";
 pub const PROVIDER: &str = "openai";
 
-/// Copies of parent history land in one synchronous burst (observed gaps of
-/// 0–40 ms), while the child's first real turn takes seconds. One second
-/// separates them; ccusage uses the same threshold.
 const FORK_COPY_MAX_GAP_MS: i64 = 1_000;
 
 pub fn discover(env: &SourceEnv) -> DiscoveredAnalyticsSource {
@@ -42,9 +29,6 @@ pub fn discover(env: &SourceEnv) -> DiscoveredAnalyticsSource {
     }
 }
 
-/// Pre-scan coverage for a directory of transcripts: `partial` when at least
-/// one `.jsonl` exists (nothing imported yet), `empty` otherwise, `unreadable`
-/// when the directory exists but cannot be listed.
 pub(crate) fn jsonl_root_state(root: &Path, label: &str) -> (CoverageState, Option<String>) {
     if !root.exists() {
         return (
@@ -68,8 +52,6 @@ pub(crate) fn jsonl_root_state(root: &Path, label: &str) -> (CoverageState, Opti
     }
 }
 
-/// Reducer state for one rollout file, persisted in the file cursor so a
-/// resumed read keeps the model, session and duplicate signature.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexScanState {
@@ -111,8 +93,6 @@ fn parent_of(payload: &Value) -> Option<(String, &'static str)> {
     None
 }
 
-/// Feeds one rollout line into `state`. `file_stem` names the session when
-/// the rollout has no `session_meta`; `line_no` addresses the record.
 pub(crate) fn parse_line(
     line: &str,
     state: &mut CodexScanState,
@@ -134,8 +114,6 @@ pub(crate) fn parse_line(
     };
     match record.get("type").and_then(Value::as_str) {
         Some("session_meta") => {
-            // Only the first meta describes this file's own session; a fork
-            // repeats its ancestors' metas right after it.
             if state.saw_session_meta {
                 return LineOutcome::Ignored;
             }
@@ -184,9 +162,6 @@ pub(crate) fn parse_line(
     let Some(timestamp_ms) = epoch_ms(record.get("timestamp")) else {
         return LineOutcome::Skipped;
     };
-    // A token_count before its turn_context has no model. It must not consume
-    // the duplicate signature, or the re-emitted copy after the model is
-    // known would be dropped and those tokens never counted.
     if state.model.is_empty() {
         return LineOutcome::Skipped;
     }
@@ -361,7 +336,6 @@ mod tests {
         ]);
         assert_eq!(records[0].usage.uncached_input_tokens, Some(0));
         assert_eq!(records[0].usage.reasoning_tokens, Some(10));
-        // The raw payload keeps the provider's number.
         assert!(records[0]
             .numeric_usage
             .to_json()

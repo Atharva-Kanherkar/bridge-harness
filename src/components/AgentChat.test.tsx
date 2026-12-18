@@ -8,8 +8,6 @@ import type { AgentEvent, Session, SessionEntry, SessionForestSnapshot, WorkerRu
 import { AgentChat } from "./AgentChat";
 import { agentName } from "./agentIdentity";
 
-// Contract: testing/feat-agents-pane-auto-open.md, agent chat.
-
 const worker = (overrides: Partial<Session> = {}): Session => ({
   id: "w1", workspaceId: "w", harness: "claude", label: "Research · strong", status: "working", startedAt: "2026-09-27T10:00:00Z",
   endedAt: null, contextPercent: null, usagePercent: null, metricSource: "reported", model: "claude-opus-5-5", restorationMode: "native",
@@ -65,7 +63,6 @@ describe("AgentChat", () => {
     expect(container.textContent).toContain("Checking Bifrost first.");
     expect(container.textContent).toContain("Now agentgateway.");
     expect(container.textContent).not.toContain("not this worker");
-    // The old feed printed every frame as a mono line in an ordered list.
     expect(container.querySelector("ol.list-none li p.font-mono")).toBeNull();
   });
 
@@ -86,8 +83,6 @@ describe("AgentChat", () => {
   });
 
   it("ends a reported worker's chat on its typed result, even when its last word was only the fence", async () => {
-    // A compliant worker may answer with nothing but the fence, which the
-    // transcript strips. The outcome must still be on screen.
     const fenceOnly = live(4, "message.completed", { itemId: "a3", role: "assistant", status: "completed", text: "```bridge-worker-result\n{\"schemaVersion\":1,\"status\":\"completed\"}\n```" });
     await mount({
       session: worker({ status: "completed" }),
@@ -228,7 +223,6 @@ describe("AgentChat", () => {
     expect(container.textContent).not.toContain("This worker has finished");
   });
 
-  // Contract: testing/fix-agent-starting-state.md, starting state.
   describe("before the worker's first message", () => {
     beforeEach(() => {
       vi.spyOn(bridgeApi, "sessionForest").mockResolvedValue({ entries: [], head: { activeEntryId: null } } as unknown as SessionForestSnapshot);

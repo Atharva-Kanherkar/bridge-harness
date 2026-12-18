@@ -10,8 +10,6 @@ import {
   turnNumbersAreAbsolute,
 } from "./transcriptFacets";
 
-// Contract: testing/feat-session-observability.md §C1–C5.
-
 const event = (sequence: number, kind: string, overrides: Partial<AgentEvent> = {}): AgentEvent => ({
   id: sequence, sessionId: "s", sequence, protocolVersion: 1, kind: asWireKind(kind), itemId: null, role: null,
   status: null, title: null, text: null, data: {}, providerMeta: {}, createdAt: "2026-09-13T10:00:00Z", ...overrides,
@@ -59,8 +57,6 @@ describe("facets", () => {
 
 describe("problems", () => {
   it("reads a failure the same way whichever harness produced it", () => {
-    // The rules are over the normalized vocabulary, so this is one assertion
-    // rather than one per adapter.
     expect(problemReason(event(1, "tool.completed", { status: "failed" }), "tool.completed"))
       .toBe("This tool call failed.");
     expect(problemReason(event(2, "command.completed", { status: "error" }), "command.completed"))
@@ -104,9 +100,6 @@ describe("problems", () => {
 
 describe("turn grouping", () => {
   it("takes the session's own turn number off the boundary, not its position in the window", () => {
-    // A pane showing the newest page of a long session used to count from what
-    // it had loaded, so the same event read as turn 2 there and turn 118 in an
-    // export. The boundary carries its ordinal; both readers use it.
     const window = buildTranscriptRows([
       event(9001, "turn.started", { data: { turnIndex: 118 } }),
       event(9002, "assistant.message", { text: "late in a long session" }),
@@ -136,10 +129,7 @@ describe("turn grouping", () => {
       event(2, "assistant.message", { text: "one" }),
     ]);
     expect(rows.map(row => row.turnIndex)).toEqual([1, 1]);
-    // No stamp and more events before this window: the number is this
-    // window's, so the pane must not present it as the session's.
     expect(turnNumbersAreAbsolute(rows, false)).toBe(false);
-    // Same rows, but this window starts at the session's first event.
     expect(turnNumbersAreAbsolute(rows, true)).toBe(true);
   });
 

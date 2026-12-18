@@ -1,16 +1,5 @@
-// A drawing's scene, kept pure for tests: what a ```excalidraw fence holds,
-// how its agent-written skeletons become whole Excalidraw elements, and how a
-// person's edits and an agent's edits to the same drawing meet.
-//
-// The fence body is an `.excalidraw` file's JSON. Elements a person drew are
-// whole (they carry `version`); elements an agent added with `notes_draw` are
-// Excalidraw skeletons (a `label`, an arrow's `start`/`end` ids, no
-// `version`). The core writes the same one-element-per-line layout as
-// `serializeScene`, so either side's change is a line or two in the history.
-
 export const DRAWING_FENCE = "excalidraw";
 
-/** An element as stored: whole or a skeleton. */
 export interface StoredElement {
   id: string;
   type: string;
@@ -28,16 +17,12 @@ export interface SceneFile {
   files?: Record<string, unknown>;
 }
 
-/** Excalidraw's `convertToExcalidrawElements`, passed in so tests need no canvas. */
 export type ConvertSkeletons = (skeletons: StoredElement[], opts: { regenerateIds: boolean }) => readonly StoredElement[];
 
 export const emptyScene = (): SceneFile => ({ type: "excalidraw", version: 2, source: "bridge", elements: [], appState: { viewBackgroundColor: "#ffffff" }, files: {} });
 
-/** The body a new, empty drawing starts with. */
 export const newDrawingBody = () => serializeScene([], emptyScene().appState);
 
-/** A fence body as a scene. An empty body is an empty scene; a body that is
- *  not a scene is null, and the block shows it as code. */
 export function parseScene(body: string): SceneFile | null {
   if (!body.trim()) return emptyScene();
   try {
@@ -47,7 +32,7 @@ export function parseScene(body: string): SceneFile | null {
       const scene = value as SceneFile;
       return { ...scene, elements: scene.elements.filter(isElement) };
     }
-  } catch { /* not JSON */ }
+  } catch { }
   return null;
 }
 
@@ -56,30 +41,19 @@ const isElement = (value: unknown): value is StoredElement =>
 
 export const isWhole = (element: StoredElement) => typeof element.version === "number";
 
-/** The ids a skeleton leans on: its arrow ends. */
 function skeletonRefs(element: StoredElement): string[] {
   const ends = [element.start, element.end] as ({ id?: unknown } | undefined)[];
   return ends.map(end => end?.id).filter((id): id is string => typeof id === "string");
 }
 
-/**
- * Whole elements, ready for Excalidraw. Skeletons are completed with their
- * ids kept; a whole element an arrow skeleton binds to is completed beside it,
- * so the arrow and the element both record the binding. Order is kept.
- */
 export function completeScene(scene: SceneFile, convert: ConvertSkeletons): StoredElement[] {
   const elements = scene.elements.filter(element => !element.isDeleted);
   const skeletons = elements.filter(element => !isWhole(element));
   if (!skeletons.length) return elements;
   const byId = new Map(elements.map(element => [element.id, element]));
   const leaned = new Set(skeletons.flatMap(skeletonRefs).filter(id => byId.has(id) && isWhole(byId.get(id)!)));
-  // A whole element going through the converter as a skeleton keeps its
-  // fields; only its own label must not come back twice.
   const batch = elements.filter(element => !isWhole(element) || leaned.has(element.id));
   const converted = convert(batch, { regenerateIds: false });
-  // The converter names each new label at random; name it after its
-  // container instead, so completing the same scene twice gives the same ids
-  // and a merge can tell an unchanged label from a new one.
   const renamed = new Map<string, string>();
   for (const element of converted) {
     if (!byId.has(element.id) && element.type === "text" && typeof element.containerId === "string") renamed.set(element.id, `${element.containerId}~label`);
@@ -108,7 +82,6 @@ function renameRefs(element: StoredElement, renamed: Map<string, string>): Store
   return { ...element, id, ...(bound ? { boundElements: bound.map(entry => ({ ...entry, id: renamed.get(entry.id) ?? entry.id })) } : {}) };
 }
 
-/** Every arrow binding recorded on both ends, and nothing bound to a gap. */
 export function repairBindings(elements: StoredElement[]): StoredElement[] {
   const ids = new Set(elements.map(element => element.id));
   const wanted = new Map<string, { id: string; type: string }[]>();
@@ -139,22 +112,12 @@ export function repairBindings(elements: StoredElement[]): StoredElement[] {
 
 const same = (a: StoredElement | undefined, b: StoredElement | undefined) => JSON.stringify(a) === JSON.stringify(b);
 
-/**
- * Three-way merge by element id, for a drawing changed in two places since
- * `base`: the person's open editor (`local`, whole elements) and the page
- * (`remote`, as stored, perhaps an agent's skeletons). A side that changed an
- * element wins over a side that did not; when both did, the person's stands.
- * An element one side added is kept; one a side removed, and the other left
- * alone, goes. Local changes are judged by Excalidraw's `version`, remote
- * ones by the stored JSON.
- */
 export function mergeScenes(base: { stored: StoredElement[]; complete: StoredElement[] }, local: StoredElement[], remote: { stored: StoredElement[]; complete: StoredElement[] }): StoredElement[] {
   const baseStored = new Map(base.stored.map(element => [element.id, element]));
   const baseVersion = new Map(base.complete.map(element => [element.id, element.version]));
   const remoteStored = new Map(remote.stored.map(element => [element.id, element]));
   const remoteComplete = new Map(remote.complete.map(element => [element.id, element]));
   const localById = new Map(local.filter(element => !element.isDeleted).map(element => [element.id, element]));
-  // A bound label rides with its container, judged by the container.
   const owner = (element: StoredElement | undefined) => typeof element?.containerId === "string" ? element.containerId : element?.id;
   const remoteChanged = (id: string) => {
     const element = remoteComplete.get(id) ?? base.complete.find(item => item.id === id);
@@ -175,14 +138,12 @@ export function mergeScenes(base: { stored: StoredElement[]; complete: StoredEle
     const inRemote = remoteComplete.has(id);
     if (!inBase) take(element);
     else if (inRemote) take(remoteChanged(id) && !localChanged(id) ? remoteComplete.get(id)! : element);
-    else if (localChanged(id)) take(element); // the page dropped it, the person changed it: keep
+    else if (localChanged(id)) take(element);
   }
-  // New on the page. One the person deleted stays deleted.
   for (const element of remote.complete) if (!baseVersion.has(element.id)) take(element);
   return repairBindings(out);
 }
 
-/** A scene as a fence body: one element per line, the core's layout. */
 export function serializeScene(elements: readonly StoredElement[], appState: Record<string, unknown> = {}, files: Record<string, unknown> = {}): string {
   const head = `{"type":"excalidraw","version":2,"source":"bridge","elements":[`;
   const live = elements.filter(element => !element.isDeleted);
@@ -190,22 +151,17 @@ export function serializeScene(elements: readonly StoredElement[], appState: Rec
   return `${head}${body},"appState":${JSON.stringify(appState)},"files":${JSON.stringify(files)}}`;
 }
 
-/** The app state worth keeping with a drawing. */
 export function keptAppState(appState: Record<string, unknown>): Record<string, unknown> {
   const kept: Record<string, unknown> = {};
   for (const key of ["viewBackgroundColor", "gridSize", "gridStep", "gridModeEnabled"]) if (appState[key] !== undefined) kept[key] = appState[key];
   return kept;
 }
 
-/** Files only the drawing's live image elements still use. */
 export function keptFiles(elements: readonly StoredElement[], files: Record<string, unknown>): Record<string, unknown> {
   const used = new Set(elements.filter(element => !element.isDeleted && element.type === "image").map(element => element.fileId));
   return Object.fromEntries(Object.entries(files).filter(([id]) => used.has(id)));
 }
 
-/** A page's Markdown with each drawing's JSON swapped for a marker, for the
- *  docked Notes chat; `notes_read` describes the drawing. Mirrors the core's
- *  `drawing::for_agent` marker. */
 export function markDrawings(markdown: string): string {
   let index = 0;
   return markdown.replace(/^( {0,3})(`{3,}|~{3,})[ \t]*excalidraw\b[^\n]*\n([\s\S]*?)(?:^ {0,3}\2[`~]*[ \t]*$|(?![\s\S]))/gim, (whole, indent: string, fence: string) => {

@@ -1,5 +1,3 @@
-// Seat plans and what a seat costs over a range (#1431).
-
 import { describe, expect, it } from "vitest";
 import { isPlanFor, plansFor, suggestedPlan } from "../src/plans";
 import { addDays, daysInMonth, flagOf, openDays, seatCostIn } from "../src/seat-cost";
@@ -57,22 +55,17 @@ describe("what a seat costs", () => {
       ["2026-04-01", "2026-04-30"],
       ["2026-01-01", "2026-01-31"],
     ]) {
-      // A later "today", so the leap February of 2028 has already passed.
       expect(seatCostIn(seat, from as string, to as string, "2030-01-01"), `${from}..${to}`).toBe(200_000_000);
     }
-    // Twelve whole months.
     expect(seatCostIn(seat, "2025-01-01", "2025-12-31", TODAY)).toBe(12 * 200_000_000);
   });
 
   it("prorates by day within each month, rounding once for the range", () => {
     const seat = { started_on: "2026-01-20", ended_on: "2026-02-15", monthly_microusd: 31_000_000 };
-    // January 20 to 31 is 12 of 31 days; February 1 to 14 is 14 of 28.
     expect(seatCostIn(seat, "2026-01-01", "2026-03-31", TODAY)).toBe(Math.round(31_000_000 * (12 / 31) + 31_000_000 * (14 / 28)));
     expect(seatCostIn(seat, "2026-01-01", "2026-01-31", TODAY)).toBe(12_000_000);
-    // The end day itself is the first day without the seat.
     expect(openDays(seat, "2026-02-01", "2026-02-28", TODAY)).toEqual(["2026-02-01", "2026-02-14"]);
     expect(seatCostIn(seat, "2026-02-15", "2026-02-28", TODAY)).toBe(0);
-    // Exact half-way sums round half up without floating-point drift.
     expect(seatCostIn({ started_on: "2026-02-28", ended_on: "2026-03-02", monthly_microusd: 434 }, "2026-02-01", "2026-03-31", TODAY)).toBe(30);
   });
 

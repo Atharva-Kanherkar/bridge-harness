@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ImportJob": {
-      "description": "A background import: how far it has got and what came over so far. Sent by `imports/import_status` and live as `imports/progress`.",
       "properties": {
         "alreadyInBridge": {
           "format": "uint64",
@@ -11,13 +10,11 @@
           "type": "integer"
         },
         "changed": {
-          "description": "Chats imported before whose source has changed since; kept as they were.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
         },
         "currentProject": {
-          "description": "The folder of the chat being read now.",
           "type": [
             "string",
             "null"
@@ -42,7 +39,6 @@
           ]
         },
         "imported": {
-          "description": "Chats and setup items written to Bridge.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -51,7 +47,6 @@
           "type": "string"
         },
         "leftOut": {
-          "description": "Background runs from the OS temp folder, not imported.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -72,14 +67,12 @@
           "type": "string"
         },
         "status": {
-          "description": "`running`, `done` or `failed`.",
           "type": "string"
         },
         "tool": {
           "type": "string"
         },
         "total": {
-          "description": "Files the job reads: transcripts and setup items.",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -88,7 +81,6 @@
           "type": "string"
         },
         "warnings": {
-          "description": "One-time notices emitted during this import (for example, warning that archiving an adopted workspace in the other app deletes the directory).",
           "items": {
             "type": "string"
           },
@@ -96,7 +88,6 @@
         },
         "workspaces": {
           "default": 0,
-          "description": "Workspaces adopted in place from the tool's worktrees (T3 Code).",
           "format": "uint64",
           "minimum": 0.0,
           "type": "integer"
@@ -119,7 +110,6 @@
       "type": "object"
     },
     "ImportNotCarried": {
-      "description": "Something that did not come over, with how many times.",
       "properties": {
         "count": {
           "format": "uint64",
@@ -137,7 +127,6 @@
       "type": "object"
     }
   },
-  "description": "`imports/import_status`: the latest import, running or finished.",
   "properties": {
     "job": {
       "anyOf": [
@@ -151,7 +140,6 @@
     },
     "jobs": {
       "default": [],
-      "description": "The latest import from each tool, so each tool's section shows its own.",
       "items": {
         "$ref": "#/definitions/ImportJob"
       },

@@ -1,6 +1,4 @@
-/* The desktop app's tokens and Tailwind setup, imported rather than copied. */
 @import "../../../src/index.css";
-/* Tailwind scans from this app's root, so name what it renders from the app. */
 @source "../../../src/components/ui";
 @source "../../../src/components/Markdown.tsx";
 @source "../../../src/components/interactive";
@@ -8,10 +6,8 @@
 @source "../../../src/components/VisualFullscreen.tsx";
 @source "../../../src/components/notes/editor/drawingCanvas.tsx";
 @source "./";
-/* The skeleton index.html draws before the script runs. */
 @source "../index.html";
 
-/* Passages with comments (A8), drawn by the CSS Custom Highlight API. */
 ::highlight(bridge-comment) {
   background-color: color-mix(in oklab, var(--color-warning) 22%, transparent);
 }

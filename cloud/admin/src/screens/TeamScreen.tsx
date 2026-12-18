@@ -35,17 +35,11 @@ export const DIRECTORY_TEAM_NOTE = "Your identity provider manages this team and
 
 const nameOf = (person: PersonRow) => person.name || person.email || person.person_id;
 
-/** Names joined for a sentence: "Ada", "Ada and Dee", "Ada, Bo and Dee". */
 function listNames(names: string[]): string {
   if (names.length <= 1) return names[0] ?? "";
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/**
- * Pick people from the organization to put in the team, all with one role.
- * One request per person, in order; a refusal stops there and keeps the rest
- * picked, so trying again sends only who is left.
- */
 function AddPeopleDialog({
   api,
   orgId,
@@ -101,7 +95,6 @@ function AddPeopleDialog({
   return (
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogPopup>
-        {/* A flex column, as the popup is, so the panel's scroll area sizes to its content. */}
         <form
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
@@ -184,7 +177,6 @@ function AddPeopleDialog({
 
 type Dialogs = { kind: "rename" } | { kind: "delete" } | { kind: "add" } | { kind: "remove"; person: PersonRow } | null;
 
-/** One team: where it sits, its sharing rule, and who is in it. */
 export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string }) {
   const [teams, setTeams] = useState<Team[] | null>(null);
   const [people, setPeople] = useState<PersonRow[]>([]);
@@ -193,7 +185,6 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
   const [busy, setBusy] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ key: string; error: unknown } | null>(null);
   const [approval, setApproval] = useState<boolean | null>(null);
-  // The organization's own telemetry level, which a team may only lower.
   const [orgLevel, setOrgLevel] = useState<TelemetryLevel | null>(null);
 
   const load = useCallback(async () => {
@@ -216,7 +207,6 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
   useEffect(() => {
     if (!admin) return;
     let live = true;
-    // Without it the ceiling control stays hidden; the rest of the page still works.
     api.policy(org.id).then(
       (policy) => live && setOrgLevel(policy.telemetry_level),
       () => live && setOrgLevel(null),

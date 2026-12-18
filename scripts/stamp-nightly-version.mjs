@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Stamp the build before release-dmg.sh so Cargo and Tauri embed the same version.
 import { readFileSync, writeFileSync } from "node:fs";
 import { syncGeneratedLockVersions } from "./release-version.mjs";
 

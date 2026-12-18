@@ -1,6 +1,3 @@
-// The plan decision rules (#1435), pure: every rule with a passing and a
-// failing fixture, every skip reason, the settings and the nightly time.
-
 import { describe, expect, it } from "vitest";
 import {
   budgetWarningOf,
@@ -27,7 +24,6 @@ const seat = (over: Partial<RuleSeat> = {}): RuleSeat => ({
   ...over,
 });
 
-/** A seat in steady, unremarkable use. */
 const facts = (over: Partial<SeatFacts> = {}): SeatFacts => ({
   seen: true,
   harness_last_day: TODAY,
@@ -51,14 +47,12 @@ describe("skips", () => {
   it("skips every seat of a harness nobody reported on for 7 days, instead of cancelling them all", () => {
     expect(judgeSeat(seat(), facts({ harness_last_day: "2026-12-05", sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toEqual({ skip: "stalled" });
     expect(judgeSeat(seat(), facts({ harness_last_day: null, sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toEqual({ skip: "stalled" });
-    // Reported 6 days ago: within the 7 days.
     expect(judgeSeat(seat(), facts({ harness_last_day: "2026-12-06", sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toMatchObject({ kind: "cancel" });
   });
 
   it("skips a seat started or decided in the last 30 days", () => {
     expect(judgeSeat(seat({ started_on: "2026-11-13" }), facts({ sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toEqual({ skip: "cooldown" });
     expect(judgeSeat(seat(), facts({ sessions_30d: 0, active_days_30d: 0, last_decided_on: "2026-11-20" }), settings, TODAY)).toEqual({ skip: "cooldown" });
-    // 30 days ago is outside the window.
     expect(judgeSeat(seat({ started_on: "2026-11-12" }), facts({ sessions_30d: 0, active_days_30d: 0 }), settings, TODAY)).toMatchObject({ kind: "cancel" });
   });
 
@@ -212,7 +206,6 @@ describe("the nightly run", () => {
   });
 
   it("runs at 04:00 in the organization's time zone, across a daylight saving change", () => {
-    // New York leaves summer time on 2026-11-01 at 02:00.
     expect(new Date(nextLocalRun(at("2026-10-31T12:00:00Z"), "America/New_York")).toISOString()).toBe("2026-11-01T09:00:00.000Z");
     expect(new Date(nextLocalRun(at("2026-11-01T09:00:00Z"), "America/New_York")).toISOString()).toBe("2026-11-02T09:00:00.000Z");
     expect(new Date(nextLocalRun(at("2026-10-30T12:00:00Z"), "America/New_York")).toISOString()).toBe("2026-10-31T08:00:00.000Z");

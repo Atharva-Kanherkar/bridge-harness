@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ChatToolItem": {
-      "description": "One row of the tools of a chat.",
       "properties": {
         "fixedReason": {
           "type": [
@@ -15,7 +14,6 @@
           "type": "string"
         },
         "id": {
-          "description": "The exact identity that the choice stores.",
           "type": "string"
         },
         "kind": {
@@ -25,7 +23,6 @@
           "type": "string"
         },
         "seen": {
-          "description": "False for a saved name that the current source does not list.",
           "type": "boolean"
         },
         "state": {
@@ -53,58 +50,21 @@
       "type": "object"
     },
     "ChatToolKind": {
-      "oneOf": [
-        {
-          "description": "One MCP server.",
-          "enum": [
-            "server"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The Codex `codex_apps` switch, which turns every app on or off.",
-          "enum": [
-            "apps"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "One app inside `codex_apps`.",
-          "enum": [
-            "app"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "One skill.",
-          "enum": [
-            "skill"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Every skill of a harness, as one item.",
-          "enum": [
-            "allSkills"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "One plugin.",
-          "enum": [
-            "plugin"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "server",
+        "apps",
+        "app",
+        "skill",
+        "allSkills",
+        "plugin"
+      ],
+      "type": "string"
     },
     "ChatToolSelection": {
       "additionalProperties": false,
-      "description": "What a person keeps for one chat. Servers and Codex skills use an off list, so a new item is on. Claude skills use an allowlist.",
       "properties": {
         "account": {
           "default": null,
-          "description": "The extra account of the choice. Absent means the own login of the user.",
           "type": [
             "string",
             "null"
@@ -119,29 +79,24 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Claude only. Absent or null keeps each skill. A list keeps only the named skills, and an empty list keeps none."
+          "default": null
         },
         "codexAppsOff": {
           "default": false,
-          "description": "Codex only: leave out `codex_apps`, the bundle of every app.",
           "type": "boolean"
         },
         "codexSkillsOff": {
           "default": [],
-          "description": "Codex only: skills to leave out, by their `skills/list` name.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "harness": {
-          "description": "The harness of the choice.",
           "type": "string"
         },
         "serversOff": {
           "default": [],
-          "description": "MCP servers to leave out, by the exact name that the harness uses.",
           "items": {
             "type": "string"
           },
@@ -154,7 +109,6 @@
       "type": "object"
     },
     "ChatToolSelectionStatus": {
-      "description": "The stored choice of a chat, and whether its next launch applies it.",
       "properties": {
         "account": {
           "type": [
@@ -188,7 +142,6 @@
       "type": "object"
     },
     "ChatToolSource": {
-      "description": "One source that the list read, and when. A source that Bridge could not read has `available` false and a `note` that says why.",
       "properties": {
         "at": {
           "type": [
@@ -220,57 +173,23 @@
       "type": "object"
     },
     "ChatToolSourceKind": {
-      "oneOf": [
-        {
-          "description": "The connector catalog that Bridge already cached.",
-          "enum": [
-            "catalog"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The init message of a Claude chat.",
-          "enum": [
-            "claudeInit"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A context reading that measured the tokens of each item.",
-          "enum": [
-            "contextReading"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The warm runtime of the chat.",
-          "enum": [
-            "runtime"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "catalog",
+        "claudeInit",
+        "contextReading",
+        "runtime"
+      ],
+      "type": "string"
     },
     "ChatToolState": {
-      "oneOf": [
-        {
-          "enum": [
-            "on",
-            "off"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "No verified lever exists, or Bridge owns the item. `fixedReason` says which.",
-          "enum": [
-            "fixed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "on",
+        "off",
+        "fixed"
+      ],
+      "type": "string"
     },
     "ChatToolTokens": {
-      "description": "A token figure and the source that measured or estimated it.",
       "properties": {
         "at": {
           "type": [
@@ -295,7 +214,6 @@
     },
     "ClaudeSkillChoice": {
       "additionalProperties": false,
-      "description": "The Claude skills that a chat keeps. Names are as the init message gives them: a bare name, or `plugin:skill` for a plugin skill.",
       "properties": {
         "only": {
           "items": {
@@ -325,8 +243,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "The saved choice. Absent when the chat has none or the row does not parse."
+      ]
     },
     "harness": {
       "type": "string"
@@ -338,12 +255,7 @@
       "type": "array"
     },
     "selection": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/ChatToolSelectionStatus"
-        }
-      ],
-      "description": "Revision 0 means that the chat has no saved choice yet."
+      "$ref": "#/definitions/ChatToolSelectionStatus"
     },
     "sources": {
       "items": {

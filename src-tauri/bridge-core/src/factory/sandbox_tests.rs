@@ -22,7 +22,6 @@ fn snapshot_keys_are_stable_and_change_with_every_part() {
     assert_eq!(key.tag().len(), "bridge-factory-snapshot:".len() + 32);
     assert_eq!(key.base_image_digest, format!("sha256:{}", "a".repeat(64)));
 
-    // Lockfile order does not matter; contents do.
     let mut reordered = recipe.clone();
     reordered.lockfiles.reverse();
     assert_eq!(reordered.lockfile_digest(), recipe.lockfile_digest());
@@ -150,7 +149,6 @@ fn the_redactor_removes_known_values_their_basic_form_and_credential_shapes() {
     assert!(clean.contains("fine"));
     assert!(count >= 4, "{count}");
 
-    // Binary keeps its layout.
     let mut binary = vec![0xff, 0x00];
     binary.extend(b"passpasspasspass");
     binary.extend([0xfe]);
@@ -159,7 +157,6 @@ fn the_redactor_removes_known_values_their_basic_form_and_credential_shapes() {
     assert_eq!(&masked[2..18], b"****************");
     assert_eq!(hits, 1);
 
-    // Short values are never treated as secrets.
     let (kept, none) = Redactor::new(["abc".to_string()]).text("abc abc");
     assert_eq!((kept.as_str(), none), ("abc abc", 0));
 }
@@ -186,9 +183,6 @@ fn processes_time_out_cap_output_and_take_stdin() {
     assert!(cat.success());
     assert_eq!(cat.stdout, b"through stdin");
 }
-
-// ---------------------------------------------------------------------------
-// Local worktree, against a real repository
 
 fn sh(dir: &Path, script: &str) {
     let output = Command::new("sh")
@@ -292,7 +286,6 @@ fn a_local_worktree_refuses_tokens_snapshots_and_missing_repos() {
     assert_eq!(provider.prepare(&local_task(dir.path()), &EgressPolicy::deny_all(), &injected).unwrap_err().code(), "secret_injection_unsupported");
 }
 
-/// A well-formed injected secret named `env`, for any provider's tests.
 pub(crate) fn injected_secret(env: &str) -> InjectedSecret {
     InjectedSecret { env: env.into(), value: Zeroizing::new("model-key-0123456789".into()), hosts: vec!["api.example.com".into()], placeholder: None }
 }
@@ -326,12 +319,9 @@ fn injected_secrets_are_well_formed_at_the_edges() {
     for name in ["", "lower", "9STARTS_WITH_DIGIT", "HAS-DASH", "HAS SPACE", long_name.as_str()] {
         assert!(refused(good(name)), "`{name}` is refused");
     }
-    // Names that would steer the host process carrying the value.
     for name in ["PATH", "HOME", "TMPDIR", "SHELL", "USER", "HTTPS_PROXY", "GIT_ASKPASS", "BRIDGE_X", "MSB_HOME", "SSL_CERT_FILE", "NODE_OPTIONS", "DOCKER_CONFIG", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "RUST_LOG"] {
         assert!(refused(good(name)), "`{name}` is reserved");
     }
-    // ... including TLS trust, the resolver, temp directories, the shell
-    // and the VM runtime.
     for name in [
         "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "XDG_CONFIG_HOME", "KRUN_LOG", "LIBKRUN_DEBUG", "MALLOC_CONF", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
         "HOSTALIASES", "RES_OPTIONS", "LOCALDOMAIN", "GCONV_PATH", "ENV", "BASH_ENV", "IFS", "TMP", "TEMP", "TZDIR",
@@ -353,7 +343,6 @@ fn injected_secrets_are_well_formed_at_the_edges() {
 
     let too_many: Vec<String> = (0..=MAX_SECRET_HOSTS).map(|n| format!("h{n}.example.com")).collect();
     for hosts in [vec![], too_many, vec!["*".into()], vec!["api.example.com:443".into()], vec!["a.example.com,b.example.com".into()], vec!["10.0.0.1".into()], vec!["localhost".into()], vec!["a.*.example.com".into()],
-        // Not canonical: providers get hosts exactly as written.
         vec![" api.example.com\n".into()], vec!["API.EXAMPLE.COM".into()], vec!["api.example.com.".into()], vec!["*.Example.com".into()]] {
         let mut secret = good("KEY");
         secret.hosts = hosts.clone();
@@ -390,9 +379,6 @@ fn a_failed_base_bundle_leaves_nothing_behind() {
     let base = ref_at(&repo, &home, "refs/heads/main").unwrap();
     let path = dir.path().join("base.bundle");
     let lock = dir.path().join("base.bundle.lock");
-    // A stale bundle from an earlier try, then a `git bundle` that outlives
-    // its deadline and is killed. A zero deadline is not enough: on Linux a
-    // small bundle can finish before the first poll.
     std::fs::write(&path, "stale").unwrap();
     let slow_bundle = dir.path().join("slow-bundle.sh");
     crate::test_exec::write_executable(&slow_bundle, "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = bundle ]; then sleep 30; fi\ndone\nexec git \"$@\"\n").unwrap();
@@ -404,7 +390,6 @@ fn a_failed_base_bundle_leaves_nothing_behind() {
     drop(slow);
     assert!(!path.exists() && !lock.exists(), "no partial bundle or lock is left");
     assert!(hidden_refs(&repo, &home).is_empty());
-    // An unknown base fails before git bundle runs, and also leaves nothing.
     std::fs::write(&path, "stale").unwrap();
     assert!(write_base_bundle(&repo, &"f".repeat(40), &path).is_err());
     assert!(!path.exists());
@@ -420,7 +405,6 @@ fn a_bundle_moves_the_task_branch_only_once_it_is_checked() {
     let (_, home, repo) = crate::factory::test_git::seed_repo(dir.path());
     let git = |cwd: &Path, args: &[&str]| assert!(crate::factory::test_git::git(cwd, &home, args).status.success(), "git {args:?}");
     let base = ref_at(&repo, &home, "refs/heads/main").unwrap();
-    // What a VM would make: one commit on the task branch, bundled past base.
     let work = dir.path().join("work");
     git(dir.path(), &["clone", "-q", repo.to_str().unwrap(), work.to_str().unwrap()]);
     git(&work, &["checkout", "-q", "-b", "factory/t1"]);
@@ -430,17 +414,14 @@ fn a_bundle_moves_the_task_branch_only_once_it_is_checked() {
     let head = ref_at(&work, &home, "HEAD").unwrap();
     let bundle = dir.path().join("out.bundle");
     git(&work, &["bundle", "create", "--quiet", bundle.to_str().unwrap(), "refs/heads/factory/t1", &format!("^{base}")]);
-    // The source already has the task branch, at base.
     git(&repo, &["update-ref", "refs/heads/factory/t1", &base]);
     let branch = TaskBranch::new("factory/t1").unwrap();
 
-    // A bundle whose branch is not the head the VM reported moves nothing.
     let lied = fetch_bundled_branch(&repo, &bundle, &branch, &base, "0".repeat(40)).unwrap_err();
     assert!(lied.to_string().contains("did not carry"), "{lied}");
     assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1").as_deref(), Some(base.as_str()), "the task branch is untouched");
     assert!(hidden_refs(&repo, &home).is_empty(), "the landing ref is removed");
 
-    // Commits that cannot be counted are an error, not zero, and move nothing.
     let uncounted = fetch_bundled_branch(&repo, &bundle, &branch, &"f".repeat(40), head.clone()).unwrap_err();
     assert!(uncounted.to_string().contains("counting the commits"), "{uncounted}");
     assert_eq!(ref_at(&repo, &home, "refs/heads/factory/t1").as_deref(), Some(base.as_str()));
@@ -468,7 +449,6 @@ fn stream_scrub_and_hash_scrubs_secrets_across_chunk_boundaries_and_removes_part
     let secret = "super-secret-token-9876543210";
     let redactor = Redactor::new([secret.to_string()]);
 
-    // Place a binary secret straddling the 256 KiB chunk boundary.
     let mut binary = vec![0u8; STREAM_CHUNK_BYTES + 1024];
     let split_pos = STREAM_CHUNK_BYTES - 10;
     binary[split_pos..split_pos + secret.len()].copy_from_slice(secret.as_bytes());
@@ -481,7 +461,6 @@ fn stream_scrub_and_hash_scrubs_secrets_across_chunk_boundaries_and_removes_part
     assert!(!on_disk.windows(secret.len()).any(|w| w == secret.as_bytes()));
     assert_eq!(exported.sha256, sha256_hex(&on_disk));
 
-    // Text mode scrubs both known secrets and generic credential patterns.
     let text = format!("line one\ntoken={secret}\nline two\n");
     let text_dest = dir.path().join("log.txt");
     let mut text_cursor = io::Cursor::new(text.as_bytes());
@@ -491,7 +470,6 @@ fn stream_scrub_and_hash_scrubs_secrets_across_chunk_boundaries_and_removes_part
     assert!(scrubbed.contains(REDACTED));
     assert_eq!(text_exported.sha256, sha256_hex(scrubbed.as_bytes()));
 
-    // Overflow removes partial file and reports artifact_too_large.
     let over_dest = dir.path().join("over.bin");
     let mut over_cursor = io::Cursor::new(vec![1u8; 4096]);
     let err = stream_scrub_and_hash(&mut over_cursor, "over.bin", &over_dest, 1024, &redactor).unwrap_err();
@@ -508,7 +486,6 @@ fn local_worktree_export_file_streams_large_file_and_rejects_escapes_and_symlink
     let provider = LocalWorktreeSandboxProvider::new(dir.path().join("worktrees"));
     let handle = provider.prepare(&local_task(&repo), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
 
-    // Write a 51 MiB binary file (> MAX_ARTIFACT_FILE_BYTES) inside the worktree.
     let wt_root = {
         let live = provider.live.lock().unwrap();
         live.get(&handle.id).unwrap().worktree.clone()
@@ -530,30 +507,25 @@ fn local_worktree_export_file_streams_large_file_and_rejects_escapes_and_symlink
     }
     let expected_sha: String = expected_hasher.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
 
-    // collect_artifacts rejects >50 MiB with artifact_too_large.
     let too_big = provider.collect_artifacts(&handle, &[big_rel.to_string()]).unwrap_err();
     assert_eq!(too_big.code(), "artifact_too_large");
 
-    // export_file streams it cleanly and matches host SHA-256.
     let dest = dir.path().join("exported/weights.bin");
     let exported = provider.export_file(&handle, big_rel, &dest, 60 * 1024 * 1024).unwrap();
     assert_eq!(exported.bytes, big_len);
     assert_eq!(exported.sha256, expected_sha);
     assert_eq!(std::fs::metadata(&dest).unwrap().len(), big_len);
 
-    // Rejects cap overflow.
     let cap_dest = dir.path().join("exported/cap.bin");
     let cap_err = provider.export_file(&handle, big_rel, &cap_dest, 1024).unwrap_err();
     assert_eq!(cap_err.code(), "artifact_too_large");
     assert!(!cap_dest.exists());
 
-    // Rejects path traversal and absolute paths.
     for bad in ["../secret", "/etc/passwd", "a\\b", "a\0b", ""] {
         let err = provider.export_file(&handle, bad, &cap_dest, 1024).unwrap_err();
         assert_eq!(err.code(), "invalid_artifact_path", "bad path {bad:?}");
     }
 
-    // Rejects leaf and intermediate symlinks.
     #[cfg(unix)]
     {
         let outside = dir.path().join("outside.txt");
@@ -583,16 +555,13 @@ fn select_for_auto_with_resources_enforces_gpu_and_capacity_before_prepare() {
         SandboxService::test_providers(None),
     );
 
-    // Admitting localWorktree gives us a CPU-only provider (4 CPU, 4096 MiB, 20 GiB, gpu: None).
     let allow_all = |_: SandboxProviderKind| Ok(());
 
-    // Default CPU request succeeds.
     let chosen = service
         .select_for_auto_with_resources(Some(&AutoResourceRequest::default()), Some(&allow_all))
         .unwrap();
     assert_eq!(chosen, SandboxProviderKind::LocalWorktree);
 
-    // GPU request fails preflight with sandbox.gpu_unavailable naming requested GPU.
     let gpu_req = AutoResourceRequest {
         gpu: Some(GpuRequest { kind: GpuKind::Cuda, count: 1, min_vram_gib: Some(24) }),
         ..AutoResourceRequest::default()
@@ -601,7 +570,6 @@ fn select_for_auto_with_resources_enforces_gpu_and_capacity_before_prepare() {
     assert_eq!(gpu_err.code(), "sandbox.gpu_unavailable");
     assert!(gpu_err.to_string().contains("1x cuda GPU"));
 
-    // Oversized CPU/memory/disk fails with sandbox.resources_unavailable.
     let big_req = AutoResourceRequest {
         cpus: 64,
         memory_mib: 131_072,
@@ -613,7 +581,6 @@ fn select_for_auto_with_resources_enforces_gpu_and_capacity_before_prepare() {
     assert_eq!(cap_err.code(), "sandbox.resources_unavailable");
     assert!(cap_err.to_string().contains("64 CPU"));
 
-    // Preflight statuses expose capabilities.
     let preflight = service.preflight(None, Some(&allow_all));
     let local_status = preflight.providers.iter().find(|p| p.kind == SandboxProviderKind::LocalWorktree).unwrap();
     let caps = local_status.capabilities.as_ref().expect("capabilities populated");

@@ -36,7 +36,6 @@ export type AutoPlanCardData = {
   error?: string;
   nonInteractive: boolean;
   status: "planning" | "failed" | "pending" | "approved" | "superseded" | "cancelled";
-  /** How the approved run ended, once it has. */
   outcome?: AutoRunOutcome;
 };
 
@@ -94,7 +93,6 @@ function formatKindLabel(kind: string): string {
   return kind.replace(/_/g, " ");
 }
 
-/** Extract normalized Auto plan fields from a transcript `ConversationItem`. */
 export function readAutoPlanCardData(item: ConversationItem): AutoPlanCardData {
   const planId = typeof item.data.planId === "string" ? item.data.planId : "";
   const summary = typeof item.data.summary === "string" && item.data.summary.trim()
@@ -167,8 +165,6 @@ const OUTCOME_PRESENTATION: Record<AutoRunOutcomeStatus, {
   cancelled: { label: "Cancelled", variant: "muted", icon: Ban },
 };
 
-/** Inline plan & verification checklist gate card rendered in the transcript
- *  for Auto mode chats. Never branches on harness identity. */
 export function AutoPlanCard({
   item,
   readOnly = false,

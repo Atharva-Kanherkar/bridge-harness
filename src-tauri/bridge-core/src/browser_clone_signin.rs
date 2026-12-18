@@ -1,6 +1,3 @@
-//! Explicit, approved-domain cookie import from a user's Chrome or Brave profile.
-//! The caller must obtain approval before invoking this short-lived operation.
-
 use crate::browser_clone::{CookieSpec, SameSite};
 use rusqlite::{params_from_iter, Connection, OpenFlags};
 use security_framework::passwords::{generic_password, PasswordOptions};
@@ -80,15 +77,11 @@ fn approved_domains(domains: &[String]) -> Result<Vec<String>, ImportError> {
     Ok(domains)
 }
 
-/// Reads only cookie rows for the explicitly approved domains and their
-/// subdomains. Parent domains require their own approval. `profile` is a Chrome
-/// profile directory name (for example, `Default`), never a path.
 pub fn import_cookies(
     browser: Browser,
     profile: &str,
     domains: &[String],
 ) -> Result<Vec<CookieSpec>, ImportError> {
-    // Validate the entire scope before opening the store or touching Keychain.
     let domains = approved_domains(domains)?;
     if profile.is_empty()
         || profile == "."
@@ -111,7 +104,6 @@ pub fn import_cookies(
     )
     .map_err(|_| ImportError::Store)?;
     let mut options = PasswordOptions::new_generic_password(browser.safe_storage(), "");
-    // Chrome's item may use a browser-specific account. Query by service only.
     use core_foundation::{base::TCFType, string::CFString};
     use security_framework_sys::item::kSecAttrAccount;
     #[allow(deprecated)]
@@ -135,8 +127,6 @@ fn read_cookies(
     key: &[u8],
 ) -> Result<Vec<CookieSpec>, ImportError> {
     let domains = approved_domains(domains)?;
-    // One query selects overlapping scopes only once. Values outside the
-    // approved scope never reach row decoding or decryption.
     let conditions =
         vec!["(host_key = ? OR host_key = ? OR host_key LIKE ? ESCAPE '\\')"; domains.len()]
             .join(" OR ");
@@ -224,7 +214,6 @@ fn pbkdf2_sha1(
     len: usize,
 ) -> Result<Vec<u8>, ImportError> {
     let mut key = vec![0; len];
-    // CommonCrypto: kCCPBKDF2=2, kCCPRFHmacAlgSHA1=1.
     let status = unsafe {
         CCKeyDerivationPBKDF(
             2,
@@ -250,7 +239,6 @@ fn decrypt_cookie(encrypted: &[u8], key: &[u8], host: &str) -> Result<String, Im
     let mut output = vec![0u8; cipher.len() + 16];
     let mut used = 0;
     let iv = [b' '; 16];
-    // CommonCrypto: decrypt=1, AES=0, PKCS7 padding=1.
     let status = unsafe {
         CCCrypt(
             1,
@@ -271,7 +259,6 @@ fn decrypt_cookie(encrypted: &[u8], key: &[u8], host: &str) -> Result<String, Im
         return Err(ImportError::Decrypt);
     }
     output.truncate(used);
-    // Chromium's newer v10 payloads prefix the cleartext with SHA-256(host_key).
     if output.starts_with(Sha256::digest(host.as_bytes()).as_slice()) {
         output.drain(..32);
     }
@@ -338,7 +325,6 @@ mod tests {
             "docs.google.com.evil.test",
             "unrelated.test",
         ] {
-            // Even decoding these values would fail. They must not be read.
             conn.execute(
                 "INSERT INTO cookies VALUES (?1, 'poison', 123, 'not-a-blob', '/', 1, 1, 1)",
                 [host],
@@ -409,14 +395,10 @@ mod tests {
         }
     }
 
-    /// Encrypt like Chromium's macOS v10 so `decrypt_cookie` can be exercised
-    /// end to end — proving the CommonCrypto key derivation and AES both link
-    /// and round-trip, without ever touching a real Keychain or real cookie.
     fn seal_v10(plaintext: &[u8], key: &[u8]) -> Vec<u8> {
         let mut out = vec![0u8; plaintext.len() + 32];
         let mut used = 0usize;
         let iv = [b' '; 16];
-        // kCCEncrypt=0, AES=0, PKCS7 padding=1.
         let status = unsafe {
             CCCrypt(
                 0,

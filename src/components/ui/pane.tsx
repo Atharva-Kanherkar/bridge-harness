@@ -3,13 +3,6 @@ import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLook } from "@/components/ui/look";
 
-/**
- * An empty, failed or unavailable pane: what it is, why, and the way out.
- *
- * On an app screen the mark sits left of the text and the block hangs from the
- * top of the page, so it reads as content. In chat's narrow panes it is centred.
- * `plain` drops the top space for a pane that sits under other content.
- */
 export function PaneState({ icon: Icon, title, children, action, role, plain = false, className }: {
   icon: LucideIcon;
   title: string;

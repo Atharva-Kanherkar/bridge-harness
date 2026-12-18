@@ -60,7 +60,6 @@ describe("public links", () => {
   it("gives an opaque pointer with no artifact id", async () => {
     const seeded = await seedArtifact({ title: "T", summary: "S" });
     const response = await get(`/p/${seeded.token}/pointer`);
-    // Never cached: the viewer reads it to find a newer version.
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("cache-tag")).toBeNull();
     const pointer = await response.json<Record<string, unknown>>();
@@ -75,7 +74,6 @@ describe("public links", () => {
     expect(await current.text()).toBe(seeded.bundle);
     const old = hex(999_999);
     await env.PAGES_BUCKET.put(`artifacts/${seeded.artifactId}/versions/${old}.json`, "{}");
-    // Another version's bytes are never served: it points to the current one.
     const moved = await get(`/p/${seeded.token}/bundle/${old}.json`, { redirect: "manual" });
     expect(moved.status).toBe(302);
     expect(moved.headers.get("location")).toBe(`/p/${seeded.token}/bundle/${seeded.version}.json`);
@@ -85,12 +83,10 @@ describe("public links", () => {
 
   it("opens the current page from a shell cached before a republish", async () => {
     const seeded = await seedArtifact();
-    // Only the shell is cached, on V1; nobody fetched its bundle.
     const shell = await (await get(`/p/${seeded.token}`)).text();
     const boot = JSON.parse(shell.match(/id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null") as { currentVersion: string };
     expect(boot.currentVersion).toBe(seeded.version);
     const v2 = await seedVersion(seeded, { current: true, markdown: "# V2" });
-    // The stale shell asks for V1's bundle and is sent to V2's.
     const stale = await get(`/p/${seeded.token}/bundle/${boot.currentVersion}.json`, { redirect: "manual" });
     expect(stale.status).toBe(302);
     expect(stale.headers.get("cache-control")).toBe("no-store");
@@ -101,7 +97,6 @@ describe("public links", () => {
   });
 
   it("never loops between versions after a publish and a restore, through a shared cache", async () => {
-    // A shared cache that keeps every answer it may (s-maxage, no no-store) for the whole test.
     const kept = new Map<string, { status: number; headers: Headers; body: string }>();
     const edge = async (path: string) => {
       const hit = kept.get(path);
@@ -123,15 +118,12 @@ describe("public links", () => {
     };
     const seeded = await seedArtifact();
     const v1 = seeded.version;
-    // The V1 shell is cached; nobody fetched its bundle.
     await edge(`/p/${seeded.token}`);
     const v2 = await seedVersion(seeded, { current: true, markdown: "# V2" });
     const toV2 = await open(`/p/${seeded.token}/bundle/${v1}.json`);
     expect(toV2.status).toBe(200);
     expect(toV2.body).toContain("# V2");
-    // Restore V1 before anyone asked for V2's bundle again.
     await env.DB.prepare("UPDATE artifacts SET current_version = ?1 WHERE id = ?2").bind(v1, seeded.artifactId).run();
-    // In the reported case V2's bundle is cold at the edge: only the redirect to it is kept.
     kept.delete(`/p/${seeded.token}/bundle/${v2}.json`);
     const back = await open(`/p/${seeded.token}/bundle/${v2}.json`);
     expect(back.status).toBe(200);
@@ -158,11 +150,9 @@ describe("public links", () => {
     const seeded = await seedArtifact();
     const v1Image = await seedAsset(seeded);
     const v2Image = await seedAsset(seeded, { inBundle: false });
-    // V2 lists a disjoint image and is recorded, but V1 stays current.
     const v2 = await seedVersion(seeded, { images: [v2Image] });
     expect((await get(`/p/${seeded.token}/assets/${v1Image}`)).status).toBe(200);
     expect((await get(`/p/${seeded.token}/assets/${v2Image}`)).status).toBe(404);
-    // Publishing V2 drops V1's image from the public page, though V1 still lists it.
     await env.DB.prepare("UPDATE artifacts SET current_version = ?1 WHERE id = ?2").bind(v2, seeded.artifactId).run();
     expect((await get(`/p/${seeded.token}/assets/${v2Image}`)).status).toBe(200);
     expect((await get(`/p/${seeded.token}/assets/${v1Image}`)).status).toBe(404);

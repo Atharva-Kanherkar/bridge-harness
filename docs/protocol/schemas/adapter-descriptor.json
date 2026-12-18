@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "AuthState": {
-      "description": "Mirrors `bridge_core::model::AuthState`.",
       "enum": [
         "signed_in",
         "signed_out",
@@ -12,7 +11,6 @@
       "type": "string"
     },
     "CapabilityTier": {
-      "description": "Mirrors `bridge_core::model::CapabilityTier`.",
       "enum": [
         "fast",
         "standard",
@@ -71,7 +69,6 @@
       "type": "string"
     },
     "ModelOption": {
-      "description": "Mirrors `bridge_core::model::ModelOption`.",
       "properties": {
         "available": {
           "default": true,
@@ -107,7 +104,6 @@
           "default": "curated_fallback"
         },
         "speedTiers": {
-          "description": "Faster service tiers beyond standard speed, as the provider listed them.",
           "items": {
             "$ref": "#/definitions/SpeedTier"
           },
@@ -133,7 +129,6 @@
       "type": "object"
     },
     "SandboxMode": {
-      "description": "Mirrors `bridge_core::model::SandboxMode`.",
       "enum": [
         "read_only",
         "workspace_write",
@@ -142,7 +137,6 @@
       "type": "string"
     },
     "SpeedTier": {
-      "description": "Mirrors `bridge_core::model::SpeedTier`: one faster service tier. `id` is what the provider takes back on launch (Claude `fast`, Codex `priority`).",
       "properties": {
         "description": {
           "type": [
@@ -164,26 +158,13 @@
       "type": "object"
     },
     "UnavailableKind": {
-      "description": "Mirrors `bridge_core::model::UnavailableKind`.",
-      "oneOf": [
-        {
-          "description": "The agent cannot start whatever the person signs in to: no executable, an unusable version or runtime, a failed probe, or disabled in Settings.",
-          "enum": [
-            "cannot_start"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The agent starts but is not ready to chat yet (signed out, no connected or usable models, still starting); signing in may be the repair.",
-          "enum": [
-            "not_ready"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "cannot_start",
+        "not_ready"
+      ],
+      "type": "string"
     }
   },
-  "description": "Mirrors `bridge_core::model::AdapterDescriptor`.",
   "properties": {
     "authState": {
       "$ref": "#/definitions/AuthState"
@@ -244,8 +225,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "Which kind of problem `unavailable_reason` names, set exactly when it is. Absent only from daemons older than this field."
+      ]
     },
     "unavailableReason": {
       "type": [

@@ -20,7 +20,6 @@ function seat(overrides: Partial<RuleSeat> = {}): RuleSeat {
   };
 }
 
-/** A seat used most days and well inside its limits. */
 function facts(overrides: Partial<SeatFacts> = {}): SeatFacts {
   return {
     seen: true,

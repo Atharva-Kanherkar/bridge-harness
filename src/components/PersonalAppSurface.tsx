@@ -14,10 +14,6 @@ import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { Skeleton, SkeletonRegion } from "./ui/skeleton";
 import { useResetOnChange } from "../useResetOnChange";
 
-/** Opens and closes per app, run one at a time across every mount. Core
- *  keeps one surface per app and a new open replaces the last, so an open a
- *  pane abandoned must finish (and close itself) before a newer pane's open
- *  starts; otherwise its late reply would replace the newer one. */
 const queues = new Map<string, Promise<unknown>>();
 
 export function serialized<T>(appId: string, task: () => Promise<T>): Promise<T> {
@@ -28,14 +24,10 @@ export function serialized<T>(appId: string, task: () => Promise<T>): Promise<T>
   return next;
 }
 
-/** Why the pane could not open the app. A provider the person has not
- *  turned on is a setting to change, not a fault to retry. */
 type OpenFailure = { kind: "error"; text: string } | { kind: "opencode-off" };
 
-/** The refusal, read against the setting rather than against its words. */
 async function openFailure(reason: unknown, harness: string | undefined): Promise<OpenFailure> {
   if (harness && needsOpencodeOptIn(harness)) {
-    // Unknown counts as on: only a setting that says off is reported as off.
     const allowed = await bridgeApi.getAppPreferences().then(prefs => prefs.values.allowOpencodeAppCourier === true, () => true);
     if (!allowed) return { kind: "opencode-off" };
   }
@@ -44,12 +36,6 @@ async function openFailure(reason: unknown, harness: string | undefined): Promis
 
 export const OPENCODE_APPS_OFF = "Personal apps through OpenCode are off. OpenCode can also make network requests Bridge cannot approve, so these apps stay off until you turn them on in Settings, Permissions, at your own discretion. Or rebuild this app in a Claude Code or Codex chat.";
 
-/**
- * One of the person's own apps, opened from the Store or the launcher. The
- * pane holds a Surface open: core makes it on mount (replacing any earlier
- * one for this app) and drops it, with any write waiting in it, on unmount.
- * Nothing here can name a chat, so calls never ride a chat's process.
- */
 export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; onOpenSettings?: () => void }) {
   const loaded = useApps() !== null;
   const list = useAppsStatus();
@@ -58,26 +44,17 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   const entry = apps.find(item => item.app.id === appId);
   const enabled = entry?.enabled ?? false;
   const version = entry?.app.version;
-  // The hash and the lock time are the app's identity as much as its version:
-  // an app deleted and made again under the same id is version 1 once more,
-  // and can even have the same content.
   const contentHash = entry?.app.contentHash;
   const lockedAt = entry?.app.lockedAt;
   const harness = entry?.app.harness;
   const [open, setOpen] = useState<PersonalAppSurfaceOpen>();
   const [failure, setFailure] = useState<OpenFailure>();
-  // Each Try again opens afresh.
   const [attempt, setAttempt] = useState(0);
   const [turningOn, setTurningOn] = useState(false);
   const [turnOnError, setTurnOnError] = useState("");
-  // Core opened a version the list does not show, and reading the list again
-  // did not bring them together: the pane says so instead of mounting it.
   const [unverified, setUnverified] = useState(false);
-  // An open that could not be read is made again once without asking.
   const reopened = useRef(false);
 
-  // A newer locked version, or the same id made again, opens afresh from a
-  // clean pane: the old surface and anything waiting in it go.
   useResetOnChange([appId, enabled, version, contentHash, lockedAt], () => {
     reopened.current = false;
     setTurnOnError("");
@@ -91,7 +68,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     let current = true;
     let made: string | undefined;
     void serialized(appId, async () => {
-      // A pane that went away before its turn opens nothing.
       if (!current) return;
       try {
         const value = await bridgeApi.openPersonalAppSurface(appId);
@@ -101,9 +77,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
         }
         made = value.openId;
         setOpen(value);
-        // Core opened a version the list has not shown yet. The view stays
-        // unmounted (see below) while the list is read again: an answer that
-        // names this version reopens the pane, anything else is said.
         if (value.contentHash !== contentHash) void loadApps().then(() => { if (current) setUnverified(true); });
       } catch (reason) {
         const why = await openFailure(reason, harness);
@@ -115,7 +88,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
       const openId = made;
       if (openId) void serialized(appId, () => bridgeApi.closePersonalAppSurface(openId).catch(() => undefined));
     };
-    // A newer locked version opens afresh, and so does each Try again.
   }, [appId, enabled, version, contentHash, lockedAt, harness, attempt]);
 
   const turnOn = async () => {
@@ -125,7 +97,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     try {
       await sendSetter(() => bridgeApi.setAppEnabled(appId, true));
     } catch (reason) {
-      // Shown beside the button: the app is still off, so the pane is too.
       setTurnOnError(friendlyError(reason, "Couldn't turn this app on."));
     } finally {
       setTurningOn(false);
@@ -137,7 +108,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     setUnverified(false);
     setAttempt(count => count + 1);
   };
-  /** The card could not read its open. The first time, open again unasked. */
   const expired = (manual: boolean) => {
     if (!manual && reopened.current) return false;
     reopened.current = true;
@@ -148,7 +118,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
 
   let body: React.ReactNode;
   if (!entry) {
-    // Before the list answers, nothing is known about the app: not deleted.
     if (!loaded) body = list.kind === "failed"
       ? <Notice alert title="Your apps couldn't be read" text={list.message} action={<Button variant="outline" onClick={() => void retryApps()}><RotateCcw aria-hidden="true" />Try again</Button>} />
       : <AppLoading label="Loading your apps" />;
@@ -164,8 +133,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
     <Button variant="ghost" onClick={tryAgain}><RotateCcw aria-hidden="true" />Try again</Button>
   </>} />;
   else if (failure) body = <Notice alert title={`${entry.app.name} couldn't open`} text={failure.text} action={again} />;
-  // The toolbar's name and access come from the list, the view from the open.
-  // The view mounts only when both name the same content.
   else if (open && open.contentHash !== contentHash) body = unverified
     ? <Notice alert title={`${entry.app.name} couldn't open`} text="This app changed, and Bridge couldn't read its new version's access. It stays closed until they match." action={<Button variant="outline" onClick={() => { void retryApps(); tryAgain(); }}><RotateCcw aria-hidden="true" />Try again</Button>} />
     : <AppLoading label={`Opening ${entry.app.name}`}>Opening {entry.app.name}…</AppLoading>;
@@ -179,7 +146,6 @@ export function PersonalAppSurface({ appId, onOpenSettings }: { appId: string; o
   </div>;
 }
 
-/** What the app may do, in one line, and exactly which tools that means. */
 function AppAccess({ app }: { app: PersonalAppSummary }) {
   return <Popover>
     <PopoverTrigger render={<Button variant="outline" />}><ShieldCheck aria-hidden="true" />{`Access · ${accessSummary(app)}`}<ChevronDown aria-hidden="true" /></PopoverTrigger>

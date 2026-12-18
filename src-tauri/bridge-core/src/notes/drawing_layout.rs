@@ -1,20 +1,5 @@
-//! Where an agent's shapes go and how big they are, so a drawing reads at a
-//! glance once the page shows it.
-//!
-//! Every shape is sized to its label as Excalidraw will wrap it, measured with
-//! Excalifont's own widths. Shapes joined by arrows are laid out in layers
-//! (the Sugiyama method: ranks along the arrows, an order in each rank with
-//! few crossings, each shape pulled level with its neighbours), with the gap
-//! between ranks wide enough for the arrow labels in it. A long chain winds
-//! back and forth in rows instead of running off the page. The direction,
-//! across or down, is the one that shows the text largest once the drawing
-//! fits the note column, unless the agent names one.
-
 use std::collections::{HashMap, HashSet};
 
-/// Excalifont's advance widths at 20 px for ASCII 32..=126, measured with the
-/// editor's canvas (`scripts/drawing-bench`). They add up exactly: Excalifont
-/// has no kerning, so a line's width is the sum of its characters'.
 #[expect(clippy::approx_constant, reason = "measured glyph widths, not constants")]
 const EXCALIFONT_20: [f64; 95] = [
     8.0, 6.28, 7.42, 15.66, 14.42, 18.56, 14.36, 4.36, 8.82, 8.04, 10.5, 11.0, 5.14, 8.22, 5.48, 11.22, 13.28, 8.54, 14.0, 12.16, 11.7, 12.36, 12.8, 11.16, 12.72, 12.58, 5.28, 5.96, 11.0, 11.0, 11.0, 9.32, 16.58, 13.52,
@@ -24,25 +9,16 @@ const EXCALIFONT_20: [f64; 95] = [
 
 pub const LINE_HEIGHT: f64 = 1.25;
 pub const LABEL_FONT: f64 = 20.0;
-/// Arrow labels are a size smaller than shape labels, so they read as notes on
-/// the arrow rather than as another box.
 pub const ARROW_LABEL_FONT: f64 = 16.0;
-/// Excalidraw's room between a container's edge and its label.
 const BOUND_PADDING: f64 = 5.0;
-/// The note column a drawing preview fills and its height cap
-/// (`DrawingPreview`: `w-full max-h-[28rem]`, export padding 16).
 pub const PAGE_WIDTH: f64 = 640.0;
 pub const PAGE_HEIGHT: f64 = 448.0;
 pub const PAGE_PADDING: f64 = 16.0;
 pub const MIN_WIDTH: f64 = 100.0;
 pub const MIN_HEIGHT: f64 = 56.0;
-/// Between ranks when no arrow label needs more, and between neighbours in a rank.
 pub const RANK_GAP: f64 = 60.0;
 pub const NODE_GAP: f64 = 36.0;
-/// Clear space on each side of an arrow label.
 pub const LABEL_MARGIN: f64 = 16.0;
-/// Below this text size on the page (11 px for a 20 px label), a layout
-/// that reads better in the other direction wins.
 const COMFORTABLE_SCALE: f64 = 0.55;
 
 fn is_wide(c: char) -> bool {
@@ -62,9 +38,6 @@ pub fn text_width(line: &str, size: f64) -> f64 {
     line.chars().map(|c| char_width(c, size)).sum()
 }
 
-/// Text wrapped the way Excalidraw wraps a label: words fill a line up to
-/// `max`, and a word longer than a line breaks between characters. Line
-/// breaks the author wrote are kept.
 pub fn wrap(text: &str, max: f64, size: f64) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
@@ -90,16 +63,12 @@ pub fn wrap(text: &str, max: f64, size: f64) -> Vec<String> {
     lines
 }
 
-/// The box a text takes when wrapped at `max`.
 pub fn measure(text: &str, max: f64, size: f64) -> (f64, f64) {
     let lines = wrap(text, max, size);
     let width = lines.iter().map(|line| text_width(line, size)).fold(0.0, f64::max);
     (width, lines.len().max(1) as f64 * size * LINE_HEIGHT)
 }
 
-/// The size a shape needs for Excalidraw to draw its label inside it without
-/// growing it: a rectangle's label may use its width less the padding, an
-/// ellipse's the square inside it, a diamond's half its width.
 pub fn fit_shape(kind: &str, label: Option<&str>) -> (f64, f64) {
     let Some(label) = label.filter(|label| !label.trim().is_empty()) else {
         return (MIN_WIDTH, MIN_HEIGHT);
@@ -109,7 +78,6 @@ pub fn fit_shape(kind: &str, label: Option<&str>) -> (f64, f64) {
         "diamond" => (150.0, 8.0, 4.0),
         _ => (240.0, 18.0, 12.0),
     };
-    // Never so narrow that a word breaks between letters.
     let longest_word = label.split_whitespace().map(|word| text_width(word, LABEL_FONT)).fold(0.0, f64::max);
     let (text_w, text_h) = measure(label, wrap_at.max(longest_word), LABEL_FONT);
     let inner_w = text_w + 2.0 * (BOUND_PADDING + pad_x);
@@ -122,13 +90,10 @@ pub fn fit_shape(kind: &str, label: Option<&str>) -> (f64, f64) {
     (w.max(MIN_WIDTH).ceil(), h.max(MIN_HEIGHT).ceil())
 }
 
-/// The box Excalidraw gives an arrow's label: wrapped at 70% of the arrow's
-/// width or eleven times the font size, whichever is more.
 pub fn arrow_label_size(text: &str, arrow_width: f64, size: f64) -> (f64, f64) {
     measure(text, (0.7 * arrow_width).max(11.0 * size), size)
 }
 
-/// How large a drawing of this size shows once the preview fits it to the page.
 pub fn page_scale(width: f64, height: f64) -> f64 {
     (PAGE_WIDTH / (width + 2.0 * PAGE_PADDING)).min(PAGE_HEIGHT / (height + 2.0 * PAGE_PADDING))
 }
@@ -156,25 +121,18 @@ impl Direction {
     }
 }
 
-/// Shapes to place, by index, and the arrows between them with their label
-/// boxes (already measured).
 #[derive(Debug, Default, Clone)]
 pub struct Graph {
     pub sizes: Vec<(f64, f64)>,
     pub edges: Vec<(usize, usize, Option<(f64, f64)>)>,
-    /// Shapes that may widen to match the others in their rank (boxes;
-    /// a diamond or an ellipse keeps its own size).
     pub uniform: Vec<bool>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub direction: Direction,
-    /// Each shape's top-left corner, and its size: boxes in one rank share
-    /// the rank's widest box's size.
     pub positions: Vec<(f64, f64)>,
     pub sizes: Vec<(f64, f64)>,
-    /// Each arrow's bend points, from its start to its end.
     pub bends: Vec<Vec<(f64, f64)>>,
     pub width: f64,
     pub height: f64,
@@ -186,9 +144,6 @@ impl Layout {
     }
 }
 
-/// The layout that reads best: the direction asked for, or, without one,
-/// whichever shows the text larger on the page. A tree reads down and
-/// anything else across, unless the other way is clearly easier to read.
 pub fn arrange(graph: &Graph, direction: Option<Direction>) -> Layout {
     if let Some(direction) = direction {
         return best_of(graph, direction);
@@ -198,15 +153,12 @@ pub fn arrange(graph: &Graph, direction: Option<Direction>) -> Layout {
     let (preferred, other) = if tree { (Direction::Down, Direction::Right) } else { (Direction::Right, Direction::Down) };
     let (first, second) = (best_of(graph, preferred), best_of(graph, other));
     let chosen = if first.scale() >= COMFORTABLE_SCALE || first.scale() >= 0.92 * second.scale() { first } else { second };
-    // A wide tree, a mind map most often, branches out on both sides of its root.
     match two_sided(graph) {
         Some(both) if tree && both.scale() >= chosen.scale() * 0.95 => both,
         _ => chosen,
     }
 }
 
-/// A tree whose root has four or more branches, laid out with half its
-/// branches to the right of the root and half mirrored to the left.
 fn two_sided(graph: &Graph) -> Option<Layout> {
     let n = graph.sizes.len();
     let roots: Vec<usize> = (0..n).filter(|node| !graph.edges.iter().any(|(_, to, _)| to == node)).collect();
@@ -231,7 +183,6 @@ fn two_sided(graph: &Graph) -> Option<Layout> {
     };
     let branches: Vec<Vec<usize>> = children.iter().map(|child| subtree(*child)).collect();
     let total: usize = branches.iter().map(Vec::len).sum();
-    // Split the branches, in order, where the two sides come out most even.
     let (mut best_split, mut best_gap, mut running) = (1, usize::MAX, 0);
     for (index, branch) in branches.iter().enumerate().take(branches.len() - 1) {
         running += branch.len();
@@ -256,7 +207,6 @@ fn two_sided(graph: &Graph) -> Option<Layout> {
     };
     let (right_nodes, right) = side(0..best_split);
     let (left_nodes, left) = side(best_split..branches.len());
-    // The right side's root is the anchor; the left side is mirrored about it.
     let (rx, ry) = right.positions[0];
     let (lx, ly) = left.positions[0];
     let root_w = right.sizes[0].0;
@@ -290,15 +240,11 @@ fn two_sided(graph: &Graph) -> Option<Layout> {
     Some(layout)
 }
 
-/// The edges of a side's subgraph, in the order `two_sided` built them, by
-/// their indexes into that side's nodes.
 fn right_edges(nodes: &[usize], graph: &Graph) -> Vec<(usize, usize)> {
     let local: HashMap<usize, usize> = nodes.iter().enumerate().map(|(i, node)| (*node, i)).collect();
     graph.edges.iter().filter_map(|(a, b, _)| Some((*local.get(a)?, *local.get(b)?))).collect()
 }
 
-/// A layered layout in `direction`, or for a plain chain a winding one when
-/// that reads larger.
 fn best_of(graph: &Graph, direction: Direction) -> Layout {
     let layered = layered(graph, direction);
     match chain_order(graph) {
@@ -313,7 +259,6 @@ fn best_of(graph: &Graph, direction: Direction) -> Layout {
     }
 }
 
-/// The nodes in order when the graph is one simple path.
 fn chain_order(graph: &Graph) -> Option<Vec<usize>> {
     let n = graph.sizes.len();
     if n < 2 || graph.edges.len() != n - 1 {
@@ -339,14 +284,10 @@ fn chain_order(graph: &Graph) -> Option<Vec<usize>> {
     (order.len() == n).then_some(order)
 }
 
-/// A chain laid out in rows of `per_row` that run alternately forward and back
-/// (columns, for `Down`), so it fills the page instead of one long line.
 fn winding(graph: &Graph, order: &[usize], per_row: usize, direction: Direction) -> Layout {
     let label_of = |from: usize, to: usize| graph.edges.iter().find(|(a, b, _)| *a == from && *b == to).and_then(|(_, _, label)| *label);
-    // Swap axes for `Down`: work in (along, across) and turn at the end.
     let along_size = |node: usize| if direction == Direction::Right { graph.sizes[node] } else { (graph.sizes[node].1, graph.sizes[node].0) };
     let rows: Vec<&[usize]> = order.chunks(per_row).collect();
-    // Boxes in a winding chain share one size.
     let (max_w, max_h) = (0..graph.sizes.len()).filter(|node| graph.uniform.get(*node).copied().unwrap_or(false)).fold((0.0f64, 0.0f64), |(w, h), node| (w.max(graph.sizes[node].0), h.max(graph.sizes[node].1)));
     let sized: Vec<(f64, f64)> = (0..graph.sizes.len()).map(|node| if graph.uniform.get(node).copied().unwrap_or(false) { (max_w, max_h) } else { graph.sizes[node] }).collect();
     let graph = &Graph { sizes: sized, edges: graph.edges.clone(), uniform: graph.uniform.clone() };
@@ -381,7 +322,6 @@ fn winding(graph: &Graph, order: &[usize], per_row: usize, direction: Direction)
     finish(graph, direction, positions, vec![Vec::new(); graph.edges.len()])
 }
 
-/// Shift everything to start at the origin and measure it.
 fn finish(graph: &Graph, direction: Direction, mut positions: Vec<(f64, f64)>, mut bends: Vec<Vec<(f64, f64)>>) -> Layout {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (index, (x, y)) in positions.iter().enumerate() {
@@ -411,20 +351,16 @@ fn finish(graph: &Graph, direction: Direction, mut positions: Vec<(f64, f64)>, m
     Layout { direction, positions, bends, sizes: graph.sizes.clone(), width: (x1 - x0).round(), height: (y1 - y0).round() }
 }
 
-/// One place in a rank: a shape, or a bend of an arrow that spans ranks.
 #[derive(Debug, Clone)]
 struct Slot {
     node: Option<usize>,
-    /// Size along the ranks and across them.
     along: f64,
     across: f64,
 }
 
-/// The layered (Sugiyama) layout.
 pub fn layered(graph: &Graph, direction: Direction) -> Layout {
     let n = graph.sizes.len();
     let edge_count = graph.edges.len();
-    // 1. Point every arrow forward: a depth-first walk reverses those that close a cycle.
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (index, (from, to, _)) in graph.edges.iter().enumerate() {
         if from != to {
@@ -465,8 +401,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
         .map(|(index, (from, to, _))| (from != to).then(|| if reversed[index] { (*to, *from) } else { (*from, *to) }))
         .collect();
 
-    // 2. Ranks: the longest path to each shape; a shape that only points out
-    // sits just before the nearest shape it points to.
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (from, to) in oriented.iter().flatten() {
@@ -504,15 +438,12 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
         }
     }
     let ranks = rank.iter().copied().max().map_or(0, |top| top + 1);
-    // Boxes in one rank line up, so a row or a column reads as one level.
     let mut widest: HashMap<usize, (f64, f64)> = HashMap::new();
     for node in (0..n).filter(|node| graph.uniform.get(*node).copied().unwrap_or(false)) {
         let entry = widest.entry(rank[node]).or_insert((0.0, 0.0));
         *entry = (entry.0.max(graph.sizes[node].0), entry.1.max(graph.sizes[node].1));
     }
     let even = Graph {
-        // A column shares a width; a row shares a height, keeping each box's
-        // own width so a long row does not grow wider.
         sizes: (0..n)
             .map(|node| match (graph.uniform.get(node).copied().unwrap_or(false), direction) {
                 (true, Direction::Right) => (widest[&rank[node]].0, graph.sizes[node].1),
@@ -525,13 +456,11 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
     };
     let graph = &even;
 
-    // 3. Slots, with a bend slot wherever an arrow crosses a rank.
     let size_along = |(w, h): (f64, f64)| if direction == Direction::Right { w } else { h };
     let size_across = |(w, h): (f64, f64)| if direction == Direction::Right { h } else { w };
     let mut slots: Vec<Slot> = (0..n).map(|node| Slot { node: Some(node), along: size_along(graph.sizes[node]), across: size_across(graph.sizes[node]) }).collect();
     let mut layer_of: Vec<usize> = rank.clone();
     let mut chains: Vec<Vec<usize>> = vec![Vec::new(); edge_count];
-    // Each arrow's label: where it sits, and the room the gap it sits in needs.
     let mut gap_need: Vec<f64> = vec![RANK_GAP; ranks.max(1)];
     let mut segments: Vec<(usize, usize)> = Vec::new();
     for (index, pair) in oriented.iter().enumerate() {
@@ -553,7 +482,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
             previous = slot;
         }
         segments.push((previous, to));
-        // With an even number of points the label sits mid-segment, in a gap.
         if let Some(label) = label {
             if (span - 1) % 2 == 0 {
                 let gap = rank[from] + (span - 1) / 2;
@@ -562,7 +490,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
         }
     }
     let mut layers: Vec<Vec<usize>> = vec![Vec::new(); ranks.max(1)];
-    // First order: depth first from the first shapes, in the order they came.
     let mut seen = vec![false; slots.len()];
     let mut seg_out: Vec<Vec<usize>> = vec![Vec::new(); slots.len()];
     let mut seg_in: Vec<Vec<usize>> = vec![Vec::new(); slots.len()];
@@ -588,8 +515,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
         layers[layer_of[slot]].push(slot);
     }
 
-    // 4. Fewer crossings: sweep down and up, sorting each rank by where its
-    // neighbours sit, and keep the best order seen.
     let crossings = |layers: &Vec<Vec<usize>>| -> usize {
         let mut position = vec![0usize; slots.len()];
         for layer in layers {
@@ -645,8 +570,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
     }
     let layers = best;
 
-    // 5. Across the ranks: each slot as close as it can get to the middle of
-    // its neighbours, in order, never closer than the gap to the next.
     let gap_between = |a: usize, b: usize| if slots[a].node.is_some() && slots[b].node.is_some() { NODE_GAP } else { 14.0 };
     let mut center = vec![0f64; slots.len()];
     for layer in &layers {
@@ -662,8 +585,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
             center[*slot] -= middle;
         }
     }
-    // Mixed passes settle everything; the last ones run from the leaves up
-    // and center each parent over its children.
     for pass in 0..22 {
         let settle = pass < 16;
         let use_in = settle && pass % 3 != 1;
@@ -700,8 +621,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
         }
     }
 
-    // 6. Along the ranks: each rank as thick as its thickest slot, the gaps
-    // wide enough for the labels in them.
     let thickness: Vec<f64> = layers.iter().map(|layer| layer.iter().map(|slot| slots[*slot].along).fold(0.0, f64::max)).collect();
     let mut start = vec![0f64; layers.len()];
     for l in 1..layers.len() {
@@ -722,8 +641,6 @@ pub fn layered(graph: &Graph, direction: Direction) -> Layout {
         }
         points
     }).collect();
-    // Two arrows between the same shapes, one each way: bow the second so
-    // they do not draw over each other.
     let pairs: HashSet<(usize, usize)> = graph.edges.iter().map(|(a, b, _)| (*a, *b)).collect();
     for (index, (from, to, _)) in graph.edges.iter().enumerate() {
         if from < to || !pairs.contains(&(*to, *from)) || !bends[index].is_empty() {
@@ -741,8 +658,6 @@ fn center_of(positions: &[(f64, f64)], graph: &Graph, node: usize) -> (f64, f64)
     (positions[node].0 + graph.sizes[node].0 / 2.0, positions[node].1 + graph.sizes[node].1 / 2.0)
 }
 
-/// The nondecreasing sequence closest to `targets` in least squares (pool
-/// adjacent violators).
 fn isotonic(targets: &[f64]) -> Vec<f64> {
     let mut blocks: Vec<(f64, usize)> = Vec::new();
     for target in targets {
@@ -757,7 +672,6 @@ fn isotonic(targets: &[f64]) -> Vec<f64> {
     blocks.into_iter().flat_map(|(value, count)| std::iter::repeat(value).take(count)).collect()
 }
 
-/// Ids grouped into the connected parts of a graph, by index.
 pub fn components(n: usize, edges: &[(usize, usize)]) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..n).collect();
     fn root(parent: &mut Vec<usize>, mut node: usize) -> usize {
@@ -800,13 +714,10 @@ mod tests {
 
     #[test]
     fn text_is_measured_and_wrapped_as_excalidraw_does() {
-        // Measured in the editor: "Login form" is 100.8 px at 20 px.
         assert!((text_width("Login form", 20.0) - 100.8).abs() < 0.01);
         assert_eq!(wrap("Deploy to production now", 150.0, 20.0), vec!["Deploy to", "production now"]);
         assert_eq!(wrap("one\ntwo", 500.0, 20.0), vec!["one", "two"]);
-        // A word longer than a line breaks between characters.
         assert!(wrap("Supercalifragilistic", 80.0, 20.0).len() > 1);
-        // ...but a shape is never sized so narrow that one does.
         for kind in ["rectangle", "ellipse", "diamond"] {
             let (w, _) = fit_shape(kind, Some("Need transactions? Elasticsearch"));
             let inner = match kind { "diamond" => w / 2.0, "ellipse" => w / std::f64::consts::SQRT_2, _ => w } - 10.0;
@@ -814,28 +725,23 @@ mod tests {
         }
         let (w, h) = fit_shape("rectangle", Some("Login form"));
         assert!(w >= 100.8 + 10.0 && h >= 25.0 + 10.0, "{w}x{h}");
-        // A long label wraps rather than making a very wide box.
         let (w, h) = fit_shape("rectangle", Some("Waits for quota, re-checked every 30 seconds until room frees"));
         assert!(w <= 320.0 && h > 60.0, "{w}x{h}");
-        // A diamond's label gets half its width.
         let (w, _) = fit_shape("diamond", Some("Valid?"));
         assert!(w / 2.0 - 10.0 >= text_width("Valid?", 20.0), "{w}");
     }
 
     #[test]
     fn a_branching_flow_is_layered_without_overlaps_or_crossings() {
-        // login -> check -> (error | twofa) ; twofa -> (code | home) ; code -> home ; error -> login
         let sizes = vec![(140.0, 60.0), (170.0, 90.0), (120.0, 60.0), (150.0, 90.0), (120.0, 60.0), (130.0, 60.0)];
         let edges = vec![(0, 1, None), (1, 2, Some((40.0, 20.0))), (1, 3, Some((30.0, 20.0))), (3, 4, None), (3, 5, None), (4, 5, None), (2, 0, Some((60.0, 20.0)))];
         let graph = Graph { sizes, edges, ..Default::default() };
         for direction in [Direction::Right, Direction::Down] {
             let layout = layered(&graph, direction);
             assert!(!boxes_overlap(&layout, &graph), "{direction:?}: {layout:?}");
-            // code sits between twofa and home: the twofa -> home arrow bends around it.
             assert!(!layout.bends[4].is_empty(), "{:?}", layout.bends);
         }
         let right = layered(&graph, Direction::Right);
-        // Ranks run left to right along the arrows.
         assert!(right.positions[0].0 < right.positions[1].0 && right.positions[1].0 < right.positions[3].0 && right.positions[3].0 < right.positions[4].0);
     }
 
@@ -867,13 +773,11 @@ mod tests {
         let graph = Graph { sizes: vec![(120.0, 60.0); 3], edges: vec![(0, 1, None), (1, 0, None), (1, 2, None), (2, 0, None)], ..Default::default() };
         let layout = arrange(&graph, None);
         assert!(!boxes_overlap(&layout, &graph));
-        // The return arrow bows away from the forward one.
         assert_eq!(layout.bends[1].len(), 1);
     }
 
     #[test]
     fn a_mind_map_branches_both_ways_with_each_parent_centered_on_its_children() {
-        // launch -> 4 branches -> 2 or 3 leaves each, as boxes of different widths.
         let mut edges = vec![(0, 1, None), (0, 2, None), (0, 3, None), (0, 4, None)];
         let mut sizes = vec![(140.0, 60.0), (130.0, 60.0), (110.0, 60.0), (100.0, 60.0), (120.0, 60.0)];
         for (parent, leaves) in [(1, 3), (2, 2), (3, 2), (4, 2)] {
@@ -888,16 +792,13 @@ mod tests {
         assert!(!boxes_overlap(&Layout { ..layout.clone() }, &Graph { sizes: layout.sizes.clone(), ..graph.clone() }), "{layout:?}");
         let center_x = |node: usize| layout.positions[node].0 + layout.sizes[node].0 / 2.0;
         let center_y = |node: usize| layout.positions[node].1 + layout.sizes[node].1 / 2.0;
-        // Branches on both sides of the root.
         assert!((1..5).any(|b| center_x(b) < center_x(0)) && (1..5).any(|b| center_x(b) > center_x(0)), "{layout:?}");
-        // Each branch sits level with the middle of its leaves.
         let leaves_of = |parent: usize| graph.edges.iter().filter(|(a, _, _)| *a == parent).map(|(_, b, _)| *b).collect::<Vec<_>>();
         for parent in 1..5 {
             let leaves = leaves_of(parent);
             let middle = leaves.iter().map(|leaf| center_y(*leaf)).sum::<f64>() / leaves.len() as f64;
             assert!((center_y(parent) - middle).abs() < 2.0, "branch {parent}: {} vs {middle}", center_y(parent));
         }
-        // Leaves in one column share a width.
         let column: Vec<f64> = leaves_of(1).iter().map(|leaf| layout.sizes[*leaf].0).collect();
         assert!(column.windows(2).all(|pair| pair[0] == pair[1]), "{column:?}");
         assert!(layout.scale() > layered(&graph, Direction::Right).scale() * 1.15, "{} vs {}", layout.scale(), layered(&graph, Direction::Right).scale());

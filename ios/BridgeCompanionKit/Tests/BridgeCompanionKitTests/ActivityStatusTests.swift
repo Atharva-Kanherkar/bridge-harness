@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import BridgeCompanionKit
 
-/// What `cloud/src/companion.ts` sends as `content-state`, verbatim.
 let cloudStatus = """
 {"updated_at":1764750000,"running":2,"waiting":1,
  "limits":[{"provider":"claude","label":"Claude","window":"5-hour","used":82,"resets_at":1764758000},

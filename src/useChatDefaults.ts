@@ -11,21 +11,11 @@ type Resolution = {
   error?: string;
 };
 
-/** Responses are bound to both scope and choices, including during retargeting.
- *
- *  The last resolution for the same project stays on screen while a new one is
- *  in flight. Clearing it on every choice made the whole draft blank mid-request
- *  (the model pill fell back to a guess and a worktree toggle flipped back),
- *  which is the flicker a fast local read was hiding rather than avoiding. A
- *  change of project still clears, because those defaults are not this
- *  project's. */
 export function useResolvedChatDraft(workspaceId: string | null, overrides: ChatDefaults, enabled: boolean) {
   const [result, setResult] = useState<Resolution>();
   const [refresh, setRefresh] = useState(0);
   const generation = useRef(0);
   const key = JSON.stringify([workspaceId, overrides]);
-  // The serialized key decides when to ask again; the request reads the
-  // overrides that key was made from.
   const latestOverrides = useLatest(overrides);
   useEffect(() => {
     const request = ++generation.current;
@@ -37,10 +27,7 @@ export function useResolvedChatDraft(workspaceId: string | null, overrides: Chat
     });
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- a request generation counter, not a DOM ref: cleanup must bump its latest value
     return () => { generation.current++; };
-    // The serialized key covers the complete typed request without object-identity churn.
   }, [key, enabled, refresh, workspaceId, latestOverrides]);
-  // A resolution for another project is not a stale answer, it is a different
-  // question: drop it rather than paint one project's defaults on another.
   const current = result?.workspaceId === workspaceId ? result : undefined;
   return {
     settings: current?.settings,

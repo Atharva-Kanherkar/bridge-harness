@@ -16,9 +16,7 @@ export default defineConfig({
           WORKOS_API_KEY: "sk_test_not_a_real_key",
           VIEWER_TICKET_KEY: "test-viewer-key-0123456789abcdef0123456789",
         },
-        // A stand-in for the built viewer, so tests never need a build.
         assets: { directory: path.join(root, "test/fixtures/viewer"), hasUserWorker: true, runWorkerFirst: ["/a", "/a/*", "/p", "/p/*", "/auth", "/auth/*", "/i/*", "/api", "/api/*", "/health"] },
-        // Tests drive the queue with their own purger, and stand in for the marker cache; no self binding.
         serviceBindings: {},
       },
     })),

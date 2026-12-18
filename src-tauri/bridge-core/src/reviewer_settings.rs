@@ -1,7 +1,3 @@
-//! Global settings for the pull-request reviewer worker the GitHub pane
-//! launches: which model and effort each harness runs it with, and the
-//! instructions it is given.
-
 use crate::{delegation, BridgeError};
 use bridge_protocol::messages::{self as wire, ReviewerHarnessSettings, ReviewerSettings};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -23,11 +19,6 @@ pub fn load(db: &Connection) -> Result<ReviewerSettings, BridgeError> {
         .unwrap_or_else(|| Ok(ReviewerSettings::default()))
 }
 
-/// Canonical harness id for a reviewer-settings key: the shared delegation
-/// normalizer, so aliases (`claude-code`, `open-code`, …) fold to the id the
-/// launch path resolves. Cursor Bugbot is not a local worker but
-/// `github_review` accepts it, so its aliases fold to `cursor-bugbot` rather
-/// than erroring as unknown.
 pub fn canonical_harness(id: &str) -> Option<String> {
     let lower = id.trim().to_ascii_lowercase();
     if matches!(lower.as_str(), "bugbot" | "cursor-bugbot" | "cursor_bugbot") {
@@ -45,8 +36,6 @@ pub fn save(db: &Connection, settings: &ReviewerSettings) -> Result<ReviewerSett
                 canonical
                     .entry(canonical_id)
                     .and_modify(|existing: &mut ReviewerHarnessSettings| {
-                        // Two aliases for one harness: prefer an explicitly set
-                        // model/effort over a default.
                         if existing.model.is_none() {
                             existing.model = entry.model.clone();
                         }
@@ -68,7 +57,6 @@ pub fn save(db: &Connection, settings: &ReviewerSettings) -> Result<ReviewerSett
             "The reviewer prompt is longer than {MAX_PROMPT_CHARS} characters"
         )));
     }
-    // Store what means something: a blank model or prompt is "unset", not "".
     let mut normalized = settings.clone();
     normalized.system_prompt = normalized.system_prompt.trim().to_owned();
     normalized.harnesses = canonical;
@@ -93,8 +81,6 @@ pub fn save(db: &Connection, settings: &ReviewerSettings) -> Result<ReviewerSett
     load(db)
 }
 
-/// The settings, with the instructions a reviewer gets when the person has
-/// written none (`reviews::session::REVIEW_INSTRUCTIONS`).
 pub fn view(settings: ReviewerSettings) -> wire::ReviewerSettingsResult {
     wire::ReviewerSettingsResult {
         settings,
@@ -130,7 +116,6 @@ mod tests {
             "codex".into(),
             ReviewerHarnessSettings { model: Some("gpt-5-codex".into()), effort: Some(wire::Effort::Xhigh) },
         );
-        // A blank model and an all-default harness entry are noise, not settings.
         settings.harnesses.insert("claude".into(), ReviewerHarnessSettings { model: Some("  ".into()), effort: None });
         settings.system_prompt = "  Review #{number} for security only.  ".into();
         let stored = save(&db, &settings).unwrap();
@@ -144,8 +129,6 @@ mod tests {
     fn rejects_unknown_harnesses_and_oversized_prompts() {
         let (_scratch, db) = db();
         let mut unknown = ReviewerSettings::default();
-        // `shell` is a valid harness id that delegation refuses on purpose;
-        // the reviewer has no shell review path either.
         unknown.harnesses.insert("shell".into(), ReviewerHarnessSettings::default());
         assert!(save(&db, &unknown).unwrap_err().to_string().contains("Unknown reviewer harness"));
         let long = ReviewerSettings { system_prompt: "x".repeat(MAX_PROMPT_CHARS + 1), ..Default::default() };

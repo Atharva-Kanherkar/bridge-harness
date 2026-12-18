@@ -49,7 +49,6 @@ test("a folder's own settings load only when the folder is trusted", () => {
     assert.deepEqual(buildOptions({ ...base, writeMode, projectTrusted: false }).settingSources, ["user"]);
     assert.deepEqual(buildOptions({ ...base, writeMode, projectTrusted: true }).settingSources, ["user", "project", "local"]);
   }
-  // A read-only worker never loads them, trusted or not.
   assert.deepEqual(buildOptions({ ...base, writeMode: "ReadOnly", projectTrusted: true }).settingSources, ["user"]);
 });
 
@@ -74,7 +73,6 @@ test("routed effort is passed to the SDK natively, low and medium included", () 
 
 test("effort is normalized and an out-of-set level is dropped rather than sent", () => {
   assert.equal(buildOptions({ ...base, resume: false, effort: "HIGH " }).effort, "high");
-  // Codex's `ultra` has no Claude equivalent, so it is omitted entirely.
   assert.equal(buildOptions({ ...base, resume: false, effort: "ultra" }).effort, undefined);
   assert.equal(buildOptions({ ...base, resume: false, effort: null }).effort, undefined);
   assert.equal(sdkEffort("xhigh"), "xhigh");
@@ -83,12 +81,9 @@ test("effort is normalized and an out-of-set level is dropped rather than sent",
 });
 
 test("fast speed opts the SDK into fast mode through flag settings", () => {
-  // Without `fastMode` in the flag settings the CLI refuses fast mode for an
-  // SDK host (`sdk_opt_in_required`).
   assert.deepEqual(buildOptions({ ...base, resume: false, speed: "fast" }).settings, { fastMode: true });
   assert.equal(buildOptions({ ...base, resume: false, speed: null }).settings, undefined);
   assert.equal(buildOptions({ ...base, resume: false, speed: "priority" }).settings, undefined);
-  // Going back to standard overrides a fast mode saved by an interactive /fast.
   assert.deepEqual(buildOptions({ ...base, resume: false, speed: "standard" }).settings, { fastMode: false });
 });
 
@@ -133,12 +128,6 @@ test("shared and isolated modes accept edits without bypassing permissions", () 
 });
 
 test("ask mode runs Bridge's read-only tools without a prompt Claude cannot show", () => {
-  // Bridge renders no Claude permission prompt, so a tool that needs one is
-  // refused outright. Bridge's own read-only tools change nothing and run, a
-  // memory proposal waits for the person's review in Bridge, a drafted message
-  // only becomes a card the person sends themselves, a settings change cannot
-  // widen authority and is undone the same way, and notes writes stay refused
-  // in Ask mode.
   const bridge = { bridge: { type: "stdio", command: "/bin/bridged", args: ["--bridge-mcp-visualize"] } };
   for (const mode of ["Shared", "Isolated"]) {
     const options = permissionOptions(mode, false, bridge);
@@ -159,7 +148,6 @@ test("full and default modes intentionally enable permission bypass", () => {
   }
 });
 
-
 test("catalogue discovery does not start project integrations", async () => {
   const { catalogOptions } = await import("../options.mjs");
   assert.deepEqual(catalogOptions(), { settingSources: [], strictMcpConfig: true, mcpServers: {}, plugins: [], tools: [] });
@@ -174,10 +162,6 @@ test("a chat carries Bridge's stdio bridge server through to the SDK", () => {
 });
 
 test("a subagent cannot reach Bridge's top-level-only settings tools", async () => {
-  // A Claude-native subagent inherits the parent's MCP tools and the root
-  // chat's token, so the core cannot tell it apart. The PreToolUse hook runs
-  // before the Ask-mode allowlist and before bypass mode, and only it sees
-  // agent_id, which is present only on a subagent's calls.
   const bridge = { bridge: { type: "stdio", command: "/bin/bridged", args: ["--bridge-mcp-visualize"] } };
   for (const writeMode of ["Shared", "Isolated", "Full"]) {
     const options = buildOptions({ writeMode, mcpServers: bridge });

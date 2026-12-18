@@ -22,7 +22,6 @@ export function browserCommand<T = void>(command: string, sessionId: string, tab
   return invoke<T>(`plugin:embedded-browser|${command}`, { sessionId, tabId, ...args });
 }
 
-/** Native children are above the DOM. Never leave one over app overlays. */
 export function browserViewportVisible(element: HTMLElement, visible: boolean): boolean {
   if (!visible || document.visibilityState === "hidden" || !element.getClientRects().length) return false;
   return !Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-browser-occluder]'))

@@ -42,7 +42,6 @@ fn every_metric_on_the_fixture() {
     assert!(taste.keep_rate_visible > baseline.keep_rate_visible);
 }
 
-/// A judge that hides everything: every wanted finding is a miss.
 struct HideAll;
 
 impl Judge for HideAll {
@@ -79,7 +78,6 @@ fn a_judge_never_sees_the_future() {
     let (_scratch, db, _) = open();
     let every = signals::all(&db).unwrap();
     let candidates = candidates(&db).unwrap();
-    // A judge as sensitive to the past as one can be: one drop hides.
     let eager = RepeatedDrops { min_drops: 1, min_prs: 1 };
     let cutoff = fixture::day(4.0).to_rfc3339();
     let earlier = |report: &Report| -> Vec<(String, bool)> {
@@ -91,8 +89,6 @@ fn a_judge_never_sees_the_future() {
             .collect()
     };
     let before_change = score(&every, &candidates, &eager);
-    // Rewrite everything from the cutoff on: flip every verdict, move it,
-    // and add drops of every title.
     let mut future: Vec<Signal> = every.clone();
     for signal in future.iter_mut().filter(|signal| !before(&signal.at, &cutoff)) {
         signal.verdict = if signal.verdict == "dropped" { "kept".into() } else { "dropped".into() };
@@ -118,8 +114,6 @@ fn a_judge_never_sees_the_future() {
 fn a_decision_changed_later_counts_as_it_stood() {
     let (_scratch, db, built) = open();
     let review_of_102 = fixture::day(2.0);
-    // The person goes back to PR 101's draft and keeps its nit after PR 102
-    // was reviewed.
     let decision = bridge_protocol::messages::ReviewFindingDecisionInput {
         finding_id: built.nit[0].clone(),
         decision: bridge_protocol::messages::ReviewFindingDecision::Kept,
@@ -147,12 +141,6 @@ fn a_sweep_reports_one_row_per_threshold_pair() {
     }
 }
 
-/// Replay a real ledger by hand. Reads only; prints counts and titles.
-///
-/// ```text
-/// BRIDGE_TASTE_REPLAY_DB=<copy of bridge.db> \
-///   cargo test -p bridge-core --lib taste::replay::tests::replay_a_real_ledger -- --ignored --nocapture
-/// ```
 #[test]
 #[ignore = "by hand: set BRIDGE_TASTE_REPLAY_DB to a copy of a ledger at schema 106 or later"]
 fn replay_a_real_ledger() {

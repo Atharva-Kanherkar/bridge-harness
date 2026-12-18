@@ -127,8 +127,6 @@ describe("OutgoingCard", () => {
 
   it("shows the refusal when the draft changed underneath the editor", async () => {
     await mount();
-    // The stored draft moves to revision 2 and the change event never
-    // reaches this card, which still shows revision 1.
     resetMockOutgoing([draft({ revision: 2, body: "changed elsewhere", rendered: "changed elsewhere" })]);
     await click("Edit");
     await click("Save");
@@ -214,7 +212,6 @@ describe("OutgoingCard", () => {
       setter.call(textarea, "my local text");
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    // Another view edits the draft; the change event refreshes this card to revision 2.
     const { mockUpdateOutgoing } = await import("../outgoingMock");
     await act(async () => { await mockUpdateOutgoing(MOCK_OUTGOING_ID, 1, "edited elsewhere"); });
     await act(async () => { await Promise.resolve(); });
@@ -242,7 +239,6 @@ describe("OutgoingCard", () => {
   });
 });
 
-
 describe("Outgoing send approval", () => {
   it("opens the exact effect, cancels without sending, and confirms once to a permalink", async () => {
     await mount(); await click("Send");
@@ -261,7 +257,6 @@ describe("Outgoing send approval", () => {
   });
   it("keeps the approved revision when the underlying draft changes before confirmation", async () => {
     await mount(); await click("Send");
-    // No outgoing event: model an older UI still showing its approval.
     resetMockOutgoing([draft({ revision: 2, body: "changed", rendered: "changed" })]);
     const confirm = container.querySelector('[role="dialog"] button:last-child') as HTMLButtonElement;
     await act(async () => { confirm.click(); });

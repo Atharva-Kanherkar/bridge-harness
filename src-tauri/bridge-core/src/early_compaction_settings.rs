@@ -1,11 +1,3 @@
-//! The early compaction switch: one global value and an opt-out for each chat.
-//!
-//! An absent row means on: early compaction is the default. A saved row with
-//! `enabled: false` turns it off, and a row that cannot be read reads as off.
-//! A chat can only opt out, so no chat row turns the feature on. Only a chat
-//! that the rule covers can opt out. A write holds the input lease, so a save and a dispatch of the
-//! sweep never interleave. Nothing here publishes an event or touches policy.
-
 use crate::{BridgeCore, BridgeError};
 use bridge_protocol::messages::{EarlyCompactionSettingsView, SaveEarlyCompactionSettingsParams};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -15,7 +7,6 @@ use std::sync::PoisonError;
 pub const GLOBAL_KIND: &str = "early_compaction_settings";
 pub const GLOBAL_ID: &str = "global";
 pub const OPT_OUT_KIND: &str = "early_compaction_opt_out";
-/// The switch when no row is stored.
 pub const DEFAULT_ENABLED: bool = true;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -72,8 +63,6 @@ pub fn opted_out(db: &Connection, session_id: &str) -> Result<bool, BridgeError>
     Ok(row.is_some())
 }
 
-/// The rule covers the chat: the row exists and no scope check of the rule
-/// holds for it. The host decides this, so the menu needs no harness test.
 pub fn session_eligible(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     let session = crate::early_compaction::attempts::session_row(db, session_id)?;
     Ok(session.is_some_and(|session| crate::early_compaction::rule::in_scope(&session)))
@@ -93,17 +82,10 @@ pub fn view(db: &Connection, session_id: Option<&str>) -> Result<EarlyCompaction
     })
 }
 
-/// The value that startup and each write load into memory. No row gives the
-/// default. A read failure gives off, so a damaged row never turns the
-/// feature on.
 pub fn stored_switch(db: &Connection) -> bool {
     global_enabled(db).unwrap_or(false)
 }
 
-/// Runs `write` under the input lease and the database lock, then loads the
-/// stored switch into memory before the lease ends. The lease comes first,
-/// the same order as a send. With the switch off, each due mark goes at once,
-/// and so does each due receipt that the frame path built before this write.
 pub fn with_switch_write<T>(
     core: &BridgeCore,
     write: impl FnOnce(&Connection) -> Result<T, BridgeError>,
@@ -125,8 +107,6 @@ pub fn save(core: &BridgeCore, params: &SaveEarlyCompactionSettingsParams) -> Re
         match change {
             Change::Global(enabled) => upsert(db, GLOBAL_KIND, GLOBAL_ID, &json(&GlobalSwitch { enabled })?)?,
             Change::OptOut(session_id) => {
-                // The removal of an opt-out stays open to each chat id, so an
-                // old row can always go.
                 if !session_eligible(db, session_id)? {
                     return Err(BridgeError::Invalid(
                         "early compaction does not cover this chat, so it cannot opt out".into(),
@@ -178,8 +158,6 @@ mod tests {
         SaveEarlyCompactionSettingsParams { session_id: Some(session_id.into()), enabled }
     }
 
-    /// One session row. The kind, the parent, the depth and the harness set
-    /// whether the rule covers it.
     fn seed(core: &BridgeCore, id: &str, harness: &str, kind: &str, parent: Option<&str>, depth: i64) {
         core.db
             .lock()
@@ -196,8 +174,6 @@ mod tests {
         seed(core, id, "claude", "direct", None, 0);
     }
 
-    /// An eligible chat of each harness and one chat for each reason that
-    /// puts a chat outside the scope. The harness is not such a reason.
     fn scope(core: &BridgeCore) -> [(&'static str, bool); 6] {
         direct(core, "claude-chat");
         seed(core, "codex-chat", "codex", "direct", None, 0);
@@ -261,7 +237,6 @@ mod tests {
         upsert(&db, GLOBAL_KIND, GLOBAL_ID, "not json").unwrap();
         assert!(global_enabled(&db).is_err());
         assert!(!stored_switch(&db), "a damaged row never turns the feature on");
-        // A row with no field is a saved row, so it is off too.
         upsert(&db, GLOBAL_KIND, GLOBAL_ID, "{}").unwrap();
         assert!(!stored_switch(&db));
     }
@@ -332,7 +307,6 @@ mod tests {
         let core = Arc::new(core);
         assert!(!core.early_compaction.enabled());
 
-        // The save waits while another holder has the lease exclusively.
         let exclusive = core.input_activity.write().unwrap();
         let (done_tx, done_rx) = mpsc::channel();
         let saver = {
@@ -372,7 +346,6 @@ mod tests {
             view(&core.db.lock().unwrap(), Some("chat-1")).unwrap(),
             EarlyCompactionSettingsView { enabled: true, global_enabled: true, session_opted_out: false, session_eligible: true }
         );
-        // A saved off switch does not survive a reset either.
         save(&core, &global(Some(false))).unwrap();
         crate::api::reset_all_config(&core).unwrap();
         assert!(core.early_compaction.enabled());
@@ -407,7 +380,6 @@ mod tests {
                 assert!(matches!(result, Err(BridgeError::Invalid(_))), "{session_id}: {result:?}");
                 assert!(!stored, "{session_id} got an opt-out row");
             }
-            // The removal of an opt-out stays open to each chat id.
             let removed = save(&core, &chat(session_id, None)).unwrap();
             assert!(!removed.session_opted_out, "{session_id}");
         }
@@ -434,15 +406,12 @@ mod tests {
         save(&core, &global(Some(true))).unwrap();
         core.early_compaction.accept(mark("chat-1"));
         core.early_compaction.accept(mark("chat-2"));
-        // A save that keeps the switch on keeps the marks.
         save(&core, &chat("chat-3", Some(false))).unwrap();
         assert_eq!(core.early_compaction.marks().len(), 2);
-        // Off and on again before the next sweep: no old mark is left.
         save(&core, &global(Some(false))).unwrap();
         assert!(core.early_compaction.marks().is_empty(), "a due mark outlived the switch");
         save(&core, &global(Some(true))).unwrap();
         assert!(core.early_compaction.marks().is_empty());
-        // A reset returns to the default, which is on, so the mark stays.
         core.early_compaction.accept(mark("chat-1"));
         crate::api::reset_all_config(&core).unwrap();
         assert_eq!(core.early_compaction.marks().len(), 1);
@@ -467,18 +436,14 @@ mod tests {
         };
         let (_scratch, core) = core();
         save(&core, &global(Some(true)))?;
-        // The frame path builds the receipt under the database lock, and it
-        // accepts the receipt after the lock.
         let staged = core.early_compaction.receipt(&frame, chrono::Utc::now());
         assert!(matches!(staged, Some(Receipt::Due(_))), "{staged:?}");
-        // Saves in that gap turn the switch off and on again.
         save(&core, &global(Some(false)))?;
         save(&core, &global(Some(true)))?;
         if let Some(receipt) = staged {
             crate::early_compaction::accept(&core, receipt, chrono::Utc::now());
         }
         assert!(core.early_compaction.marks().is_empty(), "a receipt from before the switch went off made a mark");
-        // A receipt built after the saves makes a mark.
         if let Some(receipt) = core.early_compaction.receipt(&frame, chrono::Utc::now()) {
             crate::early_compaction::accept(&core, receipt, chrono::Utc::now());
         }

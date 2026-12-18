@@ -35,7 +35,6 @@
       "$ref": "#/definitions/JsonRpcVersion"
     },
     "method": {
-      "description": "A method from the registry, `protocol/handshake`, or `$/cancel`.",
       "type": "string"
     },
     "params": {

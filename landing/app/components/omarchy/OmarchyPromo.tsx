@@ -5,14 +5,8 @@ import { useEffect, useState } from "react";
 import { DEFAULT_OMARCHY_THEME } from "../../content/omarchyThemes";
 import { useOmarchy } from "../../lib/useOmarchy";
 
-/** Set once the card has been closed or used, so it never nags. */
 export const PROMO_STORAGE_KEY = "bridge-site-omarchy-promo";
 
-/*
- * A small card, once per browser, telling visitors the Omarchy edition exists
- * and letting them see the page in it. Closing it or trying the mode retires
- * it; the footer link stays as the way back in.
- */
 export default function OmarchyPromo() {
   const [theme, setTheme] = useOmarchy();
   const [visible, setVisible] = useState(false);
@@ -34,7 +28,6 @@ export default function OmarchyPromo() {
     try {
       localStorage.setItem(PROMO_STORAGE_KEY, "seen");
     } catch {
-      // Without storage the card simply comes back next visit.
     }
   };
 

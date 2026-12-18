@@ -29,7 +29,6 @@ async function render(boot: Boot | null) {
   await act(async () => {
     root.render(<App boot={boot} />);
   });
-  // Let fetches resolve and the page draw.
   for (let i = 0; i < 5; i += 1) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 

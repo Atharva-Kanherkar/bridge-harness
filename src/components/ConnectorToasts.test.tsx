@@ -45,7 +45,6 @@ describe("ConnectorToasts", () => {
   it("shows the headline and offers to reply in place", () => {
     const node = mount(<ConnectorToasts toasts={[toast()]} onOpen={() => {}} onDismiss={() => {}} />);
     expect(node.textContent).toContain("Nina Alvarez sent you a direct message");
-    // The whole premise: the notification is answerable here, not in a browser.
     expect(node.textContent).toContain("Reply here");
   });
 
@@ -111,7 +110,6 @@ describe("ConnectorToasts", () => {
   });
 
   it("renders one toast for a message that arrives and then renders", () => {
-    // The reducer and the component agree: an upgraded toast is the same node.
     let toasts = reduceToasts([], {
       type: "arrived",
       payload: { family: "slack", itemKey: "slack:D09:1.0", headline: "Nina sent you a direct message", channelLabel: "Nina", author: "Nina" },
@@ -128,8 +126,6 @@ describe("ConnectorToasts", () => {
 
 describe("suppression", () => {
   it("shows nothing while the Inbox pane is the one on screen", () => {
-    // The stack sits exactly where that pane's reply box is, and telling
-    // someone about a message they are reading is noise.
     const node = mount(<ConnectorToasts toasts={[toast()]} suppressed onOpen={() => {}} onDismiss={() => {}} />);
     expect(node.textContent).toBe("");
   });

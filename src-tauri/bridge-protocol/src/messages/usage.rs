@@ -1,16 +1,6 @@
-//! Token and cost usage: day and hour roll-ups of the usage ledger, user
-//! price overrides, and the explicit rate-table refresh.
-//!
-//! Every figure is an integer. Rates are micro-USD per million tokens, costs
-//! are micro-USD, and a bucket with no rate is `unpriced` with zero cost while
-//! its tokens still count. Summary and source listing read cached data.
-//! `usage/refresh_rates` fetches prices; `usage/scan_history` also refreshes
-//! enabled dashboard sources through their shared provider collectors.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Mirrors `bridge_core::usage_summary::UsageResolution`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum UsageResolution {
@@ -18,11 +8,6 @@ pub enum UsageResolution {
     Hour,
 }
 
-/// Why a cost is what it is. Mirrors `bridge_core::usage_pricing::CostSource`.
-///
-/// - `provider_reported` — every row carried the provider's own figure.
-/// - `model_priced` — a user override or the rate table priced at least one row.
-/// - `unpriced` — tokens are known, rates are not; counted, not costed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageCostSource {
@@ -34,36 +19,22 @@ pub enum UsageCostSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SummaryParams {
-    /// Inclusive first day, `YYYY-MM-DD` in `timeZone`.
     pub since_day: String,
-    /// Inclusive last day, `YYYY-MM-DD` in `timeZone`.
     pub until_day: String,
     pub resolution: UsageResolution,
-    /// IANA zone to bucket days in; UTC when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
-    /// Restrict live rows to one workspace. Imported observations are
-    /// device-wide and are never scoped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
-    /// Merge observations imported from provider transcripts, de-duplicated
-    /// against live rows by provider session.
     pub include_imported: bool,
-    /// Opt in to account dashboard history and nullable session counts.
-    /// Older clients omit this and retain the original local-only result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_dashboard: Option<bool>,
-    /// Inclusive UTC start, RFC 3339. Required for `hour` resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_time: Option<String>,
-    /// Exclusive UTC end, RFC 3339, at most 24 hours after `sinceTime`.
-    /// Required for `hour` resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_time: Option<String>,
 }
 
-/// Mirrors `bridge_core::usage_summary::UsageBucketTotals`. Mutually
-/// exclusive buckets; `reasoningTokens` is a breakdown of `outputTokens`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageBucketTotals {
@@ -74,13 +45,10 @@ pub struct UsageBucketTotals {
     pub reasoning_tokens: i64,
 }
 
-/// One `(day, hourStart?, harness, model)` cell. Mirrors
-/// `bridge_core::usage_summary::UsageBucket`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageBucket {
     pub day: String,
-    /// UTC start of the hour, present only for hour resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hour_start: Option<String>,
     pub harness: String,
@@ -91,7 +59,6 @@ pub struct UsageBucket {
     pub cost_source: UsageCostSource,
     pub records: i64,
     pub unpriced_records: i64,
-    /// Unavailable for account dashboards without session identifiers.
     pub sessions: Option<i64>,
 }
 
@@ -103,8 +70,6 @@ pub enum UsageHistoryOrigin {
     Dashboard,
 }
 
-/// A history importer's standing. Mirrors
-/// `bridge_core::usage_summary::UsageSummarySource`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummarySource {
@@ -120,12 +85,9 @@ pub struct UsageSummarySource {
     pub last_successful_scan_at: Option<String>,
 }
 
-/// Where the rate table came from. Mirrors
-/// `bridge_core::usage_pricing::PricingStatus`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsagePricingStatus {
-    /// `bundled`, `fresh`, `cached`, or `unavailable`.
     pub status: String,
     pub fetched_at: Option<String>,
     pub snapshot_date: String,
@@ -134,7 +96,6 @@ pub struct UsagePricingStatus {
     pub overrides: i64,
 }
 
-/// Mirrors `bridge_core::usage_summary::UsageSummary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummaryResult {
@@ -151,8 +112,6 @@ pub struct UsageSummaryResult {
     pub imported_records: i64,
 }
 
-/// A user's rate for one model, micro-USD per million tokens. Mirrors
-/// `bridge_core::usage_pricing::PriceOverride`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsagePriceOverride {
@@ -174,10 +133,8 @@ pub struct SetPriceOverrideParams {
     pub model: String,
     pub input_microusd_per_mtok: i64,
     pub output_microusd_per_mtok: i64,
-    /// Defaults to the input rate when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_microusd_per_mtok: Option<i64>,
-    /// Defaults to the input rate when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_microusd_per_mtok: Option<i64>,
 }
@@ -188,7 +145,6 @@ pub struct ClearPriceOverrideParams {
     pub model: String,
 }
 
-/// Mirrors `bridge_core::analytics::ImporterCapability`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageImporterCapability {
@@ -196,7 +152,6 @@ pub enum UsageImporterCapability {
     Unsupported,
 }
 
-/// Mirrors `bridge_core::analytics::CoverageState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageCoverageState {
@@ -208,8 +163,6 @@ pub enum UsageCoverageState {
     Empty,
 }
 
-/// A history source the importers know how to look for, with what has been
-/// indexed from it. Mirrors `bridge_core::usage_history::UsageHistorySource`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageHistorySource {
@@ -225,7 +178,6 @@ pub struct UsageHistorySource {
     pub coverage_reason: Option<String>,
     pub coverage_start_at: Option<String>,
     pub coverage_end_at: Option<String>,
-    /// Indexed local records, or cached events for a dashboard source.
     pub records_imported: i64,
     pub records_skipped: i64,
     pub last_successful_scan_at: Option<String>,
@@ -239,17 +191,12 @@ pub struct ListHistorySourcesResult(pub Vec<UsageHistorySource>);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScanHistoryParams {
-    /// Records to import per source this call, clamped to 1..=10000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_records: Option<u64>,
-    /// Only these sources; every id must be one `list_history_sources`
-    /// returned. All discovered sources when absent. Dashboard sources use
-    /// the shared authenticated provider collector; no transcript is imported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_ids: Option<Vec<String>>,
 }
 
-/// Mirrors `bridge_core::usage_import::SourceScanOutcome`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageHistoryScanOutcome {
@@ -265,7 +212,6 @@ pub struct UsageHistoryScanOutcome {
     pub warning: Option<String>,
 }
 
-/// Mirrors `bridge_core::usage_import::ScanReport`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanHistoryResult {
@@ -275,33 +221,23 @@ pub struct ScanHistoryResult {
     pub duration_ms: i64,
 }
 
-/// Params for `usage/insights`: the window to analyse and whether to run the
-/// model again. Without `refresh` the last stored report for any window is
-/// returned when one exists, so opening the tab costs nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InsightsParams {
-    /// Days of history to read, ending today. Clamped to 1..=90 by the core.
     pub window_days: i64,
-    /// Run the analysis again even when a stored report exists.
     #[serde(default)]
     pub refresh: bool,
 }
 
-/// How a run ended. `unavailable` means no harness could be asked (nothing
-/// installed, or the one configured cannot run headless); `failed` names why
-/// the run that started did not produce a report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageInsightsStatus {
     Ready,
     Unavailable,
     Failed,
-    /// No report has ever been generated; nothing was attempted.
     Empty,
 }
 
-/// Emphasis on a highlight card, chosen by the model from a closed set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageInsightTone {
@@ -318,8 +254,6 @@ pub struct UsageInsightHighlight {
     pub tone: UsageInsightTone,
 }
 
-/// One theme the model found across the prompts it was shown. `share` is the
-/// model's estimate of the fraction of prompts it covers, 0–1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageInsightTheme {
@@ -329,7 +263,6 @@ pub struct UsageInsightTheme {
     pub example: Option<String>,
 }
 
-/// Bridge-computed, never model-authored: one harness's footprint in the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageInsightHarness {
@@ -341,7 +274,6 @@ pub struct UsageInsightHarness {
     pub prompts: i64,
 }
 
-/// Bridge-computed: prompts sent per local hour of day, 24 entries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageInsightHour {
@@ -349,8 +281,6 @@ pub struct UsageInsightHour {
     pub prompts: i64,
 }
 
-/// Bridge-computed: one day's processed tokens, so the model's narrative can
-/// be checked against the shape it is describing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageInsightDay {
@@ -359,8 +289,6 @@ pub struct UsageInsightDay {
     pub prompts: i64,
 }
 
-/// Bridge-computed from `gh`, for the workspaces Bridge knows. Absent when the
-/// GitHub CLI is missing or signed out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageInsightGithub {
@@ -371,8 +299,6 @@ pub struct UsageInsightGithub {
     pub awaiting_review: i64,
 }
 
-/// The report the Insights tab renders. Numbers come from Bridge's own ledgers
-/// and are handed to the model as context; the prose comes from the model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageInsightsReport {
@@ -396,21 +322,16 @@ pub struct UsageInsightsResult {
     pub window_days: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_at: Option<String>,
-    /// The harness and model that wrote the prose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<UsageInsightsReport>,
-    /// Why there is no report, when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
-/// Whose usage an org insight reads (#1437): the organization, a team and
-/// every team inside it, or one person. A person scope without an id is the
-/// caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum OrgInsightScope {
@@ -424,10 +345,6 @@ pub enum OrgInsightScope {
     },
 }
 
-/// Params for `usage/run_org_insight`: fetch the scope's digest from Bridge
-/// Cloud, have the briefing harness write a report on it, check the report
-/// and post it. `from` and `to` are inclusive UTC days; without them the
-/// period is the 7 days ending yesterday.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunOrgInsightParams {
@@ -439,8 +356,6 @@ pub struct RunOrgInsightParams {
     pub to: Option<String>,
 }
 
-/// Params for `usage/list_org_insights`: the reports the caller may read,
-/// newest period first, optionally for one scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListOrgInsightsParams {
@@ -449,9 +364,6 @@ pub struct ListOrgInsightsParams {
     pub scope: Option<OrgInsightScope>,
 }
 
-/// How an org insight run ended. `unavailable` means nothing was asked (signed
-/// out, no Bridge Cloud, no harness, a scope the caller may not use, or
-/// telemetry off); `failed` means a run started and no report was kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OrgInsightRunStatus {
@@ -473,11 +385,9 @@ pub struct OrgInsightRecommendation {
     pub title: String,
     pub why: String,
     pub action: String,
-    /// `org`, a team name or a `Person N` label from the digest.
     pub target: String,
 }
 
-/// What the model wrote, as Bridge Cloud kept it. People appear as `Person N`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgInsightReport {
@@ -495,7 +405,6 @@ pub struct OrgInsightPeriod {
     pub to: String,
 }
 
-/// A person the reader may name, behind a label or as the report's author.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgInsightPerson {
@@ -504,20 +413,16 @@ pub struct OrgInsightPerson {
     pub name: Option<String>,
 }
 
-/// One kept report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgInsight {
     pub insight_id: String,
-    /// `org`, `team:<team id>` or `person:<person id>`.
     pub scope: String,
     pub scope_name: String,
     pub period: OrgInsightPeriod,
     pub harness: String,
     pub model: String,
     pub report: OrgInsightReport,
-    /// Names for the labels whose person the reader may see; any other label
-    /// stays `Person N`.
     pub names: std::collections::BTreeMap<String, OrgInsightPerson>,
     pub created_by: OrgInsightPerson,
     pub created_at: String,
@@ -529,16 +434,10 @@ pub struct UsageRunOrgInsightResult {
     pub status: OrgInsightRunStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insight: Option<OrgInsight>,
-    /// Why there is no insight, when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
-/// Params for `usage/draft_org_playbook` (#1440): fetch a playbook context
-/// for a team or the organization the caller may write for, have the
-/// briefing harness draft one rule from it, check it and post it as a
-/// candidate for an admin to review. `findingId` puts that open finding
-/// first in the context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftOrgPlaybookParams {
@@ -548,10 +447,6 @@ pub struct DraftOrgPlaybookParams {
     pub finding_id: Option<String>,
 }
 
-/// How a playbook draft ended. `nothing` means the model found nothing worth
-/// proposing; `unavailable` means nothing was asked (signed out, no harness,
-/// a target the caller may not write for, or telemetry off); `failed` means a
-/// run started and no candidate was kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OrgPlaybookDraftStatus {
@@ -565,16 +460,12 @@ pub enum OrgPlaybookDraftStatus {
 #[serde(rename_all = "camelCase")]
 pub struct UsageDraftOrgPlaybookResult {
     pub status: OrgPlaybookDraftStatus,
-    /// The candidate Bridge Cloud kept, when `ready`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playbook: Option<super::sync::Playbook>,
-    /// Why there is no candidate, or the model's reason for `nothing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
-/// Which scopes the caller may generate: `teams` is absent when any team is
-/// theirs to use (an org owner or admin).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OrgInsightMayGenerate {
@@ -586,12 +477,9 @@ pub struct OrgInsightMayGenerate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageListOrgInsightsResult {
-    /// The organization's capture level; 0 is off.
     pub level: i64,
     pub may_generate: OrgInsightMayGenerate,
     pub insights: Vec<OrgInsight>,
-    /// The console's Insights page for the organization, when this build
-    /// knows the console.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_url: Option<String>,
 }
@@ -675,24 +563,14 @@ mod tests {
     }
 }
 
-/// Params for `usage/record_presence`: epoch minutes (UTC, seconds / 60) in
-/// which the person was active in a Bridge window. Recording a minute twice
-/// stores it once, so a retry or a second window never double counts. Minutes
-/// beyond the current one or older than 7 days are dropped; more than 1,440
-/// in one call is refused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordPresenceParams {
     pub minutes: Vec<i64>,
-    /// Which chat was open in the window during some of those minutes, so
-    /// your time can be split by project. A chat minute is kept only when
-    /// the same minute is accepted from `minutes`; a minute keeps the first
-    /// chat stored for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chats: Option<Vec<PresenceChat>>,
 }
 
-/// Minutes spent with one chat open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PresenceChat {
@@ -703,26 +581,18 @@ pub struct PresenceChat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageRecordPresenceResult {
-    /// Minutes newly stored by this call.
     pub recorded: i64,
 }
 
-/// Params for `usage/screen_time`: an inclusive range of local days, at most
-/// 92 of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenTimeParams {
-    /// Inclusive first day, `YYYY-MM-DD` in `time_zone`.
     pub since_day: String,
-    /// Inclusive last day, `YYYY-MM-DD` in `time_zone`.
     pub until_day: String,
-    /// IANA zone the caller lives in; UTC when absent.
     #[serde(default)]
     pub time_zone: Option<String>,
 }
 
-/// One local day. Your time is minutes the window was focused and in use;
-/// agent time is minutes counted chats spent working, added across chats.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenTimeDay {
@@ -731,20 +601,15 @@ pub struct ScreenTimeDay {
     pub agent_seconds: i64,
 }
 
-/// Everything ever recorded, regardless of the range asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenTimeTotals {
     pub human_seconds: i64,
     pub agent_seconds: i64,
-    /// Local day of the first recorded minute of your time.
     pub human_since_day: Option<String>,
-    /// Local day of the first recorded minute of agent time.
     pub agent_since_day: Option<String>,
 }
 
-/// `counting` while entries written before Screen Time existed are still
-/// being read; agent figures grow until it reads `complete`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScreenTimeAgentHistory {
@@ -758,27 +623,18 @@ pub struct UsageScreenTimeResult {
     pub since_day: String,
     pub until_day: String,
     pub time_zone: String,
-    /// One entry per day in the range, oldest first, zeros included.
     pub days: Vec<ScreenTimeDay>,
     pub all_time: ScreenTimeTotals,
     pub agent_history: ScreenTimeAgentHistory,
-    /// Projects with any time or pull request in the range, busiest first.
     pub projects: Vec<ScreenTimeProject>,
-    /// Pull requests agents opened from Bridge chats in the range.
     pub pull_requests: ScreenTimePullRequests,
-    /// Hours 0 to 23 in the range's zone, every hour present.
     pub hours: Vec<ScreenTimeHour>,
-    /// Agent time per harness in the range, largest first.
     pub harnesses: Vec<ScreenTimeHarness>,
 }
 
-/// One project's share of the range. Your time counts only minutes recorded
-/// with a chat of this project open; agent time follows the agent-time
-/// rules. `chats` is top-level chats that worked in the range.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenTimeProject {
-    /// Null for chats with no project.
     pub project_id: Option<String>,
     pub name: String,
     pub human_seconds: i64,
@@ -794,16 +650,13 @@ pub struct ScreenTimePullRequests {
     pub merged: i64,
     pub open: i64,
     pub closed: i64,
-    /// One entry per repository, most opened first.
     pub repos: Vec<ScreenTimeRepo>,
-    /// The newest pull requests opened in the range, at most 6.
     pub recent: Vec<ScreenTimePullRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenTimeRepo {
-    /// `owner/name`.
     pub repo: String,
     pub opened: i64,
     pub merged: i64,
@@ -812,17 +665,14 @@ pub struct ScreenTimeRepo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenTimePullRequest {
-    /// `owner/name`.
     pub repo: String,
     pub number: i64,
     pub title: String,
     pub url: String,
     pub state: ScreenTimePullRequestState,
-    /// Local day it was opened.
     pub opened_day: String,
 }
 
-/// The last state Bridge read for the pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScreenTimePullRequestState {

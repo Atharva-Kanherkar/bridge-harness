@@ -1,8 +1,5 @@
 import type { TerminalFrame, TerminalSnapshot } from "./types";
 
-/** Orca's checkpoint + sequence boundary, adapted to Bridge's event transport.
- * Subscribe before start(), then reconcile only frames newer than the snapshot.
- * Parsing is serialized with resizes; backlog is bounded outside React state. */
 export class TerminalReplay {
   private frames: TerminalFrame[] = [];
   private bytes = 0;

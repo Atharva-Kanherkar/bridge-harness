@@ -1,18 +1,3 @@
-//! Factory policy precedence: Platform > LockedOrg > Team > Repo > Blueprint > Agent.
-//!
-//! Layers merge from the top down over the platform defaults, which are the
-//! loosest anything may ever be. A layer may keep or tighten a constraint the
-//! layers above it set; it may never loosen one. A loosening fails the whole
-//! merge, so a run never starts under a policy some layer quietly weakened.
-//! This is a scaffold: later PRs feed real org, team and repo layers in.
-//!
-//! Grants (`allowLocalWorktree`, `allowConsumerSubscriptions`) start
-//! undecided. A layer may grant or refuse; once refused, no later layer
-//! grants. Who granted is kept in the provenance, because some grants only
-//! count when the locked org layer made them. Private egress networks may
-//! only be opened by the platform or locked org layer; later layers may only
-//! narrow them.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +7,6 @@ use super::egress;
 use super::machine::{AutonomyTier, RiskClass};
 use crate::BridgeError;
 
-/// A policy layer, in precedence order: earlier variants win.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PolicyLayerKind {
@@ -77,8 +61,6 @@ impl PolicyField {
     }
 }
 
-/// What one layer says. `None` means the layer is silent on that field; a
-/// layer cannot use silence to lift a limit set above it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicyConstraints {
@@ -94,14 +76,10 @@ pub struct PolicyConstraints {
     pub max_auto_merge_risk: Option<RiskClass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_human_blueprint_approval: Option<bool>,
-    /// May a task run in a plain git worktree on the host, with no egress
-    /// control? Only ever at L0 or L1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_local_worktree: Option<bool>,
-    /// May an org task run on a consumer-subscription login?
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_consumer_subscriptions: Option<bool>,
-    /// Private networks (a staging twin) a sandbox may reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_allow_private_cidrs: Option<Vec<String>>,
 }
@@ -110,13 +88,10 @@ pub struct PolicyConstraints {
 #[serde(rename_all = "camelCase")]
 pub struct PolicyLayer {
     pub kind: PolicyLayerKind,
-    /// Where the layer came from, for the error a person reads.
     pub source: String,
     pub constraints: PolicyConstraints,
 }
 
-/// The policy a run is held to, with the layer that set each field.
-/// Budgets of `None` are unlimited.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectivePolicy {
@@ -126,20 +101,15 @@ pub struct EffectivePolicy {
     pub max_parallel_tasks: u32,
     pub max_auto_merge_risk: RiskClass,
     pub require_human_blueprint_approval: bool,
-    /// `None` until a layer decides. Absent from the JSON while undecided, so
-    /// a P1 policy hashes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_local_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_consumer_subscriptions: Option<bool>,
-    /// Normalized, sorted CIDRs. Empty means every private network is closed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress_allow_private_cidrs: Vec<String>,
-    /// Fields a layer set. A field missing here still has its default.
     pub provenance: BTreeMap<PolicyField, PolicyLayerKind>,
 }
 
-/// The ceiling for every field: the loosest any run may be.
 pub const PLATFORM_MAX_PARALLEL_TASKS: u32 = 16;
 
 impl EffectivePolicy {
@@ -149,7 +119,6 @@ impl EffectivePolicy {
             max_budget_usd_cents: None,
             max_budget_tokens: None,
             max_parallel_tasks: PLATFORM_MAX_PARALLEL_TASKS,
-            // Critical work never merges without a person, whatever the tier.
             max_auto_merge_risk: RiskClass::High,
             require_human_blueprint_approval: false,
             allow_local_worktree: None,
@@ -159,7 +128,6 @@ impl EffectivePolicy {
         }
     }
 
-    /// Whether `field` was granted, and by the locked org layer.
     pub fn granted_by_org(&self, field: PolicyField) -> bool {
         let value = match field {
             PolicyField::AllowLocalWorktree => self.allow_local_worktree,
@@ -169,7 +137,6 @@ impl EffectivePolicy {
         value == Some(true) && self.provenance.get(&field) == Some(&PolicyLayerKind::LockedOrg)
     }
 
-    /// SHA-256 of the canonical JSON of this policy, provenance included.
     pub fn hash(&self) -> Result<String, BridgeError> {
         Ok(sha256_hex(canonical_json_of(self)?.as_bytes()))
     }
@@ -186,7 +153,6 @@ pub enum PolicyMergeError {
         field: &'static str,
         current: String,
         requested: String,
-        /// The layer that set the current value, or `platform defaults`.
         set_by: &'static str,
     },
     #[error("The {layer} policy sets {field} to a negative number.")]
@@ -235,7 +201,6 @@ impl Merger {
         }
     }
 
-    /// A field where lower is tighter. `current = None` is unlimited.
     fn tighten_max<T: Ord + Copy + std::fmt::Display>(
         &self,
         layer: &PolicyLayer,
@@ -252,7 +217,6 @@ impl Merger {
         }
     }
 
-    /// A grant: undecided, granted or refused. Refused is final.
     fn grant(&mut self, layer: &PolicyLayer, field: PolicyField, requested: bool) -> Result<(), PolicyMergeError> {
         let current = match field {
             PolicyField::AllowLocalWorktree => self.policy.allow_local_worktree,
@@ -272,8 +236,6 @@ impl Merger {
         }
     }
 
-    /// Private egress networks: introduced by the platform or locked org
-    /// layer only, then narrowed (every network inside one already open).
     fn private_cidrs(&mut self, layer: &PolicyLayer, requested: &[String]) -> Result<(), PolicyMergeError> {
         let field = PolicyField::EgressAllowPrivateCidrs;
         let invalid = |cidr: &str, reason: String| PolicyMergeError::InvalidCidr {
@@ -361,7 +323,6 @@ impl Merger {
         self.apply_sandbox(layer)
     }
 
-    /// The P2 sandbox fields: grants and private egress networks.
     fn apply_sandbox(&mut self, layer: &PolicyLayer) -> Result<(), PolicyMergeError> {
         let c = &layer.constraints;
         if let Some(allow) = c.allow_local_worktree {
@@ -377,7 +338,6 @@ impl Merger {
     }
 }
 
-/// Merge `layers`, given in precedence order, over the platform defaults.
 pub fn merge(layers: &[PolicyLayer]) -> Result<EffectivePolicy, PolicyMergeError> {
     let mut merger = Merger { policy: EffectivePolicy::platform_defaults() };
     let mut previous: Option<PolicyLayerKind> = None;

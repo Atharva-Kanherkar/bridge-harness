@@ -3,17 +3,6 @@ import { badRequest, json, notFound } from "./http";
 import type { Context } from "./routes";
 import { ORG_ID, queryInt, strictQuery } from "./validate";
 
-/**
- * The audit log: reading it, and the one list of actions anything may write
- * to it. `audit_events` is append only. The D1 triggers refuse an update or a
- * delete, and no code here or anywhere else issues one.
- */
-
-/**
- * Every `action` an `audit_events` row may carry. Documented in
- * `cloud/README.md`; `test/policy-audit.test.ts` fails when code writes an
- * action that is not here.
- */
 export const AUDIT_ACTIONS = [
   "organization.create",
   "organization.rename",
@@ -112,16 +101,13 @@ const AUDIT_ID = /^aud_[A-Za-z0-9_]{1,200}$/;
 const BASE64URL = /^[A-Za-z0-9_-]{1,512}$/;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
-/** Rows an export reads from D1 at a time. */
 const EXPORT_PAGE = 1000;
 const ADMIN_ROLES = new Set(["org_owner", "org_admin"]);
 
 interface Filters {
   actor?: string;
   action?: AuditAction;
-  /** Inclusive. */
   from?: string;
-  /** Exclusive. */
   to?: string;
 }
 
@@ -152,10 +138,6 @@ export interface AuditEventView {
   detail: unknown;
 }
 
-/**
- * The organization, for its org owner or org admin. Anyone else, a team
- * admin or a member included, gets 404: the log is not theirs to know about.
- */
 async function requireAuditReader(ctx: Context): Promise<OrgAccess> {
   const orgId = ctx.params[0] ?? "";
   if (!ORG_ID.test(orgId)) throw notFound();
@@ -164,7 +146,6 @@ async function requireAuditReader(ctx: Context): Promise<OrgAccess> {
   return access;
 }
 
-/** Parse a UTC ISO timestamp, rejecting calendar rollovers like Feb 31. */
 function parseIsoTime(value: string): string | null {
   const match = ISO_TIME.exec(value);
   if (!match) return null;
@@ -205,8 +186,6 @@ function parseFilters(query: Map<string, string>): Filters {
   for (const key of ["from", "to"] as const) {
     const value = query.get(key);
     if (value === undefined) continue;
-    // Rows store `toISOString()` (milliseconds, `Z`); compare like with like,
-    // or "...00Z" would sort after "...00.000Z" as text.
     const normalized = parseIsoTime(value);
     if (!normalized) {
       throw badRequest(`${key}: expected an ISO time like 2026-01-31T00:00:00Z`);
@@ -236,7 +215,6 @@ function decodeCursor(raw: string): Cursor {
   return { at: normalizedAt, id };
 }
 
-/** One page, newest first: `at`, then `id`, so equal times never reorder. */
 async function readPage(
   db: D1Database,
   orgId: string,
@@ -283,12 +261,10 @@ function view(row: AuditRow): AuditEventView {
   try {
     detail = JSON.parse(row.detail);
   } catch {
-    // The column is checked as JSON on write; an unreadable one shows empty.
   }
   return { ...row, detail };
 }
 
-/** `GET /v1/organizations/{org_id}/audit`: one page, newest first. */
 export async function auditListHandler(ctx: Context): Promise<Response> {
   const access = await requireAuditReader(ctx);
   const query = strictQuery(ctx.url, ["after", "actor", "action", "from", "to", "limit"]);
@@ -317,10 +293,6 @@ const CSV_COLUMNS = [
   "detail",
 ] as const;
 
-/**
- * One CSV cell, RFC 4180 quoted. A cell a spreadsheet would read as a
- * formula gets a leading apostrophe, so opening an export runs nothing.
- */
 export function csvCell(value: string | null): string {
   let text = value ?? "";
   if (/^[\t\r\n ]*[=+\-@]|^[\t\r\n]/.test(text)) text = `'${text}`;
@@ -335,11 +307,6 @@ function jsonLine(row: AuditRow): string {
   return JSON.stringify(view(row));
 }
 
-/**
- * `GET /v1/organizations/{org_id}/audit/export?format=jsonl|csv`: every row
- * that matches, newest first, streamed as it is read from D1. The export is
- * itself an audit row, written before the first byte, so the export lists it.
- */
 export async function auditExportHandler(ctx: Context): Promise<Response> {
   const access = await requireAuditReader(ctx);
   const query = strictQuery(ctx.url, ["format", "actor", "action", "from", "to"]);

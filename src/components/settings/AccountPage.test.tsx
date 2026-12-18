@@ -48,7 +48,6 @@ const OWNERS: CloudOwners = {
   ],
 };
 
-/** A host whose status the test moves, the way `account/changed` would. */
 function host(initial: AccountStatus, sync: SyncStatus = SYNC_OFF, devices: SyncDevices = DEVICES, owners: CloudOwners = OWNERS) {
   let status = initial;
   let syncState = sync;
@@ -274,7 +273,6 @@ it("shows a collection the managing organization holds off as off, disabled, and
     collections: [
       { collection: "memory", enabled: false, pending: 0, policyReason: reason },
       { collection: "settings", enabled: true, pending: 0 },
-      // A status read before the pass turned the switch off still shows it off.
       { collection: "taste_rule", enabled: true, pending: 0, policyReason: reason },
     ],
   };
@@ -553,8 +551,6 @@ it("is found by settings search for sync, organizations, devices and delete clou
   const ids = SYNC_ROWS.map(row => row.id);
   expect(ids).toEqual(expect.arrayContaining(["account-sync", "account-organizations", "account-devices", "account-delete-cloud-data"]));
 });
-
-// ------------------------------------------------- agent telemetry (TD1)
 
 const recording = (level: number, repositories?: string[] | null, noticePending = false): SyncStatus => ({
   ...SYNC_OFF,

@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "terminalId": {
-      "description": "Client-chosen shell identity within the workspace. Opening an id that is already running is a no-op, which is what makes reattach safe.",
       "type": "string"
     },
     "workspaceId": {

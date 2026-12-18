@@ -74,7 +74,6 @@ const list = (status: "open" | "history", decisions: Decision[], lastRun: Decisi
   people: PEOPLE,
 });
 
-/** A cloud answering the open and history lists by query. */
 function cloudWith(open: () => Decision[], history: () => Decision[] = () => [], lastRun: DecisionRunReport | null = report()) {
   return new FakeCloud().on(`GET ${BASE}`, (sent: Sent) => (new URL(sent.url).searchParams.get("status") === "history" ? list("history", history(), lastRun) : list("open", open(), lastRun)));
 }
@@ -120,7 +119,6 @@ describe("plan decisions", () => {
       "2026-12-10",
       "ApproveHoldDismiss",
     ]);
-    // A held request has no Hold; the seat it asks for does not exist yet.
     expect(row(host, "dec_req")).toEqual(["Ben Ng", "No Codex seat yet", "New seatHeldNew Codex seat on ChatGPT Plus", "Need it for code reviews", "Request", "2026-12-10", "ApproveDismiss"]);
     expect(row(host, "dec_budget").slice(0, 3)).toEqual(["The organization", "All open seats", "Budget warningReview seat spend"]);
     expect(row(host, "dec_budget")[6]).toBe("AcknowledgeHoldDismiss");
@@ -156,7 +154,6 @@ describe("plan decisions", () => {
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Approve: Upgrade to Max 5x at $100.00 a month");
     expect(input("decision-price").value).toBe("100");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("The organization's latest price on this plan");
-    // Another plan clears the proposal's price and its hint; the proposed plan brings them back.
     await choose("Plan", "Max 20x");
     expect(input("decision-price").value).toBe("");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("What the organization pays each month for this seat.");

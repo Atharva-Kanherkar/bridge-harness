@@ -1,18 +1,7 @@
-// The blocks plain Markdown has no form for, each written in a form the `.md`
-// file still reads well in on GitHub, in Obsidian and in VS Code:
-//   callout  > [!NOTE] then > text (a GitHub alert)
-//   toggle   <details><summary>Title</summary> … </details>
-//   page     <page url="bridge://p/<id>">Title</page> (a child page)
-//   database <database url="bridge://p/<id>" view="<viewId>">Title</database>
-// Math, tables, to-dos and images come from Tiptap's own extensions; math is
-// read more strictly than Tiptap does, so "$5 and $10" stays prose.
-
 import { InputRule, Node, mergeAttributes, type JSONContent, type MarkdownToken } from "@tiptap/core";
 import { Details, DetailsContent, DetailsSummary } from "@tiptap/extension-details";
 import { BlockMath, InlineMath } from "@tiptap/extension-mathematics";
 
-/** `$x$`: no space inside either `$`, and no digit right after the closing
- *  one, the rule the chat renderer uses too. */
 export const INLINE_MATH = /^\$(?![\s$])((?:\\.|[^\\$\n])+?)\$(?!\d)/;
 const inlineMath = (src: string) => {
   const match = INLINE_MATH.exec(src);
@@ -31,7 +20,6 @@ export const NoteInlineMath = InlineMath.extend({
   },
 });
 
-/** `$$`, the TeX, `$$`, each on its own line; or `$$x$$` alone on a line. */
 const BLOCK_MATH = /^ {0,3}\$\$[ \t]*\n([\s\S]+?)\n[ \t]*\$\$[ \t]*(?:\n|$)|^ {0,3}\$\$([^\n$]+)\$\$[ \t]*(?:\n|$)/;
 
 export const NoteBlockMath = BlockMath.extend({
@@ -52,7 +40,6 @@ export type CalloutKind = typeof CALLOUT_KINDS[number];
 const CALLOUT_START = /^ {0,3}> ?\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|$)/i;
 const QUOTED_LINE = /^ {0,3}>[^\n]*(?:\n|$)/;
 
-/** Prefix every line with `> `, the way a quote holds blocks. */
 const quoteLines = (text: string) => text.split("\n").map(line => line ? `> ${line}` : ">").join("\n");
 
 export const Callout = Node.create({
@@ -95,7 +82,6 @@ export const Callout = Node.create({
   },
 });
 
-/** Where a `<details>` block that starts `src` ends, nested ones included. */
 function detailsEnd(src: string, from: number): { at: number; length: number } | null {
   const tags = /<\/?details\b[^>]*>/gi;
   tags.lastIndex = from;
@@ -152,7 +138,6 @@ const PAGE_TAG = /^ {0,3}<page url="bridge:\/\/p\/([^"\s]+)">([^<\n]*)<\/page>[ 
 const unescapeHtml = (text: string) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&amp;/g, "&");
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** A child page, drawn as a link row. The node view is set by the editor. */
 export const PageLink = Node.create({
   name: "pageLink",
   group: "block",
@@ -181,7 +166,6 @@ export const PageLink = Node.create({
 
 const DATABASE_TAG = /^ {0,3}<database url="bridge:\/\/p\/([^"\s]+)"(?: view="([^"\s]+)")?>([^<\n]*)<\/database>[ \t]*(?:\n|$)/;
 
-/** A database shown inline, as its table. The node view is set by the editor. */
 export const DatabaseEmbed = Node.create({
   name: "databaseEmbed",
   group: "block",
@@ -208,21 +192,14 @@ export const DatabaseEmbed = Node.create({
   renderMarkdown: node => `<database url="bridge://p/${node.attrs?.id ?? ""}"${node.attrs?.view ? ` view="${node.attrs.view}"` : ""}>${escapeHtml(String(node.attrs?.title ?? ""))}</database>`,
 });
 
-/** `[[Target]]` or `[[Target|Alias]]`, all on one line; the same grammar the
- *  core reads (the first `|` splits), so links written elsewhere resolve here
- *  and back. */
 export const WIKI_LINK = /^\[\[([^\]\r\n]+)\]\]/;
 
-/** A wiki link's target and alias exactly as written, spacing kept so the
- *  Markdown comes back byte for byte; null when the target is blank. */
 export function readWikiLink(inner: string): { target: string; alias: string | null } | null {
   const bar = inner.indexOf("|");
   const target = bar < 0 ? inner : inner.slice(0, bar);
   return target.trim() ? { target, alias: bar < 0 ? null : inner.slice(bar + 1) } : null;
 }
 
-/** A wiki link, read from other pages and the chats: an inline pill the
- *  editor draws over `[[…]]`, whatever page the title ends up on. */
 export const WikiLink = Node.create({
   name: "wikiLink",
   group: "inline",
@@ -259,8 +236,6 @@ export const WikiLink = Node.create({
     const alias = node.attrs?.alias == null ? null : String(node.attrs.alias);
     return alias == null ? `[[${target}]]` : `[[${target}|${alias}]]`;
   },
-  // `[[Title]]` typed straight through becomes the link, as it would from
-  // the menu.
   addInputRules() {
     return [new InputRule({
       find: /\[\[([^\]\r\n]+)\]\]$/,
@@ -273,9 +248,6 @@ export const WikiLink = Node.create({
   },
 });
 
-// Markdown with no block here (a `<database>`, `<visual>` or `<chat>` tag, an
-// HTML block, a comment) is kept as it was written and shown as source, so
-// editing the page around it never drops or escapes it.
 const RAW_START = /^ {0,3}<(?:!--|\/?(?:database|visual|chat|columns|column|div|table|figure|video|audio|iframe|section|picture|center|svg|img|p|pre|script|style|dl|form|h[1-6])\b)/i;
 
 export const RawBlock = Node.create({
@@ -296,7 +268,6 @@ export const RawBlock = Node.create({
     level: "block",
     start: (src: string) => src.search(/^ {0,3}<[!a-z/]/im),
     tokenize: (src: string) => {
-      // The embed's exact form is the embed's; any other `<database>` stays raw.
       if (!RAW_START.test(src) || DATABASE_TAG.test(src)) return undefined;
       const comment = /^ {0,3}<!--[\s\S]*?-->[^\n]*(?:\n|$)/.exec(src);
       const block = comment ?? /^[\s\S]*?(?:\n[ \t]*\n|$)/.exec(src);

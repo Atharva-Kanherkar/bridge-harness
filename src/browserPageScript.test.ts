@@ -18,9 +18,6 @@ const originalPush = history.pushState;
 const originalReplace = history.replaceState;
 
 beforeAll(() => {
-  // jsdom cannot create trusted input. Capture browser-registered callbacks and
-  // exercise them with explicit trust metadata, without rewriting the shipped
-  // script or weakening its guard. Synthetic-event rejection is covered too.
   const pageWindow: { top?: unknown; __bridgeBrowser?: PageApi } = {};
   pageWindow.top = pageWindow;
   const script = readFileSync(resolve(process.cwd(), "src-tauri/src/browser_page.js"), "utf8");

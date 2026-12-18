@@ -49,7 +49,6 @@ test("the command finds name.rs or name/mod.rs next to the file", () => {
 });
 
 test("random benchmark files keep every other line and every module the base has", () => {
-  // Every file ends in a line that is never dropped, so splitting the output is unambiguous.
   let seed = 0x5eed;
   const next = (n) => {
     seed = (seed * 1103515245 + 12345) % 2 ** 31;

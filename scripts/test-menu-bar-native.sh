@@ -1,6 +1,4 @@
 #!/bin/sh
-# Deterministic native checks; no providers, Keychain, or onscreen windows.
-# Set BRIDGE_MENU_BAR_RENDER_DIR to also write synthetic card appearance PNGs.
 set -eu
 if [ "$(uname -s)" != Darwin ]; then
   echo 'Native Menu Bar checks require macOS; skipped.'

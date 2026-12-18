@@ -1,20 +1,3 @@
-//! The runtime every stdio ACP harness shares once its session is open.
-//!
-//! **One runtime, many agents.** Grok Build and every agent installed from the
-//! ACP Registry speak the same protocol over the same [`AcpSession`], so what
-//! happens after the handshake is identical: a turn runs on its own thread, the
-//! session's normalized events are pumped into a line reader the supervisor
-//! already knows how to consume, an approval is answered with one of the options
-//! the agent itself offered, and a model is chosen through the agent's own model
-//! selector. What differs per agent is how it is found, launched, and named, and
-//! that stays in the agent's adapter. This module is parameterized by an
-//! [`HarnessIdentity`] and nothing else, so a second agent on this shape is a
-//! new adapter, never a second copy of the runtime.
-//!
-//! **Secrets never leave through a diagnostic.** Every failure string the
-//! runtime produces passes through the identity's redactor first, because the
-//! agent's stderr and error replies can echo the key it was started with.
-
 use crate::{
     acp_session::AcpSession,
     adapters::{AdapterRuntime, ShutdownReason, StartedAdapter, StartupPhase},
@@ -45,20 +28,8 @@ use std::{
 
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
-/// What Claude Code and Codex already tell their models and an ACP agent's own
-/// prompt may not: say what you are about to do.
-///
-/// Antigravity, for one, runs every tool in silence and speaks only at the
-/// end, so its chat read as a wall of tool rows with no word from the agent
-/// until it was done. Checked live against Antigravity 1.5.2 on three ordinary
-/// prompts: without this, none of the runs said anything before its first
-/// tool; with it, every run opened with one sentence and added one per new
-/// step, without narrating single commands. It is the agent's first
-/// instruction, so any instruction Bridge or the person adds after it wins.
 pub(crate) const PROGRESS_NARRATION: &str = "Bridge shows the user your messages while you work. When a task needs tools, start with one short sentence saying what you are about to do, and add another short sentence when you move on to a new step. Do not narrate every single command.";
 
-/// The instructions an ACP session opens with: the narration rule, then
-/// whatever Bridge compiled for this session.
 fn opening_instructions(instructions: Option<&str>) -> String {
     match instructions.map(str::trim).filter(|value| !value.is_empty()) {
         Some(instructions) => format!("{PROGRESS_NARRATION}\n\n{instructions}"),
@@ -66,15 +37,11 @@ fn opening_instructions(instructions: Option<&str>) -> String {
     }
 }
 
-/// Strips secrets from a diagnostic before it leaves the runtime.
 pub type Redactor = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-/// Who a running ACP session belongs to.
 #[derive(Clone)]
 pub struct HarnessIdentity {
-    /// The harness id: the adapter-registry key and the context-inventory owner.
     pub id: String,
-    /// The short name an error message uses ("Grok", "Gemini CLI").
     pub label: String,
     pub redact: Redactor,
 }
@@ -88,7 +55,6 @@ impl HarnessIdentity {
         }
     }
 
-    /// An identity with nothing to redact.
     pub fn plain(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self::new(id, label, Arc::new(str::to_owned))
     }
@@ -109,7 +75,6 @@ impl std::fmt::Debug for HarnessIdentity {
     }
 }
 
-/// Replace every non-empty secret value with a marker.
 pub fn redact_values(text: &str, values: &[String]) -> String {
     let mut redacted = text.to_owned();
     for value in values {
@@ -120,7 +85,6 @@ pub fn redact_values(text: &str, values: &[String]) -> String {
     redacted
 }
 
-/// The models an agent offers through its model selector, normalized.
 pub fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
     let Some(select) = model_selector(options) else {
         return Vec::new();
@@ -150,7 +114,6 @@ pub fn model_options(options: &[SessionConfigOption]) -> Vec<ModelOption> {
     )
 }
 
-/// The model a picker should preselect: the standard-tier default first.
 pub fn default_model(models: &[ModelOption]) -> Option<String> {
     model_catalog::preselected_default(models).map(|model| model.id.clone())
 }
@@ -163,10 +126,6 @@ fn model_selector_id(options: &[SessionConfigOption]) -> Option<String> {
     selector_id(options, &SessionConfigOptionCategory::Model)
 }
 
-/// The first select-typed option in `category`. One predicate for reading the
-/// values and for naming the option to send them back to, so an agent that
-/// declares a non-select option first never gets values from one option sent
-/// to another.
 fn selector<'a>(
     options: &'a [SessionConfigOption],
     category: &SessionConfigOptionCategory,
@@ -191,25 +150,14 @@ fn selector_id(options: &[SessionConfigOption], category: &SessionConfigOptionCa
         .map(|option| option.id.0.to_string())
 }
 
-/// The thinking levels the agent's thought-level selector offers for the
-/// model it has selected now, in the agent's order. Empty when it has none.
 pub fn effort_levels(options: &[SessionConfigOption]) -> Vec<String> {
     selector(options, &SessionConfigOptionCategory::ThoughtLevel)
         .map(|select| flatten_options(&select.options).into_iter().map(|(id, _)| id).collect())
         .unwrap_or_default()
 }
 
-/// More models than this are not each selected to learn their thinking
-/// levels; past it only the current model's levels are known.
 const MAX_PROBED_MODELS: usize = 32;
 
-/// The models an agent offers, each with the thinking levels it accepts.
-///
-/// A thought-level selector describes only the model selected at the time,
-/// and models differ (Antigravity's Carbon stops at High where Neon offers
-/// Extra), so each model is selected in turn and the agent's answer read.
-/// Sends no prompt, but leaves the last model probed selected: call it only on
-/// a session that is about to be closed.
 pub fn probe_model_options(session: &AcpSession) -> Vec<ModelOption> {
     let options = &session.session_state().config_options;
     let mut models = model_options(options);
@@ -240,9 +188,6 @@ pub fn probe_model_options(session: &AcpSession) -> Vec<ModelOption> {
     models
 }
 
-/// Carry thinking levels learned by an earlier probe onto a fresh model list,
-/// so a session opened for a chat (which is not probed) does not erase them.
-/// The current model's levels come from the session itself and win.
 pub fn carry_effort_levels(fresh: &mut [ModelOption], known: &[ModelOption], options: &[SessionConfigOption]) {
     let current = model_selector(options).map(|select| select.current_value.0.to_string());
     let current_levels = effort_levels(options);
@@ -276,8 +221,6 @@ fn flatten_options(options: &SessionConfigSelectOptions) -> Vec<(String, String)
     }
 }
 
-/// Select `model` through the agent's own model selector, returning the
-/// options the agent answered with.
 pub fn apply_model(
     session: &AcpSession,
     model: &str,
@@ -307,13 +250,6 @@ pub fn apply_model(
         .map_err(|error| BridgeError::Invalid(error.to_string()))
 }
 
-/// Select a thinking level through the agent's thought-level selector, read
-/// from `options` (the set in force after the model was chosen).
-///
-/// A level the selector does not offer is left to the agent's own default
-/// rather than failing the start: the picker only offers advertised levels,
-/// so this is a catalog gone stale, and a chat that runs beats one that
-/// refuses over a knob. An agent with no thought-level selector has no knob.
 pub fn apply_effort(
     session: &AcpSession,
     options: &[SessionConfigOption],
@@ -334,8 +270,6 @@ pub fn apply_effort(
         .map_err(|error| BridgeError::Invalid(error.to_string()))
 }
 
-/// Apply a requested model, then a thinking level against the options that
-/// model leaves in force.
 fn apply_selection(
     session: &AcpSession,
     model: Option<&str>,
@@ -345,7 +279,6 @@ fn apply_selection(
     let mut options = session.session_state().config_options.clone();
     if let Some(model) = model {
         let updated = apply_model(session, model, label)?;
-        // An agent whose reply carried no options said nothing new.
         if !updated.is_empty() {
             options = updated;
         }
@@ -353,9 +286,6 @@ fn apply_selection(
     effort.map_or(Ok(()), |effort| apply_effort(session, &options, effort))
 }
 
-/// What the protocol lets Bridge observe about an ACP agent's context: nothing
-/// it presents to the model is reported, so every segment is stated unavailable
-/// with the reason rather than guessed.
 pub fn context_inventory(
     id: &str,
     label: &str,
@@ -407,15 +337,12 @@ pub fn context_inventory(
     Ok(inventories)
 }
 
-/// One permission option an agent offered, by id and protocol kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferedOption {
     pub id: String,
     pub kind: String,
 }
 
-/// The offered option that carries a Bridge decision, or none when the agent
-/// did not offer one. Bridge never invents an option id.
 pub fn option_for_decision<'a>(decision: &str, options: &'a [OfferedOption]) -> Option<&'a str> {
     let by_kind = |wanted: &str| {
         options
@@ -433,7 +360,6 @@ pub fn option_for_decision<'a>(decision: &str, options: &'a [OfferedOption]) -> 
 
 type Approvals = Arc<Mutex<BTreeMap<u64, Vec<OfferedOption>>>>;
 
-/// A live ACP session as Bridge's supervisor sees it.
 pub struct AcpHarnessRuntime {
     identity: HarnessIdentity,
     session: Arc<AcpSession>,
@@ -485,9 +411,6 @@ impl AdapterRuntime for AcpHarnessRuntime {
         self.send_turn_with_context(text, crate::adapters::TurnContext::default())
     }
 
-    /// ACP has no system channel: the compiled prompt already reaches the
-    /// agent folded into the first user message. Bridge's per-turn context
-    /// joins that same preamble, which is the only channel there is.
     fn send_turn_with_context(
         &self,
         text: &str,
@@ -639,8 +562,6 @@ impl Drop for AcpHarnessRuntime {
     }
 }
 
-/// The session's events as newline-delimited JSON, the shape every adapter
-/// reader hands the supervisor.
 pub struct AcpEventReader {
     lines: mpsc::Receiver<String>,
     pending: Vec<u8>,
@@ -696,7 +617,6 @@ pub fn encode_event(event: &NormalizedEvent) -> String {
     .to_string()
 }
 
-/// The inverse of [`encode_event`]: an adapter's `normalize`.
 pub fn decode_event(value: &Value) -> Option<NormalizedEvent> {
     let text_at = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(NormalizedEvent {
@@ -777,14 +697,6 @@ fn record_approval(approvals: &Approvals, event: &NormalizedEvent) {
     }
 }
 
-/// The offline sandbox a hidden PR reviewer on an ACP agent must run in.
-///
-/// An ordinary read-only worker on an ACP agent stays refused by `start`.
-/// The reviewer is the one read-only launch an ACP adapter accepts, because
-/// the agent runs inside this sandbox
-/// ([`crate::acp_session::AcpLaunch::read_only`]), Bridge answers every
-/// permission it asks for (reads only, see `reviews::session`), and it gets no
-/// tools of Bridge's own.
 pub(crate) fn reviewer_sandbox<'a>(
     label: &str,
     request: &crate::adapters::StartRequest<'a>,
@@ -810,20 +722,12 @@ pub(crate) fn reviewer_sandbox<'a>(
     Ok(sandbox)
 }
 
-/// The model and thinking level a session starts on, each by the agent's own
-/// value id. `None` leaves the agent's default.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Selection<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
 }
 
-/// Turn an open session into a running harness: apply the requested model and
-/// thinking level, start the event pump, and hand the supervisor its runtime and reader.
-///
-/// Every step that can fail runs before the pump starts, and any failure
-/// shuts the session down here, so a caller never has to remember to reap the
-/// agent on an error path.
 pub fn run_session(
     identity: HarnessIdentity,
     session: AcpSession,

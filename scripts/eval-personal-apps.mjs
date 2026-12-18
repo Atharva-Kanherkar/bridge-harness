@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// Run the personal-app evals against real agents and real MCP servers.
-//
-//   node scripts/eval-personal-apps.mjs [--phases build,render,lock,routing]
-//        [--ids docs-codex,...] [--chats codex,claude] [--data-dir <dir>]
-//        [--bin-dir <dir with bridge and bridged>] [--concurrency 2] [--port 1491]
-//        [--opencode-model opencode-go/glm-5.3] [--codex-model ...] [--claude-model ...]
-//
-// A `bridged` daemon runs on a fresh data directory, so nothing touches the
-// person's own Bridge state. Each build case is one real chat (`bridge exec`)
-// that should call `apps_draft`; Bridge's stored draft is then scored: a live
-// read with the draft's sample arguments, the view rendered in Bridge's own
-// McpAppFrame in light and dark with every network attempt recorded, and a
-// lock. The routing phase sends fixed asks to fresh chats and records which
-// app (if any) `apps_open` opened. Writes are never approved: a view's write
-// returns Bridge's "would send" preview. Results land in
-// testing/evals/personal-apps/results/<run>/.
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,8 +10,6 @@ import { BUILD_CASES, ROUTING_ASKS } from "./eval-personal-apps/cases.mjs";
 import { buildOutcome, classifyRouting, isToolError, markdownReport, routingSummary, scoreBuild } from "./eval-personal-apps/score.mjs";
 
 const run = promisify(execFile);
-/** The servers the apps are for: only calls to these count as a chat
- *  answering with the server's own tools instead of opening its app. */
 const APP_SERVERS = new Set(BUILD_CASES.map(item => item.server));
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -39,8 +21,6 @@ const phases = new Set(flag("phases", "build,render,lock,routing").split(","));
 const ids = flag("ids", undefined)?.split(",");
 const chats = flag("chats", "codex,claude").split(",");
 const concurrency = Number(flag("concurrency", "2"));
-// A model per agent, where the account's default would bill elsewhere: an
-// OpenCode Go plan covers only the opencode-go provider.
 const models = { opencode: flag("opencode-model", "opencode-go/glm-5.3"), codex: flag("codex-model", undefined), claude: flag("claude-model", undefined) };
 const binDir = flag("bin-dir", process.env.BRIDGE_EVAL_BIN_DIR ?? join(root, "src-tauri/target/debug"));
 const BRIDGE = join(binDir, "bridge");
@@ -48,10 +28,7 @@ const BRIDGED = join(binDir, "bridged");
 for (const binary of [BRIDGE, BRIDGED]) {
   if (!existsSync(binary)) throw new Error(`build it first: cargo build -p bridge-client --bin bridge -p bridged --bin bridged (looked for ${binary})`);
 }
-// A short base: the daemon's socket lives in the data directory, and a Unix
-// socket path is limited to about 104 bytes (macOS's tmpdir is long).
 const shortTmp = existsSync("/private/tmp") ? "/private/tmp" : tmpdir();
-// `--resume` finishes an earlier run in place, on that run's own data.
 const resumeDir = flag("resume", undefined);
 const resumed = resumeDir ? JSON.parse((await import("node:fs")).readFileSync(join(resumeDir, "results.json"), "utf8")) : null;
 const dataDir = resumed?.dataDir ?? flag("data-dir", undefined) ?? mkdtempSync(join(shortTmp, "app-evals-"));
@@ -59,8 +36,6 @@ const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const out = resumeDir ?? join(root, "testing/evals/personal-apps/results", stamp);
 for (const sub of ["build", "routing", "screenshots"]) mkdirSync(join(out, sub), { recursive: true });
 const log = (...parts) => console.error(`[eval ${new Date().toISOString().slice(11, 19)}]`, ...parts);
-
-// --- the daemon --------------------------------------------------------------
 
 async function call(method, params) {
   const argv = ["exec", "--json", "--data-dir", dataDir, "--timeout", "300", "--method", method];
@@ -75,8 +50,6 @@ async function call(method, params) {
 async function startDaemon() {
   const daemon = spawn(BRIDGED, ["--data-dir", dataDir, "--health-addr", "none"], { stdio: ["ignore", "ignore", "pipe"] });
   daemon.stderr.on("data", chunk => { if (/panic|error/i.test(chunk)) log("daemon:", String(chunk).trim().slice(0, 300)); });
-  // Up, then every agent a case needs discovered: OpenCode's discovery
-  // finishes seconds after the daemon answers.
   const needed = new Set([...BUILD_CASES.map(item => item.chat), ...chats]);
   let last = null;
   for (let i = 0; i < 120; i++) {
@@ -84,7 +57,6 @@ async function startDaemon() {
       last = (await call("health/health")).harnesses;
       if ([...needed].every(harness => last?.[harness])) return daemon;
     } catch {
-      // Not up yet.
     }
     await new Promise(resolve => setTimeout(resolve, 500));
   }
@@ -95,7 +67,6 @@ async function startDaemon() {
   throw new Error("bridged did not come up");
 }
 
-/** One real chat turn; returns its JSONL events. */
 async function turn(harness, prompt, file) {
   return new Promise(resolve => {
     const argv = ["exec", "--json", "--data-dir", dataDir, "--timeout", "900", "--harness", harness];
@@ -122,9 +93,6 @@ async function pool(items, worker) {
   return results;
 }
 
-/** The draft a chat made, from Bridge's own record, for chats whose
- *  events hide the call: OpenCode reaches MCP tools only through its code
- *  mode (`execute`), so `apps_draft` never shows as a tool of its own. */
 function draftOfSession(sessionId, dir = dataDir) {
   if (!sessionId) return null;
   const db = new DatabaseSync(join(dir, "bridge.db"), { readOnly: true });
@@ -142,8 +110,6 @@ function withRecordedDraft(outcome, dir) {
   return draft ? { ...outcome, drafted: true, draft, attempts: Math.max(outcome.attempts, 1) } : outcome;
 }
 
-/** A draft's manifest; once locked the draft row is gone and the locked
- *  version with the same content hash holds it. */
 function manifestOf(draftId, contentHash) {
   const db = new DatabaseSync(join(dataDir, "bridge.db"), { readOnly: true });
   try {
@@ -155,7 +121,6 @@ function manifestOf(draftId, contentHash) {
   }
 }
 
-/** The app a content hash was locked as, if it was. */
 function lockedAs(contentHash) {
   const db = new DatabaseSync(join(dataDir, "bridge.db"), { readOnly: true });
   try {
@@ -165,8 +130,6 @@ function lockedAs(contentHash) {
   }
 }
 
-/** For each case, every locked app for the same server: opening any of
- *  them answers an ask about that server. */
 function lockedAppsByCase(entries) {
   const byServer = new Map();
   for (const entry of entries.filter(item => item.lock?.ok)) {
@@ -174,8 +137,6 @@ function lockedAppsByCase(entries) {
   }
   return new Map(BUILD_CASES.map(item => [item.id, byServer.get(item.server) ?? []]));
 }
-
-// --- phases ------------------------------------------------------------------
 
 async function preview(entry, tool, argumentsValue) {
   const started = Date.now();
@@ -198,8 +159,6 @@ async function build(testCase) {
     entry.contentHash = outcome.draft.contentHash;
     entry.sessionId = outcome.sessionId;
     entry.manifest = manifestOf(entry.draftId, entry.contentHash);
-    // The sample arguments are the view's input, not any one tool's, so
-    // each read is tried until one answers without a server error.
     for (const read of entry.manifest?.reads ?? []) {
       entry.liveRead = await preview(entry, read, entry.manifest.sampleArgs ?? {});
       if (entry.liveRead.ok && !entry.liveRead.isError) break;
@@ -264,15 +223,9 @@ async function render(entries) {
           await page.waitForTimeout(9000);
           const view = page.frames().filter(frame => frame.url().startsWith("about:srcdoc") && frame.childFrames().length === 0).at(-1);
           const text = view ? (await view.locator("body").innerText().catch(() => "")).trim() : "";
-          // Controls count as content: a form with a field and one button
-          // has little text and still rendered.
           const controls = view ? await view.locator("input, textarea, select, button, img, svg, canvas").count().catch(() => 0) : 0;
-          // How light the view's own background is, 0 (black) to 1 (white):
-          // a view that follows Bridge's theme is lighter in light than dark.
           const luminance = view ? await view.evaluate(() => {
             const parse = value => (value.match(/[\d.]+/g) ?? []).map(Number);
-            // The largest element that paints a background: views often
-            // color a wrapper, not <body>.
             let best = null, area = 0;
             for (const node of [document.documentElement, document.body, ...document.body.querySelectorAll("*")]) {
               const [r, g, b, a = 1] = parse(getComputedStyle(node).backgroundColor);
@@ -283,21 +236,12 @@ async function render(entries) {
             }
             return best;
           }).catch(() => null) : null;
-          // The text's own lightness: a transparent view that lets Bridge's
-          // card show through still follows the theme if its text flips.
           const textLuminance = view ? await view.evaluate(() => {
             const [r, g, b] = (getComputedStyle(document.body).color.match(/[\d.]+/g) ?? []).map(Number);
             return r === undefined ? null : (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
           }).catch(() => null) : null;
           await page.locator("[data-eval-host]").screenshot({ path: shot });
           if (theme === "light" && view) {
-            // One interaction, as a person would try: type the sample query
-            // (or a plain word) into the first empty text field, then press
-            // the first button.
-            // One interaction, as a person would try it: type the sample query
-            // (or a plain word) into the first visible text field and press
-            // Enter; if that calls nothing, press the button nearest the
-            // field (not a tab at the top), else the first button.
             const args = entry.manifest.sampleArgs ?? {};
             const queryKey = ["query", "q", "search", "term", "text", "url", "link"].find(key => typeof args[key] === "string");
             const sample = queryKey ? args[queryKey] : "test";
@@ -347,8 +291,6 @@ async function lock(entries) {
 }
 
 async function routing(entries) {
-  // Chats default to asking first; a direct call to a real server still
-  // only ever reads, since every ask is read-only.
   const defaults = await call("config/get_chat_defaults", { projectId: null });
   await call("config/save_chat_defaults", { projectId: null, expectedRevision: defaults.application.revision, defaults: { ...defaults.application.defaults, access: "ask" } }).catch(error => log("could not default chats to Ask:", error.message));
   const appsFor = lockedAppsByCase(entries);
@@ -364,10 +306,6 @@ async function routing(entries) {
   return { rows: rows.filter(row => !row.skipped), skipped: rows.filter(row => row.skipped) };
 }
 
-// --- rescore -----------------------------------------------------------------
-
-/** Score a finished run again from its saved event logs, with the current
- *  scorer: `--rescore <results dir>`. Nothing is run. */
 async function rescore(dir) {
   const { readFileSync, readdirSync } = await import("node:fs");
   const read = file => readFileSync(file, "utf8").trim().split("\n").filter(Boolean).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
@@ -391,12 +329,6 @@ async function rescore(dir) {
   console.log(markdownReport({ builds, routing: routed }));
 }
 
-// --- resume ------------------------------------------------------------------
-
-/** Finish a run again on its own data directory: `--resume <results dir>`.
- *  Drafts the events missed (OpenCode's code mode) are taken from Bridge's
- *  record, then the read, render and lock phases run again with the current
- *  runner, and everything is rescored. Routing results are kept. */
 async function resume(dir, daemonStarted) {
   const { readFileSync } = await import("node:fs");
   const saved = JSON.parse(readFileSync(join(dir, "results.json"), "utf8"));
@@ -427,12 +359,8 @@ async function resume(dir, daemonStarted) {
   };
   writeFileSync(join(dir, "results.json"), JSON.stringify(results, null, 2));
   daemonStarted.kill();
-  // Routing is classified again from its saved events with the current
-  // scorer, against the apps locked now.
   await rescore(dir);
 }
-
-// --- main --------------------------------------------------------------------
 
 if (flag("rescore", undefined)) {
   await rescore(flag("rescore"));

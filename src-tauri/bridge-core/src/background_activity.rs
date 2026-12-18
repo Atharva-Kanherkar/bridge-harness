@@ -1,22 +1,7 @@
-//! Clear claims of live background work when its owning runtime is gone.
 use crate::{agent::NormalizedEvent, model::AgentEvent, store, BridgeError};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
-/// The latest background snapshot of every task, maintained as entries are
-/// appended.
-///
-/// Finding live background work used to mean JSON-parsing every tool and
-/// command payload a chat ever recorded: 239 MB for one real chat, on every
-/// forest snapshot, every provider start and exit, and (for every chat at
-/// once, 3.3 GB) every time the store opened. A task's snapshots are appended
-/// like any other entry, so a trigger can keep the latest one per task here,
-/// and every reader looks up a handful of rows instead.
-///
-/// A task is keyed by its `itemId`; snapshots without one share the empty
-/// key, the same grouping the old scan produced. Only the entry the row points
-/// at decides whether the task is still running, so a stale row can never
-/// claim live work: readers re-check the entry's own status.
 pub(crate) fn install_index(db: &Transaction<'_>) -> Result<(), BridgeError> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS session_background_tasks(
@@ -49,9 +34,6 @@ pub(crate) fn install_index(db: &Transaction<'_>) -> Result<(), BridgeError> {
            WHERE session_id=OLD.session_id AND sequence=OLD.sequence;
          END;",
     )?;
-    // One pass over the history that already exists, the same scan every
-    // store open used to repeat. Only tasks whose latest snapshot is still
-    // running need a row: a missing row and a finished one read the same.
     db.execute(
         "INSERT OR REPLACE INTO session_background_tasks(session_id,item_id,sequence,in_progress)
          SELECT latest.session_id,latest.item_id,latest.sequence,1
@@ -70,9 +52,6 @@ pub(crate) fn install_index(db: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The latest snapshot of every still-running background task, for one
-/// session or for all of them, oldest first. `columns` is the entry column
-/// list the caller reads.
 fn open_task_snapshots_sql(columns: &str) -> String {
     format!(
         "SELECT {columns}
@@ -84,10 +63,6 @@ fn open_task_snapshots_sql(columns: &str) -> String {
     )
 }
 
-/// How many background tasks the chat `s.id` has open: the rows
-/// [`current`] returns that still claim to run in the background, so the
-/// sidebar counts what the chat's own Work pane shows. A SQL column over the
-/// `sessions s` alias, for [`crate::store`]'s session column list.
 macro_rules! open_background_count_column {
     () => {
         "(SELECT COUNT(*) FROM session_background_tasks bt
@@ -99,7 +74,6 @@ macro_rules! open_background_count_column {
 }
 pub(crate) use open_background_count_column;
 
-/// The chat's open background task count, as its session row reports it.
 pub(crate) fn open_count(db: &Connection, session_id: &str) -> Result<u32, BridgeError> {
     Ok(db.query_row(
         concat!("SELECT ", open_background_count_column!(), " FROM sessions s WHERE s.id=?1"),
@@ -108,14 +82,10 @@ pub(crate) fn open_count(db: &Connection, session_id: &str) -> Result<u32, Bridg
     )?)
 }
 
-/// Whether a frame reports a background task, the only frames that can move
-/// [`open_count`].
 pub(crate) fn is_task_frame(event: &NormalizedEvent) -> bool {
     event.data.get("backgroundTask").and_then(Value::as_bool) == Some(true)
 }
 
-/// Close the latest task snapshots without inferring an outcome. `None` is
-/// startup recovery; a session id is a generation-checked reader exit.
 pub(crate) fn interrupt(
     db: &Connection,
     session_id: Option<&str>,
@@ -126,7 +96,6 @@ pub(crate) fn interrupt(
     Ok(events)
 }
 
-/// Join a lifecycle change so its task states commit or roll back with it.
 pub(crate) fn interrupt_in_transaction(
     db: &Transaction<'_>,
     session_id: Option<&str>,
@@ -171,12 +140,8 @@ pub(crate) fn interrupt_in_transaction(
         .collect()
 }
 
-/// The kind a provider's refusal to stop a process normalizes to. It never
-/// reaches the store as itself: [`settle_stop_frames`] turns it into the
-/// task's own snapshot.
 pub(crate) const STOP_FAILED_KIND: &str = "background.stop_failed";
 
-/// A provider's answer that it did not stop the process `item_id`.
 pub(crate) fn stop_failed_frame(item_id: &str, reason: &str) -> NormalizedEvent {
     let mut event = NormalizedEvent::new(STOP_FAILED_KIND);
     event.item_id = Some(item_id.to_owned());
@@ -185,18 +150,13 @@ pub(crate) fn stop_failed_frame(item_id: &str, reason: &str) -> NormalizedEvent 
     event
 }
 
-/// Where a person's Stop for one background task goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StopTarget {
-    /// The chat whose runtime owns the process: the parent for a subagent's.
     pub runtime_session: String,
-    /// The chat that recorded the task.
     pub task_session: String,
     pub task: crate::adapters::BackgroundTaskTarget,
 }
 
-/// The latest open snapshot of `item_id` in `session_id` or in one of its
-/// harness subagents, with the session that recorded it.
 fn open_snapshot(
     db: &Connection,
     session_id: &str,
@@ -225,8 +185,6 @@ fn open_snapshot(
     .transpose()
 }
 
-/// Resolve a Stop to the provider's own name for the process. `None` when the
-/// task has already ended (or never existed): there is nothing to stop.
 pub(crate) fn stop_target(
     db: &Connection,
     session_id: &str,
@@ -236,7 +194,6 @@ pub(crate) fn stop_target(
         return Ok(None);
     };
     let data = &payload["data"];
-    // Claude names a task, Codex a process. Neither is a pid Bridge kills.
     let provider_id = ["taskId", "processId"]
         .iter()
         .find_map(|key| match data.get(*key) {
@@ -248,7 +205,6 @@ pub(crate) fn stop_target(
             BridgeError::Invalid("The agent did not say how to stop this process".into())
         })?;
     let runtime_session = crate::harness_subagents::adapter_owner(db, &task_session)?;
-    // A subagent's process lives on its own provider thread.
     let thread_id = if task_session == runtime_session {
         None
     } else {
@@ -269,15 +225,6 @@ pub(crate) fn stop_target(
     }))
 }
 
-/// Apply what a person's Stop means to the frames a runtime just reported.
-///
-/// `requested` holds `(runtime session, item id)` for every Stop the provider
-/// accepted. A stopped task's exit that the provider reports as `failed`
-/// (Codex reports a killed command that way) is the Stop the person asked
-/// for, so it is recorded as `stopped`. A task that finished on its own first
-/// keeps its real outcome. A provider's refusal becomes the task's open
-/// snapshot with the reason, stored in the chat that recorded it and returned
-/// for publishing; a refusal for a task that already closed is dropped.
 pub(crate) fn settle_stop_frames(
     db: &Connection,
     requested: &std::sync::Mutex<std::collections::HashSet<(String, String)>>,
@@ -336,9 +283,6 @@ fn reopen_with_stop_error(
     store::session_event(db, &session, &event, &serde_json::json!({"source":"background_stop"})).map(Some)
 }
 
-/// Process state is a separate projection: a silent process can outlive all
-/// 1,500 entries currently loaded in the transcript. Output previews are bounded
-/// so active work cannot defeat the forest snapshot's transport budget.
 pub(crate) fn current(
     db: &Connection,
     session_id: &str,
@@ -482,7 +426,6 @@ mod tests {
         let target = stop_target(&db, "s", "exec").unwrap().unwrap();
         assert_eq!(target.task.provider_id, "4242");
         assert_eq!(target.task.item_id, "exec");
-        // A snapshot with neither id cannot be stopped by its provider; say so.
         store::session_event(&db, "s", &task_event("anonymous", "inProgress"), &json!({})).unwrap();
         assert!(stop_target(&db, "s", "anonymous").unwrap_err().to_string().contains("did not say how to stop"));
     }
@@ -516,7 +459,6 @@ mod tests {
         codex.kind = "tool.completed".into();
         store::session_event(&db, "s", &codex, &json!({})).unwrap();
         assert!(stop_target(&db, "s", "exec").unwrap().is_none());
-        // Another chat's task of the same id is not this chat's.
         assert_eq!(stop_target(&db, "other", "exec").unwrap().unwrap().runtime_session, "other");
     }
 
@@ -544,7 +486,6 @@ mod tests {
         assert!(open[0].payload["data"]["stopFailedAt"].is_string());
         assert_eq!(open[0].payload["data"]["progress"], "Could not stop: Process is not running");
         assert_eq!(open[0].payload["data"]["processId"], "77");
-        // A refusal for a task that already closed is dropped.
         codex.kind = "tool.completed".into();
         codex.status = Some("completed".into());
         store::session_event(&db, &child, &codex, &json!({})).unwrap();
@@ -608,17 +549,14 @@ mod tests {
 
         store::session_event(&db, "s", &task_event("a", "inProgress"), &json!({})).unwrap();
         store::session_event(&db, "s", &task_event("b", "inProgress"), &json!({})).unwrap();
-        // Housekeeping the runtime runs on its own is not the agent's work.
         let mut ambient = task_event("ambient", "inProgress");
         ambient.data["background"] = json!(false);
         store::session_event(&db, "s", &ambient, &json!({})).unwrap();
         assert_eq!(count("s"), Some(2));
         assert_eq!(open_count(&db, "s").unwrap(), 2);
-        // One chat's tasks never show on another.
         assert_eq!(count("t"), None);
         assert_eq!(open_count(&db, "t").unwrap(), 0);
 
-        // A heartbeat keeps the count; an ending lowers it.
         let mut heartbeat = task_event("a", "inProgress");
         heartbeat.data["progress"] = json!("12 passed");
         store::session_event(&db, "s", &heartbeat, &json!({})).unwrap();
@@ -626,7 +564,6 @@ mod tests {
         store::session_event(&db, "s", &task_event("a", "completed"), &json!({})).unwrap();
         assert_eq!(count("s"), Some(1));
 
-        // The runtime going away closes the rest, and the chat reads idle again.
         interrupt(&db, Some("s")).unwrap();
         assert_eq!(count("s"), None);
         assert_eq!(open_count(&db, "s").unwrap(), 0);
@@ -643,7 +580,6 @@ mod tests {
         store::session_event(&db, "s", &task_event("a", "inProgress"), &json!({})).unwrap();
         store::session_event(&db, "s", &task_event("b", "inProgress"), &json!({})).unwrap();
         store::session_event(&db, "t", &task_event("a", "inProgress"), &json!({})).unwrap();
-        // Ordinary tools never get a row.
         let mut plain = NormalizedEvent::new("tool.started");
         plain.item_id = Some("plain".into());
         plain.status = Some("inProgress".into());
@@ -659,11 +595,9 @@ mod tests {
             .map(|entry| entry.payload["itemId"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(running, vec!["b"]);
-        // Interrupting one session leaves the other's work alone.
         interrupt(&db, Some("s")).unwrap();
         assert!(current(&db, "s").unwrap().is_empty());
         assert_eq!(current(&db, "t").unwrap().len(), 1);
-        // Deleting the history drops its rows.
         db.execute_batch("DELETE FROM session_heads WHERE session_id='t'; DELETE FROM session_entries WHERE session_id='t';").unwrap();
         assert!(open_rows(&db).iter().all(|(session, _, _)| session == "s"));
     }
@@ -675,9 +609,6 @@ mod tests {
         {
             let db = store::open(&path).unwrap();
             db.execute("INSERT INTO sessions(id,harness,label,status,metric_source) VALUES('s','claude','Chat','ready','reported')", []).unwrap();
-            // History written before the index: no trigger, no table. Later
-            // migrations are forgotten too, since the store only applies
-            // versions above the newest one recorded; they are idempotent.
             db.execute_batch(
                 "DROP TRIGGER session_background_tasks_ai;
                  DROP TRIGGER session_background_tasks_ad;
@@ -689,8 +620,6 @@ mod tests {
             store::session_event(&db, "s", &task_event("done", "completed"), &json!({})).unwrap();
             store::session_event(&db, "s", &task_event("left", "inProgress"), &json!({})).unwrap();
         }
-        // The migration backfills what the old full scan would have found, and
-        // startup recovery then closes it, exactly as before.
         let db = store::open(&path).unwrap();
         assert!(current(&db, "s").unwrap().is_empty());
         let closed: Vec<(String, String)> = db

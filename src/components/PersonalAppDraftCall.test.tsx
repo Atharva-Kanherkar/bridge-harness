@@ -13,7 +13,6 @@ import { resetAppsStore } from "../apps/store";
 import { mockSetAppEnabled, resetMockApps } from "../appsMock";
 type ToolCall = (tool: string, args: Record<string, unknown>) => Promise<unknown>;
 const frame: { onToolCall?: ToolCall } = {};
-/** A call from the view, made the way the frame makes it: inside React's act. */
 function callView(tool: string, args: Record<string, unknown>): Promise<unknown> {
   let call!: Promise<unknown>;
   act(() => { call = frame.onToolCall!(tool, args); });
@@ -27,12 +26,10 @@ vi.mock("../mcp-apps/McpAppFrame", async () => {
     McpAppFrame: ({ personalView, onToolCall, onState }: { personalView: { html: string }; onToolCall: ToolCall; onState?: (state: typeof view.state) => void }) => {
       frame.onToolCall = onToolCall;
       view.report = onState;
-      // The view finishes its handshake at once unless a test says otherwise.
       useEffect(() => { view.mounts += 1; }, []);
       useEffect(() => { onState?.(view.state); }, [onState]);
       return <div data-testid="preview">{personalView.html.length} bytes</div>;
     },
-    // The real retention store, with the viewport under the test's control.
     useRetainedFrame: () => [{ current: null }, ...useRetainedView(view.near)],
   };
 });
@@ -160,7 +157,6 @@ it("the preview frame stays mounted after it scrolls away and comes back, within
     view.near = true; await render();
   }
   expect(view.mounts, "the same view throughout").toBe(1);
-  // Cards seen later take its place once there are more than the bound.
   view.near = false; await render();
   act(() => { for (let index = 0; index < RETAINED_VIEWS; index += 1) { const key = Symbol(`later ${index}`); reportView(key, true); reportView(key, false); } });
   expect(preview(), "released past the bound").toBeNull();
@@ -176,7 +172,6 @@ it("a stale wider-access review shows the fresh diff and needs a new decision", 
   const confirm = () => container.querySelector('[aria-label="Confirm wider access"]')!.textContent;
   expect(confirm()).toContain("New writes: slack_update_message");
   expect(confirm()).not.toContain("changed while you were reviewing");
-  // Another lock moved the baseline: core stores nothing and reports again.
   lock.mockResolvedValueOnce({ kind: "widens", addedReads: [], addedWrites: ["slack_send_message", "slack_update_message"], targetChanged: false, review: "review:two" });
   await click("Allow access and lock");
   expect(lock).toHaveBeenLastCalledWith({ draftId: MOCK_APP_DRAFT_ID, contentHash: MOCK_APP_HASH, allowWider: true, review: "review:one" });
@@ -201,7 +196,6 @@ it("a preview that has not started cannot be locked, and a failed one offers Fix
   expect(container.querySelector("[data-preview-status]")!.textContent).toBe("Didn't start");
   await click("Fix in chat");
   expect(ask).toHaveBeenCalledWith(expect.stringContaining("did not complete the MCP Apps handshake"));
-  // The retried view initializes: ready, and still untested.
   act(() => view.report!("ready"));
   expect(button("Lock version").disabled).toBe(false);
   expect(container.querySelector("[data-preview-status]")!.textContent).toBe("Ready · Untested");
@@ -218,7 +212,6 @@ it("a simulated write gets the host's own Nothing sent record, and a call that a
   expect(record.textContent).toContain("slack_send_message would go to claude.ai Slack via Claude Code, your own login, user-wide.");
   expect(record.querySelector("pre")!.textContent).toBe(JSON.stringify({ recipient: "Ada", text: "Hello" }, null, 2));
   expect(container.querySelector("[data-preview-status]")!.textContent).toBe("Ready · Tried");
-  // A read is live: it leaves no simulated record.
   await callView("slack_search_users", { query: "Ada" });
   await settle();
   expect(record.querySelectorAll("li")).toHaveLength(1);
@@ -277,7 +270,6 @@ it("an acceptance core refuses as stale closes the review, saves nothing and lea
   expect(container.textContent).toContain("locked again while you were reviewing");
   expect(container.textContent).not.toContain("Version locked");
   expect(button("Lock version").disabled).toBe(false);
-  // The next Lock is a fresh comparison: no acceptance rides along.
   lock.mockResolvedValueOnce({ kind: "locked", app: { version: 3 } as never });
   await click("Lock version");
   expect(lock).toHaveBeenLastCalledWith({ draftId: MOCK_APP_DRAFT_ID, contentHash: MOCK_APP_HASH, allowWider: false });
@@ -296,7 +288,6 @@ it("a locked card whose static view never shakes hands shows no startup badge", 
     expect(container.querySelector("[data-testid=preview]"), "its view is on screen").not.toBeNull();
     expect(container.querySelector("[data-preview-status]"), "nothing claims it is starting").toBeNull();
     expect(container.textContent).toContain("Locked");
-    // A locked view that does fail still says so.
     act(() => view.report?.("failed"));
     expect(container.querySelector("[data-preview-status]")?.textContent).toBe("Didn't start");
   } finally { view.state = "ready"; }

@@ -7,8 +7,6 @@ import type { AgentEvent, Session, SessionEntry, SessionForestSnapshot } from ".
 import { Button } from "@/components/ui/button";
 import { useLatest } from "../useLatest";
 
-// Development-only component fixture: real conversation/pane components,
-// deterministic provider-shaped data, and controls with local effects only.
 const startedAt = new Date(Date.now() - 75000).toISOString();
 const parent: Session = { id: "fixture-chat", harness: "codex", label: "Direct chat", title: "Make harness subagents observable", kind: "direct", status: "working", metricSource: "estimated", restorationMode: "fresh", continuationFidelity: "native", startedAt };
 const children: Session[] = ["Trace event attribution", "Review lifecycle transitions", "Check subagent controls"].map((title, index) => ({ ...parent, id: `fixture-child-${index + 1}`, parentSessionId: parent.id, providerSessionId: `provider-child-${index + 1}`, kind: "harness_subagent", title, label: title, status: index === 1 ? "waiting" : "working" }));

@@ -1,7 +1,3 @@
-//! "Always share the latest version" (A2): after an edit on this Mac, the
-//! page's link moves to the page as it is now, and only when the link shares
-//! the latest version, against the fake cloud.
-
 use bridge_protocol::messages::NoteAppend;
 use chrono::{Duration, Utc};
 use rusqlite::params;
@@ -16,7 +12,6 @@ use crate::notes::service::{CreatePage, EditPage, PERSON};
 const ART: &str = "art_0123456789abcdefABCDEFgh";
 const OLD: &str = "2026-01-01T00:00:00.000Z";
 
-/// A page Ana published from this Mac, its link set as `change` says.
 fn published(cloud: &FakeCloud, mac: &Install, change: impl FnOnce(&mut Value)) -> String {
     let page = mac
         .core
@@ -33,7 +28,6 @@ fn published(cloud: &FakeCloud, mac: &Install, change: impl FnOnce(&mut Value)) 
         state.artifacts.insert(ART.into(), artifact);
         state.readers.insert(("ana".into(), ART.into()));
     });
-    // What a person's Publish leaves on this Mac.
     mac.core
         .notes
         .with_db(|db| {
@@ -74,7 +68,6 @@ fn an_edit_moves_a_link_that_shares_the_latest_version() {
     assert_eq!(moved["current_version_room_seq"], json!(room_head), "an automatic publish names the room seq it was built from");
     assert_eq!((cloud.requests_matching("PUT /v1/artifacts/"), cloud.requests_matching("/current")), (1, 1));
 
-    // Nothing new: nothing uploaded, however soon it is asked again.
     assert_eq!(run(&mac, &cloud, &page), LatestOutcome::Skipped("the link is current"));
     assert_eq!(cloud.requests_matching("PUT /v1/artifacts/"), 1);
 }
@@ -106,7 +99,6 @@ fn a_page_this_mac_did_not_edit_last_asks_the_cloud_nothing() {
     let cloud = cloud_with(&[("ana", "tok_ana")]);
     let mac = Install::new(Some("ana"), "tok_ana");
     let page = published(&cloud, &mac, |_| {});
-    // The newest change came from another Mac: that Mac publishes it.
     mac.core
         .notes
         .with_db(|db| {
@@ -117,7 +109,6 @@ fn a_page_this_mac_did_not_edit_last_asks_the_cloud_nothing() {
     assert_eq!(run(&mac, &cloud, &page), LatestOutcome::Skipped("not edited here"));
     assert_eq!(cloud.request_count(), 0);
 
-    // A page that was never published is not looked up either.
     let plain = mac.core.notes.create(CreatePage { title: Some("Private".into()), ..CreatePage::default() }, PERSON).unwrap();
     assert_eq!(run(&mac, &cloud, &plain.id), LatestOutcome::Skipped("not edited here"));
     assert_eq!(cloud.request_count(), 0);
@@ -129,8 +120,6 @@ fn a_copy_of_someone_elses_page_is_not_published_from_here() {
     let mac = Install::new(Some("ana"), "tok_ana");
     let page = published(&cloud, &mac, |_| {});
     edit(&mac, &page, "Second paragraph");
-    // An editor's copy lives in the `shared` space and syncs through its
-    // owner's room.
     mac.core
         .notes
         .with_db(|db| {
@@ -156,7 +145,6 @@ fn a_link_moved_inside_the_last_minute_waits_for_the_minute() {
     assert!((at - (just_now + Duration::seconds(60))).num_milliseconds().abs() < 1000, "a minute after the last move: {at}");
     assert_eq!(cloud.requests_matching("PUT /v1/artifacts/"), 0);
 
-    // Through the queue: the page is queued again for that time, not dropped.
     let config = cloud.config.clone();
     assert_eq!(share_latest::publish_due(&mac.core, &config, &mac.auth, &page, 0), Some(LatestOutcome::RetryAt(at)));
     assert!(mac.core.sync.share_latest().is_queued(&page), "the last edit still reaches the link");
@@ -174,7 +162,6 @@ fn an_agents_calls_name_it_to_the_cloud_and_a_persons_do_not() {
         (None, (None, None)),
         (Some(AgentCall { harness: "claude".into(), approved: false }), (Some("claude"), None)),
         (Some(AgentCall { harness: "Codex".into(), approved: true }), (Some("codex"), Some("1"))),
-        // A harness name is never a way to put text in a header.
         (Some(AgentCall { harness: "x\r\nx-bridge-agent-approved: 1".into(), approved: false }), (Some("xx-bridge-agent-approved1"), None)),
         (Some(AgentCall { harness: String::new(), approved: false }), (Some("agent"), None)),
     ];

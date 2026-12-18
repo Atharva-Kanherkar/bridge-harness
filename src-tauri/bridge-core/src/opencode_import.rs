@@ -1,14 +1,3 @@
-//! OpenCode chats into Bridge (#1055): the sessions in an OpenCode store
-//! (`$XDG_DATA_HOME/opencode/opencode.db`, else
-//! `~/.local/share/opencode/opencode.db`), read by [`store`] into the
-//! transfer bundle and written by the same pipeline as Claude Code's and
-//! Codex's.
-//!
-//! A session is a row, not a file, so its source reference is the store file
-//! and the session id: `<store>#<session id>`. Only the session, message and
-//! part tables are read; the store's account and credential tables, and
-//! `auth.json`, never are. Memories and setup stay with OpenCode.
-
 pub mod store;
 
 #[cfg(test)]
@@ -26,11 +15,9 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// The bundle tool id, as detection and the Import page name it.
 pub const PROVIDER: &str = "opencode";
 pub const ADAPTER_VERSION: &str = "1";
 pub const STORE_GATE: &str = "opencode-sqlite-v1";
-/// The store's file name inside OpenCode's data folder.
 pub const STORE_FILE: &str = "opencode.db";
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -40,13 +27,10 @@ fn supported_format_versions() -> BTreeMap<String, String> {
     BTreeMap::from([(STORE_GATE.to_owned(), STORE_GATE.to_owned())])
 }
 
-/// OpenCode's data folder for a data home: `<data home>/opencode`.
 pub fn data_folder(data_home: &Path) -> PathBuf {
     data_home.join("opencode")
 }
 
-/// The data folder this daemon's OpenCode uses, when it holds a store:
-/// `$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`.
 pub fn machine_opencode_homes() -> Vec<PathBuf> {
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .filter(|value| !value.is_empty())
@@ -60,27 +44,21 @@ pub fn machine_opencode_homes() -> Vec<PathBuf> {
         .collect()
 }
 
-/// `<store>#<session id>`.
 pub fn source_ref(store: &Path, session: &str) -> String {
     format!("{}#{session}", store.to_string_lossy())
 }
 
-/// The store and session a source reference names.
 pub fn parse_source_ref(source_ref: &str) -> Option<(PathBuf, String)> {
     let (store, session) = source_ref.rsplit_once('#')?;
     (!store.is_empty() && !session.is_empty()).then(|| (PathBuf::from(store), session.to_owned()))
 }
 
-/// A session OpenCode ran for a background job: in the OS temp folder, or in
-/// Bridge's own title scratch folder (`<Bridge data>/chats/title-runs`).
 pub fn is_background(directory: &str) -> bool {
     crate::codex_import::is_temp_folder(directory)
         || directory.trim_end_matches('/').ends_with("/chats/title-runs")
         || directory.contains("/chats/title-runs/")
 }
 
-/// The data folders under the approved roots that hold a store: the root
-/// itself, or its `opencode` folder (a data home).
 fn stores_under(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut stores: Vec<PathBuf> = roots
         .iter()
@@ -242,7 +220,6 @@ impl ExternalHarnessImporter for OpenCodeImporter {
     }
 }
 
-/// The store a reference names, if it is under an approved root.
 fn approved_store(approved: &[PathBuf], store: &Path) -> Result<PathBuf, BridgeError> {
     let real = store
         .canonicalize()
@@ -254,9 +231,6 @@ fn approved_store(approved: &[PathBuf], store: &Path) -> Result<PathBuf, BridgeE
     }
 }
 
-/// Read every selected session into one bundle and lower it to candidates.
-/// Each store is opened once. A session that cannot be read becomes a
-/// diagnostic-only candidate.
 fn preview_sessions(
     approved: &[PathBuf],
     artifacts: &[&DiscoveredArtifact],
@@ -386,9 +360,6 @@ fn unsupported_candidate(artifact: &DiscoveredArtifact, discovery: &DiscoveryRes
     }
 }
 
-/// What the background import reads from OpenCode's stores: every session,
-/// oldest first so a parent comes before its subagents, from the session
-/// tables and message sizes only. Background runs are counted and left out.
 pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, BridgeError> {
     let mut artifacts = Vec::new();
     let mut left_out = 0u64;
@@ -405,9 +376,6 @@ pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, Brid
     Ok(crate::claude_import::JobWork { roots: roots.to_vec(), artifacts, left_out })
 }
 
-/// The order a job reads in, and its resume cursor: by store, then by when
-/// the session started, then by id. A subagent starts after its parent, and
-/// a session started later sorts after the cursor.
 pub fn job_key(artifact: &DiscoveredArtifact) -> String {
     let (store, session) = parse_source_ref(&artifact.canonical_source_ref)
         .map(|(store, session)| (store.to_string_lossy().into_owned(), session))
@@ -419,16 +387,11 @@ pub fn job_discovery(roots: &[PathBuf], artifacts: Vec<DiscoveredArtifact>) -> D
     discovery(roots, artifacts, None)
 }
 
-/// What one store holds, for the Import page: chats (subagents come over
-/// under their parent and are not counted), their folders, and background
-/// runs. Reads the session tables only.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct StoreCounts {
     pub chats: u64,
     pub projects: u64,
     pub background: u64,
-    /// The chats' folders, so counts across several stores add up projects
-    /// once.
     pub folders: std::collections::BTreeSet<String>,
 }
 
@@ -448,12 +411,10 @@ pub fn count_sessions(store: &Path) -> Option<StoreCounts> {
     Some(counts)
 }
 
-/// Whether OpenCode still keeps `session` in the store under a data folder.
 pub fn still_has(data_folder: &Path, session: &str) -> bool {
     store_has(&data_folder.join(STORE_FILE), session)
 }
 
-/// Whether a store file still holds `session`.
 pub fn store_has(store: &Path, session: &str) -> bool {
     store.is_file()
         && store::open(store)

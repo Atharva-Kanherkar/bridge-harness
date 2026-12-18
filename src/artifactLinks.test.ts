@@ -8,7 +8,6 @@ const ORIGIN = "https://pages.example";
 describe("parseArtifactLink", () => {
   afterEach(() => setPagesOrigin(null));
 
-  // The same table as the core's `links_are_recognized_only_in_their_canonical_shapes`.
   it.each([
     [`bridge://a/${ART}`, { kind: "artifact", id: ART }],
     [`  https://pages.example/a/${ART}  `, { kind: "artifact", id: ART }],

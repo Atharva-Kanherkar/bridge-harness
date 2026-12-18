@@ -1,15 +1,3 @@
-/**
- * A personal-app block (A9): the app's view in the interactive block frame,
- * under a header that says what it is, what it can reach and where its data
- * comes from. Three surfaces use it: the author's page in Bridge (their own
- * locked app, live), a shared page read in Bridge (the published app, live
- * only through the reader's own approved connection) and the web viewer (the
- * published app on the author's kept reads, if they chose to keep any).
- *
- * Every write waits for the reader: the call that would send it comes back
- * as an offer, the sheet shows its exact JSON, and only Send runs it.
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppWindow } from "lucide-react";
 import type { CallToolResult } from "@modelcontextprotocol/client";
@@ -21,7 +9,6 @@ import { CONNECTORS_BRIDGE_ONLY, type AppHooks } from "./appHost";
 import { InteractiveBlock, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
 import type { BlockStorage } from "./rpc";
 
-/** What the header says about the app. */
 export interface AppBlockInfo {
   name: string;
   intent: string;
@@ -30,7 +17,6 @@ export interface AppBlockInfo {
   writes: readonly string[];
 }
 
-/** Sends one call; a write first answers `approvalRequired`. */
 export type LiveSend = (tool: string, args: Record<string, unknown>, approvalToken?: string) => Promise<PersonalAppCallResult>;
 
 export const WRITE_WAITING = "Another action is waiting for approval";
@@ -47,7 +33,6 @@ function toolResult(value: unknown): CallToolResult {
 
 const asError = (reason: unknown) => (reason instanceof Error ? reason : new Error(String(reason))); // raw-error: goes back to the block's view as its call's error, never shown by Bridge
 
-/** The view's `tools/call` over `send`, holding one write at a time for the reader. */
 export function useLiveTools(send: LiveSend | null) {
   const [offer, setOffer] = useState<Offer | null>(null);
   const [busy, setBusy] = useState(false);
@@ -116,7 +101,6 @@ export function useLiveTools(send: LiveSend | null) {
 
 const counted = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
 
-/** "Dec 18, 2026, 3:04 PM", in the reader's own locale and zone. */
 export function asOf(at: string): string {
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return at;
@@ -132,21 +116,15 @@ interface Props {
   consent: SharedConsent | null;
   theme: "light" | "dark";
   callTool: AppHooks["callTool"];
-  /** The tool input the view gets: none, as in the app's own pane, on every surface, so the author's kept reads match what readers' views ask for. */
   input?: Record<string, unknown>;
-  /** When the data shown is the author's kept reads, their time. */
   snapshotAt?: string | null;
-  /** A line under the header: why data is or is not live. */
   status?: React.ReactNode;
-  /** Controls beside the header, such as the author's snapshot choice. */
   actions?: React.ReactNode;
-  /** The write sheet, when the data is live. */
   review?: React.ReactNode;
 }
 
 export function AppBlockView({ info, view, blockId, frame, storage, consent, theme, callTool, input, snapshotAt, status, actions, review }: Props) {
   const latest = useLatest(callTool);
-  // The frame keeps one host for the view; calls always reach the newest caller.
   const app = useMemo<AppHooks>(() => ({ view, input: input ?? {}, callTool: (tool, args) => latest.current(tool, args) }), [view, input, latest]);
   return (
     <div className="my-3 overflow-hidden rounded-md border border-border" data-app-block={blockId}>

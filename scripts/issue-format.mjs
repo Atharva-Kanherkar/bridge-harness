@@ -1,22 +1,7 @@
-// Validates the two-audience issue format that this repository requires.
-//
-// Every issue body must carry a "For humans" section and a "For agents"
-// section, in that order, each with real content. Humans get the shape of the
-// problem — diagrams, architecture, the why — and agents get the implementation
-// detail they need to open a correct pull request without re-deriving it.
-//
-// The rule is mechanical on purpose: the GitHub Action in
-// .github/workflows/issue-format.yml closes non-conforming issues, so the
-// check has to be something a contributor can reproduce locally and reason
-// about, not a model's opinion.
-
-/** Minimum non-whitespace characters a section needs to count as written. */
 export const MIN_SECTION_CHARS = 40;
 
-/** Marker a body can carry to opt out of the gate (used by automation). */
 export const EXEMPT_MARKER = 'issue-format: exempt';
 
-/** Label that exempts an issue from the gate. */
 export const EXEMPT_LABEL = 'format-exempt';
 
 const SECTIONS = [
@@ -24,22 +9,15 @@ const SECTIONS = [
   { key: 'agents', heading: 'For agents', pattern: /for\s+agents?\b/i },
 ];
 
-// `## For humans`, `### 🧑 For humans`, `## For Humans:` all count. A heading
-// deeper than h3 is a subsection of something else, so it does not.
 const HEADING = /^[ \t]{0,3}(#{2,3})[ \t]+(.+?)[ \t]*$/gm;
 
-/** Strip the parts of a body that are not content a reader would see. */
 export function visibleText(markdown) {
   return markdown
-    .replace(/<!--[\s\S]*?-->/g, '') // HTML comments (template guidance)
-    .replace(/^[ \t]*[-*+][ \t]+\[[ x]\][ \t]*$/gm, '') // empty checklist rows
-    .replace(/^[ \t]*_?(?:TODO|TBD|N\/A)[.!]?_?[ \t]*$/gim, ''); // placeholders
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^[ \t]*[-*+][ \t]+\[[ x]\][ \t]*$/gm, '')
+    .replace(/^[ \t]*_?(?:TODO|TBD|N\/A)[.!]?_?[ \t]*$/gim, '');
 }
 
-/**
- * Split a markdown body into its h2/h3 headings and the text under each.
- * Returns `[{ level, title, body, index }]` in document order.
- */
 export function parseHeadings(markdown) {
   const source = String(markdown ?? '');
   const found = [];
@@ -62,18 +40,10 @@ export function parseHeadings(markdown) {
   }));
 }
 
-/** Does this heading name the given section, ignoring emoji and decoration? */
 function matchesSection(title, pattern) {
   return pattern.test(title.replace(/[^\p{L}\p{N}\s/]/gu, ' '));
 }
 
-/**
- * Check an issue body against the two-audience rule.
- *
- * @param {string} body raw issue body markdown
- * @param {{ labels?: string[] }} [options]
- * @returns {{ ok: boolean, exempt: boolean, problems: string[], sections: Record<string, boolean> }}
- */
 export function checkIssueFormat(body, options = {}) {
   const source = String(body ?? '');
   const labels = (options.labels ?? []).map((label) => String(label).toLowerCase());
@@ -118,7 +88,6 @@ export function checkIssueFormat(body, options = {}) {
   return { ok: problems.length === 0, exempt: false, problems, sections };
 }
 
-/** The comment the gate posts when it closes an issue. */
 export function rejectionComment(problems, { docsUrl } = {}) {
   const reference = docsUrl ?? 'docs/issue-format.md';
   return [
@@ -144,7 +113,6 @@ export function rejectionComment(problems, { docsUrl } = {}) {
   ].join('\n');
 }
 
-/** The comment the gate posts when an edit fixes a previously closed issue. */
 export function acceptanceComment() {
   return 'Format check passed — both `For humans` and `For agents` sections are present. Reopening.';
 }

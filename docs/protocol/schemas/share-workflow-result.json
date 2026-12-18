@@ -9,7 +9,6 @@
       "type": "string"
     },
     "workflowId": {
-      "description": "The team copy's id, which is also its local workflow id once pulled.",
       "type": "string"
     }
   },

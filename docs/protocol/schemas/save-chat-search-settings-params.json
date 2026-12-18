@@ -5,16 +5,13 @@
   "definitions": {
     "ChatSearchSettings": {
       "additionalProperties": false,
-      "description": "How `sessions/search_chats` may use a model when the index is unsure. One record for the account. The model stage runs on Claude only, because it is the one harness that can enforce a turn with no tools.",
       "properties": {
         "deepSearch": {
           "default": true,
-          "description": "Off means search never calls a model, even when asked to go deeper.",
           "type": "boolean"
         },
         "model": {
           "default": null,
-          "description": "A Claude model id. `None` is the cheapest one Bridge knows.",
           "type": [
             "string",
             "null"

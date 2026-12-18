@@ -1,8 +1,3 @@
-/**
- * A5: the lists behind Notes' Shared section. `mine` is what the caller owns
- * or administers; `shared_with_me` is what a counting grant reaches, published
- * and live. Each row is the view `GET /v1/artifacts/:id` gives that caller.
- */
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { LIST_PAGE_ROWS } from "../src/artifact-list";
@@ -84,7 +79,6 @@ describe("GET /v1/artifacts", () => {
     const team = await artifactFor(org.teamAdmin, org.teamA);
     await publish(team);
     expect(await ids(org.teamAdmin, "mine")).toEqual([draft, team].toSorted());
-    // The org admin runs team A, not the team admin's own pages.
     expect(await ids(org.admin, "mine")).toEqual([team]);
     expect(await ids(org.member, "mine")).toEqual([]);
     const owned = (await list(org.teamAdmin, "filter=mine")).body.artifacts.find((row) => row.id === team);
@@ -99,7 +93,6 @@ describe("GET /v1/artifacts", () => {
     await grant(org.teamAdmin, byPerson, "person", org.member.sub, "viewer");
     await grant(org.teamAdmin, byTeam, "team", org.teamB, "editor");
     await grant(org.teamAdmin, byOrg, "organization", org.id, "commenter");
-    // Nothing is listed before it is published.
     expect(await ids(org.member, "shared_with_me")).toEqual([]);
     for (const id of [byPerson, byTeam, byOrg]) await publish(id);
     const answer = await list(org.member, "filter=shared_with_me");
@@ -113,7 +106,6 @@ describe("GET /v1/artifacts", () => {
       expect([row.grants, row.pending_invites, row.access_requests]).toEqual([[], [], []]);
       expect(row.current_version).toBe(HASH);
     }
-    // The owner's own list never repeats as shared with them.
     expect(await ids(org.teamAdmin, "shared_with_me")).not.toContain(byPerson);
   });
 
@@ -160,7 +152,6 @@ describe("GET /v1/artifacts", () => {
     const first = await list(reader, "filter=shared_with_me&limit=200");
     expect(first.status).toBe(200);
     expect(first.body.artifacts).toHaveLength(LIST_PAGE_ROWS);
-    // The two newest first, the larger id ahead on a tie.
     expect(first.body.artifacts.slice(0, 3).map((row) => row.id)).toEqual([made[1], made[0], made[LIST_PAGE_ROWS]]);
     expect(first.body.next_cursor).not.toBeNull();
     const second = await list(reader, `filter=shared_with_me&limit=200&cursor=${encodeURIComponent(first.body.next_cursor ?? "")}`);

@@ -1,7 +1,5 @@
 import AppKit
 
-/// A small handle on the right edge of the screen: click to pause Everywhere
-/// for an hour, click again to resume.
 final class EdgeHandle {
     let panel = EverywherePanel(size: CGSize(width: 12, height: 64), focusable: false)
     private let handle = HandleView()
@@ -31,7 +29,6 @@ final class EdgeHandle {
         panel.orderOut(nil)
     }
 
-    /// What a click does, for the E2E.
     func click() {
         onToggle?()
     }

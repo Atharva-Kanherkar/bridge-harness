@@ -1,10 +1,3 @@
-//! Superset's databases, read-only: each organization's projects,
-//! workspaces, terminal agent sessions and agent configurations
-//! (`host.db`), and its chats with Superset's own copy of them (`chat.db`).
-//!
-//! Both are drizzle databases: the version is the newest migration's
-//! journal time in `__drizzle_migrations.created_at`.
-
 use crate::import_sqlite::{int, missing_reason, text, Allowed, Gate, Reads, Row, Versions};
 use crate::import_worktrees::Scripts;
 use chrono::{DateTime, Utc};
@@ -13,18 +6,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-/// The host database migrations Bridge reads: from 0000, checked up to
-/// 0039 (`superset-sh/superset@bdaac9568`). A newer database is read while
-/// it has all of [`HOST_NEWEST_READS`].
 pub const HOST_MIGRATIONS: Versions = Versions { oldest: 1_773_188_543_980, newest_checked: 1_795_979_765_080 };
-/// The chat database migrations Bridge reads: from 0000, checked up to
-/// 0006 (`superset-sh/superset@bdaac9568`). A newer database is read while
-/// it has all of [`CHAT_NEWEST_READS`].
 pub const CHAT_MIGRATIONS: Versions = Versions { oldest: 1_785_962_456_515, newest_checked: 1_795_620_142_681 };
 
-/// Every column Bridge reads from each database at its newest checked
-/// version. A newer database without one of them changed what Bridge reads,
-/// and is refused. (`host_agent_configs.env_json` is listed by key only.)
 pub const HOST_NEWEST_READS: Reads = &[
     ("__drizzle_migrations", &["created_at"]),
     ("projects", &["id", "repo_path", "name", "deleted_at"]),
@@ -44,8 +28,6 @@ pub const CHAT_NEWEST_READS: Reads = &[
 pub const HOST_DB: &str = "host.db";
 pub const CHAT_DB: &str = "chat.db";
 
-/// The only tables Bridge reads from each database. `host_agent_configs`
-/// is read without `env_json`, whose key names alone SQLite lists.
 pub const HOST_TABLES: &[&str] = &[
     "__drizzle_migrations",
     "projects",
@@ -58,8 +40,6 @@ pub const HOST_TABLES: &[&str] = &[
 ];
 pub const CHAT_TABLES: &[&str] = &["__drizzle_migrations", "chat_sessions_local", "chat_journal"];
 
-/// Files in Superset's app home (or an organization's folder) that hold
-/// sign-ins, tokens or tickets. Never opened.
 pub const DENIED_FILES: &[&str] = &[
     "auth-token.enc",
     "config.json",
@@ -75,8 +55,6 @@ pub const DENIED_FILES: &[&str] = &[
 const HOST: Allowed = Allowed { tool: "Superset", tables: HOST_TABLES };
 const CHATS: Allowed = Allowed { tool: "Superset", tables: CHAT_TABLES };
 
-/// The agent session a chat or terminal ran as: `claude`, `codex` or
-/// `opencode`, and that agent's own id for it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NativeSession {
     pub harness: &'static str,
@@ -84,14 +62,11 @@ pub struct NativeSession {
 }
 
 impl NativeSession {
-    /// Bridge's key for it, as the importers record it (`claude:<id>`).
     pub fn key(&self) -> String {
         format!("{}:{}", self.harness, self.id)
     }
 }
 
-/// The harness Bridge runs for a chat's `harness` (ACP or the older
-/// adapters). Pi, pdev and Gemini are agents Bridge does not run.
 pub fn harness_of_chat(harness: &str) -> Option<&'static str> {
     match harness.trim() {
         "claude-acp" | "claude-code" => Some("claude"),
@@ -101,7 +76,6 @@ pub fn harness_of_chat(harness: &str) -> Option<&'static str> {
     }
 }
 
-/// The harness Bridge runs for a terminal agent's `agent_id`.
 pub fn harness_of_agent(agent: &str) -> Option<&'static str> {
     match agent.trim() {
         "claude" => Some("claude"),
@@ -111,15 +85,12 @@ pub fn harness_of_agent(agent: &str) -> Option<&'static str> {
     }
 }
 
-/// An id that can stand in a path or a native key: no separators, no
-/// whitespace, not absurdly long.
 pub fn plain_id(id: &str) -> Option<String> {
     let id = id.trim();
     (!id.is_empty() && id.len() <= 200 && !id.contains(['/', '\\', ':', '#']) && !id.chars().any(char::is_whitespace) && id != "." && id != "..")
         .then(|| id.to_owned())
 }
 
-/// Superset's epoch milliseconds as RFC 3339.
 pub fn time_of(ms: Option<i64>) -> Option<String> {
     ms.filter(|ms| *ms > 0).and_then(DateTime::<Utc>::from_timestamp_millis).map(|at| at.to_rfc3339())
 }
@@ -134,11 +105,8 @@ pub struct Project {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Its own git worktree.
     Worktree,
-    /// The project's own checkout.
     Local,
-    /// A project-less scratch folder.
     Session,
     Other,
 }
@@ -157,9 +125,7 @@ pub struct Workspace {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chat {
     pub id: String,
-    /// The workspace it ran in (`scope_id`).
     pub workspace: String,
-    /// Superset's harness id (`opencode-acp`, `claude-code`, ...).
     pub harness: String,
     pub native: Option<NativeSession>,
     pub epoch: Option<String>,
@@ -167,18 +133,15 @@ pub struct Chat {
     pub updated_at: Option<String>,
 }
 
-/// A terminal an agent ran in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
     pub terminal: String,
     pub workspace: String,
     pub agent: String,
     pub native: Option<NativeSession>,
-    /// Claude Code's transcript, as its hook reported it.
     pub transcript: Option<PathBuf>,
 }
 
-/// An agent configuration, without its environment's values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
     pub id: String,
@@ -189,7 +152,6 @@ pub struct AgentConfig {
     pub env_names: Vec<String>,
 }
 
-/// One organization's host database.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Host {
     pub version: i64,
@@ -199,7 +161,6 @@ pub struct Host {
     pub configs: Vec<AgentConfig>,
     pub tags: usize,
     pub pull_requests: usize,
-    /// Superset's default Claude Code folder and Codex home, when set.
     pub default_claude: Option<PathBuf>,
     pub default_codex: Option<PathBuf>,
 }
@@ -208,12 +169,10 @@ fn fail(what: &str) -> impl Fn(rusqlite::Error) -> String + '_ {
     move |error| format!("Bridge could not read Superset's {what}: {error}")
 }
 
-/// The database `what` names, for the person.
 fn database(what: &str) -> String {
     format!("Superset's {} database", if what == "chats" { "chat" } else { "workspace" })
 }
 
-/// The newest migration a drizzle database applied, and where it falls.
 fn version(allowed: &Allowed, conn: &Connection, what: &str, versions: Versions) -> Result<(i64, Gate), String> {
     let version = allowed
         .select(conn, "__drizzle_migrations", &["created_at"])
@@ -225,8 +184,6 @@ fn version(allowed: &Allowed, conn: &Connection, what: &str, versions: Versions)
     Ok((version, versions.gate(&database(what), version)?))
 }
 
-/// Refuse a database without what Bridge needs; for a newer one, without
-/// any column of `newest_reads`.
 fn require(allowed: &Allowed, conn: &Connection, what: &str, (version, gate): (i64, Gate), needed: Reads, newest_reads: Reads) -> Result<(), String> {
     let missing = allowed.missing(conn, if gate == Gate::Newer { newest_reads } else { needed }).map_err(fail(what))?;
     if missing.is_empty() {
@@ -244,7 +201,6 @@ fn absolute(path: Option<String>) -> Option<PathBuf> {
     path.map(PathBuf::from).filter(|path| path.is_absolute())
 }
 
-/// Read one organization's host database, or say why not.
 pub fn read_host(conn: &Connection) -> Result<Host, String> {
     let what = "workspaces";
     let gated = version(&HOST, conn, what, HOST_MIGRATIONS)?;
@@ -309,7 +265,6 @@ pub fn read_host(conn: &Connection) -> Result<Host, String> {
     Ok(host)
 }
 
-/// Read one organization's chats, or say why not.
 pub fn read_chats(conn: &Connection) -> Result<(i64, Vec<Chat>), String> {
     let what = "chats";
     let gated = version(&CHATS, conn, what, CHAT_MIGRATIONS)?;
@@ -335,7 +290,6 @@ pub fn read_chats(conn: &Connection) -> Result<(i64, Vec<Chat>), String> {
     Ok((version, out))
 }
 
-/// One entry of Superset's own copy of a chat.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
     User(String),
@@ -351,8 +305,6 @@ pub struct Item {
     pub body: Body,
 }
 
-/// The person's words in a message part: `<superset-context>` blocks are
-/// what Superset added around them.
 fn without_context(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -370,9 +322,6 @@ fn without_context(text: &str) -> String {
     out.trim().to_owned()
 }
 
-/// One journaled item as an entry, when it is conversation of this chat's
-/// own: the person's message, the agent's, reasoning, or a tool call.
-/// Subagent items (`parentItemId`), plans, approvals and notices are not.
 pub fn item_of(item: &Value) -> Option<Item> {
     if item.get("parentItemId").is_some_and(|parent| !parent.is_null()) {
         return None;
@@ -438,8 +387,6 @@ pub fn item_of(item: &Value) -> Option<Item> {
     Some(Item { id, at, body })
 }
 
-/// Superset's own copy of a chat: its epoch's items, each item's latest
-/// body at the position it first appeared.
 pub fn items(conn: &Connection, chat: &str, epoch: &str) -> Result<Vec<Item>, String> {
     let rows = CHATS
         .select_where(conn, "chat_journal", &["seq", "event_json"], Some("session_id = ?1 AND epoch = ?2 ORDER BY seq"), &[&chat, &epoch])
@@ -461,9 +408,6 @@ pub fn items(conn: &Connection, chat: &str, epoch: &str) -> Result<Vec<Item>, St
     Ok(order.iter().filter_map(|id| latest.get(id)).filter_map(item_of).collect())
 }
 
-/// Setup, run and archive scripts from a repository's project config:
-/// `.paradev/` (or the older `.superset/`), `config.toml` over `config.json`,
-/// with `config.local.json` overlaying `config.json` when present.
 pub fn project_scripts(repo: &Path) -> Option<Scripts> {
     let dir = [".paradev", ".superset"]
         .iter()
@@ -492,7 +436,6 @@ fn joined(value: Option<&Value>) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-/// `config.json`: `setup`, `teardown` and `run`, each commands.
 pub fn json_scripts(raw: &str) -> Option<Scripts> {
     let config: Value = serde_json::from_str(raw).ok()?;
     let scripts = Scripts {
@@ -504,8 +447,6 @@ pub fn json_scripts(raw: &str) -> Option<Scripts> {
     (!scripts.is_empty()).then_some(scripts)
 }
 
-/// `config.toml`: `[install] run` then `[setup] run` as setup, `[archive]
-/// run`, and the default terminal's `run` as the run script.
 pub fn toml_scripts(raw: &str) -> Option<Scripts> {
     let config: toml::Value = toml::from_str(raw).ok()?;
     let config = serde_json::to_value(config).ok()?;

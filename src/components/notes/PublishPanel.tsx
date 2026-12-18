@@ -1,8 +1,3 @@
-// Publish a page to Bridge Cloud and manage its versions (docs/artifacts.md
-// A2): a header pill that says whether the page is published, and a popover
-// with Publish, the link, and the versions (name, restore, delete). Share
-// opens the share dialog (A3).
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
@@ -14,7 +9,6 @@ import { MenuDivider, Pill, Popover, PrimaryButton } from "./NotesUi";
 import { audienceSentence, ShareDialog, shareLink } from "./ShareDialog";
 import { versionLabel as authorLabel } from "../../notesHistory";
 
-/** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
   if (!iso) return "Not published";
   const age = relativeTime(iso, now);
@@ -30,7 +24,6 @@ function versionLabel(version: ArtifactVersion): string {
 
 interface PublishPanelProps {
   pageId: string;
-  /** Store what was typed first, so the version holds it. False: not stored. */
   flush: () => Promise<boolean>;
   onChanged: () => void;
 }
@@ -48,7 +41,6 @@ function PublishPanelInner({ pageId, flush, onChanged }: PublishPanelProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [naming, setNaming] = useState<{ hash: string; name: string } | null>(null);
-  // Tells an agent's publish for me from one for a teammate (A6).
   const [me, setMe] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;

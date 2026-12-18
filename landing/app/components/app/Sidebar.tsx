@@ -45,13 +45,9 @@ function Row({ session }: { session: SidebarSession }) {
   );
 }
 
-/** The real rail: 248px, the same nav order, and the repository tree filled the way a
- * working week actually looks — several checkouts, workers under their orchestrators,
- * four harnesses at once. */
 export default function Sidebar({ activeNav }: { activeNav: "chats" | "mission" }) {
   return (
     <aside className="flex min-h-0 flex-col border-r border-sidebar-border bg-sidebar max-md:hidden">
-      {/* Hyprland draws no title bar, so Omarchy mode drops the traffic lights. */}
       <div className="flex h-11 shrink-0 items-center gap-1.5 pl-3.5 pr-1.5 omarchy:h-3">
         <span className="size-3 rounded-full bg-[#ff5f57] omarchy:hidden" aria-hidden="true" />
         <span className="size-3 rounded-full bg-[#febc2e] omarchy:hidden" aria-hidden="true" />

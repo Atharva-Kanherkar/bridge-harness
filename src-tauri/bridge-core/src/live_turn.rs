@@ -1,12 +1,3 @@
-//! The live-turn kernel: starting adapter sessions, delivering turns,
-//! stopping sessions, the adapter reader threads, and the worker/delegation
-//! settlement they drive — transplanted verbatim from the Tauri shell.
-//!
-//! Every function here takes (or captures) an `Arc<BridgeCore>` instead of an
-//! `AppHandle`: threads own a runtime handle, and every notification is a
-//! typed publish on the core event bus. Hosts call these from their blocking
-//! pools; nothing here assumes an async runtime.
-
 use crate::events::CoreEvent;
 use crate::model::*;
 use crate::runtime::BridgeCore;
@@ -36,7 +27,6 @@ use std::{
 };
 use uuid::Uuid;
 
-/// The invoking user's home directory, for skill-store scans.
 pub fn user_home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -44,8 +34,6 @@ pub fn user_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Capabilities from available adapters plus installed skills. Blocking (it
-/// scans the skill store); callers already run on worker threads.
 pub fn live_available_capabilities(state: &BridgeCore) -> std::collections::HashSet<String> {
     let mut capabilities = state
         .adapter_registry
@@ -61,19 +49,6 @@ pub fn live_available_capabilities(state: &BridgeCore) -> std::collections::Hash
     capabilities
 }
 
-/// Every compiled prompt here carries only what is fixed for the launch.
-///
-/// The session's capability contract and its memory packet used to be variable
-/// sections, but this string becomes Claude's `systemPrompt.append`, Codex's
-/// `developerInstructions` and OpenCode's `system` — the head of a prefix
-/// cache. The proxy token inside the capability contract is regenerated on
-/// every Bridge process start and the packet is re-ranked on every memory
-/// edit, so a native resume after a restart differed by a few bytes there and
-/// re-wrote the entire conversation to cache. Both are delivered in the
-/// conversation tail now; see `session_context`.
-///
-/// `restoration_context` stays: it is fixed for the launch and is genuinely
-/// part of the system context the launch is restoring into.
 #[cfg(test)]
 fn compile_orchestrator_prompt(
     stack: &prompt_sections::ResolvedPromptStack,
@@ -125,8 +100,6 @@ fn compile_purposed_session_prompt(
     )
 }
 
-/// A direct chat created for one job (`sessions.purpose`) carries that job's
-/// brief as one more stable section.
 fn compile_purposed_session_prompt_with_auto(
     stack: &prompt_sections::ResolvedPromptStack,
     configured_prompt: &str,
@@ -151,10 +124,6 @@ fn compile_purposed_session_prompt_with_auto(
     compiler.compile()
 }
 
-/// The instructions a plain direct chat's cold start launches with right now:
-/// the configured prompt, the prompt stack, the restoration projection and the
-/// compiler `start_chat` uses, in the same order. Evals use it to see exactly
-/// what the model is given without standing up a workspace and a policy.
 #[cfg(test)]
 pub(crate) fn direct_cold_start_instructions(state: &BridgeCore, session_id: &str, adapter_id: &str) -> Result<String, BridgeError> {
     let (configured_prompt, prompt_stack) = {
@@ -165,9 +134,6 @@ pub(crate) fn direct_cold_start_instructions(state: &BridgeCore, session_id: &st
     Ok(compile_purposed_session_prompt(&prompt_stack, &configured_prompt, checkpoint_context.as_deref(), None)?.instructions().to_owned())
 }
 
-/// A workflow run's prompt: a direct session's, plus the run brief as its own
-/// stable section. The brief is the session's stored `purpose` text; unlike the
-/// keyed purposes above it is the workflow's own words, compiled per revision.
 fn compile_workflow_session_prompt(
     stack: &prompt_sections::ResolvedPromptStack,
     configured_prompt: &str,
@@ -183,20 +149,12 @@ fn compile_workflow_session_prompt(
     compiler.compile()
 }
 
-/// The packet at its delivery boundary: best-effort, because memory must never
-/// keep a session from starting. Skipped-on-error is consistent — no packet
-/// injected, no audit claiming one.
-///
-/// Called only past a hot return, so no retrieval audit is ever written for a
-/// process Bridge does not launch.
 fn compiled_memory_packet(state: &Arc<BridgeCore>, session_id: &str) -> Option<String> {
     crate::memory_packet::for_compile(&state.db.lock().unwrap(), session_id)
         .ok()
         .flatten()
 }
 
-/// The frame a launch owes its provider thread, built where the packet is
-/// built. `None` means there is nothing volatile to say.
 fn launch_session_context(
     state: &Arc<BridgeCore>,
     session_id: &str,
@@ -206,10 +164,6 @@ fn launch_session_context(
     session_context::build(&capabilities, packet.as_deref())
 }
 
-/// What [`launch_session_context`] renders, before rendering: the capability
-/// text and the memory packet. `start_chat` holds these until it knows which
-/// thread it got, since a thread a switch came back to is owed one more
-/// section.
 fn launch_context_parts(
     state: &Arc<BridgeCore>,
     session_id: &str,
@@ -232,20 +186,12 @@ fn launch_context_parts(
 }
 
 fn worker_prompt_proposal_capability(db: &Connection, session_id: &str) -> bool {
-    // Capability advertisement checks persisted role/ownership and the user's
-    // opt-in before launch; request intake separately requires a live turn.
     matches!(crate::prompt_mutation_policy::decide(db, session_id, "", session_id, true),
         Ok(crate::prompt_mutation_policy::PromptMutationDecision::RequireApproval(authority))
             if matches!(authority.target, prompts::PromptTarget::Worker(_)))
 }
 
-/// Only an orchestrator routes, so only an orchestrator is shown what it can
-/// route to. Read from the live registry at launch and delivered in the
-/// conversation tail with the rest of the capability contract, so a catalog
-/// change never rewrites the cached prompt prefix.
 fn with_routing_inventory(state: &Arc<BridgeCore>, summary: Option<String>) -> Option<String> {
-    // Disabled harnesses are left out entirely: advertising one invites a pin
-    // that can only fall back.
     let descriptors = state
         .adapter_registry
         .descriptors()
@@ -259,8 +205,6 @@ fn with_routing_inventory(state: &Arc<BridgeCore>, summary: Option<String>) -> O
     })
 }
 
-/// The inventory line names the skill and command roots the chat's agent
-/// really reads: an account chat reads its own folder, not the daemon's.
 fn configured_capability_summary(
     harness: &str,
     cwd: &str,
@@ -349,8 +293,6 @@ fn orchestrator_context_event(
         .section_ids()
         .iter()
         .copied()
-        // Optional guidance is empty on a fresh install, not a deleted
-        // built-in contract. Its own history records explicit deletion.
         .filter(|id| *id != prompts::ADDITIONAL_GUIDANCE_SECTION_ID)
         .filter(|id| !section_ids.contains(id))
         .collect::<Vec<_>>();
@@ -496,21 +438,11 @@ mod prompt_section_tests {
         compiler.compile().unwrap()
     }
 
-    /// G2, the headline: two launches that differ only in the proxy token and
-    /// the memory packet must hand the provider the same system bytes.
-    ///
-    /// The proxy token is two fresh UUIDs on every Bridge process start and the
-    /// packet is re-ranked on every memory edit, so while both were compiled
-    /// into the prompt, a native resume after a restart differed by a few bytes
-    /// at the head of the provider's prefix cache and re-wrote the whole
-    /// conversation. They ride in the turn frame now, and the compiled prompt
-    /// cannot see them at all.
     #[test]
     fn a_restarted_launch_compiles_the_same_system_bytes() {
         let db = store::open(Path::new(":memory:")).unwrap();
         let configured = "Repository-specific rule";
 
-        // What two consecutive Bridge processes would build for one session.
         let first_launch = session_context::build(
             "Authorize the call with the request header `x-bridge-proxy-auth: aaaa`.",
             Some("[a1] preference: prefers tabs"),
@@ -579,8 +511,6 @@ mod prompt_section_tests {
             }
         }
 
-        // Nothing the launch is handed can move those bytes, so compiling
-        // again in the second "process" is the same string.
         let orchestrator_stack =
             prompt_sections::resolve(&db, prompts::PromptTarget::Orchestrator, 0).unwrap();
         assert_eq!(
@@ -590,8 +520,6 @@ mod prompt_section_tests {
             compiled[0].as_str()
         );
 
-        // And the frame that does carry them is a separate string with its own
-        // identity, which is what the delivery ledger compares on.
         assert!(first_launch.text().contains("x-bridge-proxy-auth"));
         assert!(first_launch.text().contains("prefers tabs"));
     }
@@ -607,15 +535,11 @@ mod prompt_section_tests {
         let without = compile_session_prompt(&stack, configured, None).unwrap();
 
         assert!(with_context.instructions().contains("restoration_context"));
-        // Sections serialize as JSON, so newlines arrive escaped; a phrase
-        // proves the projected text itself made it into the instructions.
         assert!(with_context
             .instructions()
             .contains("stored history, not native provider resume"));
         assert!(with_context.instructions().contains("we decided to change src/app.ts"));
         assert!(!without.instructions().contains("restoration_context"));
-        // Restoration context is a variable section: it must ride beside the
-        // stable prefix, never move its bytes.
         assert_eq!(
             with_context.metadata.prefix_hash,
             without.metadata.prefix_hash
@@ -633,7 +557,6 @@ mod prompt_section_tests {
         db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Kyoto','Task','bridge/task','/tmp/reuse-ws','idle','now')", []).unwrap();
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('chat','w','codex','Chat','idle','reported')", []).unwrap();
 
-        // A session's first launch has nothing to carry over from.
         assert_eq!(root_chat_reuse_marker(&db, "chat", "codex"), "not_applicable");
 
         let mut compilation = PromptCompilationRecord {
@@ -661,14 +584,9 @@ mod prompt_section_tests {
         };
         store::record_prompt_compilation(&db, &compilation).unwrap();
 
-        // Relaunching on the same harness — including a same-harness model
-        // switch — can reuse the prefix.
         assert_eq!(root_chat_reuse_marker(&db, "chat", "codex"), "same_harness");
-        // Switching harness cannot, and that is exactly what the literal used
-        // to hide.
         assert_eq!(root_chat_reuse_marker(&db, "chat", "claude"), "incompatible");
 
-        // The newest compilation is the one that counts, not the first.
         compilation.prefix_id = "bridge-prompt-v1-b".into();
         compilation.harness = "claude".into();
         store::record_prompt_compilation(&db, &compilation).unwrap();
@@ -924,9 +842,6 @@ mod prompt_section_tests {
             .contains("All Bridge-stable orchestrator sections are deleted"));
     }
 
-    /// Provider launch has no fakeable persistence seam. Execute its actual
-    /// binding statements, so both root launch paths and direct-chat launch
-    /// retain the same atomic pressure reset without a duplicate test query.
     #[test]
     fn provider_launch_retires_pressure_only_when_thread_or_selection_changes() {
         let statements = include_str!("live_turn.rs")
@@ -1056,14 +971,6 @@ pub fn persist_prompt_compilation(
     )
 }
 
-/// Whether a root chat's stable prefix carries over from its own last launch.
-///
-/// `cross_harness_reuse_marker` answers this for a worker by comparing against
-/// its parent session. A root chat has no parent, and passing the literal
-/// `not_applicable` made every harness switch on a live chat invisible in the
-/// ledger. The comparison that means something for a root chat is against its
-/// own previous compilation, which is still the newest row here because the
-/// caller resolves this before recording the new one.
 fn root_chat_reuse_marker(db: &Connection, session_id: &str, harness: &str) -> &'static str {
     match db
         .query_row(
@@ -1118,9 +1025,6 @@ fn select_start_model(
                 ))
             });
     }
-    // Some providers publish their catalog only after session/new. Passing None
-    // lets that first user-owned session use the provider's default; discovery
-    // must not create a session or invent a model identifier to break the cycle.
     if descriptor.models.is_empty() {
         return Ok(None);
     }
@@ -1191,10 +1095,6 @@ mod start_model_tests {
     }
 }
 
-/// The extra account a root chat signs in with, made ready to launch
-/// (`provider_accounts`). `None` is the user's own login. A chat whose account
-/// was removed from Settings, or has no key yet, is refused with a message
-/// that names it, rather than quietly billed to another login.
 fn prepare_account_for(
     core: &BridgeCore,
     adapter_id: &str,
@@ -1213,8 +1113,6 @@ fn prepare_account_for(
             None => agent_config::account(&db, adapter_id, id)?,
         }
     };
-    // Off the database lock: a shadow home or data overlay is linked on disk,
-    // and a key is read from the Keychain.
     match env_var {
         Some((label, variable, overrides)) => crate::provider_accounts::prepare_env_var_launch(
             adapter_id,
@@ -1316,11 +1214,6 @@ mod account_launch_tests {
     }
 }
 
-/// The newest session of the workspace and harness that start_session may
-/// launch again. A session with a parent or a worker runtime never qualifies:
-/// this launcher would drop the authority of a worker and clear its depth.
-/// An aside with a pending native fork does not qualify either: a resume would
-/// write to the conversation of its source.
 fn reusable_workspace_session(db: &Connection, workspace_id: &str, harness: &str) -> Option<(String, Option<String>)> {
     db.query_row(
         "SELECT id,provider_session_id FROM sessions
@@ -1347,8 +1240,6 @@ pub fn start_session(
     let workspace_operation = state.workspace_operation(&workspace_id);
     let _workspace_operation = crate::runtime::lock_operation(&workspace_operation);
     crate::project_archive::refuse_if_archived(&state.db.lock().unwrap(), &workspace_id)?;
-    // An explicit chat choice wins. Without one, the persisted Standard
-    // orchestrator profile remains the default.
     let selection = if let Some(harness) = harness {
         let adapter_id = store::harness_name(&harness).into_owned();
         let db = state.db.lock().unwrap();
@@ -1412,14 +1303,8 @@ pub fn start_session(
         None
     };
     drop(db);
-    // Exclusive with model switches (and other starts) on this session for
-    // the rest of the launch flow.
     let _lifecycle = state.claim_session_lifecycle(&session_id, "session start")?;
     ensure_session_not_archived(core, &session_id)?;
-    // Which backend may serve this session, decided before anything is spawned
-    // so a changed one is refused rather than silently substituted. `adapter_id`
-    // stays the agent — it is what `sessions.harness` records — and `dispatch_id`
-    // is the registry key the chosen backend runs under.
     let launch_plan = {
         let db = state.db.lock().unwrap();
         backend_binding::plan_launch(
@@ -1436,9 +1321,6 @@ pub fn start_session(
         dispatch_id,
         crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), &session_id)?,
     );
-    // A new session has no row yet. The insert below writes it with no parent
-    // and no worker runtime, so it is a top-level chat.
-    // For an existing row, read its current state again for the launch settings.
     let interactive = existing.is_none() || crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), &session_id)?;
     let path = path.filter(|value| !value.is_empty()).unwrap_or_else(|| {
         state
@@ -1455,10 +1337,6 @@ pub fn start_session(
             crate::auto_run::session_prompt_section(&db, &session_id),
         )
     };
-    // Neither the capability contract nor the memory packet is compiled any
-    // more, so this is the prompt a hot process was launched with and the one
-    // a cold launch will deliver. The volatile pair is built past the early
-    // return, where it becomes the session-context frame.
     let hot_check_prompt = compile_orchestrator_prompt_with_auto(
         &prompt_stack,
         &configured_prompt,
@@ -1525,11 +1403,6 @@ pub fn start_session(
         )?;
     }
 
-    // Past the hot return: this call is really going to start a process, so the
-    // volatile pair is built now rather than for a hot process that is never
-    // sent one.
-    // Before the inventory: an account launch shares the capability set into
-    // the account's folder, and the inventory names that folder.
     let account_launch = launch_account(state, &session_id, adapter_id)?;
     let capability_summary = with_routing_inventory(
         state,
@@ -1539,8 +1412,6 @@ pub fn start_session(
     let orchestrator_prompt = hot_check_prompt;
     let orchestrator_instructions = orchestrator_prompt.instructions().to_owned();
 
-    // The orchestrator is depth 0. It gets the routing briefing plus the shared
-    // delegation protocol so it can spawn workers itself.
     let plan = restoration::select_plan(
         false,
         stored_provider_id.as_deref(),
@@ -1581,8 +1452,6 @@ pub fn start_session(
         })
         .transpose()?;
     let (mut started, restoration_mode, resume_eligibility) = match plan {
-        // Aside creation leaves the fork instruction on the head; a workspace
-        // orchestrator never carries one, so this plan cannot be selected here.
         restoration::RestorationPlan::NativeFork => {
             unreachable!("orchestrator sessions never request a native fork")
         }
@@ -1735,7 +1604,6 @@ pub fn start_session(
             ],
         )?;
     }
-    // The row exists now, so the binding has somewhere to live.
     launch_plan.commit(&db, &session_id)?;
     if let Err(error) = persist_prompt_compilation(
         &db,
@@ -1770,8 +1638,6 @@ pub fn start_session(
         resume_eligibility,
         Some(&thread_id),
     )?;
-    // The thread this launch actually got is what decides whether the frame is
-    // owed: a resume onto the same thread already holds it, a fresh one cannot.
     state
         .session_context
         .lock()
@@ -1801,8 +1667,6 @@ pub fn start_session(
             restoration_mode.as_str()
         ),
     )?;
-    // start_session only launches orchestrator sessions; direct chats use
-    // start_chat, which has its own harness-aware gate.
     let is_orchestrator = session_label == orchestrator::SESSION_LABEL;
     if is_orchestrator {
         let context = orchestrator_context_event(
@@ -1817,8 +1681,6 @@ pub fn start_session(
             &serde_json::json!({"adapter": adapter_id, "hidden": true}),
         );
     }
-    // A fresh start after a failed resume has a new provider session, so it
-    // gets no usage seed.
     let mut usage_replay = if restoration_mode == RestorationMode::Native {
         native_resume_usage(&db, &state.adapter_registry, adapter_id, &session_id, &thread_id)
     } else {
@@ -1830,8 +1692,6 @@ pub fn start_session(
             persist_startup_message(state, adapter_id, &session_id, message)?;
         }
     }
-    // This launch carries no tool choice. With no entry, a stored choice
-    // makes the next send relaunch through `start_chat`.
     crate::tool_selection::forget_applied(state, &session_id);
     state
         .adapters
@@ -1854,23 +1714,13 @@ pub fn start_session(
     store::state(&state.db.lock().unwrap())
 }
 
-/// Start (or hot-return) a session by id. A `direct` chat runs the stored
-/// harness/model with no briefing; an `orchestrator` session runs codex with the
-/// routing briefing + delegation protocol (workers enabled via the reader gate).
 pub fn start_chat(core: &Arc<BridgeCore>, session_id: String) -> Result<BridgeState, BridgeError> {
     let state = core;
-    // Exclusive with model switches (and other starts) on this session: the
-    // switch flow tears the adapter down across an await, and a start
-    // interleaving into that window would be orphaned by its commit.
     let _lifecycle = state.claim_session_lifecycle(&session_id, "session start")?;
     start_chat_claimed(core, session_id.clone())?;
-    // Built after the launch, for the caller that shows it. Internal starts
-    // (a resume for a send, a continuation) call `launch_chat` and never pay
-    // for a state they would drop.
     core.state_snapshot()
 }
 
-/// Start (or hot-return) a chat and return only that session for the app.
 pub fn start_chat_session(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -1886,24 +1736,14 @@ pub fn start_chat_session(
     })
 }
 
-/// [`start_chat`] without the app state: for callers that only need the
-/// runtime running.
 pub fn launch_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
     let _lifecycle = core.claim_session_lifecycle(session_id, "session start")?;
     start_chat_claimed(core, session_id.to_owned())
 }
 
-/// Where one cold chat launch spent its time before the provider process
-/// existed, and what it did after.
-///
-/// `SessionStartup` says when the provider was reached; this says what the
-/// invoke did around that, which is where a launch can actually be made
-/// faster. Each mark is a boundary this call crossed. Every launch leaves a
-/// `latency.launch` ledger row; `BRIDGE_LAUNCH_TIMING=1` also prints it.
 struct LaunchTiming {
     print: bool,
     marks: crate::latency::Marks,
-    /// What became of a warm process at this start, when there was one.
     prewarm: Option<crate::chat_prewarm::PrewarmReport>,
 }
 
@@ -1933,16 +1773,8 @@ impl LaunchTiming {
     }
 }
 
-/// The refusal of a generic chat launcher for a Bridge worker.
 const WORKER_START_REFUSAL: &str = "This is a worker; it resumes through its orchestrator, not from here.";
 
-/// What a start reports when the chat's folder is, or sits inside, a worktree
-/// Bridge recorded, and that worktree is gone and was not restored. `None` for
-/// any other folder, which may be created as before: the chat's own scratch
-/// folder, a missing subfolder of a worktree that is still there, or a folder
-/// Bridge never recorded as a worktree. A workspace row alone is not proof a
-/// worktree ever existed there. The branch comes from the worktree record, then
-/// from the chat's workspace.
 fn missing_project_folder(
     core: &BridgeCore,
     session_id: &str,
@@ -1974,7 +1806,6 @@ fn missing_project_folder(
     Some(crate::WorktreeMissing { path: cwd.to_owned(), branch })
 }
 
-/// The stored inputs of one chat launch: its session row and its head.
 #[derive(Debug, Clone)]
 struct LaunchRow {
     harness: String,
@@ -1982,22 +1813,13 @@ struct LaunchRow {
     model: Option<String>,
     cwd: Option<String>,
     workspace_id: Option<String>,
-    /// Never empty: an empty stored id is not a thread to resume, and treating
-    /// it as one would send `""` to `registry.resume` under the native plan.
     provider_id: Option<String>,
     effort: Option<String>,
     head_mode: Option<String>,
     purpose: Option<String>,
-    /// A draft's launch facts, which a stored chat's launch reads by session
-    /// id: its access, account, speed and first tool choice. `None` for a
-    /// stored chat, whose launch reads them exactly as it always has.
     draft: Option<DraftFacts>,
 }
 
-/// What a new chat's launch reads from rows that a draft does not have yet.
-/// The created chat's rows will hold these same values: the create writes
-/// the access snapshot, the account and the first tool choice, and the app
-/// applies the speed right after it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DraftFacts {
     pub(crate) access: bridge_protocol::messages::ChatAccess,
@@ -2030,9 +1852,6 @@ impl LaunchRow {
     }
 }
 
-/// What a chat launch derives from its row before the hot check: where it
-/// dispatches, under which authority, on which model and effort, and the
-/// prompt it would be sent.
 struct ChatLaunch {
     launch_plan: backend_binding::LaunchPlan,
     dispatch_id: String,
@@ -2048,16 +1867,10 @@ struct ChatLaunch {
     prompt_stack: prompt_sections::ResolvedPromptStack,
     has_prior_history: bool,
     checkpoint_context: Option<String>,
-    /// The Auto mode section, compiled into every prompt this launch sends.
     auto_section: Option<String>,
-    /// Compiled without restoration context: what a running process was
-    /// launched with, and what a cold launch delivers unless it restores.
     hot_check_prompt: prompt_compiler::CompiledPrompt,
 }
 
-/// Derive a chat launch from its row, under the workspace lock, after its
-/// folder exists. Refuses a disabled harness. Starts and stops nothing; the
-/// only writes are the model-pin fallback events of the model resolution.
 fn derive_chat_launch(
     state: &Arc<BridgeCore>,
     session_id: &str,
@@ -2071,8 +1884,6 @@ fn derive_chat_launch(
             "{adapter_id} is disabled in Settings"
         )));
     }
-    // Same rule as the orchestrator launch: decide the backend before spawning,
-    // dispatch through it, and record it once the row is updated.
     let launch_plan = {
         let db = state.db.lock().unwrap();
         backend_binding::plan_launch(
@@ -2084,21 +1895,14 @@ fn derive_chat_launch(
         )?
     };
     let dispatch_id = launch_plan.adapter_id.clone();
-    // A workflow run carries its own authority, compiled from the revision it
-    // runs, never the chat defaults: a run with no built-in tools starts under
-    // a briefing-mode policy, a worktree run under the Isolated write mode.
     let is_workflow = row.kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
     let workflow_policy = if is_workflow {
         crate::workflow_run::policy_for_session(&state.db.lock().unwrap(), session_id)?
     } else {
         None
     };
-    // A draft is a top-level chat with its access snapshot in hand; a stored
-    // chat reads both by its id.
     let (root_write_mode, interactive, scoped_settings) = match &row.draft {
         Some(draft) => (
-            // Clamped as the stored chat's mode is, so the warm launch and the
-            // chat's own cold launch agree on it.
             clamp_root_write_mode(
                 &state.adapter_registry,
                 &dispatch_id,
@@ -2115,7 +1919,6 @@ fn derive_chat_launch(
                     crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), session_id)?;
                 clamp_root_write_mode(&state.adapter_registry, &dispatch_id, mode)
             };
-            // Read the current row again for the launch settings after the workspace lock.
             let interactive = !is_workflow && crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), session_id)?;
             let scoped_settings = crate::chat_defaults::validate_launch(&state.db.lock().unwrap(), &state.adapter_registry, session_id, adapter_id, row.model.as_deref(), row.effort.as_deref())?;
             (root_write_mode, interactive, scoped_settings)
@@ -2136,9 +1939,6 @@ fn derive_chat_launch(
     let (configured_prompt, prompt_stack) = chat_prompt_stack(state, adapter_id, is_orchestrator)?;
     let (has_prior_history, checkpoint_context) = prior_history(state, session_id)?;
     let auto_section = crate::auto_run::session_prompt_section(&state.db.lock().unwrap(), session_id);
-    // Compiled without restoration context first, on purpose: the hot check and
-    // its early-return audit must describe what the already-running process was
-    // actually launched with, not what a future cold start would deliver.
     let hot_check_prompt = compile_chat_prompt(
         is_orchestrator,
         is_workflow,
@@ -2148,8 +1948,6 @@ fn derive_chat_launch(
         row.purpose.as_deref(),
         auto_section.as_deref(),
     )?;
-    // The effort is settled here, from the same settings as the model; only a
-    // cold launch reads it.
     let configured_effort = configured_harness
         .and_then(|config| config.effort)
         .map(|value| value.as_str().to_owned());
@@ -2176,8 +1974,6 @@ fn derive_chat_launch(
     })
 }
 
-/// The configured prompt and the prompt sections a chat of this kind is
-/// compiled from.
 fn chat_prompt_stack(
     state: &Arc<BridgeCore>,
     adapter_id: &str,
@@ -2197,9 +1993,6 @@ fn chat_prompt_stack(
     Ok((configured_prompt, prompt_sections::resolve(&db, target, 0)?))
 }
 
-/// The prompt of a chat launch, by its kind: the one compile both the hot
-/// check and a restoring cold launch go through, so Auto mode's section is in
-/// both, and in a warm launch's prefix hash.
 fn compile_chat_prompt(
     is_orchestrator: bool,
     is_workflow: bool,
@@ -2218,12 +2011,6 @@ fn compile_chat_prompt(
     }
 }
 
-/// Whether the chat has stored history, and its checkpoint context when it
-/// does. A chat with stored history but no resumable provider thread (the
-/// state a model or harness switch leaves behind) must not start empty: the
-/// active branch is projected now, exactly like start_session does, so the
-/// cold path can inject it as labelled restoration context instead of
-/// dropping it.
 fn prior_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<(bool, Option<String>), BridgeError> {
     let has_prior_history = {
         let db = state.db.lock().unwrap();
@@ -2241,8 +2028,6 @@ fn prior_history(state: &Arc<BridgeCore>, session_id: &str) -> Result<(bool, Opt
     Ok((has_prior_history, checkpoint_context))
 }
 
-/// The model of a chat launch whose settings were not validated as a scoped
-/// pair: the row's pin, else the harness default, else the tier default.
 fn resolve_chat_model(
     state: &Arc<BridgeCore>,
     session_id: &str,
@@ -2254,9 +2039,6 @@ fn resolve_chat_model(
     pinned
         .filter(|value| !value.is_empty())
         .cloned()
-        // A pinned model that has dropped out of the live catalogue resolves to
-        // the tier default instead of failing the session start with a raw
-        // provider "unknown model" error.
         .map(|requested| {
             match state
                 .adapter_registry
@@ -2275,17 +2057,12 @@ fn resolve_chat_model(
                     }
                     resolution.actual_model
                 }
-                // No registered adapter to resolve against: keep the pin and let
-                // the adapter decide, exactly as before.
                 Err(_) => requested,
             }
         })
         .or_else(|| {
             let requested = configured_harness
                 .and_then(|config| config.default_model.as_ref())?;
-            // Settings can outlive the discovered catalogue. Only apply their
-            // default when it resolves against the current models; otherwise
-            // leave an unpinned cold start to the provider's own default.
             let resolution = state
                 .adapter_registry
                 .resolve_pinned_model(adapter_id, requested)
@@ -2311,9 +2088,6 @@ fn resolve_chat_model(
         })
 }
 
-/// The components of a chat launch's fingerprint that the core decides,
-/// beside the adapter's own: the backend it dispatches to, the compiled
-/// prompt's stable prefix, and the `bridge` server's tool listing.
 fn add_core_components(
     fingerprint: &mut adapters::LaunchFingerprint,
     dispatch_id: &str,
@@ -2328,19 +2102,12 @@ fn add_core_components(
     fingerprint.insert(crate::chat_prewarm::CHAT_TOOLS, chat_tools);
 }
 
-/// Build and spawn the warm launch of a draft under its reserved id: the same
-/// derivation a cold start of the chat the draft creates will run, fed by the
-/// draft instead of rows, then the registry's warm verb. Writes no row and no
-/// event. `None` when the launch cannot be warmed: a harness with no warm
-/// verb, or a launch that is not a fresh top-level chat.
 pub(crate) fn prewarm_chat_launch(
     core: &Arc<BridgeCore>,
     reserved_id: &str,
     draft: &crate::chat_prewarm::DraftLaunch,
 ) -> Result<Option<crate::chat_prewarm::WarmLaunch>, BridgeError> {
     let scratch_dir = core.chat_scratch_dir(reserved_id);
-    // Where the create will put the chat: its workspace folder, else its
-    // scratch folder, named by its id.
     let cwd = draft
         .workspace_path
         .clone()
@@ -2404,9 +2171,6 @@ pub(crate) fn prewarm_chat_launch(
     launched
 }
 
-/// The points of an adoption where a crash could land, for the orphan
-/// recovery test: before the row claims the warm process, between the claim
-/// and the removal of its ledger file, and after.
 #[cfg(test)]
 pub(crate) mod adoption_points {
     use std::cell::RefCell;
@@ -2417,7 +2181,6 @@ pub(crate) mod adoption_points {
         static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
     }
 
-    /// Call `observer` at each point of the adoptions this thread runs.
     pub(crate) fn observe(observer: impl FnMut(&'static str, &rusqlite::Connection, &str) + 'static) {
         OBSERVER.with(|slot| *slot.borrow_mut() = Some(Box::new(observer)));
     }
@@ -2435,9 +2198,6 @@ pub(crate) mod adoption_points {
     }
 }
 
-/// Adopt `candidate` when the launch `request` would make has exactly its
-/// fingerprint; otherwise stop it. Returns the adopted launch and its ledger
-/// entry, or `None` for a cold launch. Records the outcome on `timing`.
 fn adopt_warm_launch(
     state: &Arc<BridgeCore>,
     candidate: crate::chat_prewarm::Candidate,
@@ -2471,22 +2231,12 @@ fn adopt_warm_launch(
     None
 }
 
-/// What a cold launch settles after the hot return: the account it signs in
-/// with, its speed tier and its tool launch.
 struct LaunchSettings {
     account: Option<crate::provider_accounts::AccountLaunch>,
-    /// The chat's own speed tier. The registry drops one the launch model
-    /// does not list, so a stale choice never reaches the provider.
     speed: Option<String>,
-    /// The tool choice of the chat, which travels beside each request.
-    /// Workers, briefings and workflows launch with none.
     tools: Option<crate::tool_selection::ToolLaunch>,
 }
 
-/// Settle a launch's account, speed and tool launch: read by session id for a
-/// stored chat, taken from the draft for a warm launch. Called past the hot
-/// return only, so a hot send never pays for the account preparation (which
-/// links folders and reads the Keychain).
 fn launch_settings(
     state: &Arc<BridgeCore>,
     session_id: &str,
@@ -2517,7 +2267,6 @@ fn launch_settings(
     Ok(LaunchSettings { account, speed: draft.speed.clone(), tools })
 }
 
-/// The caller owns the session lifecycle across a cancellation and continuation.
 fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), BridgeError> {
     let state = core;
     let mut timing = LaunchTiming::start();
@@ -2525,21 +2274,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     let row = LaunchRow::read(&state.db.lock().unwrap(), &session_id)?;
     let kind = row.kind.clone();
     let workspace_id = row.workspace_id.clone();
-    // The one lifecycle entry point every start path reaches, including the
-    // composer's implicit resume-for-send — so this is where "imported
-    // history cannot resume a foreign provider session" has to live. A copy
-    // on `api::start_chat` alone is not enough: `resume_for_send` calls this
-    // function directly, bypassing that wrapper entirely.
     if kind == "imported" {
         return Err(BridgeError::Invalid(
             "Imported history cannot resume a foreign provider session. Start a fresh Bridge conversation explicitly instead."
                 .into(),
         ));
     }
-    // A Bridge worker starts only through its orchestrator, inside its pool
-    // reservation and with its sandbox and write scope. This launcher would
-    // drop all three and set its depth to 0. The check comes before the
-    // workspace lock, a process stop or a row update.
     if !crate::chat_defaults::is_top_level_chat(&state.db.lock().unwrap(), &session_id)? {
         return Err(BridgeError::Invalid(WORKER_START_REFUSAL.into()));
     }
@@ -2573,19 +2313,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             })
         }
     };
-    // A reclaimed worktree is restored from its recorded branch before the
-    // directory is created, or `create_dir_all` would hand the provider an empty
-    // non-repository where its project used to be. A chat in a subfolder
-    // restores the worktree that holds it.
     let checkout = if Path::new(&cwd).is_dir() {
         None
     } else {
         worktree_registry::record_containing(&state.db.lock().unwrap(), Path::new(&cwd)).map(|record| record.path)
     };
     worktree_registry::restore_if_reclaimed(&state.db, Path::new(checkout.as_deref().unwrap_or(&cwd)));
-    // Still gone: only a chat with no project gets its folder created. Any
-    // other chat is refused with the branch it was on, and nothing is created
-    // or changed on disk or in its worktree row.
     if !Path::new(&cwd).is_dir() {
         if let Some(missing) = missing_project_folder(state, &session_id, &cwd, workspace_id.as_deref()) {
             return Err(BridgeError::WorktreeMissing(missing));
@@ -2626,8 +2359,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
                 &hot_check_prompt,
             )
         });
-        // A saved tool choice applies at the next launch. The warm process
-        // keeps the revision that it launched with, so it stops here.
         let runs_the_stored_choice = !crate::tool_selection::stale(state, &session_id);
         if hot_prompt_compatible && runs_the_stored_choice {
             let db = state.db.lock().unwrap();
@@ -2674,19 +2405,9 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             adapters::ShutdownReason::Replaced,
         )?;
     }
-    // Past the hot return: this call is really going to start a process. The
-    // delivered prompt is compiled WITHOUT restoration context — the same bytes
-    // the hot check audited — because only the CheckpointRestored arms below
-    // deliver the projected variant. Native resume must not re-inject history
-   // its own thread already holds, and a Fresh start that claims no projection
-    // must not secretly carry one (the honesty rule `record_fidelity` reports
-    // by). One compilation serves both, like start_session's base prompt.
     timing.mark("prompt");
     let compiled_prompt = hot_check_prompt;
     let runtime_instructions = compiled_prompt.instructions().to_owned();
-    // Past the hot return, like start_session: a hot process is never sent a
-    // frame, so it must not have a packet built — and an audit written — for
-    // one.
     let LaunchSettings { account: account_launch, speed: chosen_speed, tools: tool_launch } =
         launch_settings(state, &session_id, adapter_id, draft.as_ref(), interactive, is_workflow || workflow_policy.is_some())?;
     let mut capability_summary = configured_capability_summary(&dispatch_id, &cwd, account_launch.as_ref());
@@ -2699,16 +2420,7 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     let launch_adapter_id = dispatch_id.clone();
     let launch_cwd = cwd.clone();
     let launch_model = chosen_model.clone();
-    // Same decision ladder as the orchestrator launch: native resume when the
-    // stored thread can be resumed, otherwise project the stored branch, and
-    // only a genuinely empty chat starts fresh. A `native_fork` head mode is
-    // the aside's explicit instruction to fork the stored thread instead of
-    // resuming it — resuming would continue the source conversation the aside
-    // must never write to, so the raw instruction is passed un-gated and the
-    // ladder vetoes plain resume for it in every branch.
     let head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
-    // An incognito chat's harness kept no thread to resume (see
-    // `crate::incognito`), so it always restores from Bridge's own copy.
     let native = !crate::incognito::is_incognito(&session_id);
     let plan = restoration::select_plan(
         false,
@@ -2718,12 +2430,8 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         checkpoint_context.is_some(),
         head_says_fork,
     );
-    // Only a fresh top-level chat with no history can adopt a warm process.
-    // Workers, briefings, connector runs and workflows never reach the slot.
     let may_adopt = interactive && !is_workflow && workflow_policy.is_none() && !has_prior_history;
     if plan != restoration::RestorationPlan::Fresh && interactive && !is_workflow && core.chat_prewarm.holds(&session_id) {
-        // The chat starts with history (a carry landed) or resumes: the warm
-        // process was launched fresh, so it cannot serve it.
         core.chat_prewarm.discard(state, &session_id);
         timing.prewarm = Some(crate::chat_prewarm::PrewarmReport {
             outcome: "mismatch",
@@ -2732,24 +2440,15 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             mismatch: vec!["history".into()],
         });
     }
-    // Narration for the cold path only: a hot return already left above, so
-    // every phase published here is a real launch boundary this call is
-    // actually about to cross.
     let on_startup_progress = |phase: adapters::StartupPhase| {
         state.events.publish(CoreEvent::SessionStartup {
             session_id: session_id.clone(),
             phase,
         });
     };
-    // A Codex workflow step launches with every connector off: Codex cannot
-    // hold a run to granted tools, so it is held to none, and the adapter
-    // checks that before the step works. Not a chat choice, so it is never
-    // recorded as one.
     let workflow_isolation =
         (is_workflow && adapter_id == "codex").then(|| crate::tool_selection::ToolLaunch::connectors_off(adapter_id));
     let adapter_tools = workflow_isolation.as_ref().or(tool_launch.as_ref());
-    // The effective set of this launch, compared with the set of the last
-    // change event of the chat.
     let tool_record = crate::tool_selection::LaunchRecord::read(
         &*state.try_db()?,
         &session_id,
@@ -2778,8 +2477,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         )
         .map_err(|error| crate::tool_selection::explain_launch_error(tool_launch.as_ref(), error))
     };
-    // Kept whole, not just its text: a checkpoint-restored start records this
-    // prompt in the ledger, so the ledger shows the handoff it actually sent.
     let checkpoint_prompt = checkpoint_context
         .as_deref()
         .map(|context| {
@@ -2797,9 +2494,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     let checkpoint_instructions = checkpoint_prompt
         .as_ref()
         .map(|prompt| prompt.instructions().to_owned());
-    // An adopted warm process's ledger entry. Dropped only once the chat row
-    // claims the process, so a crash at any point leaves it covered by one
-    // boot recovery or the other.
     let mut warm_ledger: Option<crate::process_ledger::LaunchGuard> = None;
     let (mut started, mode, eligibility) = match plan {
         restoration::RestorationPlan::NativeFork => {
@@ -2826,10 +2520,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
                 },
                 adapter_tools,
             ) {
-                // The fork IS the aside's own thread from here: the runtime
-                // hands back the new forked thread id, which the persistence
-                // below stores as this session's provider session, so the
-                // source conversation is never resumed or appended to.
                 Ok(started) => (started, RestorationMode::Native, ResumeEligibility::Native),
                 Err(error) => {
                     let db = state.db.lock().unwrap();
@@ -2904,13 +2594,8 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
                 Err(error) => {
                     let db = state.db.lock().unwrap();
                     restoration::record_resume_failed(&db, &session_id, &error.to_string())?;
-                    // A thread that will not resume is gone for good: no later
-                    // switch may plan a return onto it.
                     crate::provider_threads::forget(&db, &session_id, provider)?;
                     drop(db);
-                    // A changed tool set keeps the thread. A fork or a fresh
-                    // start would leave the conversation that the person
-                    // continues.
                     if tool_record.keeps_the_thread_on_failure() {
                         fail_a_kept_thread(state, &session_id)?;
                         return Err(crate::tool_selection::kept_thread_error(tool_launch.as_ref(), tool_record.last_all_on(), error));
@@ -3027,7 +2712,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         restoration::RestorationPlan::Hot => unreachable!("hot sessions returned above"),
     };
     timing.mark("spawn");
-    // The event and the applied entry follow the set that the launch applied.
     let tool_record = tool_record.after_launch(started.skills_dropped);
     let thread_id = started.runtime.provider_session_id().to_owned();
     let current_turn = started.runtime.current_turn();
@@ -3035,9 +2719,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     let reader = started.reader;
     let started_at = Utc::now().to_rfc3339();
     let mut usage_replay = None;
-    // A switch that came back to this thread owes it what was said in this
-    // chat while it ran elsewhere: once, beside the next message. Any other
-    // start projects stored history instead, which already covers it.
     let returned_to = (mode == RestorationMode::Native)
         .then_some(provider_id.as_deref())
         .flatten();
@@ -3056,17 +2737,7 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     );
     {
         let db = state.db.lock().unwrap();
-        // The change event of a tool set commits with the row of the launch
-        // that applied it.
         let transaction = db.unchecked_transaction()?;
-        // `ready`, not `working`: the provider is up and nothing is running yet.
-        // Claiming `working` here was a lie about a turn that did not exist, and
-        // `turn_is_active` reads that as a turn in flight — so on any provider
-        // that cannot take input mid-turn, the session's very first message was
-        // queued for a phase boundary no turn would ever produce. Bridge already
-        // encodes this invariant from the other side: boot reconciliation clears
-        // `active_turn_id` for a `ready` session precisely because a ready
-        // session has no turn.
         if is_orchestrator {
             transaction.execute(
                 "UPDATE sessions SET context_usage_after_id=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 OR harness IS NOT ?6 THEN COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0) ELSE context_usage_after_id END,context_percent=CASE WHEN provider_session_id IS NOT ?3 OR model IS NOT ?4 OR harness IS NOT ?6 THEN NULL ELSE context_percent END,status=?9,started_at=?2,ended_at=NULL,stop_reason=NULL,provider_session_id=?3,active_turn_id=NULL,metric_source='reported',model=?4,cwd=?5,harness=?6,requested_tier=?7,label=?8,depth=0 WHERE id=?1",
@@ -3098,9 +2769,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             },
             mode,
             root_chat_reuse_marker(&db, &session_id, adapter_id),
-            // A checkpoint-restored start was sent the handoff: record that
-            // prompt, so the ledger's variable bytes are what actually went.
-            // Its stable prefix is the same, so the hot check is unaffected.
             match (mode, checkpoint_prompt.as_ref()) {
                 (RestorationMode::CheckpointRestored, Some(prompt)) => prompt,
                 _ => &compiled_prompt,
@@ -3133,29 +2801,20 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         if adopted {
             adoption_points::at("claimed", &db, &session_id);
         }
-        // The row claims the process now: the ledger entry can go.
         drop(warm_ledger.take());
         #[cfg(test)]
         if adopted {
             adoption_points::at("released", &db, &session_id);
         }
         restoration::set_head_state(&db, &session_id, mode, eligibility, Some(&thread_id))?;
-        // The thread this launch actually got is what decides whether the frame
-        // is owed: a resume onto the same thread already holds it, a fresh one
-        // cannot.
         state
             .session_context
             .lock()
             .unwrap()
             .arm(&session_id, &thread_id, launch_context);
-        // The return is settled whichever way the start went: a resumed thread
-        // now holds the delta's frame, and a fallback projected everything.
         if let Some(thread) = provider_id.as_deref() {
             crate::provider_threads::settle(&db, &session_id, thread)?;
         }
-        // Say how much of the conversation the new provider actually inherits.
-        // A fresh start over existing history is a projection, not a resume —
-        // the same honesty rule start_session records by.
         handoff::record_fidelity(
             &db,
             &session_id,
@@ -3201,8 +2860,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
                 &serde_json::json!({"adapter": adapter_id, "hidden": true}),
             );
         }
-        // A fork gets a new provider session, so only a native resume of the
-        // same session gets the usage seed.
         if plan == restoration::RestorationPlan::Native && mode == RestorationMode::Native {
             usage_replay = native_resume_usage(&db, &state.adapter_registry, adapter_id, &session_id, &thread_id);
         }
@@ -3212,8 +2869,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
             persist_startup_message(state, adapter_id, &session_id, message)?;
         }
     }
-    // Before the runtime is visible, so a send never finds a warm runtime with
-    // an old applied revision.
     crate::tool_selection::record_applied(state, &session_id, tool_record.applied(&thread_id, &started_at));
     state
         .adapters
@@ -3231,10 +2886,6 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
         reader,
         usage_replay,
     );
-    // Workspace open is the one place a network fetch is affordable, so the
-    // stale-base check runs against a freshly fetched ref here and against the
-    // last fetched ref everywhere else. Off the calling thread: the user should
-    // not wait on the network to see their session start.
     if is_orchestrator {
         let core = core.clone();
         let session_id = session_id.clone();
@@ -3282,8 +2933,6 @@ fn invalidate_reader_launch(core: &BridgeCore, session_id: &str) -> Result<(), B
          WHERE id=(SELECT workspace_id FROM sessions WHERE id=?1)",
         params![session_id],
     )?;
-    // Every caller stops this process next, and its reader no longer counts as
-    // current, so the reader's exit will not close what dies with it.
     let closed = crate::harness_subagents::close_with_process(&db, session_id);
     drop(db);
     for event in closed {
@@ -3325,14 +2974,8 @@ fn cleanup_reader_state(
         .unwrap()
         .get(session_id)
         .map(|runtime| runtime.provider_session_id().to_owned());
-    // Only drop normalization state for this provider session if this launch
-    // is still the current one. A concurrent native resume may have already
-    // pinned a new provider_session_id to the row; forgetting it now would
-    // wipe the new stream's normalization maps mid-flight.
     let is_current_launch =
         reader_launch_is_current(&db, session_id, launch_started_at, provider_session_id);
-    // Keep the guard until the state is gone. A new launch writes its row and
-    // its usage seed under the same guard, so this forget cannot clear them.
     if is_current_launch
         && !provider_session_id.is_empty()
         && active_provider.as_deref() != Some(provider_session_id)
@@ -3372,8 +3015,6 @@ fn stop_direct_session_after_reader_exit(db: &Connection, session_id: &str) {
     );
 }
 
-/// Drive one structured session's stdout: normalize every frame, then on exit
-/// mark the session stopped and unblock any parent that was waiting on it.
 fn spawn_reader_thread(
     core: Arc<BridgeCore>,
     session_id: String,
@@ -3395,12 +3036,7 @@ fn spawn_reader_thread(
             .ok()
             .flatten()
             .is_some();
-        // Seed a heartbeat so a session that never emits a single line still
-        // has a baseline the stall watchdogs can measure from.
         record_session_activity(&core, &session_id, tracks_worker);
-        // Set once this launch is observed serving a detached model-switch
-        // summary, so its exit skips live-session teardown even after the
-        // detached entry has been cleaned up.
         let mut was_detached = false;
         loop {
             let mut line = String::new();
@@ -3408,42 +3044,22 @@ fn spawn_reader_thread(
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let frame_timing = FrameTiming::received();
-                    // Check the gate without holding it across handler work:
-                    // handle_agent_value may complete a worker, which calls
-                    // deactivate_reader_launch and re-locks the same mutex.
                     let launch_active = *launch_gate.lock().unwrap();
                     if !launch_active {
                         break;
                     }
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) {
-                        // Codex answers app control as JSON-RPC responses in
-                        // Bridge's id namespace; they become the same frame.
                         let value = crate::apps::codex::translate(&value).unwrap_or(value);
                         if crate::apps::control::deliver(&session_id, &value) {
                             continue;
                         }
-                        // A provider's server-level heartbeat proves the process
-                        // is alive and nothing more. It must not count as turn
-                        // progress — the chat watchdog exists precisely for a
-                        // turn that is wedged behind a healthy heartbeat — and
-                        // it has no conversation content to hand the handler.
                         if agent::is_opencode_liveness_frame(&value) {
                             continue;
                         }
-                        // Every other line proves progress — refresh the
-                        // heartbeat before normalization so tool-run and
-                        // reasoning frames all count.
                         record_session_activity(&core, &session_id, tracks_worker);
-                        // The repeat of the last usage of a resumed Codex
-                        // thread makes no entry, no ledger row and no reading.
                         if !passes_usage_replay(&mut usage_replay, &value) {
                             continue;
                         }
-                        // A detached model-switch summary runtime shares this
-                        // session id with the incoming model. Its frames drive
-                        // only the checkpoint pipeline and must never reach the
-                        // live handler, which would write the shared row's turn
-                        // state out from under the new model.
                         if switch_summary::is_detached_launch(
                             &core,
                             &session_id,
@@ -3475,10 +3091,6 @@ fn spawn_reader_thread(
                 &launch_provider_session_id,
             )
         {
-            // This reader served a detached summary. Its exit is the outgoing
-            // provider going away, not the session ending: record the pending
-            // request's fate and forget it, but touch none of the shared row's
-            // live-session teardown.
             switch_summary::on_detached_reader_exit(
                 &core,
                 &session_id,
@@ -3508,9 +3120,6 @@ fn spawn_reader_thread(
             }
         }
         let state = core.clone();
-        // Keep the exited runtime long enough to ask it why it died — the
-        // exit status and stderr tail are the only real diagnostics a worker
-        // that never produced a typed result leaves behind.
         let exited_runtime = {
             let mut adapters = state.adapters.lock().unwrap();
             let is_this_launch = adapters.get(&session_id).is_some_and(|runtime| {
@@ -3530,8 +3139,6 @@ fn spawn_reader_thread(
                 tracks_worker,
                 &launch_started_at,
             );
-            // The runtime was already removed (likely by a replacement
-            // launch), but observers still need the workspace rollup refresh.
             let workspace: Option<String> = state
                 .db
                 .lock()
@@ -3553,9 +3160,6 @@ fn spawn_reader_thread(
             return;
         };
 
-        // Hold the database guard from generation check through all session
-        // mutations. A replacement launch either invalidates this generation
-        // first, or waits and then overwrites this launch's terminal state.
         let (workspace, auto_run_failed, auto_plan_failed) = {
             let db = state.db.lock().unwrap();
             let is_current_launch = reader_launch_is_current(
@@ -3591,14 +3195,11 @@ fn spawn_reader_thread(
                     |row| row.get(0),
                 )
                 .ok();
-            // Workers and chats alike: their provider children ended with them.
             let _ = crate::harness_subagents::interrupt_children(&db, &session_id);
             let mut auto_run_failed = None;
             let mut auto_plan_failed = None;
             if !is_worker {
                 stop_direct_session_after_reader_exit(&db, &session_id);
-                // The process ended under a run nobody stopped: no turn end
-                // will ever settle it, so it failed.
                 if !core.user_stop_requested.lock().unwrap().contains(&session_id) {
                     auto_run_failed = crate::auto_run::settle_turn(
                         &db,
@@ -3645,11 +3246,6 @@ fn spawn_reader_thread(
     });
 }
 
-/// The usage setup of a launch that resumed the provider session `thread_id`
-/// natively. A Claude process starts from the session totals of the newest
-/// stored usage of that session, before the first frame of the launch. A resumed Codex thread
-/// sends its last usage again, so the result keeps that usage to drop the
-/// repeat. Call it only when the launch kept the same provider session.
 fn native_resume_usage(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
@@ -3668,16 +3264,6 @@ fn native_resume_usage(
     CodexUsageReplay::from_usage_event(&usage_event, thread_id)
 }
 
-/// The stored payload of the newest `usage.updated` entry of the resumed
-/// provider session. The read looks at the 20 newest usage entries in the
-/// newest 5000 entries of the chat, so its cost has a cap. A launch calls it
-/// one time, never the frame path.
-///
-/// A Codex entry must name the thread in `threadId`. A Claude entry must name
-/// the session in `cumulative`. An older Claude entry with no `cumulative`
-/// fits only if the Claude `init` entry before it names the session. Only the
-/// newest such entry gets that check, so the launch does one more read at most.
-/// Bridge never subtracts the totals of a session that it cannot name.
 fn resume_usage_event(
     db: &Connection,
     session_id: &str,
@@ -3722,8 +3308,6 @@ fn resume_usage_event(
     None
 }
 
-/// The provider session of the newest Claude `init` entry before `sequence`,
-/// in the newest 5000 entries of the chat.
 fn claude_init_session(db: &Connection, session_id: &str, sequence: i64) -> Option<String> {
     db.query_row(
         "SELECT json_extract(payload,'$.data.session_id') FROM session_entries WHERE session_id=?1 AND kind='session.started' AND sequence<?2 AND sequence>(SELECT COALESCE(MAX(sequence),0)-5000 FROM session_entries WHERE session_id=?1) AND json_extract(payload,'$.providerMeta.adapter')='claude' AND json_extract(payload,'$.data.subtype')='init' ORDER BY sequence DESC LIMIT 1",
@@ -3734,8 +3318,6 @@ fn claude_init_session(db: &Connection, session_id: &str, sequence: i64) -> Opti
     .flatten()
 }
 
-/// The last usage of a resumed Codex thread. After `thread/resume`, Codex
-/// sends the usage of the last turn again. That repeat is no new usage.
 struct CodexUsageReplay {
     thread_id: String,
     turn_id: String,
@@ -3743,9 +3325,6 @@ struct CodexUsageReplay {
 }
 
 impl CodexUsageReplay {
-    /// The seed of a native resume of `thread_id`, from the stored payload of
-    /// the newest `usage.updated` entry of that thread. An entry of another
-    /// adapter gives nothing.
     fn from_usage_event(usage_event: &serde_json::Value, thread_id: &str) -> Option<Self> {
         if usage_event.pointer("/providerMeta/adapter").and_then(serde_json::Value::as_str) != Some("codex") {
             return None;
@@ -3759,9 +3338,6 @@ impl CodexUsageReplay {
     }
 }
 
-/// False for a root usage frame with the turn id and the `tokenUsage` of the
-/// seed. The first root `turn/started` retires the seed, so each later frame
-/// passes. The check reads memory only.
 fn passes_usage_replay(seed: &mut Option<CodexUsageReplay>, frame: &serde_json::Value) -> bool {
     let Some(replay) = seed.as_ref() else {
         return true;
@@ -3820,8 +3396,6 @@ pub fn agent_event_changes_bridge_state(event: &agent::NormalizedEvent) -> bool 
     ) || (event.kind == "error" && event.status.as_deref() == Some("failed"))
 }
 
-/// Opt-in, content-free live diagnostics. Durations share a native monotonic
-/// clock; the webview records its own durations and correlates by frameId.
 struct FrameTiming {
     id: String,
     received: std::time::Instant,
@@ -3852,16 +3426,10 @@ fn handle_agent_value_timed(
     expected_launch: Option<(&str, &str)>,
 ) {
     if crate::voice::handle_codex_notification(core, session_id, value) { return; }
-    // Codex account rate-limit frames (the reply to `account/rateLimits/read`
-    // and its rolling push) are subscription telemetry, not conversation. Route
-    // them straight to the ambient usage channel without persisting.
     if let Some(rate_limits) = codex_rate_limits_from_frame(value) {
         core.clone().publish_account_usage("codex", rate_limits);
         return;
     }
-    // Claude's measured window, read by the sidecar after a turn. It is a
-    // gauge, not conversation: record it and refresh state, never the event
-    // log or the forest.
     if let Some(reading) = context_windows::reading_from_claude_frame(value) {
         let recorded = {
             let db = core.db.lock().unwrap();
@@ -3878,8 +3446,6 @@ fn handle_agent_value_timed(
         }
         return;
     }
-    // The sidecar's own account of a turn (sidecar/claude-agent/timing.mjs):
-    // a measurement, so it goes to the latency ledger, never the forest.
     if value.get("type").and_then(serde_json::Value::as_str) == Some("system")
         && value.get("subtype").and_then(serde_json::Value::as_str) == Some("bridge_timing")
     {
@@ -3897,8 +3463,6 @@ fn handle_agent_value_timed(
         );
         return;
     }
-    // The init frame of a Claude launch is the proof of its pending tool
-    // event. It goes to memory, so the end of the turn reads no history.
     if value.get("type").and_then(serde_json::Value::as_str) == Some("system")
         && value.get("subtype").and_then(serde_json::Value::as_str) == Some("init")
     {
@@ -3919,16 +3483,8 @@ fn handle_agent_value_timed(
     let mut prompt_control_turn = false;
     let mut prompt_feedback: Vec<(String, String, String)> = Vec::new();
     let mut prompt_approval_detail = None;
-    // A policy-granted approval is answered after the correctness lock, through
-    // the same call a human click makes. Holds the persisted sequence, which is
-    // the id `resolve_approval` answers by.
     let mut pending_auto_approvals = Vec::new();
-    // Workflow runs' asks Bridge decides itself (a repeat, a dry run, an
-    // always-allowed tool), resolved after the request row exists.
     let mut pending_workflow_decisions: Vec<(i64, crate::workflow_run::PermissionDecision)> = Vec::new();
-    // Child approvals and their resolutions are surfaced to the parent after the
-    // correctness lock is released, because reaching the parent's live runtime
-    // needs the adapter map.
     let mut pending_child_approval: Option<serde_json::Value> = None;
     let mut child_left_waiting: Option<&'static str> = None;
     let mut child_prompt_failed_proposal: Option<String> = None;
@@ -3936,16 +3492,9 @@ fn handle_agent_value_timed(
     let mut observed_root_limit: Option<provider_limit::ProviderLimit> = None;
     let mut turn_completed = false;
     let mut turn_failed = false;
-    // Set when a turn end names a turn other than the one running.
     let mut stale_turn = false;
-    // The text of a provider error in this frame. An early compaction attempt
-    // that fails keeps it.
     let mut provider_error: Option<String> = None;
-    // Set when a native boundary released the optimistic `working` mark a
-    // forwarded `/compact` wrote. The release's side effects run after the
-    // database guard is dropped, because draining takes the lock itself.
     let mut native_compaction_released = false;
-    // The early compaction receipt reads only the values above and below.
     let mut native_boundary: Option<crate::early_compaction::Boundary> = None;
     let early_receipt: Option<crate::early_compaction::Receipt>;
     let mut checkpoint_prompt_after_turn: Option<String> = None;
@@ -3954,7 +3503,6 @@ fn handle_agent_value_timed(
     let mut finish_checkpointing = false;
     let mut finish_requested_shutdown = false;
     let mut recover_compaction = false;
-    // The Auto run or planning turn this turn's end settled, published once the guard drops.
     let mut auto_run_settled = None;
     let mut auto_plan_settled = None;
     let bridge_state_changed;
@@ -3963,8 +3511,6 @@ fn handle_agent_value_timed(
         let lock_requested = std::time::Instant::now();
         let mut db = state.db.lock().unwrap();
         let mut db_wait_ms = lock_requested.elapsed().as_secs_f64() * 1000.0;
-        // Recheck after every acquisition: a stopped or replaced reader has
-        // no authority to persist this frame or apply its policy decisions.
         let reader_is_current = |db: &Connection| {
             !state.reader_launches.lock().unwrap().get(session_id)
                 .is_some_and(|gate| !*gate.lock().unwrap())
@@ -3987,21 +3533,14 @@ fn handle_agent_value_timed(
         else {
             return;
         };
-        // Ignore buffered provider frames once a worker is terminal. They must
-        // not revive session status or cause another result/repair cycle.
         if own_depth > 0 && db.query_row(
             "SELECT lifecycle_state IN ('completed','cancelled') FROM worker_runtime WHERE session_id=?1",
             params![session_id], |row| row.get::<_, bool>(0),
         ).unwrap_or(false) {
             return;
         }
-        // Direct chats are single-agent: no worker delegation and no auto-compaction.
         let is_direct = session_kind == "direct";
-        // The exact composer text is persisted locally at submission time.
-        // Provider echoes may include hidden user-role file context, so do not
-        // duplicate them into the visible conversation.
         let normalization_started = std::time::Instant::now();
-        // Only Codex needs the root thread stamped on; other frames are not copied.
         let mut frame = std::borrow::Cow::Borrowed(value);
         if adapter_id == "codex" {
             let root: Option<String> = db.query_row("SELECT provider_session_id FROM sessions WHERE id=?1", params![session_id], |r| r.get(0)).ok().flatten();
@@ -4046,9 +3585,6 @@ fn handle_agent_value_timed(
         }
         let repository_state = repository_state.as_ref().map(crate::repo_stamp::Prepared::value);
         let runtime_turn_id = current_turn.lock().unwrap().clone();
-        // Claude and other runtimes allocate a turn locally before receiving
-        // a provider start event. This Arc belongs to the checked reader
-        // generation, so it is also a trusted turn binding for host tools.
         if let Some(turn_id) = runtime_turn_id.as_deref() {
             let _ = db.execute(
                 "UPDATE sessions SET active_turn_id=?2 WHERE id=?1 AND active_turn_id IS NULL AND status IN ('working','waiting')",
@@ -4066,8 +3602,6 @@ fn handle_agent_value_timed(
                     .get(session_id)
                     .cloned()
             });
-        // A person's Stop of a background process: its exit reads `stopped`,
-        // and a refusal lands on the task's own row, in whichever chat has it.
         let (normalized, stop_failures) = crate::background_activity::settle_stop_frames(
             &db,
             &state.background_stops,
@@ -4080,8 +3614,6 @@ fn handle_agent_value_timed(
             }
             state.events.publish(CoreEvent::StateChanged);
         }
-        // Route before any root error/turn/control handling. Child prose is
-        // never interpreted as a Bridge delegation or prompt mutation.
         let mut root_events = Vec::new();
         for event in normalized {
             if event.kind == "usage.progress" && adapter_id == "claude" && session_kind == crate::workflow_run::WORKFLOW_SESSION_KIND {
@@ -4091,9 +3623,6 @@ fn handle_agent_value_timed(
                 continue;
             }
             if event.data.get("subagent").is_some() {
-                // Codex and OpenCode report a child's requests only on the
-                // child, so bill them to the chat that owns its process. The
-                // child's context window is its own: no reading for the parent.
                 if event.kind == "usage.updated" {
                     let _ = policy::record_provider_usage(
                         &db,
@@ -4122,18 +3651,6 @@ fn handle_agent_value_timed(
             } else { root_events.push(event); }
         }
         let mut normalized = root_events;
-        // Interrupting a provider to honor a user's Stop click routinely makes
-        // it emit an "error" frame (an aborted turn, a broken pipe, a non-zero
-        // exit) that looks identical to a genuine crash. That is not a failure
-        // to report — the user asked for exactly this — so once `stop_session`
-        // has flagged the session, swallow the error frames it provoked rather
-        // than let them fail the turn or render an error card. Codex and
-        // Claude both pair that error with a failed "turn.completed" sibling
-        // in the same frame; left in, its handler still flips the session
-        // (and workspace) back to "ready" as though the turn finished
-        // normally, undoing the "stopped" status `stop_session` already
-        // recorded synchronously. Drop that sibling too, so nothing here
-        // fights the stop.
         let stop_swallowed = normalized.iter().any(|event| event.kind == "error")
             && state.user_stop_requested.lock().unwrap().remove(session_id);
         if stop_swallowed {
@@ -4143,9 +3660,6 @@ fn handle_agent_value_timed(
                         && matches!(event.status.as_deref(), Some("failed") | Some("error")))
             });
         }
-        // A steer's interrupt provokes the same error frames, but here the
-        // turn's end is wanted: it is the boundary that delivers the steer. Keep
-        // `turn.completed`, as a cancellation rather than a failure.
         if normalized.iter().any(|event| {
             event.kind == "error"
                 || (event.kind == "turn.completed"
@@ -4160,18 +3674,7 @@ fn handle_agent_value_timed(
                 }
             }
         }
-        // Read before the turn's end retires the flag below: a redirected
-        // turn is not the end of an Auto run, the steer it delivers continues it.
         let redirected = state.steer_requested.lock().unwrap().contains(session_id);
-        // A maintenance turn uses the same provider process as the user chat,
-        // but none of its content is conversation. `pending` covers the normal
-        // path; the durable session status keeps the boundary alive after a
-        // timeout records `compaction.failed` and until `turn.completed` closes
-        // the provider turn.
-        // A background pending is a detached model-switch summary's request,
-        // answered by the outgoing runtime on a different reader; it must not
-        // make this (incoming model's) reader treat its own turn as a
-        // checkpoint. Only a foreground pending counts here.
         let checkpoint_turn_active =
             compaction_controller::CompactionController::pending(&db, session_id)
                 .ok()
@@ -4184,9 +3687,6 @@ fn handle_agent_value_timed(
                         |row| row.get::<_, bool>(0),
                     )
                     .unwrap_or(false);
-        // Some adapters normalize a final assistant message and its turn
-        // boundary together. Keep the tracked turn until the host request has
-        // passed authorization, then release it below before waiting/draining.
         let completes_prompt_control = !checkpoint_turn_active && normalized.iter().any(|event| {
             event.kind == "message.completed" && event.role.as_deref() == Some("assistant")
                 && event.text.as_deref().is_some_and(|text|
@@ -4205,14 +3705,7 @@ fn handle_agent_value_timed(
             }
             match event.kind.as_str() {
                 "turn.started" => {
-                    // A genuinely new turn starting retires any stale
-                    // user-stop flag from a previous turn on this session, so
-                    // a real failure in the new turn is never mistaken for
-                    // fallout from a stop the user already got.
                     state.user_stop_requested.lock().unwrap().remove(session_id);
-                    // Not the steer flag: this may be the acknowledgement of
-                    // the very turn a steer just interrupted. That turn's end
-                    // retires it below.
                     let turn_id = event
                         .data
                         .pointer("/turn/id")
@@ -4222,8 +3715,6 @@ fn handle_agent_value_timed(
                         .or_else(|| current_turn.lock().unwrap().clone())
                         .or_else(|| Some(format!("turn-{}", Uuid::new_v4())));
                     *current_turn.lock().unwrap() = turn_id.clone();
-                    // The chat's baseline for this turn, so its changes can be
-                    // told apart from everything else in the folder.
                     crate::chat_changes::enqueue_for_session(&db, session_id, crate::chat_changes::Phase::Start, turn_id.as_deref());
                     if let Some(turn_id) = &turn_id {
                         observed_turn_id = Some(turn_id.clone());
@@ -4258,8 +3749,6 @@ fn handle_agent_value_timed(
                 "turn.completed" => {
                     turn_completed = true;
                     turn_failed |= matches!(event.status.as_deref(), Some("failed" | "error"));
-                    // A boundary that names a turn other than the running one
-                    // is a late or repeated end of an earlier turn.
                     let named_turn = event
                         .data
                         .pointer("/turn/id")
@@ -4268,8 +3757,6 @@ fn handle_agent_value_timed(
                     stale_turn |= named_turn.is_some_and(|named| {
                         observed_turn_id.as_deref().is_some_and(|running| running != named)
                     });
-                    // The boundary a steer was waiting for. Its error frames
-                    // were relabelled above; a later turn's are real.
                     state.steer_requested.lock().unwrap().remove(session_id);
                     let ended_turn = current_turn.lock().unwrap().take();
                     crate::chat_changes::enqueue_for_session(&db, session_id, crate::chat_changes::Phase::End, ended_turn.as_deref());
@@ -4284,8 +3771,6 @@ fn handle_agent_value_timed(
                             params![session_id],
                         );
                     }
-                    // Children the provider never closed would read as working
-                    // agents forever once the turn that started them is over.
                     if crate::harness_subagents::idle_children(&db, session_id).unwrap_or(0) > 0 {
                         state.events.publish(CoreEvent::StateChanged);
                     }
@@ -4294,14 +3779,6 @@ fn handle_agent_value_timed(
                     }
                 }
                 "permission.requested" | "question.requested" => {
-                    // One switch, read where the request lands, so a flip takes
-                    // effect on the next approval without restarting anything.
-                    //
-                    // Write-scope approvals are authorization, not convenience:
-                    // they are raised by `policy.rs` as typed forest entries and
-                    // never travel a provider control channel, so they cannot
-                    // reach this arm. Checked anyway — a structural guarantee
-                    // that is also asserted is one that survives a refactor.
                     let is_permission_request = event.kind == "permission.requested";
                     let auto_approve_this_event = auto_resolution(&db, session_id, event).is_some();
                     if own_depth > 0 {
@@ -4311,20 +3788,10 @@ fn handle_agent_value_timed(
                             worker_lifecycle::WorkerLifecycleState::Waiting,
                             Some(if is_permission_request { "permission_requested" } else { "question_requested" }),
                         );
-                        // A background worker's approval card renders on the
-                        // worker's own conversation, which nobody is looking at.
-                        // Stamp the wait so the approval deadline can measure it
-                        // and hand the parent enough to surface the block.
                         let _ = db.execute(
                             "UPDATE worker_runtime SET waiting_since=?2,waiting_reason=?3,updated_at=?2 WHERE session_id=?1",
                             params![session_id, Utc::now().to_rfc3339(), if is_permission_request { "permission_requested" } else { "question_requested" }],
                         );
-                        // The lifecycle still goes Waiting and back, exactly as it
-                        // would if a human resolved instantly — `transition`
-                        // clears `waiting_since` on the way out, and
-                        // `resolve_approval` needs Waiting as its starting state.
-                        // What must not happen is telling the parent a worker is
-                        // blocked when policy has already unblocked it.
                         pending_child_approval = (!auto_approve_this_event).then(|| serde_json::json!({
                             "interactionKind": if is_permission_request { "permission" } else { "question" },
                             "title": event.title,
@@ -4346,19 +3813,8 @@ fn handle_agent_value_timed(
                         );
                     }
                 }
-                // The harness finished compacting its own window. When the
-                // only reason this session reads as busy is the optimistic
-                // mark a forwarded `/compact` wrote, this boundary releases
-                // it, so a harness that reports a boundary without turn
-                // lifecycle cannot leave the session claiming a turn forever
-                // (the #261 shape: queued input waiting on a boundary that
-                // never arrives). A boundary during a real turn carries an
-                // active turn id, and that turn's own completion owns the
-                // status instead.
                 agent::NATIVE_COMPACTION_KIND => {
                     native_compaction_released |= release_native_compaction(&db, session_id);
-                    // A Claude compaction runs under a synthetic turn id,
-                    // and its readings carry no turn id at all.
                     native_boundary = Some(crate::early_compaction::Boundary {
                         pre_tokens: event.data.get("preTokens").and_then(serde_json::Value::as_i64),
                         post_tokens: event.data.get("postTokens").and_then(serde_json::Value::as_i64),
@@ -4392,15 +3848,6 @@ fn handle_agent_value_timed(
                         );
                     }
                 }
-                // An agent-protocol permission Bridge answered on the agent's
-                // behalf, which is the one settlement no card-driven path
-                // wrote a resolution for. A cancel — a user pressing stop
-                // mid-approval, or a shutdown — answers every parked responder
-                // so the agent is unblocked, and without this the card it
-                // raised stays pending forever with live buttons that then
-                // fail. Only the cancelled outcome is settled here: a
-                // `selected` outcome came from `resolve_approval`, which
-                // already wrote the resolution itself.
                 "approval.settled" if event.status.as_deref() == Some("cancelled") => {
                     if let Some(request_id) = event
                         .data
@@ -4454,12 +3901,6 @@ fn handle_agent_value_timed(
                         }
                     }
                 }
-                // OpenCode's own record that a question is gone — answered,
-                // declined, or settled by an entirely different client on the
-                // same session. Resolve the matching row by the provider's
-                // `requestId` inline against the lock already held here:
-                // `settle_question_resolution` locks `core.db` itself and
-                // would deadlock if called from inside this loop.
                 "question.settled" => {
                     if let Some(request_id) = event
                         .data
@@ -4524,20 +3965,6 @@ fn handle_agent_value_timed(
                         }
                         *current_turn.lock().unwrap() = None;
                         void_orphaned_questions(&db, session_id, "provider_error");
-                        // The provider's own words are the only place a usage
-                        // limit is ever stated. Read it here, before anything
-                        // branches on depth or lifecycle: a rate-limited turn
-                        // produces no assistant message and no typed result,
-                        // so every downstream detector that reads those sees
-                        // nothing at all. The harness says how the turn
-                        // ended (`resolve_outcome`): the stamped failure
-                        // class first, then the provider's wording. The
-                        // registry is shared without a lock, so asking it
-                        // under the db lock is safe. Only a limit runs
-                        // cooldown or recovery: a provider safety block
-                        // resolves to `SafetyBlock` and a typed non-limit
-                        // error to `Failed`, and Bridge must never retry or
-                        // reroute either on its own.
                         let limit = record_resolved_provider_limit(
                             &db,
                             &state.adapter_registry,
@@ -4545,11 +3972,6 @@ fn handle_agent_value_timed(
                             session_id,
                             event,
                         );
-                        // A root chat the person asked Bridge to carry past
-                        // a limit: defer scheduling until the DB lock drops so
-                        // adapter descriptors are read outside the lock and
-                        // `active_turn_id` is already cleared before waking the
-                        // recovery loop.
                         if let (Some(limit), 0) = (limit, own_depth) {
                             observed_root_limit = Some(limit);
                         }
@@ -4597,7 +4019,6 @@ fn handle_agent_value_timed(
         }
         for mut normalized_event in normalized {
             let auto_resolve_this_event = auto_resolution(&db, session_id, &normalized_event);
-            // A failure to decide shows the card: asking a person is the safe default.
             let workflow_decision = crate::workflow_run::permission_decision(&db, session_id, &normalized_event)
                 .ok()
                 .flatten();
@@ -4605,26 +4026,12 @@ fn handle_agent_value_timed(
                 normalized_event.status = Some("settling".into());
                 normalized_event.data["resolvedBy"] = serde_json::json!("workflow");
             }
-            // Policy-owned requests (a permission, OpenCode's web search
-            // consent) are born settling. Clients may
-            // observe this request before the provider reply returns, but they
-            // must never observe an actionable human race window.
             if auto_resolve_this_event.is_some() {
                 normalized_event.status = Some("settling".into());
                 normalized_event.data["resolvedBy"] = serde_json::json!("policy");
                 normalized_event.data["resolutionReason"] =
                     serde_json::json!("Auto-approve provider permissions");
             }
-            // An internal checkpoint turn's reply answers Bridge, not the user:
-            // the machine block precedent this loop already follows for
-            // delegation, peek, and steer applies whole here, because the
-            // *entire* message is the machine block. Recognised before anything
-            // persists or publishes, so neither a valid checkpoint's JSON nor a
-            // refusal to write one can land in the conversation as prose.
-            // Only a checkpoint turn can carry a checkpoint reply, and
-            // `checkpoint_turn_active` is already true whenever a foreground
-            // request is pending — so an ordinary turn skips the lookup
-            // rather than re-walking the branch for every streamed event.
             let pending_compaction = if checkpoint_turn_active {
                 compaction_controller::CompactionController::pending(&db, session_id)
                     .ok()
@@ -4649,10 +4056,6 @@ fn handle_agent_value_timed(
                     );
                 }
             } else if checkpoint_turn_active {
-                // The frames a checkpoint keeps for the supervisor (its boundary,
-                // a failure) are still Bridge's maintenance, not the person's
-                // turn. Not `bridgeInternalOrigin`: the transcript hides that,
-                // and the boundary must stay visible to it.
                 if !normalized_event.data.is_object() {
                     normalized_event.data = serde_json::json!({});
                 }
@@ -4686,9 +4089,6 @@ fn handle_agent_value_timed(
                     Ok(compaction_controller::CheckpointOutcome::NotPending) | Err(_) => {}
                 }
             }
-            // This is a host tool, not a provider permission or an instruction
-            // inferred from tool output. Only this live assistant completion
-            // can submit it; the store derives all authority from this session.
             if !suppress_checkpoint_frame
                 && normalized_event.kind == "message.completed"
                 && normalized_event.role.as_deref() == Some("assistant")
@@ -4734,9 +4134,6 @@ fn handle_agent_value_timed(
                     }
                 }
             }
-            // A completed assistant message may carry delegation directives.
-            // Spawn the workers (after the lock is released) and strip the raw
-            // directive block so the conversation shows prose, not machine JSON.
             if !is_direct
                 && !suppress_checkpoint_frame
                 && !prompt_control_turn
@@ -4751,10 +4148,6 @@ fn handle_agent_value_timed(
                                 .unwrap_or(false);
                             let mut accepted_count = 0;
                             if is_new {
-                                // What Bridge filled in on the model's behalf,
-                                // recorded rather than applied silently — a
-                                // clamped write mode is an authority decision
-                                // someone reading this session later has to see.
                                 if !parsed.notes.is_empty() {
                                     let _ = store::event(
                                         &db,
@@ -4795,9 +4188,6 @@ fn handle_agent_value_timed(
                                 session_id,
                                 &reason,
                             );
-                            // Deferred: feed the reason back to the orchestrator
-                            // (after the lock) so it re-emits a valid request
-                            // instead of silently going idle with no result.
                             pending_invalid_delegations.push(reason.clone());
                             let stripped = delegation::strip_directives(&text);
                             normalized_event.text = Some(if stripped.is_empty() {
@@ -4809,9 +4199,6 @@ fn handle_agent_value_timed(
                         delegation::ParseOutcome::Absent => {}
                     }
                 }
-                // A peek is an observability request, not work: answer it with
-                // a host-built digest after the lock, and keep the machine
-                // block out of the conversation the user reads.
                 if let Some(text) = normalized_event.text.clone() {
                     match delegation::parse_peek_request(&text) {
                         delegation::ParseOutcome::Parsed(peek) => {
@@ -4824,9 +4211,6 @@ fn handle_agent_value_timed(
                             });
                         }
                         delegation::ParseOutcome::Invalid { reason, .. } => {
-                            // A malformed peek costs nothing durable; answer
-                            // with the default digest rather than a correction
-                            // loop.
                             let _ = store::event(&db, "delegation", "delegation.peek.invalid", session_id, &reason);
                             pending_peeks.push(delegation::PeekRequest::default());
                             let stripped = delegation::strip_peek(&text);
@@ -4837,9 +4221,6 @@ fn handle_agent_value_timed(
                         delegation::ParseOutcome::Absent => {}
                     }
                 }
-                // A steer redirects a running worker. Held to the turn boundary
-                // like a peek, and stripped from the prose for the same reason:
-                // the machine block is plumbing, not something to read.
                 if let Some(text) = normalized_event.text.clone() {
                     match delegation::parse_steer_request(&text) {
                         delegation::ParseOutcome::Parsed(steer) => {
@@ -4852,9 +4233,6 @@ fn handle_agent_value_timed(
                             });
                         }
                         delegation::ParseOutcome::Invalid { reason, .. } => {
-                            // Unlike a peek, a malformed steer has no safe
-                            // default — there is no "all workers" reading of a
-                            // redirection. Hand the reason back instead.
                             let _ = store::event(&db, "delegation", "delegation.steer.invalid", session_id, &reason);
                             pending_invalid_steer = Some(reason.clone());
                             let stripped = delegation::strip_steer(&text);
@@ -4867,10 +4245,6 @@ fn handle_agent_value_timed(
                         delegation::ParseOutcome::Absent => {}
                     }
                 }
-                // A stop ends a worker. Unlike a steer it does not ask the
-                // worker for anything, so it lands even on a provider with no
-                // mid-turn steering and even on a worker that has stopped
-                // reading its input.
                 if let Some(text) = normalized_event.text.clone() {
                     match delegation::parse_stop_request(&text) {
                         delegation::ParseOutcome::Parsed(stop) => {
@@ -4901,9 +4275,6 @@ fn handle_agent_value_timed(
                         delegation::ParseOutcome::Absent => {}
                     }
                 }
-                // A wait asks Bridge to hold the listed workers' results and
-                // deliver them in one turn. It arms at the turn boundary, after
-                // this turn's delegations launched, so "all" covers them too.
                 if let Some(text) = normalized_event.text.clone() {
                     match delegation::parse_wait_request(&text) {
                         delegation::ParseOutcome::Parsed(wait) => {
@@ -4929,14 +4300,7 @@ fn handle_agent_value_timed(
                     }
                 }
             }
-            // No maintenance content frame reaches the store at all — a
-            // persisted-then-hidden entry would still be in the forest, and the
-            // forest is what a reconnecting client replays. This includes
-            // streamed text/reasoning and late output after cancellation.
             if !suppress_checkpoint_frame {
-                // A background task that starts or ends changes what the
-                // sidebar says about this chat after its turn: re-read state
-                // then, and never on a task's progress heartbeats.
                 let background_before = crate::background_activity::is_task_frame(&normalized_event)
                     .then(|| crate::background_activity::open_count(&db, session_id).ok())
                     .flatten();
@@ -4948,7 +4312,6 @@ fn handle_agent_value_timed(
                     &serde_json::json!({"adapter":adapter_id,"method":value.get("method")}),
                     repository_state,
                 ) {
-                    // An incognito chat leaves no telemetry behind it.
                     if !crate::incognito::is_incognito(session_id) {
                         pending_telemetry.push(store::telemetry_span(
                             &trace_id,
@@ -4958,10 +4321,6 @@ fn handle_agent_value_timed(
                             &event.created_at,
                         ));
                     }
-                    // A policy match needs the durable sequence of the request it
-                    // is answering. `session_event` returns sequence 0 for a frame it
-                    // chose not to persist, and answering 0 would resolve whatever
-                    // approval happens to sit at that sequence.
                     if let Some(kind) = auto_resolve_this_event.filter(|_| event.sequence > 0) {
                         pending_auto_approvals.push((session_id.to_owned(), event.sequence, kind));
                     }
@@ -4970,11 +4329,7 @@ fn handle_agent_value_timed(
                             pending_workflow_decisions.push((event.sequence, decision));
                         }
                     }
-                    // Publish while the database mutex is still held. This keeps
-                    // durable live delivery in commit/sequence order: another
-                    // thread cannot persist and publish sequence N+1 before N.
                     if let Some(timing) = &frame_timing {
-                        // Attach after persistence: live diagnostics never enter the forest.
                         event.provider_meta["bridgeStreamTiming"] = serde_json::json!({
                             "frameId": timing.id,
                             "eventId": format!("{}:{}:{}", timing.id, event.kind, event.item_id.as_deref().unwrap_or("")),
@@ -4992,9 +4347,6 @@ fn handle_agent_value_timed(
                     }
                 }
             }
-            // A finished `gh pr create` links this chat to its PR. Detection
-            // only candidates; `session_prs::attach` verifies repository and
-            // head against the workspace before anything persists.
             if normalized_event.kind == "command.completed" && !suppress_checkpoint_frame {
                 session_prs::detect_pull_request_creation(core, session_id, &normalized_event);
             }
@@ -5042,9 +4394,6 @@ fn handle_agent_value_timed(
                             session_id,
                             &pending.requested_at,
                         );
-                        // The evidence read is best-effort here: a repair that
-                        // cannot list what to account for is still worth
-                        // sending, and this path cannot fail a turn.
                         checkpoint_prompt_after_turn =
                             compaction_controller::CompactionController::repair_prompt(
                                 &db,
@@ -5088,8 +4437,6 @@ fn handle_agent_value_timed(
             child_prompt_failed_proposal = prompt_mutations::pending_for_session(&db, session_id)
                 .ok().and_then(|proposals| proposals.into_iter().next()).map(|proposal| proposal.id);
             if child_prompt_failed_proposal.is_some() {
-                // The process failed; its separately durable proposal remains
-                // reviewable. Do not report this as a resolved approval.
                 child_left_waiting = None;
             }
         }
@@ -5106,8 +4453,6 @@ fn handle_agent_value_timed(
             }
         }
         if turn_completed {
-            // Best-effort: a full extraction queue must never fail a turn, and
-            // the enqueue itself decides eligibility (mode, kind, open runs).
             if let Ok(memory) = crate::memory_model::resolve(&db, &state.adapter_registry) {
                 let _ = crate::memory_extraction::enqueue_after_turn(&db, session_id, &memory, chrono::Utc::now());
             }
@@ -5169,8 +4514,6 @@ fn handle_agent_value_timed(
     }
 
     if let Some(limit) = observed_root_limit {
-        // Takes the store lock itself, and only around its reads and its
-        // write: each failover candidate is prepared with the lock dropped.
         let decision = crate::limit_recovery::observe_with_registry(
             &state.db,
             &state.adapter_registry,
@@ -5196,22 +4539,11 @@ fn handle_agent_value_timed(
         crate::early_compaction::accept(core, receipt, Utc::now());
     }
 
-    // A released compaction owes what a turn's end owes. The status change
-    // alone leaves the composer busy and leaves anything the user typed while
-    // the compaction ran sitting in the queue: that input was queued *because*
-    // the forward marked the session working, so the release is what has to let
-    // it through. `drain_queued_input` re-checks idleness itself, so this is a
-    // no-op if anything else has since claimed the session.
-    // `turn_completed` runs the same finish work further down, so a batch that
-    // carries both must not deliver two queued rows for one boundary.
     if native_compaction_released && !turn_completed {
         drain_queued_input(core, session_id);
         state.events.publish(CoreEvent::StateChanged);
     }
 
-    // Telemetry is deliberately flushed only after the correctness database
-    // lock and all semantic transactions are complete. A telemetry failure is
-    // best-effort and cannot roll back durable local history.
     if !pending_telemetry.is_empty() {
         if let Ok(telemetry) = state.telemetry_db.try_lock() {
             let _ = store::append_telemetry_batch(&telemetry, &pending_telemetry);
@@ -5221,18 +4553,7 @@ fn handle_agent_value_timed(
     if turn_completed {
         #[cfg(target_os = "macos")]
         state.browser_clone_orchestrator.destroy(session_id);
-        // The turn is terminal: the chat watchdog must stop measuring this
-        // session until its reader serves the next turn. Workers never hold
-        // a chat entry, so this is a no-op for them.
         drop_chat_liveness(&state, session_id);
-        // Name the chat now rather than at creation: a session has nothing to be
-        // named after until it has said something, and Claude writes its own title
-        // a turn or two in.
-        //
-        // Three phases on purpose. Reading Claude's title walks its project
-        // directories and reads a transcript, and the database lock is
-        // process-wide, so the lock is dropped for the duration of that read and
-        // taken again only to write the result.
         let plan = state
             .db
             .lock()
@@ -5245,8 +4566,6 @@ fn handle_agent_value_timed(
                 }
             }
         }
-        // A heading is a stand-in. If that is still all the chat has, the title
-        // job names it properly off this path (see `title_jobs`).
         if let Ok(db) = state.db.lock() {
             let _ = crate::title_jobs::enqueue_after_turn(&db, session_id, Utc::now());
         }
@@ -5285,8 +4604,6 @@ fn handle_agent_value_timed(
         finish_orchestrator_shutdown(core, session_id, adapters::ShutdownReason::UserStopped);
     }
 
-    // Before the parent is told a child is blocked: if policy already answered
-    // the approval, nobody is blocked and mirroring a card would be a lie.
     for (approval_session, event_id, kind) in pending_auto_approvals {
         apply_bypass_approval(core, &approval_session, event_id, kind);
     }
@@ -5345,12 +4662,6 @@ fn handle_agent_value_timed(
     if let Some(wait) = pending_wait {
         state.delegations.lock().unwrap().pending_worker_waits.insert(session_id.to_owned(), wait);
     }
-    // The assistant message and turn completion are separate provider frames.
-    // Reply only after completion instead of racing active-turn steering.
-    //
-    // `turn_completed` is set by the error frame too, which is the point: a
-    // turn that fails still ends the turn, and a request stranded because the
-    // provider errored is a request the orchestrator was never told about.
     if turn_completed {
         let (peeks, steers, stops, wait) = {
             let mut delegations = state.delegations.lock().unwrap();
@@ -5376,20 +4687,13 @@ fn handle_agent_value_timed(
         for steer in &steers {
             deliver_orchestrator_steer(core, session_id, steer);
         }
-        // Stops last: a steer queued alongside a stop for the same worker was
-        // guidance written before the decision to end it, and delivering it
-        // after the stop would resume a worker the orchestrator just ended.
         for stop in &stops {
             deliver_orchestrator_stop(core, session_id, stop);
         }
-        // Before the boundary drain below, so a result already queued for a
-        // listed worker moves into the wait instead of costing its own turn.
         if let Some(wait) = &wait {
             arm_orchestrator_wait(core, session_id, wait);
         }
     }
-    // A steer Bridge could not even parse is fed back rather than dropped: the
-    // orchestrator asked to redirect a worker and has to learn that it did not.
     if let Some(reason) = &pending_invalid_steer {
         refuse_orchestrator_steer(core, session_id, reason);
     }
@@ -5399,22 +4703,15 @@ fn handle_agent_value_timed(
     if let Some(reason) = &pending_invalid_wait {
         refuse_orchestrator_wait(core, session_id, reason);
     }
-    // A Claude launch proves a changed tool set with its first good turn on
-    // the same session id. The event goes in before the queued input starts
-    // the next turn.
     if turn_completed {
         crate::tool_selection::settle_after_turn(core, session_id, turn_failed, expected_launch);
     }
-    // This is the phase boundary. Anything the user typed while the turn was
-    // running is delivered here, before Bridge spends a model turn on its own
-    // recovery: the person watching outranks the automatic retry.
     let steered_by_user = if turn_completed {
         drain_queued_input(core, session_id)
     } else {
         false
     };
     if !pending_directives.is_empty() {
-        // A valid request cleared the backlog; reset the correction budget.
         state
             .delegations
             .lock()
@@ -5422,13 +4719,7 @@ fn handle_agent_value_timed(
             .invalid_request_corrections
             .remove(session_id);
     }
-    // A rejected `bridge-delegate` request never launched a worker. Surface it
-    // as a distinct row and feed the reason back so the orchestrator re-emits a
-    // valid request, rather than going idle with no result the user can see.
     for reason in &pending_invalid_delegations {
-        // One, not three. Normalization already ran deterministically and for
-        // free; if a request is still unusable after that, asking the same model
-        // the same way two more times is three paid turns for one mistake.
         const MAX_INVALID_REQUEST_CORRECTIONS: u32 = 1;
         let attempts = {
             let mut delegations = state.delegations.lock().unwrap();
@@ -5439,9 +4730,6 @@ fn handle_agent_value_timed(
             *counter += 1;
             *counter
         };
-        // User guidance already went to this provider at this boundary, so the
-        // orchestrator has a new instruction to act on. Spending a correction
-        // turn on the old request now would talk over the user.
         let will_retry = attempts <= MAX_INVALID_REQUEST_CORRECTIONS && !steered_by_user;
         {
             let db = state.db.lock().unwrap();
@@ -5516,8 +4804,6 @@ fn handle_agent_value_timed(
             );
         }
     }
-    // When this session's own turn ends and it is not waiting on any child
-    // worker, hand its result up to its parent (no-op if it has no parent).
     if turn_completed && !checkpoint_response_seen && !checkpoint_turn_handled && (!prompt_control_turn || turn_failed) {
         let idle =
             store::outstanding_children(&state.db.lock().unwrap(), session_id).unwrap_or(0) == 0;
@@ -5544,8 +4830,6 @@ fn prompt_control_turn_recorded(db: &Connection, session_id: &str, turn_id: &str
     ).unwrap_or(false)
 }
 
-/// Park only the model's control turn. Approval applies to a future role
-/// launch and remains reviewable if this process later stops or Bridge exits.
 fn hold_prompt_mutation_wait(db: &Connection, session_id: &str) {
     if !prompt_mutations::pending_for_session(db, session_id)
         .is_ok_and(|pending| !pending.is_empty())
@@ -5569,8 +4853,6 @@ fn hold_prompt_mutation_wait(db: &Connection, session_id: &str) {
     );
 }
 
-/// Deliver an outcome through the durable phase-boundary queue. This never
-/// starts an adapter or revives a worker that already reported its result.
 pub(crate) fn queue_prompt_mutation_feedback(
     core: &Arc<BridgeCore>, session_id: &str, proposal_id: Option<&str>, status: &str, reason: &str,
     receipt_id: Option<&str>,
@@ -5639,9 +4921,6 @@ pub(crate) fn prompt_mutation_outcome_reason(status: &str) -> &'static str {
     }
 }
 
-/// A successful approval commit must not strand a live model if enqueueing
-/// its response failed. The receipt and queued text commit together, so this
-/// bounded sweep can retry safely without replaying provider turns.
 fn recover_prompt_mutation_feedback(core: &Arc<BridgeCore>) {
     let missing = {
         let db = core.db.lock().unwrap();
@@ -5721,9 +5000,6 @@ pub fn send_internal_checkpoint_turn(
     prompt: &str,
 ) -> Result<(), BridgeError> {
     let state = core.clone();
-    // The status is the maintenance-turn tombstone. Unlike the pending forest
-    // entry, it survives timeout/cancellation until the provider emits
-    // `turn.completed`, so a late streamed reply cannot become normal chat.
     let previous_status = {
         let db = state.db.lock().unwrap();
         let status = db.query_row(
@@ -5854,23 +5130,6 @@ fn run_compaction_recovery(core: &Arc<BridgeCore>, session_id: &str) -> Result<(
     Ok(())
 }
 
-/// Model-switch compaction has its own safe fallback owned by the background
-/// waiter ([`crate::switch_summary`]): on a failed summary it reconstructs a
-/// `before_downgrade` checkpoint itself, but only while the incoming model has
-/// not spoken. The live reader must therefore never start generic
-/// reconstruction for `BeforeDowngrade` — doing so from this (incoming model's)
-/// reader would race the switch commit and append old-provider state past the
-/// new model boundary. Other compaction reasons keep the established path.
-/// Whether a frame arriving during Bridge's own checkpoint turn is still the
-/// session's business rather than the maintenance turn's.
-///
-/// Everything else is suppressed before persistence, because a stored-then-
-/// hidden entry is still in the forest and the forest is what a reconnecting
-/// client replays. Turn lifecycle, usage and errors survive because the
-/// supervisor needs them. A native compaction survives because the harness
-/// shrinking its own window is a fact about the session, and a checkpoint turn
-/// is exactly when a full context is most likely to trip native autocompact:
-/// dropping it would discard the only evidence the provider's context shrank.
 fn survives_checkpoint_turn(kind: &str) -> bool {
     matches!(
         kind,
@@ -5883,9 +5142,6 @@ fn survives_checkpoint_turn(kind: &str) -> bool {
     )
 }
 
-/// Checkpointing owns its new tool work, but it does not own a process that was
-/// already running. Its asynchronous progress and exit must still reach the
-/// conversation or the last durable start would keep claiming it is alive.
 fn is_existing_background_activity(
     db: &Connection,
     session_id: &str,
@@ -5901,8 +5157,6 @@ fn is_existing_background_activity(
     let Some(item_id) = event.item_id.as_deref() else {
         return false;
     };
-    // The latest stored snapshot distinguishes an existing process from a tool
-    // launched by the maintenance prompt. The latter has no persisted start.
     db.query_row(
         "SELECT json_extract(payload,'$.status')='inProgress'
          FROM session_entries
@@ -5968,8 +5222,6 @@ mod native_compaction_release_tests {
 
     #[test]
     fn a_boundary_during_a_real_turn_leaves_that_turn_alone() {
-        // Autocompact mid-turn. The turn owns the status, and its own
-        // completion is what ends it.
         let (_scratch, core) = seeded("working", Some("turn-1"));
         assert!(!release(&core));
         assert_eq!(status(&core), "working");
@@ -5986,11 +5238,6 @@ mod native_compaction_release_tests {
 
     #[test]
     fn the_release_is_what_lets_queued_input_through() {
-        // The bug this closes: a forwarded `/compact` marks the session
-        // working, so a message typed while it runs is queued rather than
-        // started. Nothing else will release that queue, because no
-        // `turn.completed` is coming for a harness that reports a boundary
-        // without turn lifecycle.
         let (_scratch, core) = seeded("working", None);
         {
             let db = core.db.lock().unwrap();
@@ -6009,10 +5256,6 @@ mod native_compaction_release_tests {
         );
 
         assert!(release(&core));
-        // The drain declines only for want of a live adapter now, which is the
-        // documented #252 behaviour: the row stays unclaimed for the next
-        // user-initiated send rather than spawning a process here. What matters
-        // is that the session is no longer the thing blocking it.
         let idle_for_delivery: bool = core
             .db
             .lock()
@@ -6065,16 +5308,6 @@ mod checkpoint_turn_visibility_tests {
     }
 }
 
-/// Release the optimistic `working` mark a forwarded `/compact` wrote, if that
-/// mark is still the only reason this session reads as busy.
-///
-/// Returns whether it fired, because a release owes what a turn's end owes:
-/// the composer has to stop showing busy, and anything the user typed while the
-/// compaction ran has to be let through. That input was queued *because* the
-/// forward marked the session working, so nothing else will release it.
-///
-/// A boundary that lands during a real turn carries an active turn id and is
-/// left alone: that turn owns the status and its own completion ends it.
 fn release_native_compaction(db: &Connection, session_id: &str) -> bool {
     db.execute(
         "UPDATE sessions SET status=?2 WHERE id=?1
@@ -6092,7 +5325,6 @@ fn should_recover_compaction(
     })
 }
 
-/// Spawn a child worker session in the parent's workspace and hand it its task.
 pub struct WorkerLaunchReservation {
     pub session_id: String,
     pub workspace_id: String,
@@ -6107,10 +5339,6 @@ pub struct WorkerLaunchReservation {
 pub enum WorkerReservationOutcome {
     Reserved(WorkerLaunchReservation),
     Queued(String),
-    /// The policy raised an approval card and the launch can still happen. This
-    /// is deliberately not `Blocked`: reporting it as a failure told the parent
-    /// "no worker started, do not wait", which made it re-delegate while the
-    /// same launch was still pending, producing duplicate workers.
     AwaitingApproval(PendingApproval),
     Blocked(policy::RouteReason),
 }
@@ -6124,9 +5352,6 @@ pub struct PendingApproval {
 pub enum WorkerLaunchOutcome {
     Launched(String),
     Queued(String),
-    /// The launch is waiting on a live approval card. The id is carried so the
-    /// dispatcher can name the card that owns this work instead of treating the
-    /// row as a terminal failure while the approval can still start it.
     AwaitingApproval { approval_id: String },
     Failed,
 }
@@ -6188,8 +5413,6 @@ pub fn reserve_worker_launch_outcome(
     if let Some(decision_id) = router_decision_id {
         learning_router::record_policy_result(db, decision_id, &outcome)?;
     }
-    // A child launch does not replace the parent's runtime. Waiting for the
-    // parent's phase boundary here can deadlock the parent waiting for its child.
     match &outcome.decision {
         policy::RouteDecision::Queue => {
             if queue_on_block {
@@ -6211,9 +5434,6 @@ pub fn reserve_worker_launch_outcome(
             })?;
             let worker_path = runtime.worktree_path.unwrap_or_else(|| path.clone());
             let worker_branch = runtime.worktree_branch.unwrap_or_else(|| branch.clone());
-            // A warm worker picks up a new objective, so it takes that one's
-            // name. Bind unconditionally: a blank objective clears the title
-            // rather than leaving the previous task's name on the worker.
             db.execute("UPDATE sessions SET title=?2 WHERE id=?1", params![session_id, directive.title()])?;
             return Ok(WorkerReservationOutcome::Reserved(
                 WorkerLaunchReservation {
@@ -6359,8 +5579,6 @@ pub fn reserve_worker_launch_outcome(
     ))
 }
 
-/// Test support: reserve a worker launch without spawning it. Kept public
-/// (not cfg(test)) so downstream-crate tests can exercise reservations.
 pub fn reserve_worker_launch(
     db: &Connection,
     parent_session_id: &str,
@@ -6387,13 +5605,6 @@ pub fn reserve_worker_launch(
     )
 }
 
-/// Promote a reused hot worker whose process survived: `stopped -> resuming ->
-/// working`. Each transition takes and releases the store lock in its own
-/// statement. Never chain these into one expression: the first call's
-/// temporary guard lives to the end of the whole chain, so a second
-/// `state.db.lock()` inside `.and_then` re-locks the held mutex on the same
-/// thread and parks the launch forever — with every other store user queued
-/// behind it. That was the daemon-wide freeze on the resume route.
 pub(crate) fn promote_stopped_hot_worker(
     state: &BridgeCore,
     session_id: &str,
@@ -6414,8 +5625,6 @@ pub(crate) fn promote_stopped_hot_worker(
     working.map(|_| ())
 }
 
-/// Promote a checkpoint-restored worker: `restored -> working`, one lock per
-/// statement for the same reason as [`promote_stopped_hot_worker`].
 pub(crate) fn promote_restored_worker(
     state: &BridgeCore,
     session_id: &str,
@@ -6555,9 +5764,6 @@ fn launch_worker_for_attempt(
             return WorkerLaunchOutcome::Failed;
         }
     };
-    // Before the first write of a turn, say plainly that the change would land on
-    // stale code. No fetch here: a delegation must not wait on the network, and
-    // the last fetched ref is enough to detect months of drift.
     if directive.write_mode != delegation::WriteMode::ReadOnly {
         warn_on_stale_base(
             core,
@@ -6568,11 +5774,6 @@ fn launch_worker_for_attempt(
         );
     }
     if directive.role == delegation::WorkerRole::Verification && expected_attempt_id.is_none() {
-        // Bind the verifier to an implementation revision *before* reserving it
-        // (issue #327): an existing gate passes through untouched; edits the
-        // orchestrator made itself are recorded here straight from Git; anything
-        // else is refused as a delegation instead of surfacing later as a worker
-        // launch failure after a reservation was already created.
         let available_capabilities = live_available_capabilities(&state);
         let resolution = completion::ensure_verification_target(
             &state.db,
@@ -6759,11 +5960,6 @@ fn launch_worker_for_attempt(
             Ok(Some(path)) => {
                 reservation.path = path;
             }
-            // Unroutable, not broken. This used to forward rusqlite's
-            // `Query returned no rows`, which told the orchestrator neither what
-            // was missing nor what to do about it. `ensure_verification_target`
-            // already settled this before the reservation, so reaching this arm
-            // means a gate vanished mid-launch — keep it as a race backstop.
             Ok(None) => {
                 let reason = completion::verification_target_unavailable_reason();
                 let db = state.db.lock().unwrap();
@@ -6807,11 +6003,6 @@ fn launch_worker_for_attempt(
         &reservation.outcome.decision,
         policy::RouteDecision::SpawnWorker(spec) if spec.requires_child_worktree
     );
-    // A resumed warm worker already has its child worktree, so `reservation.path`
-    // is that child, not the task checkout. Resolving the task worktree from the
-    // workspace keeps a resumed isolated worker bound as isolated — otherwise its
-    // binding would look in-place and its commits would never be queued for
-    // adoption.
     let task_worktree_path = state
         .db
         .lock()
@@ -6907,15 +6098,7 @@ fn launch_worker_for_attempt(
             }
         }
     }
-    // Bind every writer to the checkout it actually runs in, before it can
-    // change anything. `worktree_path` used to stay NULL unless the isolated
-    // coordinator ran, so nothing downstream could tell where a claim came from;
-    // the recorded base revision is also what makes committed work visible in
-    // the evidence derived after the result.
     if directive.write_mode != delegation::WriteMode::ReadOnly {
-        // A resumed isolated worker keeps its existing child worktree, so
-        // isolation is a property of the write mode, not of whether this
-        // launch created the worktree.
         let isolated =
             requires_child_worktree || directive.write_mode == delegation::WriteMode::Isolated;
         let launch_snapshot = worker_adoption::capture_launch_snapshot(
@@ -7070,8 +6253,6 @@ fn launch_worker_for_attempt(
             )
         });
         if activation_result.is_ok() {
-            // Reused warm workers keep their previous heartbeat; reset it so the
-            // stall watchdog measures from the start of this task, not the last.
             reset_worker_heartbeat(&state, &reservation.session_id);
             let provider_session_id = state
                 .adapters
@@ -7140,8 +6321,6 @@ fn launch_worker_for_attempt(
                         "Hot worker runtime disappeared before prompt delivery".into(),
                     )
                 })
-                // The compatible live thread already owns the stable prefix.
-                // A new task adds only its objective, evidence and constraints.
                 .and_then(|runtime| runtime.send_turn(&compiled_prompt.variable_suffix));
             if let Err(error) = delivery {
                 if let Some(mut runtime) = state
@@ -7328,9 +6507,6 @@ fn launch_worker_for_attempt(
                     }
                 }
                 {
-                    // The declared artifact contract is what survives the
-                    // sandbox; the boundary and that contract are retained
-                    // together until the worker exits.
                     let mut delegations = state.delegations.lock().unwrap();
                     delegations
                         .read_only_sandboxes
@@ -7377,8 +6553,6 @@ fn launch_worker_for_attempt(
         }
     }
 
-    // A worker is a session too: it resumes through the backend it recorded, and
-    // a launch under a changed one is refused here rather than substituted.
     let launch_plan = {
         let db = state.db.lock().unwrap();
         backend_binding::plan_launch(
@@ -7401,12 +6575,8 @@ fn launch_worker_for_attempt(
             return WorkerLaunchOutcome::Failed;
         }
     };
-    // Kept separate from `harness`: that stays the agent, which is what
-    // `sessions.harness` holds and what `handoff::assess` compares against.
     let dispatch_id = launch_plan.adapter_id.clone();
 
-    // Past the warm-reuse return: a reused hot worker keeps the frame its own
-    // launch delivered, so only a cold launch builds a packet here.
     let launch_context = launch_session_context(
         &state,
         &reservation.session_id,
@@ -7462,7 +6632,6 @@ fn launch_worker_for_attempt(
                 state.adapter_registry.resume(
                     &dispatch_id,
                     adapters::ResumeRequest {
-                        // The worker's own id: its device tools act for it.
                         session_id: Some(reservation.session_id.as_str()),
                         provider_session_id,
                         fork: false,
@@ -7494,7 +6663,6 @@ fn launch_worker_for_attempt(
                         state.adapter_registry.start(
                             &dispatch_id,
                             adapters::StartRequest {
-                                // The worker's own id: its device tools act for it.
                         session_id: Some(reservation.session_id.as_str()),
                                 cwd: &reservation.path,
                                 model: Some(model.as_str()),
@@ -7517,7 +6685,6 @@ fn launch_worker_for_attempt(
                     state.adapter_registry.start(
                         &dispatch_id,
                         adapters::StartRequest {
-                            // The worker's own id: its device tools act for it.
                         session_id: Some(reservation.session_id.as_str()),
                             cwd: &reservation.path,
                             model: Some(model.as_str()),
@@ -7541,7 +6708,6 @@ fn launch_worker_for_attempt(
             .start(
                 &dispatch_id,
                 adapters::StartRequest {
-                    // The worker's own id: its device tools act for it.
                         session_id: Some(reservation.session_id.as_str()),
                     cwd: &reservation.path,
                     model: Some(model.as_str()),
@@ -7586,8 +6752,6 @@ fn launch_worker_for_attempt(
         }
     };
     let session_id = reservation.session_id;
-    // The provider is up, so the backend that served it is now a fact worth
-    // recording. A launch that failed above records nothing: nothing served it.
     if let Err(error) = launch_plan.commit(&state.db.lock().unwrap(), &session_id) {
         let _ = store::event(
             &state.db.lock().unwrap(),
@@ -7716,8 +6880,6 @@ fn launch_worker_for_attempt(
         );
         return WorkerLaunchOutcome::Failed;
     }
-    // The objective delivered below is this worker's first turn, so that is
-    // what carries the frame.
     state
         .session_context
         .lock()
@@ -7768,8 +6930,6 @@ fn launch_worker_for_attempt(
             "UPDATE workspaces SET status='working' WHERE id=?1",
             params![reservation.workspace_id],
         );
-        // A fresh or restored worker has a new provider session, so it gets
-        // no usage seed.
         if activation == WorkerActivation::Native {
             usage_replay = native_resume_usage(&db, &state.adapter_registry, &harness, &session_id, &thread_id);
         }
@@ -7907,18 +7067,8 @@ fn launch_worker_for_attempt(
     WorkerLaunchOutcome::Launched(session_id)
 }
 
-/// Event kind for a recorded stale-base warning. Also the dedupe key: one
-/// warning per session per base revision, so opening a workspace repeatedly does
-/// not re-nag about the same drift.
 const BASE_DIVERGENCE_EVENT: &str = "workspace.base_divergence";
 
-/// Warn the user and the orchestrator when a workspace is far behind the branch
-/// it is meant to build on.
-///
-/// The incident ran 67 commits behind `origin/main` and produced completion
-/// stamps against that code with no warning at all. `phase` records whether this
-/// was caught at workspace open or before the first write delegation; `allow_fetch`
-/// is true only at open, so a delegation never waits on the network.
 pub fn warn_on_stale_base(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -7927,17 +7077,12 @@ pub fn warn_on_stale_base(
     notify_provider: bool,
 ) -> Option<git::BaseBranchDivergence> {
     let state = core.clone();
-    // The workspace root, not the session cwd: this warning and the Work
-    // board's drift fact must describe the same directory, or the chat says
-    // one thing about a workspace while the board says another (issue #306).
     let path = store::base_branch_path_for_session(&state.db.lock().unwrap(), session_id)
         .ok()
         .flatten()?;
     if !path.is_dir() {
         return None;
     }
-    // Git runs entirely outside the correctness lock: a fetch can be slow, and a
-    // stale-base check must never delay a turn commit.
     let divergence = git::base_branch_divergence(&path, allow_fetch);
     if !divergence.should_warn() {
         return Some(divergence);
@@ -8025,8 +7170,6 @@ pub fn warn_on_stale_base(
     Some(divergence)
 }
 
-/// Context a parent (and the global approvals inbox) needs to act on a child's
-/// in-session approval without selecting the worker's conversation.
 struct ChildApprovalContext {
     parent_session_id: String,
     label: String,
@@ -8073,11 +7216,6 @@ fn child_approval_context(db: &Connection, child_session_id: &str) -> Option<Chi
     })
 }
 
-/// Surface a background worker's in-session approval where the user actually is:
-/// on the parent conversation, with the worker label, objective, command, cwd,
-/// and owned-path scope, plus a link back to the child conversation that owns the
-/// card. Without this a worker can sit `waiting` forever behind a card nobody
-/// sees, which is exactly what happened to both `bun install` approvals.
 fn surface_child_approval_on_parent(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -8161,9 +7299,6 @@ fn surface_child_approval_on_parent(
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// Close the loop opened by [`surface_child_approval_on_parent`]: the parent is
-/// told the child is unblocked, and the mirrored card on the parent is updated so
-/// resolving an approval from any surface leaves one consistent state.
 pub fn notify_parent_child_left_waiting(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -8176,7 +7311,6 @@ pub(crate) fn notify_parent_prompt_mutation_resolved(
     core: &Arc<BridgeCore>, child_session_id: &str, proposal_id: &str, outcome: &str,
 ) {
     if !core.adapters.lock().unwrap().contains_key(child_session_id) { return; }
-    // Review of a past proposal must not imply that a finished child resumed.
     let active = core.db.lock().unwrap().query_row(
         "SELECT s.status NOT IN ('stopped','failed','completed','cancelled') AND r.result_status='pending'
          FROM sessions s JOIN worker_runtime r ON r.session_id=s.id WHERE s.id=?1",
@@ -8275,9 +7409,6 @@ fn notify_parent_child_left_waiting_inner(
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// Prompt-control notices obey the parent's ordinary turn boundary. Persist
-/// the notice and its receipt together; an approval retry cannot start a
-/// second parent turn, and no provider is launched solely to deliver it.
 fn queue_parent_prompt_notice(
     core: &Arc<BridgeCore>, parent_session_id: &str, proposal_id: &str, outcome: &str,
     provider_text: &str, display_text: &str,
@@ -8327,10 +7458,6 @@ fn permission_command_text(event: &agent::NormalizedEvent) -> Option<&str> {
     .or(event.title.as_deref())
 }
 
-/// Downgrades `WriteMode::ReadOnly` to `WriteMode::Shared` only for adapters
-/// whose host capabilities do not support `SandboxMode::ReadOnly` (such as ACP
-/// and Cursor), so Auto planning turns can still launch while permission
-/// auto-approval remains disabled during planning.
 pub(crate) fn clamp_root_write_mode(
     registry: &crate::adapters::AdapterRegistry,
     dispatch_id: &str,
@@ -8350,8 +7477,6 @@ fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &age
     if crate::auto_run::is_planning_phase(db, session_id) {
         return false;
     }
-    // Chat Full access never reaches a workflow run: its writes are outward
-    // effects, decided by `workflow_run::permission_decision` or a person.
     let base_allowed = event.kind == "permission.requested"
         && !crate::workflow_run::is_workflow_session(db, session_id)
         && !matches!(event.data.get("approvalType")
@@ -8362,8 +7487,6 @@ fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &age
     if !base_allowed {
         return false;
     }
-    // Never auto-approve pushing directly to main/master when approval rests
-    // solely on an active Auto run rather than explicit Full access.
     if permission_command_text(event)
         .is_some_and(crate::auto_run::is_protected_branch_push_command)
     {
@@ -8375,21 +7498,12 @@ fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &age
     true
 }
 
-/// The approval seam's one read of the chat's access level.
 fn has_full_access(db: &Connection, session_id: &str) -> bool {
     crate::chat_defaults::effective_access(db, session_id)
         .map(|access| access == wire::ChatAccess::Full)
         .unwrap_or(false)
 }
 
-/// OpenCode 2.x asks, as a form rather than a permission, before its
-/// `websearch` tool first sends a query to a search provider. Full access has
-/// already said yes to that. A read-only worker runs on a scratch data home
-/// where OpenCode remembers nothing, so without this every research worker
-/// raised the card again.
-///
-/// Only that consent: an ordinary question asks the person for information,
-/// which no policy can supply.
 fn should_auto_answer_question(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
     event.kind == "question.requested"
         && crate::api::websearch_consent_allow_label(&event.data).is_some()
@@ -8397,7 +7511,6 @@ fn should_auto_answer_question(db: &Connection, session_id: &str, event: &agent:
         && has_full_access(db, session_id)
 }
 
-/// What Full access resolves without a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AutoResolve {
     Permission,
@@ -8414,14 +7527,6 @@ fn auto_resolution(db: &Connection, session_id: &str, event: &agent::NormalizedE
     }
 }
 
-/// Answer an approval the permission policy granted.
-///
-/// Goes through the same single-owner resolver a human click uses. The resolver
-/// chooses only an advertised allow action and prefers the provider's standing
-/// grant over its one-shot grant.
-///
-/// The reason ledger names the policy that matched, so an auto-approval is
-/// auditable after the fact rather than merely absent from the UI.
 fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64, kind: AutoResolve) {
     let resolved = match kind {
         AutoResolve::Permission => crate::api::auto_resolve_provider_permission(core, session_id, event_id),
@@ -8451,14 +7556,10 @@ fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64
                     },
                 );
             }
-            // `resolve_approval` already published, but it published before this
-            // row existed. The audit list reads the ledger, so it needs a nudge
-            // that comes after the row it is meant to show.
             core.events.publish(CoreEvent::StateChanged);
         }
         Ok(_) => {}
         Err(error) => {
-            // A policy that could not be applied must not look like one that was.
             let db = core.db.lock().unwrap();
             let _ = store::event(
                 &db,
@@ -8471,8 +7572,6 @@ fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64
     }
 }
 
-/// Who redirected a worker mid-run. The parent needs the distinction: its own
-/// `bridge-steer` is a decision it already made, a user steer is news.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteerSource {
     User,
@@ -8488,12 +7587,6 @@ impl SteerSource {
     }
 }
 
-/// Whether guidance actually got to the worker, and when.
-///
-/// A provider that cannot take input mid-turn has its guidance queued for the
-/// next phase boundary. That is a success, not a failure — but it is a different
-/// success from "the running turn has it now", and the chip in the chat has to be
-/// able to say which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerReach {
     Now,
@@ -8522,18 +7615,6 @@ impl WorkerReach {
     }
 }
 
-/// The chat-visible trace of a steer: one durable event on the parent, so the
-/// person reading the orchestrator conversation can see that a worker was
-/// redirected and by whom.
-///
-/// Written on the parent rather than the worker because the parent's chat is
-/// where the user actually is — the same reason the mirrored approval card
-/// exists.
-/// One steer, as the chat needs to describe it.
-///
-/// Grouped rather than passed as six positional arguments, because the two
-/// booleans in it are the pair that were previously collapsed into one and got
-/// this wrong — keeping them named at the call site is the point.
 struct SteerRecord<'a> {
     child_session_id: &'a str,
     label: &'a str,
@@ -8558,8 +7639,6 @@ fn record_worker_steer_on_parent(
     } = record;
     let event = agent::NormalizedEvent {
         kind: "delegation.steered".into(),
-        // A fresh item per steer: two redirections of the same worker are two
-        // interventions, and folding them would hide the first.
         item_id: Some(format!("steer-{}", Uuid::new_v4())),
         role: Some("system".into()),
         status: Some(reached_worker.label().into()),
@@ -8568,11 +7647,6 @@ fn record_worker_steer_on_parent(
             SteerSource::Orchestrator => format!("Orchestrator steered {label}"),
         }),
         text: Some(digest_line(guidance)),
-        // Two independent facts, never one. Whether the guidance reached the
-        // worker is what the person who typed it needs to know; whether the
-        // orchestrator heard about it is a separate, quieter concern. Collapsing
-        // them into one `delivered` flag made a landed steer read as failed
-        // whenever the parent's runtime happened to be down.
         data: serde_json::json!({
             "childSessionId": child_session_id,
             "label": label,
@@ -8593,12 +7667,6 @@ fn record_worker_steer_on_parent(
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// Tell the orchestrator that a human redirected one of its workers.
-///
-/// Same seam as [`notify_parent_child_left_waiting`]: a routing notice into the
-/// parent's live runtime plus a durable event for the chat. Without the notice
-/// the orchestrator keeps steering toward the objective it issued and treats the
-/// worker's changed course as a defect.
 fn notify_parent_worker_steered(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -8641,9 +7709,6 @@ fn notify_parent_worker_steered(
             child_session_id,
         );
     }
-    // The guidance already reached the worker — `submit_input` delivered or
-    // durably queued it before calling this. Whether the orchestrator heard
-    // about it is a separate fact and must not be reported as the steer failing.
     record_worker_steer_on_parent(
         core,
         &context.parent_session_id,
@@ -8658,9 +7723,6 @@ fn notify_parent_worker_steered(
     );
 }
 
-/// Resolve workers that have waited past the approval deadline. `waiting` is
-/// intentionally excluded from the stall watchdog, so this is the only thing that
-/// stops an unanswered approval from pinning the parent forever.
 fn expire_worker_approvals(core: &Arc<BridgeCore>) {
     let state = core.clone();
     let expired: Vec<(String, String, i64)> = {
@@ -8701,12 +7763,6 @@ fn expire_worker_approvals(core: &Arc<BridgeCore>) {
              past the {}-minute approval deadline",
             WORKER_APPROVAL_TIMEOUT_SECONDS / 60
         );
-        // Re-confirm under the lock and let the transition itself be the gate.
-        // Between the snapshot above and here, the user may have answered the
-        // approval — the worker would be back at work, and killing it because a
-        // stale snapshot said "expired" would destroy live work. `waiting ->
-        // working` is only legal from `waiting`, so a successful transition is
-        // proof the worker was still parked when we took it.
         {
             let db = state.db.lock().unwrap();
             let still_waiting = db
@@ -8728,7 +7784,6 @@ fn expire_worker_approvals(core: &Arc<BridgeCore>) {
             )
             .is_err()
             {
-                // Someone else moved it first; it is not ours to fail.
                 continue;
             }
             let _ = store::event(
@@ -8781,10 +7836,6 @@ fn expire_worker_approvals(core: &Arc<BridgeCore>) {
     }
 }
 
-/// Tell the parent that a launch is waiting on a human, not that it failed. The
-/// approval card is already on the parent's conversation; this notice identifies
-/// the delegation so the orchestrator stops emitting work for the same objective
-/// without treating the child as terminal.
 fn report_worker_launch_awaiting_approval(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -8830,8 +7881,6 @@ fn report_worker_launch_awaiting_approval(
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// One terminal notice when the user declines, cancels, or lets an approval
-/// lapse. Without this the parent would wait on a launch that can never happen.
 pub fn report_delegation_approval_declined(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -8886,8 +7935,6 @@ pub fn report_delegation_approval_declined(
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// Hand the parent the child session id created by an approved launch so it
-/// re-adopts the child instead of assuming the delegation evaporated.
 pub fn report_approved_launch_adopted(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -9033,8 +8080,6 @@ pub fn record_actual_execution_best_effort(
     }
 }
 
-/// A worker's first turn is its objective, so that is where the launch's
-/// session-context frame rides — the same seam a chat's first user turn uses.
 pub fn deliver_worker_objective(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -9146,17 +8191,6 @@ fn fail_reserved_worker(core: &Arc<BridgeCore>, session_id: &str, label: &str, r
     }
 }
 
-/// Abandon a verifier that never started because it had nothing to bind to.
-///
-/// Deliberately *not* [`fail_reserved_worker`]. Settling this reservation would
-/// synthesize a failed **verification** result, and the settle path would then
-/// find no gate, fall back to [`completion::record_gate_error`], supersede every
-/// live attempt for the parent, and leave a `failed` attempt with no escalation
-/// behind. `completion_allows_ready` only forgives a failed gate that expired on
-/// the verify deadline, and the deadline pass only looks at attempts still in
-/// `verifying`/`changes_requested` — so that gate could never be cleared and the
-/// parent would stay `waiting` forever. A launch that never happened is erased
-/// instead, and the parent is told in words.
 fn abort_unbindable_verifier(
     core: &Arc<BridgeCore>,
     reservation: &WorkerLaunchReservation,
@@ -9166,13 +8200,9 @@ fn abort_unbindable_verifier(
 ) {
     {
         let db = core.db.lock().unwrap();
-        // A resumed warm worker is a session that already existed and did work;
-        // only a fresh reservation is ours to erase.
         if !reservation.reuse_existing {
             let _ = delete_reserved_worker(&db, &reservation.session_id);
         }
-        // The reservation is gone, so whatever it was pinning is no longer a
-        // reason for the parent to sit in `waiting`.
         let _ = completion::reconcile_parent_readiness(&db, parent_session_id);
     }
     report_worker_launch_failure_for_child(
@@ -9220,19 +8250,6 @@ pub fn prepare_worker_failure_settlement(
     .map(|_| ())
 }
 
-/// The worker's most recent non-empty assistant text — the output the typed
-/// result contract is parsed from. Session-forest entries carry the SEMANTIC
-/// kind (`assistant.message`); the raw live-event kind (`message.completed`)
-/// is accepted too so nothing depends on which writer produced the row. A
-/// filter on the wrong kind here silently fails every worker: the query
-/// matches nothing, the placeholder text is parsed instead, and a fully
-/// compliant `bridge-worker-result` block is ruled "missing".
-/// How far back to look for a worker's typed result.
-///
-/// A worker that emits its envelope and then keeps talking is common — a
-/// closing "Done!", a summary paragraph, a stray tool narration. Reading only
-/// the newest message made every one of those a paid repair turn followed by
-/// a `protocol_invalid`, for a result that was sitting two messages up.
 const WORKER_RESULT_SCAN_DEPTH: i64 = 25;
 
 pub(crate) fn latest_worker_output(db: &Connection, session_id: &str) -> Option<String> {
@@ -9254,8 +8271,6 @@ pub(crate) fn latest_worker_output(db: &Connection, session_id: &str) -> Option<
                 .collect::<Result<Vec<_>, _>>()
         })
         .ok()?;
-    // Newest first, so the last envelope a worker wrote wins over an earlier
-    // one — a worker that corrects itself is taken at its most recent word.
     recent
         .iter()
         .find(|text| delegation::contains_worker_result_block(text))
@@ -9263,7 +8278,6 @@ pub(crate) fn latest_worker_output(db: &Connection, session_id: &str) -> Option<
         .cloned()
 }
 
-/// Frame a finished worker's final message and send it up to its parent.
 fn forward_turn_result(core: &Arc<BridgeCore>, child_session_id: &str) {
     let state = core.clone();
     let meta: Option<(
@@ -9287,7 +8301,6 @@ fn forward_turn_result(core: &Arc<BridgeCore>, child_session_id: &str) {
     if parent.is_none() {
         return;
     }
-    // A queued terminal frame must never reopen a reported worker's budget.
     let reported = state.db.lock().unwrap().query_row(
         "SELECT result_status='reported' FROM worker_runtime WHERE session_id=?1",
         params![child_session_id], |row| row.get::<_, bool>(0),
@@ -9418,9 +8431,6 @@ pub fn process_worker_result_output(
             )
             .ok()
             .flatten();
-        // The session label, not the raw id: this result is what the parent and
-        // the UI read, and a failed worker may still have a live adapter, so it
-        // must not claim the process exited either.
         let label: String = db
             .query_row(
                 "SELECT label FROM sessions WHERE id=?1",
@@ -9437,8 +8447,6 @@ pub fn process_worker_result_output(
     if runtime.lifecycle_state != "working" {
         return Ok(None);
     }
-    // Claim before sending. A crash, fresh tracker, failed delivery, or duplicate
-    // output must never refund the worker's single formatting-repair attempt.
     let mut claim_error = None;
     let action = tracker.process(child_session_id, raw_output, |prompt| {
         match db.execute(
@@ -9468,8 +8476,6 @@ pub fn process_worker_result_output(
                 child_session_id,
                 &reason,
             )?;
-            // A repair is a model turn Bridge chose to spend. Counted apart from
-            // corrections and task retries, because they are different bills.
             worker_retry::record_recovery_turn(
                 db,
                 child_session_id,
@@ -9486,18 +8492,11 @@ pub fn process_worker_result_output(
                 child_session_id,
                 &reason,
             )?;
-            // `protocol_invalid`, not `failed`. Bridge could not read the
-            // envelope; that is not the same claim as "the work did not
-            // succeed", and reporting it as failure is what made an unchanged
-            // formatting mistake cost another model turn.
             Ok(Some(delegation::protocol_invalid_result(&raw, &reason)))
         }
     }
 }
 
-/// Ask the harness how an error frame ended the turn, and record the limit
-/// when it resolved to one. A safety block or any other failure records
-/// nothing.
 fn record_resolved_provider_limit(
     db: &Connection,
     registry: &crate::adapters::AdapterRegistry,
@@ -9514,13 +8513,6 @@ fn record_resolved_provider_limit(
     }
 }
 
-/// Cool a harness down when it resolved a turn's error frame to a limit.
-///
-/// Deliberately indifferent to what kind of session this is and to what state
-/// it is in. A chat hitting the limit is the same fact about the same account
-/// as a worker hitting it, and the worker that hits it has usually already
-/// gone `failed` — which is exactly the state the settle path returns early
-/// on. Writing it here is what makes the cooldown reachable at all.
 fn record_provider_limit(
     db: &Connection,
     session_id: &str,
@@ -9547,9 +8539,6 @@ fn record_provider_limit(
         session_id,
         limit.reset_at,
     );
-    // The provenance marker. Only this function writes it, and only from an
-    // adapter error frame, so it is the one quota claim about a session that
-    // did not come through the worker's own words.
     let _ = store::event(
         db,
         "provider",
@@ -9560,12 +8549,8 @@ fn record_provider_limit(
     limit
 }
 
-/// The event that says Bridge watched this worker go silent.
 const WORKER_STALLED_OBSERVED: &str = "worker.stalled_observed";
 
-/// Classify a worker failure using what Bridge observed as well as what the
-/// worker wrote. Host observations win: a worker cannot talk its way out of
-/// having stopped responding, nor into or out of a provider limit.
 fn classify_worker_failure(
     db: &Connection,
     child_session_id: &str,
@@ -9587,8 +8572,6 @@ fn classify_worker_failure(
     worker_retry::classify(result)
 }
 
-/// Keep Bridge's verdict next to the result, so every surface reads the same
-/// classification instead of each re-deriving one from prose.
 fn persist_failure_class(db: &Connection, child_session_id: &str, class: &worker_retry::FailureClass) {
     let _ = db.execute(
         "UPDATE worker_runtime SET failure_class=?2,updated_at=?3 WHERE session_id=?1",
@@ -9596,18 +8579,8 @@ fn persist_failure_class(db: &Connection, child_session_id: &str, class: &worker
     );
 }
 
-/// The event that says "the provider itself said it is out", as opposed to a
-/// worker saying so in prose.
 const PROVIDER_LIMIT_OBSERVED: &str = "provider.limit_observed";
 
-/// Whether Bridge watched this session's provider report a usage limit.
-///
-/// The distinction is the difference between reading evidence and taking
-/// dictation. `worker_retry::classify` finds quota wording by substring in the
-/// worker's `summary`, `risks` and `remainingWork` — all worker-authored — so
-/// a compromised or prompt-injected worker can write "usage limit" and have
-/// Bridge act on it. That is tolerable for a cooldown; it is not tolerable for
-/// spawning a process.
 fn observed_provider_limit_signal(db: &Connection, child_session_id: &str) -> Option<String> {
     db.query_row(
         "SELECT body FROM events WHERE entity_id=?1 AND kind=?2 ORDER BY id DESC LIMIT 1",
@@ -9622,7 +8595,6 @@ fn provider_limit_was_observed(db: &Connection, child_session_id: &str) -> bool 
     observed_provider_limit_signal(db, child_session_id).is_some()
 }
 
-/// The parent a worker reports to, if it has one.
 fn worker_parent_session(db: &Connection, child_session_id: &str) -> Option<String> {
     db.query_row(
         "SELECT parent_session_id FROM sessions WHERE id=?1",
@@ -9633,12 +8605,6 @@ fn worker_parent_session(db: &Connection, child_session_id: &str) -> Option<Stri
     .flatten()
 }
 
-/// The retry-budget key for the objective a worker was given.
-///
-/// Keyed on the objective rather than the session, so re-dispatching identical
-/// work through a fresh worker does not buy it a fresh budget. Derived from the
-/// lease's role plus the spawn record's objective — both of which are Bridge's
-/// own writes, not the worker's claims about itself.
 fn worker_objective_key(db: &Connection, child_session_id: &str) -> Option<String> {
     let parent = worker_parent_session(db, child_session_id)?;
     let role: String = db
@@ -9654,27 +8620,13 @@ fn worker_objective_key(db: &Connection, child_session_id: &str) -> Option<Strin
     Some(worker_retry::objective_key(&parent, &role, &objective))
 }
 
-/// What Bridge did about an exhausted provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FailoverOutcome {
-    /// The objective is running again, on a harness that still has quota.
     Relaunched { harness: String },
-    /// Nothing else installed can serve it. The orchestrator is told when the
-    /// exhausted one comes back, because waiting is now the only option.
     NoRoute { reason: String },
-    /// The objective already spent its one automatic attempt. Failing over
-    /// would be a second, and the budget is per objective, not per cause.
     OutOfBudget,
 }
 
-/// Relaunch an objective whose worker died of provider exhaustion, on whatever
-/// harness this workspace has left.
-///
-/// The substitution itself is the router's existing hard-supply-gap path, and
-/// slice 2's cooldown row is what makes it fire — so this clears the harness
-/// hint and the model (a model name belongs to the harness that offered it)
-/// and lets routing answer. It does not pick a harness itself; a second
-/// opinion about eligibility is a second thing to keep correct.
 fn fail_over_exhausted_worker(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -9691,11 +8643,6 @@ fn fail_over_exhausted_worker(
         if !crate::worker_settings::for_session(&db, child_session_id).provider_failover {
             return FailoverOutcome::NoRoute { reason: "Automatic provider failover is disabled in Workers settings".into() };
         }
-        // One automatic attempt per objective, whatever spends it. A failover
-        // is Bridge choosing to pay for the work again, which is exactly what
-        // that budget counts — checked before anything else, because an
-        // objective with nothing left to spend is not worth rebuilding a
-        // request for.
         let key = worker_objective_key(&db, child_session_id);
         let spent = key
             .as_deref()
@@ -9721,9 +8668,6 @@ fn fail_over_exhausted_worker(
         (parent, request, exhausted, until)
     };
     let (parent, request, exhausted, until) = prepared;
-    // Without the original request there is nothing to relaunch — but the
-    // objective is still blocked on an exhausted provider, and an orchestrator
-    // told nothing simply waits.
     let Some(mut request) = request else {
         let reason = match until {
             Some(until) => format!(
@@ -9736,8 +8680,6 @@ fn fail_over_exhausted_worker(
         announce_failover(core, &parent, child_session_id, &reason, None);
         return FailoverOutcome::NoRoute { reason };
     };
-    // Cleared, not repointed: the router owns which harness is eligible, and
-    // a stale model id would pin the request to a provider that cannot run it.
     request.harness = None;
     request.model = None;
     let turn_id = format!("failover-{}", Uuid::new_v4());
@@ -9773,18 +8715,9 @@ fn fail_over_exhausted_worker(
     }
 }
 
-/// A worker whose process died mid-objective with a transient cause is
-/// relaunched once, carrying what it did, instead of leaving the objective
-/// failed for the orchestrator to notice. Same gates as an automatic retry:
-/// the workspace setting, and one automatic attempt per objective. A stall, a
-/// permanent failure or a formatting failure is not relaunched.
 fn relaunch_crashed_worker(core: &Arc<BridgeCore>, child_session_id: &str, result: &delegation::WorkerResult) -> bool {
     let prepared = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Only reached for a worker Bridge itself moved to `failed` (a provider
-        // error or a process exit), so the result is Bridge's synthetic one,
-        // not worker prose. A process that died with no stated cause is the
-        // crash T3 Code recovers from; a stall or a quota wall is not this.
         let process_exited = result.risks.first().is_some_and(|risk| risk == SYNTHETIC_EXIT_RISK);
         let signal = match classify_worker_failure(&db, child_session_id, result) {
             worker_retry::FailureClass::Transient { signal } if !worker_retry::is_quota_signal(&signal) => signal,
@@ -9801,8 +8734,6 @@ fn relaunch_crashed_worker(core: &Arc<BridgeCore>, child_session_id: &str, resul
             return false;
         }
         let Some(request) = spawned_request(&db, &parent, child_session_id) else { return false };
-        // Spent before the launch: a crash between the two must not hand back
-        // a free attempt.
         if let Some(key) = &key {
             drop(worker_retry::consume_attempt(&db, key, &parent, &signal));
         }
@@ -9831,9 +8762,6 @@ fn relaunch_crashed_worker(core: &Arc<BridgeCore>, child_session_id: &str, resul
     true
 }
 
-/// What Bridge does for a worker it already moved to `failed`: a real usage
-/// limit is rerouted or resumed at the reset, anything else gets a crash
-/// relaunch if it qualifies.
 fn recover_failed_worker(core: &Arc<BridgeCore>, child_session_id: &str, result: &delegation::WorkerResult) {
     if !matches!(result.status, delegation::WorkerResultStatus::Failed) {
         return;
@@ -9846,8 +8774,6 @@ fn recover_failed_worker(core: &Arc<BridgeCore>, child_session_id: &str, result:
     }
 }
 
-/// Route around an exhausted provider, and when nothing else can take the
-/// objective, schedule it to continue at the provider's reset.
 fn recover_quota_blocked_worker(core: &Arc<BridgeCore>, child_session_id: &str, signal: &str) -> FailoverOutcome {
     let outcome = fail_over_exhausted_worker(core, child_session_id, signal);
     if !matches!(outcome, FailoverOutcome::Relaunched { .. }) {
@@ -9856,7 +8782,6 @@ fn recover_quota_blocked_worker(core: &Arc<BridgeCore>, child_session_id: &str, 
     outcome
 }
 
-/// The harness a just-launched child ended up on.
 fn latest_child_harness(db: &Connection, parent: &str, turn_id: &str) -> Option<String> {
     db.query_row(
         "SELECT s.harness FROM sessions s
@@ -9872,11 +8797,6 @@ fn latest_child_harness(db: &Connection, parent: &str, turn_id: &str) -> Option<
     .ok()
 }
 
-/// Tell the orchestrator — and the user — what moved and why.
-///
-/// A reroute the orchestrator cannot see is a reroute it will undo: it still
-/// believes the objective failed, and re-delegates work that is already
-/// running somewhere else.
 fn announce_failover(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -9928,11 +8848,6 @@ fn announce_failover(
     );
 }
 
-/// The delegation request a worker was launched with.
-///
-/// Recovered from the parent's own `delegation.spawned` entry, which carries the
-/// request verbatim. That entry is Bridge's record of what it dispatched, so it
-/// is the honest source for both retry accounting and a user-requested retry.
 fn spawned_request(
     db: &Connection,
     parent_session_id: &str,
@@ -9951,8 +8866,6 @@ fn spawned_request(
     serde_json::from_str(&payload).ok()
 }
 
-/// The turn a worker was dispatched under, so a retry is attributed to the same
-/// piece of the conversation rather than inventing a new one.
 fn spawned_turn_id(
     db: &Connection,
     parent_session_id: &str,
@@ -9970,10 +8883,6 @@ fn spawned_turn_id(
     .flatten()
 }
 
-/// The request a relaunch of a failed worker sends: the original, plus what
-/// the failed attempt did, so the new worker continues rather than starting
-/// the objective over blind. Mirrors T3 Code's thread-history handoff when a
-/// native resume is not possible: the failed process is gone, its forest is not.
 fn with_prior_attempt(
     db: &Connection,
     mut request: delegation::DelegationRequest,
@@ -9988,19 +8897,11 @@ fn with_prior_attempt(
     request
 }
 
-/// Event kinds for a quota-blocked worker Bridge relaunches when the limit
-/// resets. Kept in the append-only event log, so a restart keeps the schedule.
 const QUOTA_RESUME_SCHEDULED: &str = "worker.quota_resume.scheduled";
 const QUOTA_RESUME_SETTLED: &str = "worker.quota_resume.settled";
-/// Grace past the provider's stated reset, and a ceiling per objective so an
-/// account that never recovers does not relaunch forever.
 const QUOTA_RESUME_GRACE_SECONDS: i64 = 90;
 const QUOTA_RESUME_MAX_PER_OBJECTIVE: i64 = 3;
 
-/// Schedule a quota-blocked worker's objective to relaunch when its harness's
-/// limit resets. T3 Code continues a usage-limited thread at the reset time;
-/// Bridge's limit recovery skipped workers entirely, so a worker no other
-/// harness could take stayed failed until someone noticed. Returns the time.
 fn schedule_quota_resume(core: &Arc<BridgeCore>, child_session_id: &str) -> Option<chrono::DateTime<Utc>> {
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (_, until) = learning_router::session_harness_cooldown(&db, child_session_id)?;
@@ -10030,7 +8931,6 @@ fn schedule_quota_resume(core: &Arc<BridgeCore>, child_session_id: &str) -> Opti
     Some(due)
 }
 
-/// Relaunch quota-blocked workers whose reset time has come.
 fn resume_quota_blocked_workers(core: &Arc<BridgeCore>) {
     let due: Vec<String> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -10048,7 +8948,6 @@ fn resume_quota_blocked_workers(core: &Arc<BridgeCore>) {
         .unwrap_or_default()
     };
     for child in due {
-        // Settled before the launch: a crash mid-launch must not relaunch twice.
         let live_parent = {
             let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             drop(store::event(&db, "supervisor", QUOTA_RESUME_SETTLED, &child, "due"));
@@ -10068,13 +8967,6 @@ fn resume_quota_blocked_workers(core: &Arc<BridgeCore>) {
     }
 }
 
-/// Re-dispatch a worker's objective because the user asked for it.
-///
-/// The counterpart to the automatic retry Bridge no longer takes on its own. A
-/// declined automatic retry now surfaces the real cause and this action, so the
-/// decision to spend another worker belongs to the person who can see why the
-/// first one failed. It goes through the ordinary launch path, so depth, path
-/// scope, concurrency, and spend limits apply exactly as they did the first time.
 pub fn retry_worker_task(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -10162,33 +9054,17 @@ fn settle_worker_after_result(
             worker_lifecycle::WorkerLifecycleState::Completed,
             Some("terminal_failure_reported"),
         )?;
-        // A provider error frame moves the worker to `failed` before its
-        // result arrives, so a real usage limit always lands here. This early
-        // return used to skip the reroute below entirely: failover only ever
-        // ran in tests that started from `working`.
         recover_failed_worker(core, child_session_id, result);
         return Ok(true);
     }
-    // A cancellation is a decision about the worker, not a report from it, so
-    // it settles from whatever state the worker is in. `Waiting → Cancelled`
-    // is a legal transition that this early return used to skip, leaving a
-    // cancelled worker sitting in `waiting` with `result_status='reported'` —
-    // present in the forest, absent from every "is it still running" query.
     if matches!(result.status, delegation::WorkerResultStatus::Cancelled) {
         if current.as_deref() != Some("cancelled") {
-            // Not `let _`: a swallowed failure here leaves the worker in its
-            // old state while the caller tears the process down and tells the
-            // parent it ended. A `warm` worker that survives its own
-            // cancellation is still eligible for reuse, so the next matching
-            // objective resumes a session whose process is gone.
             session_supervisor::SessionSupervisor::transition(
                 &state.db.lock().unwrap(),
                 child_session_id,
                 worker_lifecycle::WorkerLifecycleState::Cancelled,
                 Some("stop_requested"),
             )?;
-            // Warmth is an offer to reuse this session. A cancelled worker is
-            // not on offer, and the pool reads this column, not the lifecycle.
             let _ = state.db.lock().unwrap().execute(
                 "UPDATE worker_runtime SET warm_until=NULL,updated_at=?2 WHERE session_id=?1",
                 params![child_session_id, Utc::now().to_rfc3339()],
@@ -10199,9 +9075,6 @@ fn settle_worker_after_result(
     if current.as_deref() != Some("working") {
         return Ok(true);
     }
-    // A retry has to be earned. The old code retried any typed failure once,
-    // automatically, without asking whether the cause could have changed —
-    // which is how a failing test became a second failing test at full price.
     let decision = {
         let db = state.db.lock().unwrap();
         let retry_count = store::worker_runtime(&db, child_session_id)?
@@ -10215,12 +9088,7 @@ fn settle_worker_after_result(
             .lock()
             .unwrap()
             .contains_key(child_session_id);
-        // The same observation classification uses, so a stalled worker is
-        // declined rather than retried on the strength of the word "timeout"
-        // appearing in a summary Bridge wrote itself.
         let class = classify_worker_failure(&db, child_session_id, result);
-        // Stored where it is decided. Every surface then reads one verdict
-        // instead of four re-derivations of it.
         if matches!(result.status, delegation::WorkerResultStatus::Failed | delegation::WorkerResultStatus::ProtocolInvalid) {
             persist_failure_class(&db, child_session_id, &class);
             if crate::worker_settings::for_session(&db, child_session_id).automatic_retry {
@@ -10232,19 +9100,6 @@ fn settle_worker_after_result(
             worker_retry::decide(result, retry_count, hot, spent)
         }
     };
-    // A quota/rate-limit failure will not clear by asking the same process to
-    // try again seconds later — it will just hit the same wall a second time,
-    // at full price. Mark the harness exhausted for this workspace instead,
-    // so the *next* delegation (the parent re-delegating this objective)
-    // routes around it via the hard supply-gap check in `learning_router`.
-    //
-    // This has to run off `classify` directly, independent of what `decide`
-    // above concluded: a quota signal on a worker that has already used its
-    // retry, lost its hot process, or spent its objective budget still means
-    // the harness is out of quota right now, and still has to be marked —
-    // `decide` returning `Decline` for one of those other reasons must not
-    // suppress it, or the exhaustion this whole path exists to record would
-    // simply never get written.
     let quota_signal = matches!(
         result.status,
         delegation::WorkerResultStatus::Failed | delegation::WorkerResultStatus::ProtocolInvalid
@@ -10274,23 +9129,10 @@ fn settle_worker_after_result(
             );
         }
     }
-    // An exhausted provider is the one failure Bridge can actually route
-    // around: the work is fine, the account is not. Marking the cooldown was
-    // only ever half the job — until this, the objective died with a "retry or
-    // delegate differently" note and waited for the orchestrator to notice.
-    // Relaunching an objective starts a process, spends the objective's paid
-    // attempt and moves routing for the whole workspace. That is too much to
-    // hand to a string match on text the worker wrote about itself: a worker
-    // that emits a failed result mentioning "usage limit" would otherwise be
-    // able to spawn its own sibling. Bridge acts on what it watched the
-    // provider do, and treats the worker's account of it as prose.
     let failover = quota_signal.as_deref().filter(|_| {
         provider_limit_was_observed(&state.db.lock().unwrap(), child_session_id)
     })
     .map(|signal| recover_quota_blocked_worker(core, child_session_id, signal));
-    // Retrying the same harness in place is only ever declined here when it
-    // was actually about to be retried; a decline `decide` already reached
-    // for another reason keeps its own reason.
     let decision = match (decision, &quota_signal) {
         (worker_retry::RetryDecision::Decline { reason }, Some(signal))
             if reason.starts_with("provider quota exhausted") =>
@@ -10311,8 +9153,6 @@ fn settle_worker_after_result(
     if let worker_retry::RetryDecision::Retry { signal } = &decision {
         {
             let db = state.db.lock().unwrap();
-            // Spend the objective's budget before the turn, not after: a crash
-            // between the two must not hand back a free attempt.
             if let Some((key, parent)) = worker_objective_key(&db, child_session_id)
                 .zip(worker_parent_session(&db, child_session_id))
             {
@@ -10348,9 +9188,6 @@ fn settle_worker_after_result(
                 worker_lifecycle::WorkerLifecycleState::Working,
                 Some("same_process_retry"),
             )?;
-            // Name the condition, rather than "retry the same task once". A
-            // worker told only to try again has no reason to do anything
-            // differently, and nothing to check before it does.
             let prompt = format!(
                 "Bridge classified your previous failure as transient (signal: {signal}), so the condition may have changed. Retry the same assigned task once: re-check that specific failure first, rerun verification, and return a typed worker result. If the cause is not transient after all, say so and stop."
             );
@@ -10381,9 +9218,6 @@ fn settle_worker_after_result(
         result.status,
         delegation::WorkerResultStatus::Failed | delegation::WorkerResultStatus::ProtocolInvalid
     ) {
-        // Declined. Recorded with the reason, because "we did not retry, and
-        // here is why" is the fact the orchestrator and the user need — and the
-        // one an automatic hidden turn used to replace.
         if let worker_retry::RetryDecision::Decline { reason } = &decision {
             let db = state.db.lock().unwrap();
             let _ = store::event(
@@ -10424,9 +9258,6 @@ fn settle_worker_after_result(
         }
         delegation::WorkerResultStatus::Failed
         | delegation::WorkerResultStatus::Blocked
-        // Terminal like a failure — the worker is done and its process is going
-        // away — but never retried like one, because nothing about the task
-        // changed. See `WorkerResultStatus::ProtocolInvalid`.
         | delegation::WorkerResultStatus::ProtocolInvalid => {
             (worker_lifecycle::WorkerLifecycleState::Failed, None)
         }
@@ -10459,11 +9290,6 @@ fn settle_worker_after_result(
     Ok(true)
 }
 
-/// If a worker process exits before ever reporting, tell its parent so the
-/// parent is not left waiting on a child that will never answer.
-/// One line of "what the worker is doing right now", from a normalized event.
-/// Only shape-bearing kinds produce one — deltas, turn markers, and reasoning
-/// churn are ignored so the summary changes when the work does.
 fn worker_progress_summary(event: &agent::NormalizedEvent) -> Option<String> {
     let head = |text: &str| -> String {
         let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
@@ -10492,8 +9318,6 @@ fn worker_progress_summary(event: &agent::NormalizedEvent) -> Option<String> {
     }
 }
 
-/// How many children a digest names, and how it bounds each text line. The
-/// digest is a status instrument, not a transcript channel.
 const FLEET_DIGEST_MAX_WORKERS: usize = 16;
 
 fn digest_line(text: &str) -> String {
@@ -10506,9 +9330,6 @@ fn digest_line(text: &str) -> String {
     }
 }
 
-/// Compact per-child status rows for a parent: what each live worker is, its
-/// lifecycle, and its current activity line. Attached to routing notices so
-/// the orchestrator sees the fleet without spending a turn asking.
 fn fleet_digest(db: &Connection, parent_session_id: &str) -> serde_json::Value {
     let rows = db
         .prepare(
@@ -10547,9 +9368,6 @@ fn fleet_digest(db: &Connection, parent_session_id: &str) -> serde_json::Value {
                         "lastActivityAt": row.get::<_, Option<String>>(9)?,
                         "role": row.get::<_, String>(10)?,
                         "elapsedSeconds": elapsed_seconds,
-                        // So a pinned delegation's orchestrator can see whether
-                        // its pin was actually honored, without waiting for the
-                        // worker's typed result.
                         "harness": row.get::<_, String>(12)?,
                         "model": row.get::<_, Option<String>>(13)?,
                     }))
@@ -10558,8 +9376,6 @@ fn fleet_digest(db: &Connection, parent_session_id: &str) -> serde_json::Value {
         })
         .unwrap_or_default();
     let mut rows = rows;
-    // Queued delegations are workers still to come. Leaving them out told the
-    // orchestrator it had fewer workers than it asked for.
     let room = FLEET_DIGEST_MAX_WORKERS.saturating_sub(rows.len());
     if room > 0 {
         rows.extend(queued_fleet_entries(db, parent_session_id, room));
@@ -10567,8 +9383,6 @@ fn fleet_digest(db: &Connection, parent_session_id: &str) -> serde_json::Value {
     serde_json::Value::Array(rows)
 }
 
-/// Fleet entries for the orchestrator's queued, not yet dispatched workers.
-/// `sessionId` is the `queue:<id>` a `bridge-wait` can name.
 fn queued_fleet_entries(db: &Connection, parent_session_id: &str, limit: usize) -> Vec<serde_json::Value> {
     db.prepare(
         "SELECT id,request,queue_status,created_at,last_error FROM worker_queue
@@ -10605,10 +9419,6 @@ fn queued_fleet_entries(db: &Connection, parent_session_id: &str, limit: usize) 
     .unwrap_or_default()
 }
 
-/// Why a peek found nothing, told apart rather than flattened.
-///
-/// The three cases need three different reactions from the orchestrator:
-/// wait, read the result it already has, or fix the session id it invented.
 fn peek_miss_reason(db: &Connection, parent_session_id: &str, target: &str) -> String {
     let owned: Option<(String, String, String)> = db
         .query_row(
@@ -10630,9 +9440,6 @@ fn peek_miss_reason(db: &Connection, parent_session_id: &str, target: &str) -> S
     }
 }
 
-/// The reply to a `bridge-peek`: the fleet rows plus each worker's most
-/// recent durable tool calls and messages, head-truncated. Host-built and
-/// bounded — the raw transcript never crosses this seam.
 fn worker_activity_digest(
     db: &Connection,
     parent_session_id: &str,
@@ -10681,11 +9488,6 @@ fn worker_activity_digest(
                     "instruction": "Recovered canonical worker result. Do not repeat its work. Review its tests, risks, repository adoption state and completion requirements before claiming completion. This recovery does not prove an earlier notification reached you.",
                 });
             }
-            // "Not a live worker" was one sentence covering three different
-            // situations, and only one of them was a mistake. A worker that
-            // finished normally is not the same answer as a session id that
-            // belongs to someone else, and telling the orchestrator they are
-            // sent it re-delegating work that had already been done.
             return serde_json::json!({
                 "type": "bridge-worker-activity",
                 "error": peek_miss_reason(db, parent_session_id, target),
@@ -10746,8 +9548,6 @@ fn worker_activity_digest(
     })
 }
 
-/// Build and send the `bridge-worker-activity` digest a `bridge-peek` asked
-/// for, and leave a reason-ledger trace either way.
 fn deliver_worker_activity_digest(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -10780,11 +9580,6 @@ fn deliver_worker_activity_digest(
     );
 }
 
-/// Hand a refusal back to the orchestrator that asked to steer.
-///
-/// A dropped steer is worse than a rejected one: the orchestrator carries on
-/// believing the worker was redirected, and only the wrong result reveals
-/// otherwise. Same shape as the delegation-rejection feedback.
 fn refuse_orchestrator_steer(core: &Arc<BridgeCore>, session_id: &str, reason: &str) {
     let notice = serde_json::json!({
         "type": "bridge-steer-rejected",
@@ -10805,8 +9600,6 @@ fn refuse_orchestrator_wait(core: &Arc<BridgeCore>, session_id: &str, reason: &s
     refuse_orchestrator_request(core, session_id, reason, &notice, RefusedRequest::Wait);
 }
 
-/// Arm the orchestrator's `bridge-wait` and fire it at once if what it waits
-/// for already happened.
 fn arm_orchestrator_wait(core: &Arc<BridgeCore>, orchestrator_session_id: &str, request: &delegation::WaitRequest) {
     let outcome = {
         let db = core.db.lock().unwrap();
@@ -10834,9 +9627,6 @@ fn arm_orchestrator_wait(core: &Arc<BridgeCore>, orchestrator_session_id: &str, 
     }
 }
 
-/// Fire the orchestrator's armed wait now: one `bridge-worker-results`
-/// envelope with everything held, then deliver it when the session is idle.
-/// False when nothing was armed.
 pub(crate) fn fire_orchestrator_wait(
     core: &Arc<BridgeCore>,
     orchestrator_session_id: &str,
@@ -10860,8 +9650,6 @@ pub(crate) fn fire_orchestrator_wait(
     fired
 }
 
-/// Fire the wait if its condition, a failure it breaks on, or its deadline
-/// says so.
 fn fire_orchestrator_wait_if_due(core: &Arc<BridgeCore>, orchestrator_session_id: &str) -> bool {
     let reason = {
         let db = core.db.lock().unwrap();
@@ -10873,8 +9661,6 @@ fn fire_orchestrator_wait_if_due(core: &Arc<BridgeCore>, orchestrator_session_id
     reason.is_some_and(|reason| fire_orchestrator_wait(core, orchestrator_session_id, reason, None))
 }
 
-/// The sweep's half: waits whose deadline passed, including ones a restart
-/// left armed.
 fn fire_due_orchestrator_waits(core: &Arc<BridgeCore>) {
     let armed = crate::orchestrator_wait::armed_orchestrators(&core.db.lock().unwrap()).unwrap_or_default();
     for orchestrator_session_id in armed {
@@ -10882,11 +9668,6 @@ fn fire_due_orchestrator_waits(core: &Arc<BridgeCore>) {
     }
 }
 
-/// What an armed wait does with a routing notice. `Some(told)` when the wait
-/// decided; `None` to deliver it as usual. An essential notice breaks the wait
-/// (unless it breaks on nothing) and travels inside the delivery; a listed
-/// worker blocked on approval breaks a wait that asks for that; informational
-/// notices are what the wait exists to save, so they are not delivered.
 pub(crate) fn route_notice_through_wait(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -10948,14 +9729,6 @@ impl RefusedRequest {
     }
 }
 
-/// Tell the orchestrator its request did not land — and tell the person
-/// watching, too.
-///
-/// A refusal that only reached the model was invisible whenever it mattered
-/// most: if the orchestrator's own adapter is gone, the notice goes nowhere
-/// and the only trace was a ledger row nothing renders. The forest entry is
-/// what the UI replays, so the refusal survives the adapter that could not
-/// hear it.
 fn refuse_orchestrator_request(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -10996,12 +9769,6 @@ fn refuse_orchestrator_request(
     );
 }
 
-/// Deliver one `bridge-steer` into the named worker.
-///
-/// The target is checked against the parent's own live children on the host
-/// side. A model-supplied session id is untrusted input: without this check an
-/// orchestrator could reach a sibling's worker, or a session that is not a
-/// worker at all, just by naming it.
 fn deliver_orchestrator_steer(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -11031,8 +9798,6 @@ fn deliver_orchestrator_steer(
         );
         return;
     };
-    // The same gate the user's steer passes through, so a worker is reachable on
-    // one set of rules regardless of who is speaking.
     let has_live_runtime = state
         .adapters
         .lock()
@@ -11055,20 +9820,12 @@ fn deliver_orchestrator_steer(
         refuse_orchestrator_steer(core, parent_session_id, &reason);
         return;
     }
-    // A steer is not exempt from the active-turn contract. `send_turn` on a
-    // provider that cannot take input mid-turn *starts a second turn*, which
-    // races the objective turn and the typed result. Route it the way any other
-    // input into a busy session is routed, and queue when the provider cannot
-    // absorb it now.
     let steering_capable = state
         .adapters
         .lock()
         .unwrap()
         .get(&steer.session_id)
         .is_some_and(|runtime| runtime.supports_active_turn_steering());
-    // Guessing here is what made a database hiccup look like a delivered
-    // steer: `unwrap_or(true)` routed to the queue, and a queue nobody drains
-    // is indistinguishable from success to the orchestrator.
     let Ok(turn_active) = turn_is_active(core, &steer.session_id) else {
         refuse_orchestrator_steer(
             core,
@@ -11156,18 +9913,11 @@ fn deliver_orchestrator_steer(
             guidance: steer.guidance(),
             source: SteerSource::Orchestrator,
             reached_worker: reached,
-            // The orchestrator is the one who asked; nothing to notify it of.
             orchestrator_notified: true,
         },
     );
 }
 
-/// End one of the orchestrator's own workers.
-///
-/// The verb `bridge-steer` was being used as. A steer is words a worker may
-/// or may not act on, delivered at a turn boundary the worker controls; a
-/// stop is a decision Bridge carries out. The target check is the same as a
-/// steer's, because a model-supplied session id is untrusted input either way.
 fn deliver_orchestrator_stop(
     core: &Arc<BridgeCore>,
     parent_session_id: &str,
@@ -11197,9 +9947,6 @@ fn deliver_orchestrator_stop(
         );
         return;
     };
-    // Unlike a steer, a stop has no live-adapter requirement: a worker with no
-    // process still holds a lease, a worktree and an outstanding-child slot,
-    // and those are exactly what stopping it releases.
     if lifecycle_state
         .parse::<worker_lifecycle::WorkerLifecycleState>()
         .is_ok_and(worker_lifecycle::WorkerLifecycleState::is_terminal)
@@ -11230,11 +9977,6 @@ fn deliver_orchestrator_stop(
     }
 }
 
-/// The wrapper an orchestrator's correction wears on its way into a worker.
-///
-/// Says who is speaking, because a worker that mistakes routing guidance for a
-/// user request will start negotiating with it instead of folding it in — and
-/// restates the envelope contract for the same reason the user path does.
 fn orchestrator_steer_envelope(guidance: &str) -> String {
     serde_json::json!({
         "type": "bridge-orchestrator-steer",
@@ -11244,7 +9986,6 @@ fn orchestrator_steer_envelope(guidance: &str) -> String {
     .to_string()
 }
 
-/// Refresh a session's liveness heartbeat for the stall watchdog.
 fn reset_worker_heartbeat(state: &BridgeCore, session_id: &str) {
     state
         .worker_activity
@@ -11253,10 +9994,6 @@ fn reset_worker_heartbeat(state: &BridgeCore, session_id: &str) {
         .insert(session_id.to_string(), std::time::Instant::now());
 }
 
-/// A progress frame arrived for `session_id`. Workers keep the heartbeat in
-/// `worker_activity` (mirrored into `worker_runtime` for the fleet UI);
-/// chats keep theirs in `chat_activity` so the per-second worker watchdog
-/// never scans a chat session or probes `worker_runtime` for it.
 fn record_session_activity(core: &Arc<BridgeCore>, session_id: &str, tracks_worker: bool) {
     if tracks_worker {
         record_worker_activity(core, session_id);
@@ -11265,7 +10002,6 @@ fn record_session_activity(core: &Arc<BridgeCore>, session_id: &str, tracks_work
     }
 }
 
-/// Refresh a chat session's liveness heartbeat for the chat-turn watchdog.
 fn reset_chat_heartbeat(state: &BridgeCore, session_id: &str) {
     state
         .chat_activity
@@ -11274,8 +10010,6 @@ fn reset_chat_heartbeat(state: &BridgeCore, session_id: &str) {
         .insert(session_id.to_string(), std::time::Instant::now());
 }
 
-/// A chat turn reached a terminal boundary: drop its liveness entry so the
-/// chat watchdog stops measuring a session with nothing in flight.
 fn drop_chat_liveness(state: &BridgeCore, session_id: &str) {
     state.chat_activity.lock().unwrap().remove(session_id);
 }
@@ -11301,7 +10035,6 @@ fn record_worker_activity(core: &Arc<BridgeCore>, session_id: &str) {
     }
 }
 
-/// Seconds since a session last produced output, if it is being tracked.
 fn worker_silence_secs(state: &BridgeCore, session_id: &str) -> Option<u64> {
     state
         .worker_activity
@@ -11311,8 +10044,6 @@ fn worker_silence_secs(state: &BridgeCore, session_id: &str) -> Option<u64> {
         .map(|seen| seen.elapsed().as_secs())
 }
 
-/// Seconds since a chat session last produced a progress frame, if its reader
-/// still has a turn in flight.
 fn chat_silence_secs(state: &BridgeCore, session_id: &str) -> Option<u64> {
     state
         .chat_activity
@@ -11322,9 +10053,6 @@ fn chat_silence_secs(state: &BridgeCore, session_id: &str) -> Option<u64> {
         .map(|seen| seen.elapsed().as_secs())
 }
 
-/// Return an unreported worker's label (with a parent) or None. Shared guard for
-/// the process-exit and stall failure paths; `record_result` is idempotent on
-/// `result_status="reported"`, so a later real EOF won't double-report.
 fn unreported_worker_meta(core: &Arc<BridgeCore>, child_session_id: &str) -> Option<String> {
     let state = core.clone();
     let reported = store::worker_runtime(&state.db.lock().unwrap(), child_session_id)
@@ -11347,9 +10075,6 @@ fn unreported_worker_meta(core: &Arc<BridgeCore>, child_session_id: &str) -> Opt
     parent.map(|_| label)
 }
 
-/// Route a synthesized failure result through the same settle + report seam the
-/// happy path uses, releasing the parent's outstanding-child count and emitting
-/// a `delegation.result` to the UI.
 fn report_synthetic_worker_failure(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -11382,8 +10107,6 @@ fn notify_parent_on_worker_exit(
         return;
     };
     if let Some(context) = failure_context {
-        // Auditable independently of the worker result: the reasons ledger
-        // keeps the provider's last words even if settlement fails.
         let _ = store::event(
             &core.clone().db.lock().unwrap(),
             "supervisor",
@@ -11396,26 +10119,16 @@ fn notify_parent_on_worker_exit(
     report_synthetic_worker_failure(core, child_session_id, &result);
 }
 
-/// The failure a worker's silent exit settles as. With captured context the
-/// summary carries the provider's final error line and the risks carry the
-/// full tail, so the parent (which reads the typed result as evidence) and
-/// the UI both see the actual cause, never just "ended without reporting".
 fn synthetic_exit_result(label: &str, failure_context: Option<&str>) -> delegation::WorkerResult {
     synthetic_failure_result(label, failure_context, SyntheticFailure::Exited)
 }
 
-/// How a worker stopped, which is all that separates the two synthesized
-/// failures. A worker whose lifecycle went `failed` — a provider usage limit,
-/// say — may still have a running adapter, so it must not be reported as an
-/// exited process.
 #[derive(Clone, Copy)]
 enum SyntheticFailure {
     Exited,
     Failed,
 }
 
-/// The first risk of the result Bridge writes for a worker whose process
-/// exited without reporting.
 const SYNTHETIC_EXIT_RISK: &str = "Worker process exited before a typed result was produced";
 
 fn synthetic_failure_result(
@@ -11459,22 +10172,9 @@ fn synthetic_failure_result(
     }
 }
 
-/// Stall watchdog action: a worker that has been silent past the timeout.
-///
-/// Ordering matters for a clean signal:
-///   1. Re-check silence under the lock — output may have arrived between the
-///      watchdog's snapshot and now, in which case the worker is not stalled.
-///   2. Remove the adapter from the live map *without stopping it yet*, so the
-///      failure settles as terminal (no retry into a hung process) and the
-///      still-running reader thread produces no premature EOF result.
-///   3. Report the distinct stall failure (claims `result_status=reported`).
-///   4. Only then stop the retained process; its EOF now finds the worker
-///      already reported and is a no-op, so the UI shows STALLED, not the
-///      generic "ended without reporting".
 fn notify_parent_on_worker_stalled(core: &Arc<BridgeCore>, child_session_id: &str) {
     let state = core.clone();
     let stall_timeout = crate::worker_settings::for_session(&state.db.lock().unwrap(), child_session_id).stall_timeout_seconds;
-    // (1) Confirm the worker is still silent — closes the snapshot→act race.
     match worker_silence_secs(&state, child_session_id) {
         Some(silent) if silent >= stall_timeout => {}
         _ => return,
@@ -11482,7 +10182,6 @@ fn notify_parent_on_worker_stalled(core: &Arc<BridgeCore>, child_session_id: &st
     let Some(label) = unreported_worker_meta(core, child_session_id) else {
         return;
     };
-    // (2) Detach the live runtime but keep it alive until the result is claimed.
     let runtime = state.adapters.lock().unwrap().remove(child_session_id);
     let _ = session_supervisor::SessionSupervisor::clear_adapter_process(
         &state.db.lock().unwrap(),
@@ -11518,11 +10217,6 @@ fn notify_parent_on_worker_stalled(core: &Arc<BridgeCore>, child_session_id: &st
         suggested_role: None,
         suggested_task: None,
     };
-    // Bridge's own observation, not the worker's account of itself. The
-    // synthetic summary contains the word "timeout", so prose classification
-    // read a hung worker as a transient failure and offered a retry — for the
-    // one failure whose entire evidence is that the worker stopped producing
-    // any.
     let _ = store::event(
         &state.db.lock().unwrap(),
         "supervisor",
@@ -11530,17 +10224,12 @@ fn notify_parent_on_worker_stalled(core: &Arc<BridgeCore>, child_session_id: &st
         child_session_id,
         &format!("no output for {stall_timeout}s"),
     );
-    // (3) Claim the result before the process can die and race us.
     report_synthetic_worker_failure(core, child_session_id, &result);
-    // (4) Now stop the hung process; its EOF handler will find it reported.
     if let Some(mut runtime) = runtime {
         runtime.stop(adapters::ShutdownReason::Failed);
     }
 }
 
-/// Verify the tracked-state baseline, persist the worker's declared artifacts
-/// into durable storage while the sandbox still exists, then remove the
-/// transient tree. Returns the artifacts the parent can open after delivery.
 fn verify_read_only_worker(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -11577,8 +10266,6 @@ fn verify_read_only_worker(
     let Some(sandbox) = sandbox else {
         return Vec::new();
     };
-    // Copy the declared files out first. The cleanup below is recursive and
-    // would otherwise take the report the delegation asked for with it.
     let artifacts = state
         .database_path
         .parent()
@@ -11614,8 +10301,6 @@ fn verify_read_only_worker(
     artifacts
 }
 
-/// Record the canonical result and its durable parent-delivery obligation.
-/// The queued-input sweep prepares metadata and sends it at a safe turn boundary.
 fn report_to_parent(
     core: &Arc<BridgeCore>,
     child_session_id: &str,
@@ -11631,11 +10316,6 @@ fn report_to_parent_with_artifacts(
     artifacts: &[worker_artifacts::PersistedArtifact],
 ) -> bool {
     let state = core.clone();
-    // Check the claim against the repository *before* it becomes canonical. A
-    // `completed` write-mode result with no matching commit or dirty path is
-    // downgraded here, and `filesChanged` is replaced with the derived paths so
-    // the completion planner cannot be steered by worker prose. Git runs between
-    // the two locks, never inside one.
     let binding = {
         let db = state.db.lock().unwrap();
         worker_adoption::binding(&db, child_session_id)
@@ -11706,8 +10386,6 @@ fn report_to_parent_with_artifacts(
             }
         }
     };
-    // `false` when the result seam was already claimed: the caller decides
-    // whether that silence is acceptable. For a cancellation it is not.
     let Some(_report) = report else {
         return false;
     };
@@ -11715,8 +10393,6 @@ fn report_to_parent_with_artifacts(
     true
 }
 
-// The result transaction leaves an outbox entry even if Bridge exits before
-// this sweep. Preparing metadata never requires the parent provider to exist.
 pub(crate) fn prepare_pending_worker_results(core: &Arc<BridgeCore>) {
     let pending = {
         let db = core.db.lock().unwrap();
@@ -11757,8 +10433,6 @@ fn prepare_worker_result_delivery(
         )?;
         if !pending { return Ok(()); }
     }
-    // A prompt-wait failure also emits a canonical worker result. Its routing
-    // must obey the same parent boundary as the prompt-specific failure notice.
     let pending_prompt_proposal = (result.status == delegation::WorkerResultStatus::Failed)
         .then(|| prompt_mutations::pending_for_session(&state.db.lock().unwrap(), &child_session_id)
             .ok().and_then(|proposals| proposals.into_iter().next()).map(|proposal| proposal.id))
@@ -11802,9 +10476,6 @@ fn prepare_worker_result_delivery(
             .and_then(|evidence| evidence.get("adoptionState"))
             .and_then(serde_json::Value::as_str)
             == Some(worker_adoption::STATE_PENDING);
-            // The real cause, classified from evidence, travels with the result.
-        // "The subagent failed" with no reason is what left the orchestrator
-        // guessing and the user watching a stall.
         let failure = matches!(
             result.status,
             delegation::WorkerResultStatus::Failed
@@ -11817,25 +10488,14 @@ fn prepare_worker_result_delivery(
             persist_failure_class(&db, &child_session_id, &class);
             class
         });
-        // What the worker asked for, carried through verbatim. Dropping these two
-        // fields is what let the orchestrator substitute a verifier for the
-        // follow-up that was actually requested.
         let handoff = result.status == delegation::WorkerResultStatus::NeedsDelegation;
         let suggested_role = handoff.then(|| {
             result
                 .suggested_role
                 .map(delegation::WorkerRole::as_str)
-                // `delegation` derives the role from `suggestedTask` and falls
-                // back to implementation, so this only covers a result that
-                // bypassed normalization.
                 .unwrap_or("implementation")
         });
-        // A handoff asking for anything other than verification is a partial
-        // revision, not a completion candidate: `opens_completion_gate` opens no
-        // gate over it, so it must not be offered as a verification target either.
         let partial_revision = handoff && suggested_role != Some("verification");
-        // The still-running siblings ride along, so the parent never reads one
-        // result as "everything is finished".
         let fleet = {
             let db = state.db.lock().unwrap();
             fleet_digest(&db, &report.parent_session_id)
@@ -11851,11 +10511,7 @@ fn prepare_worker_result_delivery(
         "failureClass": failure.as_ref().map(worker_retry::FailureClass::as_str),
         "failureCause": failure.as_ref().map(worker_retry::FailureClass::cause),
         "completion": completion,
-        // Derived from Git, not from the worker: the exact checkout, branch,
-        // revision, dirty state, and diffstat behind this claim.
         "repository": evidence_payload,
-        // Durable files the worker was authorized to produce. Each path is
-        // readable after the sandbox is gone; an empty list means none was declared.
         "artifacts": artifacts,
         "awaitsAdoption": awaits_adoption,
         "suggestedRole": suggested_role,
@@ -11879,12 +10535,7 @@ fn prepare_worker_result_delivery(
                 params![report.evidence_id, Utc::now().to_rfc3339()],
             )?;
             if claimed == 0 { return Ok(()); }
-            // Consume the durable receipt even when its parent is hidden, but
-            // retain only the result history. Check ancestry in the enqueue
-            // transaction so archive cannot commit between check and delivery.
             let archived = session_has_archived_ancestor(&transaction, &report.parent_session_id)?;
-            // An armed bridge-wait over this worker holds the result instead,
-            // to deliver it together with the others it waits for.
             let held = !direct_dispatch
                 && !archived
                 && crate::orchestrator_wait::armed(&transaction, &report.parent_session_id)?
@@ -11921,8 +10572,6 @@ fn prepare_worker_result_delivery(
                     "awaitsAdoption": awaits_adoption,
                     "failureClass": failure.as_ref().map(worker_retry::FailureClass::as_str),
                     "failureCause": failure.as_ref().map(worker_retry::FailureClass::cause),
-                    // Bridge will not spend this turn by itself any more, so the
-                    // card offers it to the person who can see why it failed.
                     "canRetry": failure.is_some(),
                 }),
             };
@@ -11957,11 +10606,7 @@ fn prepare_worker_result_delivery(
     Ok(())
 }
 
-/// Dispatch every queued worker that can start now, not just one: a single
-/// completion used to free one slot and launch one worker, leaving the rest
-/// queued behind it until another worker happened to finish.
 fn dispatch_next_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) {
-    // Bounded so a row that keeps re-queueing cannot spin this loop.
     for _ in 0..256 {
         if !dispatch_one_queued_worker(core, workspace_id) {
             return;
@@ -11969,7 +10614,6 @@ fn dispatch_next_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) {
     }
 }
 
-/// Claim and launch one queued worker. False when nothing could be claimed.
 fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> bool {
     let state = core.clone();
     let queued =
@@ -12006,14 +10650,8 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
     match launched {
         WorkerLaunchOutcome::Launched(session_id) => {
             let _ = store::update_worker_queue(&db, &queued.id, "dispatched", Some(&session_id));
-            // A wait armed while this worker was queued now waits on its session.
             drop(crate::orchestrator_wait::adopt_dispatched(&db, &parent_session_id, &queued.id, &session_id));
         }
-        // A live approval card can still start this work. Rejecting the row here
-        // produced a terminal "no worker will start" notice beside an approval
-        // that could start it, so the row is cancelled as already explained and
-        // the card remains the single path. Declining produces its own notice;
-        // approving launches through the approval seam.
         WorkerLaunchOutcome::AwaitingApproval { approval_id } => {
             let cancelled = store::cancel_worker_queue_for_approval(&db, &queued.id, &approval_id)
                 .unwrap_or(false);
@@ -12027,27 +10665,19 @@ fn dispatch_one_queued_worker(core: &Arc<BridgeCore>, workspace_id: &str) -> boo
                 ),
             ));
         }
-        // Every failed launch already told the orchestrator why, with the
-        // specific reason. The row is closed as reported so the queue sweep
-        // does not announce it a second time as a bare "worker launch failed".
         WorkerLaunchOutcome::Failed => {
             drop(store::close_reported_worker_queue(&db, &queued.id, "launch failed; the orchestrator was told the reason at launch"));
         }
-        // Still blocked (a writer conflict or no child worktree): back in line,
-        // and stop this pass so the same row is not reclaimed in a loop.
         WorkerLaunchOutcome::Queued(_) => {
             drop(store::update_worker_queue(&db, &queued.id, "queued", None));
             return false;
         }
     }
     drop(db);
-    // A launch that failed or was closed may be what an armed wait was waiting for.
     fire_orchestrator_wait_if_due(core, &parent_session_id);
     true
 }
 
-/// How often terminal worker worktrees are collected. Reclaiming disk is
-/// not urgent; keeping the database lock free for live frames is.
 const WORKTREE_RELEASE_INTERVAL: Duration = Duration::from_secs(30);
 
 fn worktree_release_due() -> bool {
@@ -12077,11 +10707,6 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
                 tokens,
             )
             .unwrap_or(compaction_controller::CompactionStart::AlreadyPending);
-            // Expiry is a decision this worker's warmth is over, and it has to
-            // complete either way. Leaving `warm_until` set because the
-            // provider could not summarise reselects the same worker on every
-            // one-second maintenance tick, holding its adapter open and
-            // re-logging the suppression for the whole cooldown.
             if !matches!(
                 start,
                 compaction_controller::CompactionStart::AlreadyPending
@@ -12099,8 +10724,6 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
             }
             start
         };
-        // An exhausted provider cannot write the checkpoint, so the worker
-        // retires without one rather than staying warm against a wall.
         if let compaction_controller::CompactionStart::ProviderLimited { .. } = &start {
             finish_worker_checkpoint(core, &session_id, adapters::ShutdownReason::Completed);
         }
@@ -12220,22 +10843,12 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
     }
     report_terminal_queue_outcomes_pass(core);
 
-    // `waiting` workers are excluded from the stall watchdog below because they
-    // are legitimately idle. They still need a deadline, or an unanswered
-    // approval pins the parent forever.
     expire_worker_approvals(core);
 
-    // A worker that was warm when its output was adopted keeps its worktree, so
-    // resuming it does not land in a deleted directory. Collect those once the
-    // worker can no longer be resumed. All filesystem and Git checks run outside
-    // the database mutex, and the pass still runs on a slow cadence so stopped
-    // workers with real changes aren't re-scanned every second.
     if worktree_release_due() {
         let _ = worker_adoption::release_terminal_worktrees_unlocked(&state.db);
     }
 
-    // A reported failure is terminal. Unreported failures may be between the
-    // Failed -> Resuming retry transitions, so only reap those after silence.
     let live_ids: Vec<String> = state.adapters.lock().unwrap().keys().cloned().collect();
     for id in live_ids {
         let status: Option<String> = state.db.lock().unwrap().query_row(
@@ -12249,16 +10862,6 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
         }
     }
 
-    // Stall watchdog. Detection is driven off the in-memory heartbeat map, so
-    // the common case (no silent sessions) touches neither the adapter map nor
-    // the DB. Only sessions already silent past the timeout are confirmed — via
-    // a primary-key lookup on worker_runtime, never a table scan — to be an
-    // alive, unreported, actively-`working` worker. A process that has exited is
-    // handled by the reader-thread EOF path; `waiting` (awaiting human approval),
-    // `warm`, and `checkpointing` are intentionally idle and excluded. Each
-    // candidate is re-checked for silence inside the handler before it acts, so
-    // output arriving after this snapshot cannot be replaced by a synthetic
-    // failure.
     let silent_ids: Vec<String> = {
         let activity = state.worker_activity.lock().unwrap();
         activity
@@ -12308,32 +10911,12 @@ pub fn start_worker_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
-/// A user's own chat turn (depth 0, status `working`) whose provider has
-/// emitted no progress frame for this long is treated as wedged. Mirrors the
-/// worker watchdog's window; healthy providers stream far more often.
 pub const CHAT_STALL_TIMEOUT_SECONDS: u64 = 600;
 
-/// The same deadline while a tool, command or file change of the current turn
-/// is still open. A tool legitimately goes quiet far longer than reasoning
-/// does — a build or a test suite emits nothing until it ends — so a single
-/// deadline would fire on every long tool call.
 pub const CHAT_TOOL_STALL_TIMEOUT_SECONDS: u64 = 1800;
 
 const CHAT_STALLED_OBSERVED: &str = "chat.stalled_observed";
 
-/// Stall watchdog for non-worker sessions.
-///
-/// The worker watchdog is keyed off `worker_runtime` and settles a typed
-/// result to the parent; a chat has no parent to report to and no result to
-/// type, so a wedged turn used to spin forever — the TCP socket stays warm
-/// (OpenCode heartbeats every 10 s) so the EOF path never fires either. This
-/// pass resolves such a turn to one visible, recoverable error and hands the
-/// session back to the user with its adapter still alive.
-///
-/// Detection reads the chat-only heartbeat map first so the common case (no
-/// silent sessions) touches neither the adapter map nor the DB. `waiting`
-/// (approval pending) and `checkpointing` are deliberately idle and excluded;
-/// workers (depth > 0) keep their own path on `worker_activity`.
 fn maintain_chat_liveness(core: &Arc<BridgeCore>) {
     let state = core.clone();
     let silent_ids: Vec<(String, u64)> = {
@@ -12367,8 +10950,6 @@ fn maintain_chat_liveness(core: &Arc<BridgeCore>) {
     }
 }
 
-/// The silence a working chat session may accumulate before it is stalled,
-/// or `None` when the session is not a candidate at all.
 fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     let working: bool = db
         .query_row(
@@ -12380,12 +10961,6 @@ fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     if !working {
         return None;
     }
-    // A tool of the current turn that has started and not yet completed. The
-    // turn boundary is the last durable `turn.started`; open means no later
-    // `*.completed` for the same item (`provider_event_id` holds the item id).
-    // A started row with no item id can never be matched by a completion, so
-    // it must not pin the session to the long deadline — it is ignored here
-    // and the turn stalls on the normal ten-minute deadline instead.
     let tool_open: bool = db
         .query_row(
             "SELECT EXISTS(
@@ -12412,9 +10987,6 @@ fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     })
 }
 
-/// Settle an active Auto run or fail an in-flight Auto planning turn when a
-/// stalled chat turn is interrupted synthetically. Returns `true` when an
-/// approved running Auto run settled (so the caller releases `sleep_guard`).
 fn settle_stalled_auto_state(
     db: &rusqlite::Connection,
     session_id: &str,
@@ -12441,28 +11013,17 @@ fn settle_stalled_auto_state(
     false
 }
 
-/// Resolve a wedged chat turn: interrupt the provider, record one error and
-/// a failed turn boundary, and return the session to `ready` with its adapter
-/// intact so the next message needs no restart.
 fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u64) {
     let state = core.clone();
-    // (1) Re-confirm silence under the lock — output that landed since the
-    // snapshot must win over a synthetic failure.
     match chat_silence_secs(&state, session_id) {
         Some(silent) if silent >= deadline => {}
         _ => return,
     }
     let Ok(prepared) = crate::repo_stamp::Prepared::for_session(&state.db, session_id) else { return };
-    // The reader remained free to settle the turn while Git was running.
     if !chat_silence_secs(&state, session_id).is_some_and(|silent| silent >= deadline) {
         return;
     }
-    // Reset first: a second tick must not stall the same turn twice while
-    // the provider takes its time reacting to the interrupt.
     reset_chat_heartbeat(&state, session_id);
-    // (2) The interrupt makes the provider emit an aborted-turn error that
-    // looks like a crash. The stall card is the one the user should see, so
-    // let the existing stop path swallow the provoked one.
     state
         .user_stop_requested
         .lock()
@@ -12507,9 +11068,6 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
                 stored.push(stored_event);
             }
         }
-        // Spelled with IN so the boot-path guard (`no_provider_boot_path_claims_a_
-        // turn_it_does_not_have`) does not read this as a session claiming a turn:
-        // it releases one.
         let _ = db.execute(
             "UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id=?1 AND status IN ('working')",
             params![session_id],
@@ -12520,7 +11078,6 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
                 params![workspace_id],
             );
         }
-        // Bridge's own observation, kept apart from the conversation.
         let _ = store::event(
             &db,
             "supervisor",
@@ -12537,8 +11094,6 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
     if let Some(runtime) = state.adapters.lock().unwrap().get(session_id) {
         *runtime.current_turn().lock().unwrap() = None;
     }
-    // The turn is terminal: stop measuring this chat until its reader serves
-    // the next turn.
     drop_chat_liveness(&state, session_id);
     for event in stored {
         state.events.publish(CoreEvent::Agent(event));
@@ -12546,20 +11101,10 @@ fn fail_stalled_chat_turn(core: &Arc<BridgeCore>, session_id: &str, deadline: u6
     state.events.publish(CoreEvent::StateChanged);
 }
 
-/// How often the check runner looks for work. Deliberately unhurried: a planned
-/// command is a build or a test suite, not a poll.
 const CHECK_RUNNER_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Execute planned `bridge.shell` checks and enforce the verify deadline.
-///
-/// Runs on its own thread and takes one check at a time: a planned command is a
-/// full build or test run, so it must not block the one-second worker-pool loop,
-/// and two concurrent builds in the same checkout would fight over target
-/// directories and lockfiles.
 pub fn start_completion_check_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || {
-        // A crash between claiming a check and binding its worker leaves no
-        // active reservation. Recover that claim once at startup.
         {
             let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let _ = db.execute("UPDATE eval_check_runs SET status='pending' WHERE status='running' AND executor='bridge.worker'
@@ -12626,10 +11171,6 @@ fn run_due_completion_checks(core: &Arc<BridgeCore>) {
     }
 }
 
-/// Resume semantic checks from an adoption reverification, one worker at a time.
-/// The running row is durable; startup reclaims it only when no bound verifier
-/// or pending result is still outstanding. A failed launch is left blocked for the
-/// deadline/operator rather than retried in a tight loop.
 fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
     use rusqlite::OptionalExtension;
     let candidate: Option<(String, String, String, String, String)> = {
@@ -12686,8 +11227,6 @@ fn dispatch_reverification_checks(core: &Arc<BridgeCore>) {
     core.events.publish(CoreEvent::StateChanged);
 }
 
-/// Measure outside the global lock, then compare and apply while the same
-/// attempt is pinned in SQLite. Both the claim and the result use this path.
 fn with_current_check_revision<T>(
     core: &BridgeCore,
     check: &check_runner::PendingCheck,
@@ -12735,17 +11274,8 @@ pub fn start_learning_maintenance(core: Arc<BridgeCore>) {
 
 pub const HISTORY_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-/// The longest a database may go without a history snapshot, however large.
 pub const HISTORY_SNAPSHOT_MAX_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// How old the newest history snapshot may get before the next export, for a
-/// database of `size_bytes`: [`HISTORY_SNAPSHOT_INTERVAL`] per GiB started,
-/// at most [`HISTORY_SNAPSHOT_MAX_INTERVAL`].
-///
-/// Each export is a full copy plus a full-file hash. At a flat 15 minutes an
-/// 8 GB database was copied and hashed four times an hour: 32 GB written an
-/// hour, and in a debug build one core busy about ten minutes of every
-/// fifteen. Scaling with size keeps that work roughly constant per hour.
 pub fn history_snapshot_interval(size_bytes: u64) -> Duration {
     const GIB: u64 = 1 << 30;
     let started_gib = u32::try_from(size_bytes.div_ceil(GIB).max(1)).unwrap_or(u32::MAX);
@@ -12754,13 +11284,6 @@ pub fn history_snapshot_interval(size_bytes: u64) -> Duration {
         .min(HISTORY_SNAPSHOT_MAX_INTERVAL)
 }
 
-/// One history-snapshot export, skipped when the newest snapshot is younger
-/// than `max_age`. This is also the boot export: it runs on the maintenance
-/// thread rather than inside `BridgeCore::boot` because `VACUUM INTO` plus a
-/// full-file hash is O(total history), and a large history used to hold the
-/// daemon's socket bind past the desktop shell's start deadline. The copy
-/// reads through its own read-only connection so the primary's mutex is never
-/// held for its duration.
 pub fn run_history_snapshot_pass(
     core: &BridgeCore,
     max_age: Duration,
@@ -12772,19 +11295,8 @@ pub fn run_history_snapshot_pass(
     store::export_history_snapshot_if_stale(&db, &core.snapshot_dir, max_age)
 }
 
-/// How often the worktree inventory is reconciled and swept. Slow on purpose:
-/// the pass shells out to git per repository and measures directory sizes, and
-/// nothing it reclaims is urgent to the second.
 pub const WORKTREE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
-/// Reconcile the worktree inventory against git and the filesystem, then
-/// reclaim what can be proven expendable.
-///
-/// Not on the boot path, for the reason `start_history_snapshot_maintenance`
-/// documents: this pass walks directories and spawns git, and boot has to reach
-/// a bound socket before the desktop shell's deadline. The first pass runs as
-/// soon as the host is serving, which is where the "at startup" reconcile
-/// actually happens.
 pub fn start_worktree_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || {
         let retention = worktree_registry::WorktreeRetention::default();
@@ -12796,9 +11308,6 @@ pub fn start_worktree_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
-/// Drop telemetry spans past [`store::TELEMETRY_RETENTION`]. One batch per
-/// lock, so the frame handler (which only ever `try_lock`s this database and
-/// skips telemetry when busy) is never held off for long.
 fn prune_telemetry_pass(core: &BridgeCore) {
     const BATCH: usize = 5_000;
     let cutoff = (Utc::now() - store::TELEMETRY_RETENTION).to_rfc3339();
@@ -12817,9 +11326,6 @@ fn prune_telemetry_pass(core: &BridgeCore) {
 pub fn start_history_snapshot_maintenance(core: Arc<BridgeCore>) {
     thread::spawn(move || loop {
         prune_telemetry_pass(&core);
-        // Every pass, the boot one included, is gated on the newest snapshot's
-        // age, so a development restart loop does not export once per restart
-        // and a large database is not copied every tick.
         let size = std::fs::metadata(&core.database_path).map(|meta| meta.len()).unwrap_or(0);
         let _ = run_history_snapshot_pass(&core, history_snapshot_interval(size));
         thread::sleep(HISTORY_SNAPSHOT_INTERVAL);
@@ -12832,9 +11338,6 @@ pub fn prepare_turn(
     text: String,
 ) -> Result<secret_interception::SanitizedTurn, BridgeError> {
     let state = core;
-    // Empty text is not refused here. An image-only send prepares "" and then
-    // submits the images, and only `submit_input` sees the attachments, so it
-    // alone decides whether a message is empty.
     let exists: bool = state.db.lock().unwrap().query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
         params![session_id],
@@ -12872,16 +11375,6 @@ pub fn persist_submitted_user_turn(
     persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], None)
 }
 
-/// The same durable user message, stamped with how it reached the provider.
-///
-/// The stamp is what lets the conversation show a queued follow-up as queued and
-/// then as delivered. Without it a queued message is indistinguishable from one
-/// the agent is already working on, which is the confusion this whole path
-/// exists to remove.
-///
-/// Image attachments ride along as data URIs in the event payload so the
-/// conversation can render them from durable history — a reload must not
-/// erase what the user sent.
 fn persist_submitted_user_turn_with_delivery(
     db: &Connection,
     session_id: &str,
@@ -12921,46 +11414,21 @@ fn persist_submitted_user_turn_with_delivery(
     .map(Some)
 }
 
-/// The outcome of running submitted text through Bridge's one input boundary.
 enum InputPreparation {
-    /// A session-control command Bridge answered itself; nothing is left for a
-    /// provider to receive.
     Handled {
         interceptions: Vec<secret_interception::SecretInterception>,
     },
     Ready(PreparedInput),
 }
 
-/// User text that has cleared policy and is ready for a provider.
 struct PreparedInput {
-    /// What the conversation shows the user.
     display_text: String,
-    /// What the provider receives: slash-expanded, with `@file` context
-    /// appended as trusted application context.
     provider_text: String,
-    /// The slash-expanded user text. The credential broker keys its per-turn
-    /// context off this, so a marker pulled in from a referenced file's body
-    /// cannot be mistaken for one the user wrote.
     outbound: String,
-    /// Base64 image attachments that travel beside the text. Filled only for
-    /// turns that will reach a provider; everything else refuses them.
     images: Vec<wire::TurnImage>,
     interceptions: Vec<secret_interception::SecretInterception>,
 }
 
-/// Run user text through secret interception, slash-command policy, and `@file`
-/// context — once, in one place.
-///
-/// Every route a user's words take to a provider comes through here: a new turn,
-/// a steer into a running turn, and a follow-up queued for a phase boundary.
-/// That is the point of the function. A second path would be a second policy,
-/// and the one that got skipped would be the one that leaked a secret.
-///
-/// `allow_session_control` is false while a turn is running. `/clear` drops the
-/// provider process, `/compact` reaches the harness's own compaction (or starts
-/// a Bridge checkpoint turn where the harness has none), `/usage` re-reads the
-/// account: none of those are safe underneath a live turn, so they are refused
-/// with a reason rather than quietly reinterpreted as prose.
 fn prepare_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -12968,16 +11436,12 @@ fn prepare_input(
     allow_session_control: bool,
 ) -> Result<InputPreparation, BridgeError> {
     let state = core;
-    // Sanitize the user-authored text before slash expansion, adapter transport,
-    // optimistic UI projection, or durable conversation history can observe it.
     let intercepted = secret_interception::intercept(text);
     state
         .credential_broker
         .register(session_id, intercepted.captured);
     let sanitized_input = intercepted.sanitized;
     let interceptions = sanitized_input.interceptions.clone();
-    // Ordinary guidance has no command to resolve. Descriptor discovery can
-    // query vendor CLIs, so it must not sit on every keystroke-to-agent path.
     let available: std::collections::HashSet<String> = if sanitized_input.text.contains('/') {
         state.adapter_registry.descriptors().into_iter()
             .filter(|descriptor| descriptor.available).map(|descriptor| descriptor.id).collect()
@@ -13036,8 +11500,6 @@ fn prepare_input(
                     limit: None,
                     deep: false,
                 };
-                // Index only: a slash reply lands in this chat's forest, and
-                // a model turn has no business being recorded there.
                 let result = crate::chat_search::search_with(
                     &state.db,
                     &params,
@@ -13051,8 +11513,6 @@ fn prepare_input(
             return Ok(InputPreparation::Handled { interceptions });
         }
         slash::SlashDispatch::Pin { body } => {
-            // The slash writes the same ledger the dialog reads, so it owes the
-            // same hint. A refused save publishes nothing.
             let mut changed_scope = None;
             let text = if body.trim().is_empty() {
                 "Usage: /pin <text>. Saves an about-me pin on this machine (`account:local`). Not this chat, not the helper picker."
@@ -13077,8 +11537,6 @@ fn prepare_input(
             return Ok(InputPreparation::Handled { interceptions });
         }
         slash::SlashDispatch::Note { body } => {
-            // Your words, saved exactly as typed (credentials were already
-            // replaced with markers upstream). No model is called.
             let text = if body.trim().is_empty() {
                 "Usage: /note <text>. Saves your words to the Notes Inbox exactly as typed. No model is called.".to_string()
             } else {
@@ -13129,11 +11587,6 @@ fn prepare_input(
             return Ok(InputPreparation::Handled { interceptions });
         }
         slash::SlashDispatch::Compact { focus } => {
-            // The harness owns its live context window, so `/compact` is its
-            // command wherever it has one. Only a harness with no compaction
-            // of its own falls back to a Bridge checkpoint, which summarises
-            // history for a later cold start without freeing a single
-            // provider token. See `docs/compaction-and-resume.md`.
             let forwarded = forward_native_compaction(
                 core,
                 session_id,
@@ -13153,8 +11606,6 @@ fn prepare_input(
             state.browser_bridge.revoke_session(session_id);
             #[cfg(target_os = "macos")]
             state.browser_clone_orchestrator.destroy(session_id);
-            // The conversation that held the frame is gone, so the claim that
-            // it was delivered goes with it.
             state.session_context.lock().unwrap().forget(session_id);
             if let Some(mut runtime) = state.adapters.lock().unwrap().remove(session_id) {
                 runtime.stop(adapters::ShutdownReason::UserStopped);
@@ -13165,12 +11616,7 @@ fn prepare_input(
                 "UPDATE sessions SET provider_session_id=NULL,status='idle',active_turn_id=NULL,ended_at=NULL WHERE id=?1",
                 params![session_id],
             )?;
-            // The conversation these follow-ups belonged to is gone; delivering
-            // them into a fresh provider session would be delivering them to
-            // someone else.
             for discarded in session_input::discard_for_session(&db, session_id)? {
-                // One row per dropped follow-up: the client folds these to know
-                // what is still waiting, and a summary would not name which.
                 let _ = store::event(
                     &db,
                     "session",
@@ -13190,11 +11636,6 @@ fn prepare_input(
             return Ok(InputPreparation::Handled { interceptions });
         }
         slash::SlashDispatch::SideChat { command, .. } => {
-            // The composer opens the side chat before anything is submitted, so
-            // reaching this arm means the command came from somewhere a side
-            // chat cannot be opened from — inside one, or from a client that
-            // skipped the composer. Say so instead of forwarding `/btw` to the
-            // provider as literal text.
             emit_local_assistant(
                 core,
                 session_id,
@@ -13219,28 +11660,16 @@ fn prepare_input(
         slash::SlashDispatch::Forward { text } => text,
     };
 
-    // Read any @file mentions before locking the adapter map so the referenced
-    // file contents ride along as trusted application context, not user text.
-    //
-    // Not gated on having a workspace any more: a user can attach a file from
-    // anywhere on their machine to any chat, and a chat with no folder attached
-    // is exactly where that matters most.
     let workspace_root = state.session_workspace_root(session_id);
     let file_context =
         workspace_files::mention_context(workspace_root.as_deref(), &outbound);
     let provider_text = workspace_files::append_to_user_text(&outbound, file_context.as_deref());
-    // A pasted `brio_…` alias or `@session:` mention names another chat. Its
-    // stored history rides along the same way file contents do — trusted
-    // application context the provider sees and the transcript does not —
-    // so the agent can continue that chat instead of reading eight hex chars.
     let reference_context = crate::session_reference::context_for(
         &state.db.lock().unwrap(),
         session_id,
         &outbound,
     )?;
     let provider_text = crate::session_reference::append_to_user_text(&provider_text, reference_context.as_deref());
-    // Prefer the original slash text for the transcript when we expanded a
-    // skill/prompt.
     let display_text = if outbound != sanitized_input.text {
         sanitized_input.text
     } else {
@@ -13250,25 +11679,15 @@ fn prepare_input(
         display_text,
         provider_text,
         outbound,
-        // Filled by the caller (`submit_input_internal`) from the request, so
-        // preparation stays a pure function of the submitted text.
         images: Vec::new(),
         interceptions,
     }))
 }
 
-/// How prepared text reached the provider. The stamp rides on the persisted
-/// user message so the conversation can say what happened, and it decides
-/// whether a message needs persisting at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeliveryMode {
-    /// A normal turn the user started.
     Submitted,
-    /// Guidance folded into a turn already in flight.
     Steered,
-    /// A follow-up that was queued earlier and is being sent now. Its message
-    /// was persisted when the user submitted it, so persisting again here would
-    /// show the same words twice in the transcript.
     QueuedDelivery,
 }
 
@@ -13286,27 +11705,15 @@ impl DeliveryMode {
     }
 }
 
-
-/// Whether agents are offered a throwaway signed-in browser clone. Off for
-/// now: the clone code stays, but no turn advertises it or mints its request
-/// tool, and the app does not surface it. Turn it on together with the
-/// frontend surfaces (`BrowserPane`, `CloneRequestInbox`, the Clones settings
-/// page).
 const OFFER_BROWSER_CLONES: bool = false;
 
-/// What an agent is told about browsers while clones are off. It names no tool
-/// because Bridge provides none: the agent brings its own automation.
 const PLAIN_BROWSER_CONTEXT: &str = "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation.";
 
-/// A delivery that failed, and whether the provider had already taken the
-/// input: a failure recording a send the provider accepted leaves its turn
-/// running.
 struct DeliveryFailure {
     error: BridgeError,
     accepted: bool,
 }
 
-/// Hand prepared text to the live provider and record it in the conversation.
 fn deliver_prepared_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -13319,8 +11726,6 @@ fn deliver_prepared_input(
         .map_err(|error| DeliveryFailure { error, accepted: true })
 }
 
-/// Hand the input to the provider. Returns the repository state the delivery
-/// record is stamped with.
 fn send_prepared_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -13331,12 +11736,7 @@ fn send_prepared_input(
     let repository_state = delivery.persists_user_message()
         .then(|| crate::repo_stamp::Prepared::for_session(&state.db, session_id))
         .transpose()?;
-    // Read the owed frame and let the ledger lock go before the adapter map is
-    // taken. Both delivery seams acquire in this order — ledger, then adapters
-    // — and `arm` never reaches for the adapter map, so no pair can invert.
     let session_frame = state.session_context.lock().unwrap().pending(session_id);
-    // Commands the person ran with `!` since the last delivery. Read before
-    // the adapter map for the same reason as the frame above.
     let shell_context = state.shell_runs.pending_context(session_id);
     let adapters = state.adapters.lock().unwrap();
     let runtime = adapters
@@ -13348,12 +11748,6 @@ fn send_prepared_input(
         .credential_broker
         .turn_context(session_id, &prepared.outbound);
     let browser_context = supports_context.then(|| state.browser_bridge.capability_context(session_id, runtime.process_id())).flatten();
-    // Signed-in browser clones are switched off (`OFFER_BROWSER_CLONES`): the
-    // agent is told an ordinary, not signed in browser is the only one, and no
-    // clone tool is minted. With the switch on there are two clone
-    // capabilities: the "ask for a clone" one is offered every turn, and the
-    // drive tool is added only once a clone exists (after the person approved),
-    // the same way the attached tab works.
     #[cfg(target_os = "macos")]
     let clone_context: Option<String> = if !supports_context {
         None
@@ -13385,21 +11779,11 @@ fn send_prepared_input(
     };
     let has_images = !prepared.images.is_empty();
     if has_images && !runtime.supports_images() {
-        // Refuse before touching the provider: a capability gap is a routing
-        // fact, not a provider failure, so it must not go down the
-        // recoverable-failure path that would mark the session degraded.
         drop(adapters);
         return Err(BridgeError::Invalid(
             "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.".into(),
         ));
     }
-    // An image-only send still needs a non-empty text block: Anthropic
-    // content blocks require text of at least one character. A steer carries
-    // the same blocks, so the rule applies to both.
-    // The `!` runs ride in front of the person's words, as the CLI shows them
-    // to its model. In the user text, not the trusted application context:
-    // command output is whatever a file said. Provider text only; the
-    // transcript keeps what the person typed.
     let with_shell = shell_context
         .as_ref()
         .map(|context| format!("{}\n\n{}", context.text, prepared.provider_text));
@@ -13418,17 +11802,12 @@ fn send_prepared_input(
     };
     if let Err(error) = delivered {
         drop(adapters);
-        // A provider refusing this guidance says nothing about the turn it was
-        // aimed at, which is still running. Only a transport failure does.
         if !(delivery == DeliveryMode::Steered && matches!(error, BridgeError::Invalid(_))) {
             record_recoverable_adapter_failure(state, session_id, &error)?;
         }
         return Err(error);
     }
     drop(adapters);
-    // Only now, and only for the exact frame this turn carried: a frame Bridge
-    // failed to hand over is still owed, and a newer one armed while this send
-    // was in flight is not this send's to acknowledge.
     if let Some(frame) = &session_frame {
         state
             .session_context
@@ -13442,7 +11821,6 @@ fn send_prepared_input(
     Ok(repository_state)
 }
 
-/// Record the user message when this delivery owns it, then mark the session working.
 fn persist_delivered_turn(
     state: &BridgeCore,
     session_id: &str,
@@ -13457,8 +11835,6 @@ fn persist_delivered_turn(
         }
         None => (state.db.lock().unwrap(), None),
     };
-    // Claude stream-json does not reliably echo the submitted user turn; persist
-    // it locally. A queued follow-up was already persisted at submission time.
     if delivery.persists_user_message() {
         let adapter_id: String = db.query_row(
             "SELECT harness FROM sessions WHERE id=?1",
@@ -13486,34 +11862,12 @@ fn persist_delivered_turn(
     Ok(())
 }
 
-/// The status a session carries once its provider is up and nothing is running.
-///
-/// Deliberately not `working`. [`turn_is_active`] reads `working` as a turn in
-/// flight, so a session that claims it while merely idle has its next message
-/// routed to the queue — and the drain waits for a `turn.completed` that cannot
-/// arrive, because no turn was ever started (#261). Every provider-boot path
-/// binds this constant rather than writing a status literal, so the invariant
-/// cannot be reverted one call site at a time.
 pub const STARTED_IDLE_STATUS: &str = "ready";
 
-/// Whether a new provider turn would collide with one already in flight.
-///
-/// Deliberately pessimistic: `status='working'` counts even before the provider
-/// has echoed `turn.started`, because the window between Bridge writing a turn
-/// and the provider acknowledging it is exactly where a second `turn/start`
-/// would land.
-///
-/// That pessimism is only sound while `status='working'` means a turn was
-/// actually submitted. `start_chat` used to set it on a session that was merely
-/// up and idle, which made a cold session look busy forever and queued its first
-/// message into a boundary that could never arrive (#261). Anything that marks a
-/// session `working` is asserting a turn exists.
 fn turn_is_active(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool, BridgeError> {
     turn_phase(core, session_id).map(|(active, _)| active)
 }
 
-/// `turn_is_active`, plus whether the activity is a checkpoint — the one kind of
-/// turn a new message must wait for rather than stop.
 fn turn_phase(core: &Arc<BridgeCore>, session_id: &str) -> Result<(bool, bool), BridgeError> {
     core.db
         .lock()
@@ -13533,19 +11887,11 @@ pub fn send_turn(
     session_id: String,
     text: String,
 ) -> Result<(), BridgeError> {
-    // The legacy entry point: always deliver now. Clients that want Bridge to
-    // decide between starting, steering, and queueing call `submit_input`.
     refuse_user_turn_to_workflow(core, &session_id)?;
     cancel_limit_recovery_for_user(core, &session_id);
     submit_input_internal(core, session_id, text, true, Vec::new(), None).map(|_| ())
 }
 
-/// The typed active-turn input contract: one call the client makes whatever the
-/// session is doing, and an explicit disposition back saying what happened.
-///
-/// Sending into a chat mid-turn stops that turn and runs the message instead;
-/// a worker's turn is steered or queued, never stopped. `interrupt_turn` stays
-/// the way to stop without saying anything new.
 pub fn submit_input(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13556,8 +11902,6 @@ pub fn submit_input(
     submit_input_internal(core, session_id, text, false, Vec::new(), None)
 }
 
-/// A person writing to a chat replaces whatever Bridge was waiting to send it
-/// after a usage limit.
 fn cancel_limit_recovery_for_user(core: &Arc<BridgeCore>, session_id: &str) {
     let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Err(error) = crate::limit_recovery::cancel_for_user_input(&db, session_id, Utc::now()) {
@@ -13565,8 +11909,6 @@ fn cancel_limit_recovery_for_user(core: &Arc<BridgeCore>, session_id: &str) {
     }
 }
 
-/// The usage-limit recovery loop's continue turn: the person's own input path
-/// (resume, route, queue), without cancelling the recovery that sends it.
 pub(crate) fn submit_recovery_turn(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13576,8 +11918,6 @@ pub(crate) fn submit_recovery_turn(
     submit_input_internal(core, session_id, text, false, Vec::new(), None)
 }
 
-/// A person may read a workflow run, not steer it: a follow-up turn would run
-/// with the workflow's grants and no review. "Continue in chat" forks it.
 fn refuse_user_turn_to_workflow(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
     if crate::workflow_run::is_workflow_session(&core.db.lock().unwrap(), session_id) {
         return Err(BridgeError::Invalid(
@@ -13587,7 +11927,6 @@ fn refuse_user_turn_to_workflow(core: &Arc<BridgeCore>, session_id: &str) -> Res
     Ok(())
 }
 
-/// The workflow runner's own turn into the session it created.
 pub(crate) fn submit_workflow_turn(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13596,9 +11935,6 @@ pub(crate) fn submit_workflow_turn(
     submit_input_internal(core, session_id, text, false, Vec::new(), None)
 }
 
-/// The same contract for a turn that carries pasted image attachments. Every
-/// image either reaches a provider that supports them or the caller gets an
-/// explicit error — never a silent drop.
 pub fn submit_input_with_attachments(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13685,7 +12021,6 @@ fn prepare_direct_agent_objective(
     let workspace_root = core.session_workspace_root(session_id);
     let file_context = workspace_files::mention_context(workspace_root.as_deref(), &sanitized.text);
     let worker_text = workspace_files::append_to_user_text(&sanitized.text, file_context.as_deref());
-    // A `#agent brio_…` objective hands the worker the referenced chat too.
     let reference_context = crate::session_reference::context_for(
         &core.db.lock().unwrap(),
         session_id,
@@ -13736,9 +12071,6 @@ fn persist_direct_agent_request(
     Ok(())
 }
 
-/// Resolve an enabled specialist from persisted configuration and enter the
-/// ordinary reservation/lifecycle path without sending anything to the parent
-/// adapter. A direct objective never starts, steers, or queues an orchestrator.
 pub fn dispatch_agent_shortcut(
     core: &Arc<BridgeCore>,
     session_id: String,
@@ -13824,8 +12156,6 @@ pub fn dispatch_agent_shortcut(
     })
 }
 
-/// True for a chat with no runtime, and for a warm runtime that applies an
-/// old tool choice. The adapters lock ends before the revision read.
 fn needs_a_launch_for_send(core: &Arc<BridgeCore>, session_id: &str) -> bool {
     let warm = core
         .adapters
@@ -13835,8 +12165,6 @@ fn needs_a_launch_for_send(core: &Arc<BridgeCore>, session_id: &str) -> bool {
     !warm || crate::tool_selection::stale(core, session_id)
 }
 
-/// Relaunch a session's adapter so a user-initiated send can be delivered,
-/// naming the send as the reason when the resume itself fails.
 fn resume_for_send(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
     launch_chat(core, session_id).map_err(|error| {
         BridgeError::Invalid(format!(
@@ -13845,14 +12173,6 @@ fn resume_for_send(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Bridg
     })
 }
 
-/// The most recent `question.requested` entry of `request_method` still
-/// unresolved for `session_id`, as `(sequence, stored payload)` — or `None`
-/// once every request of that kind has a matching `approval.resolved`.
-///
-/// Mirrors the resolution shapes `resolve_approval` already reads
-/// (`requestEventId` nested under `data` or top-level); a question is always
-/// the adapter-approval shape; the policy-approval shape never carries a
-/// `requestMethod`, so it can never match here.
 fn latest_unresolved_approval(
     db: &Connection,
     session_id: &str,
@@ -13879,12 +12199,6 @@ fn latest_unresolved_approval(
         .map(|data| (sequence, data))
 }
 
-/// The event id of the unresolved provider interaction entry of
-/// `request_method` for `session_id` whose adapter `requestId` is exactly
-/// `request_id` — or `None` once it has a matching `approval.resolved`, or if
-/// no such request exists. Used to settle a specific request the *provider*
-/// named (a `question.settled` echo), as opposed to [`latest_unresolved_approval`],
-/// which finds whichever one is currently open for a fresh submission.
 fn find_unresolved_approval_by_request_id(
     db: &Connection,
     session_id: &str,
@@ -13892,11 +12206,6 @@ fn find_unresolved_approval_by_request_id(
     request_id: &str,
 ) -> Option<i64> {
     db.query_row(
-        // The id is compared as text on both sides: a provider question
-        // carries a string request id and an agent-protocol permission carries
-        // a number, and `json_extract` hands back each with its own type — an
-        // integer never compares equal to a string in SQLite, so the numeric
-        // half would silently match nothing.
         "SELECT e.sequence FROM session_entries e
          WHERE e.session_id=?1 AND e.kind=CASE WHEN ?2='opencode.question' THEN 'question.requested' ELSE 'permission.requested' END
            AND json_extract(e.payload,'$.data.requestMethod')=?2
@@ -13914,18 +12223,6 @@ fn find_unresolved_approval_by_request_id(
     .ok()
 }
 
-/// Durable bookkeeping shared by every way a pending question stops being
-/// pending without a fresh `db` lock already held by the caller: insert the
-/// `approval.resolved` marker, unblock the session or worker, and — for a
-/// worker — tell the parent. Same shape `resolve_approval` writes for a
-/// card-driven resolution, so the transcript and worker lifecycle read
-/// identically no matter which path settled it.
-///
-/// Must only be called where `core.db` is not already locked by the caller —
-/// it locks internally, more than once. `handle_agent_value`'s dispatch loop
-/// already holds that lock for its whole pass, so its `question.settled` arm
-/// does the same three writes inline against its own `&db` instead of
-/// calling this and deadlocking on itself.
 fn settle_question_resolution(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -13985,16 +12282,6 @@ fn settle_question_resolution(
     Ok(())
 }
 
-/// Durably resolve every unanswered OpenCode or Claude question for `session_id`
-/// without answering it, tagged with why. Best-effort and silent on error —
-/// callers are teardown paths (session stop, provider error) that must not
-/// fail because a bookkeeping write did not land.
-///
-/// Called wherever a session's adapter goes away, so a later resume — which
-/// gets a fresh provider process and an unrelated request-id namespace —
-/// never finds a row a dead process left open and retries a request id that
-/// can never succeed again (#282: that retry is what leaves a session
-/// permanently unable to accept new input, repeating the same failure).
 fn void_orphaned_questions(db: &Connection, session_id: &str, reason: &str) {
     let Ok(mut statement) = db.prepare(
         "SELECT e.sequence, json_extract(e.payload,'$.data.requestMethod') FROM session_entries e
@@ -14039,42 +12326,11 @@ fn void_orphaned_questions(db: &Connection, session_id: &str, reason: &str) {
     }
 }
 
-/// If `session_id` has exactly one open OpenCode question, deliver `text` as
-/// its answer and resolve it instead of running it through the ordinary
-/// new-turn/steer/queue table.
-///
-/// A pending question is what is blocking the turn from ever reaching a
-/// phase boundary, so the ordinary answer for a non-steering provider —
-/// durably queue for the next boundary — is exactly the deadlock in #282:
-/// the queue drains at a boundary the open question can never let the turn
-/// reach. Steering does not fit either; the answer belongs on the
-/// question's own reply channel; a running turn's provider never reads it
-/// out of a chat message.
-///
-/// A multi-question request is left alone (`Ok(None)`): OpenCode shapes a
-/// reply as one answer array per question asked, and a single typed message
-/// has no way to address several questions individually. Bridge has no
-/// per-question input yet, so it does not guess by repeating the same
-/// composer text into every slot.
-///
-/// Returns `Ok(None)` whenever nothing here should intercept the text, so
-/// the caller falls through to the ordinary routing table unchanged.
 fn answer_pending_question(
     core: &Arc<BridgeCore>,
     session_id: &str,
     text: &str,
 ) -> Result<Option<wire::SubmitInputResult>, BridgeError> {
-    // Held for the whole critical section below, released by `Drop` on every
-    // return path including `?`. Without it, two callers can both read the
-    // same request as unresolved before either has written its resolution —
-    // a second submission racing this one, or this one racing a card's
-    // Decline through `resolve_approval` — and both would call the adapter,
-    // sending OpenCode two contradictory replies to one question.
-    //
-    // Only a pending question needs the claim. Taking it for every message
-    // refused an ordinary message whenever another operation held the
-    // session (a limit recovery switching models, a launch), with a wrong
-    // "already being answered" even though nothing was being asked.
     let pending = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         latest_unresolved_approval(&db, session_id, agent::OPENCODE_QUESTION_REQUEST_METHOD).is_some()
@@ -14103,12 +12359,6 @@ fn answer_pending_question(
         .pointer("/data/requestId")
         .cloned()
         .ok_or_else(|| BridgeError::Invalid("Pending question has no adapter request id".into()))?;
-    // Sanitized before it reaches the provider or durable history — the same
-    // boundary every other input path crosses in `prepare_input`. This path
-    // skips `prepare_input` itself on purpose (an answer is literal text, not
-    // a slash command Bridge should interpret), but it must not skip this:
-    // skipping it is exactly how a pasted credential would leak into both the
-    // provider call below and the transcript.
     let intercepted = secret_interception::intercept(text);
     core.credential_broker
         .register(session_id, intercepted.captured);
@@ -14132,14 +12382,6 @@ fn answer_pending_question(
     let delivered = runtime.answer_question(request_id, answers);
     drop(adapters);
     if delivered.is_err() {
-        // The request id could not be delivered to — most likely the adapter
-        // that raised it is gone and a fresh one (with an unrelated request
-        // namespace) has since taken its place, e.g. `resume_for_send`
-        // relaunching it earlier in this same call. Void it rather than
-        // leaving it unresolved: an unresolved row here is what makes every
-        // future submission retry the same dead id and fail the same way,
-        // forever. Fall through instead of erroring, so this text still
-        // reaches the session as an ordinary message.
         settle_question_resolution(
             core,
             session_id,
@@ -14170,9 +12412,6 @@ fn answer_pending_question(
     }))
 }
 
-/// The error of a failed delivery. An Auto run the delivery resumed fails
-/// with it, unless the provider had already taken the input: that turn is
-/// running and its own end settles the run.
 fn fail_resumed_run(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -14207,13 +12446,9 @@ fn submit_input_internal(
     timing.mark("input_lease");
     ensure_session_not_archived(core, &session_id)?;
     let state = core;
-    // An image-only send is legitimate: the images are the message. Text alone
-    // still may not be empty.
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(BridgeError::Invalid("Message cannot be empty".into()));
     }
-    // Auto mode chats refuse attachments before approval and route messages
-    // sent while awaiting approval into a fresh read-only model revision turn.
     if crate::auto_run::handle_submit_input(core, &session_id, &text, !attachments.is_empty())? {
         return Ok(wire::SubmitInputResult {
             disposition: wire::InputDisposition::StartedNewTurn,
@@ -14221,10 +12456,6 @@ fn submit_input_internal(
             interceptions: Vec::new(),
         });
     }
-    // A user who can watch a worker go down the wrong path has to be able to say
-    // so. The old blanket refusal made the worker focus view read-only, which
-    // meant the only person who could see the mistake was the only one who could
-    // not mention it. Three durable states still refuse, and they name themselves.
     let worker = store::worker_runtime(&state.db.lock().unwrap(), &session_id)?;
     timing.mark("gates");
     let mut resumed = false;
@@ -14237,27 +12468,11 @@ fn submit_input_internal(
         )
         .map_err(|refusal| BridgeError::Invalid(refusal.message().into()))?;
     } else if needs_a_launch_for_send(core, &session_id) {
-        // A send into a session whose adapter is gone — the app restarted, or the
-        // provider process died — is explicit consent to bring it back. Resume
-        // through the same seam the UI uses before routing; without this the
-        // delivery dead-ends on "Structured adapter session is not running" and
-        // the person just sees a toast (#252). Never for a worker: the gate above
-        // already refused a worker with no live runtime, because launching one is
-        // the pool's decision, not a side effect of typing. A warm runtime with
-        // an old tool choice relaunches too, so it never takes the turn.
         resume_for_send(core, &session_id)?;
         resumed = true;
         timing.mark("resume");
     }
 
-    // A pending OpenCode question is not "a turn in flight that can take more
-    // input" — it is the reason the turn cannot reach a boundary at all. Check
-    // before computing a route: answering it takes priority over whatever the
-    // ordinary table would have chosen.
-    //
-    // An answer is provider-shaped question replies, which have nowhere for an
-    // image to go. With attachments in hand the send refuses instead of
-    // quietly answering with text and losing the bytes.
     if !attachments.is_empty() {
         let question_pending = {
             let db = state.db.lock().unwrap();
@@ -14282,16 +12497,9 @@ fn submit_input_internal(
         .unwrap()
         .get(&session_id)
         .is_some_and(|runtime| runtime.supports_active_turn_steering());
-    // Legacy callers without a preference stop the turn and run the message as the
-    // next one, on every provider: the text waits at the front of the queue and
-    // the interrupted turn's own boundary delivers it. Images cannot ride the
-    // queue, so a provider that can fold them into the live turn still does.
     let stop_first = (preference.is_none() || (preference == Some(wire::ActiveTurnInput::Steer) && !steering_capable))
         && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing)
             && (attachments.is_empty() || !steering_capable);
-    // The legacy `send_turn` entry point forces a new turn, which is the one
-    // thing a worker cannot absorb: its turn is the objective, and a second
-    // `turn/start` underneath it races the typed result. Workers always route.
     let route = if stop_first {
         session_input::InputRoute::Queue
     } else if force_new_turn && worker.is_none() {
@@ -14313,9 +12521,6 @@ fn submit_input_internal(
         route == session_input::InputRoute::NewTurn,
     )? {
         InputPreparation::Handled { interceptions: _ } if !attachments.is_empty() => {
-            // Bridge-handled commands (`/usage`, `/pins`, `/clear`, …) never
-            // reach a provider, so there is nowhere an attachment can go.
-            // Refusing beats a silently swallowed image.
             return Err(BridgeError::Invalid(
                 "Images cannot be attached while Bridge itself handles that command — send them with a normal message.".into(),
             ));
@@ -14332,10 +12537,6 @@ fn submit_input_internal(
             ..prepared
         },
     };
-    // The words stay the user's; the contract reminder is Bridge's. A worker
-    // asked something mid-run will otherwise answer in prose and never emit its
-    // envelope, so the reminder travels with the provider text while the
-    // transcript keeps showing exactly what the person typed.
     let mut prepared = match worker.as_ref() {
         Some(_) => PreparedInput {
             provider_text: worker_steer_envelope(&prepared.provider_text),
@@ -14350,8 +12551,6 @@ fn submit_input_internal(
     let mut delivered_route = route;
     match route {
         session_input::InputRoute::NewTurn => {
-            // Only a message about to reach the provider resumes a completed
-            // Auto run. Queued input resumes it when the drain delivers it.
             let resumed_auto_run = crate::auto_run::resume_for_follow_up(core, &session_id)?;
             let started_planning =
                 crate::auto_run::begin_planning_turn(core, &session_id, &prepared.display_text)?;
@@ -14400,11 +12599,6 @@ fn submit_input_internal(
                         "User guidance delivered into the active turn",
                     );
                 }
-                // The provider refused this input, not the turn: it ended
-                // between routing and delivery, or never acknowledged. Hold the
-                // words at the front and redirect, as for a provider without
-                // native steering. A worker is never interrupted, so its
-                // guidance waits for the boundary. Images cannot be held.
                 Err(BridgeError::Invalid(_)) if prepared.images.is_empty() => {
                     prepared.provider_text = original_provider_text;
                     let redirect = session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
@@ -14421,10 +12615,6 @@ fn submit_input_internal(
             }
         }
         session_input::InputRoute::Queue => {
-            // The durable queue stores text; there is no byte budget or shape
-            // for images on the boundary row. Holding them would mean either
-            // dropping the image silently or inventing a second queue format —
-            // so an image-carrying input refuses with the reason instead.
             if !prepared.images.is_empty() {
                 return Err(BridgeError::Invalid(
                     "Images cannot be held in the queue — wait for the current step to finish, then send again.".into(),
@@ -14437,10 +12627,6 @@ fn submit_input_internal(
             queued_input_id = Some(queued.id);
         }
     }
-    // The orchestrator has to learn that a human redirected its worker, or it
-    // keeps planning against the objective it issued and argues with guidance it
-    // never saw. Told at submission time rather than at delivery: knowing a steer
-    // is inbound is what stops the fight, and a queued one lands next boundary.
     timing.mark("deliver");
     if worker.is_some() {
         notify_parent_worker_steered(core, &session_id, &prepared.display_text, delivered_route);
@@ -14461,9 +12647,6 @@ fn submit_input_internal(
     })
 }
 
-/// Persist input that waits for a turn boundary: the queue row and the visible
-/// message. `front` puts guidance ahead of ordinary follow-ups; `steered`
-/// labels it as redirecting the current turn rather than waiting behind it.
 fn hold_input(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -14485,10 +12668,6 @@ fn hold_input(
             &prepared.provider_text,
             &prepared.display_text,
         )?;
-        // Persist the message itself, not just the queue row: a
-        // reconnect replays the conversation from durable history, and a
-        // follow-up the user can no longer see is a follow-up they will
-        // type again.
         let adapter_id: String = db.query_row(
             "SELECT harness FROM sessions WHERE id=?1",
             params![session_id],
@@ -14505,8 +12684,6 @@ fn hold_input(
         )? {
             core.events.publish(CoreEvent::Agent(event));
         }
-        // A steer is not a follow-up waiting its turn, so it stays out
-        // of the client's queued fold.
         let _ = store::event(
             &db,
             "session",
@@ -14520,13 +12697,8 @@ fn hold_input(
     Ok(queued)
 }
 
-/// How long a native steer waits for the provider to acknowledge a turn it
-/// was just asked to start. The window is normally well under a second.
 const STEER_ACK_WAIT: Duration = Duration::from_secs(1);
 
-/// Hold a steer that names the provider's turn until that turn has an id.
-/// Polls without the adapter map: the reader that records the acknowledgement
-/// must never wait on this.
 fn await_acknowledged_turn(core: &Arc<BridgeCore>, session_id: &str) {
     let required = core
         .adapters
@@ -14556,18 +12728,8 @@ fn await_acknowledged_turn(core: &Arc<BridgeCore>, session_id: &str) {
     }
 }
 
-/// How long a steered turn gets to settle after its in-band interrupt before
-/// Bridge stops it the hard way. The clock starts at submission, not when the
-/// interrupt returns. Too short and every redirect pays for a cold restart,
-/// which is slower than the interrupt it replaced.
 const STEER_SETTLE_GRACE: Duration = Duration::from_millis(1500);
 
-/// Stop a chat's running turn so the steer queued at the front runs next.
-///
-/// The in-band interrupt keeps the provider process warm, and the interrupted
-/// turn's own `turn.completed` is the boundary that delivers the steer. A
-/// provider that never settles after the interrupt is stopped like the Stop
-/// button does it and resumed, so the person's words always land.
 fn interrupt_for_steer(core: &Arc<BridgeCore>, session_id: &str, queued_id: &str, target: Option<SteerTarget>) {
     let current = steer_target(&core.db.lock().unwrap(), session_id);
     if !target.as_ref().is_some_and(|target| target.is_still(current.as_ref())) {
@@ -14580,14 +12742,10 @@ fn interrupt_for_steer(core: &Arc<BridgeCore>, session_id: &str, queued_id: &str
         .insert(session_id.to_owned());
     let interrupt = core.adapters.lock().unwrap().get(session_id)
         .and_then(|runtime| runtime.interrupt_request());
-    // Tests drive the boundary and the fallback themselves; a watchdog that
-    // relaunches a real provider has no place in them.
     if cfg!(test) {
         if let Some(interrupt) = interrupt { let _ = interrupt(); }
         return;
     }
-    // The watchdog starts independently of the provider call. Only an owned
-    // launch can be restarted; a runtime without durable identity stays queued.
     if target.as_ref().is_none_or(|target| target.launch.is_none()) {
         if let Some(interrupt) = interrupt { thread::spawn(move || { let _ = interrupt(); }); }
         return;
@@ -14601,18 +12759,10 @@ fn interrupt_for_steer(core: &Arc<BridgeCore>, session_id: &str, queued_id: &str
 }
 
 fn interrupt_with_deadline(interrupt: Option<adapters::InterruptRequest>, grace: Duration, fallback: impl FnOnce() + Send + 'static) {
-    // Neither thread waits for the other. A blocked HTTP request or stdin pipe
-    // cannot extend the user's redirect deadline or retain the adapter map.
     thread::spawn(move || { thread::sleep(grace); fallback(); });
     if let Some(interrupt) = interrupt { thread::spawn(move || { let _ = interrupt(); }); }
 }
 
-/// The turn a steer was aimed at.
-///
-/// A turn's provider id arrives only with `turn/started`, so a steer sent just
-/// after the turn was requested sees none. The id alone cannot say whether a
-/// turn is the same one later; the launch and the number of turns that have
-/// ended can. An acknowledgement fills in the id and ends nothing.
 #[derive(Debug, Clone, PartialEq)]
 struct SteerTarget {
     turn: Option<String>,
@@ -14643,17 +12793,10 @@ fn steer_target(db: &Connection, session_id: &str) -> Option<SteerTarget> {
     .ok()
 }
 
-/// What a steer's watchdog should do once its deadline passes.
 #[derive(Debug, PartialEq)]
 enum SteerFollowUp {
-    /// The guidance was delivered or withdrawn.
     Nothing,
-    /// The targeted turn is over. Deliver if the chat is idle, never relaunch:
-    /// the boundary's own drain could have lost the lifecycle claim to this
-    /// watchdog, and a stopped chat stays stopped.
     Deliver,
-    /// The targeted turn is still running past its deadline: stop it, resume,
-    /// and deliver.
     Redirect,
 }
 
@@ -14668,7 +12811,6 @@ fn steer_follow_up(db: &Connection, session_id: &str, queued_id: &str, target: O
     if !waiting {
         return SteerFollowUp::Nothing;
     }
-    // A delayed watchdog has no authority over a later turn.
     if !target.is_some_and(|target| target.is_still(steer_target(db, session_id).as_ref())) {
         return SteerFollowUp::Deliver;
     }
@@ -14683,9 +12825,6 @@ fn steer_follow_up(db: &Connection, session_id: &str, queued_id: &str, target: O
     if busy { SteerFollowUp::Redirect } else { SteerFollowUp::Deliver }
 }
 
-/// The fallback behind [`interrupt_for_steer`]: if the steer is still waiting
-/// and the turn it interrupted is still running, stop that turn hard, resume the
-/// chat, and deliver.
 fn settle_unanswered_steer(core: &Arc<BridgeCore>, session_id: &str, queued_id: &str, target: Option<SteerTarget>) {
     let Ok(_lifecycle) = core.claim_session_lifecycle(session_id, "steer continuation") else { return; };
     let follow_up = steer_follow_up(&core.db.lock().unwrap(), session_id, queued_id, target.as_ref());
@@ -14708,20 +12847,12 @@ fn settle_unanswered_steer(core: &Arc<BridgeCore>, session_id: &str, queued_id: 
     }
 }
 
-/// The wrapper a user's words wear on their way into a running worker.
-///
-/// Steering is supervision, not a conversation. Without the reminder a worker
-/// treats the message as a chat turn, answers it, and never emits the typed
-/// envelope the completion gate is waiting for — so a single human sentence
-/// would quietly make the result contract optional.
 fn worker_steer_envelope(guidance: &str) -> String {
     format!(
         "The user is watching you work and has sent guidance mid-task. Fold it into the objective you were already given; it refines the objective, it does not replace it.\n\n{guidance}\n\nThis changes nothing about how you finish: still end with exactly one fenced `bridge-worker-result` envelope describing the work you actually did. Do not answer this as a chat message."
     )
 }
 
-/// Core interceptions as the wire shape. The protocol crate deliberately does
-/// not depend on core, so the two structs are mirrors and this is the seam.
 fn mirror_interceptions(
     interceptions: &[secret_interception::SecretInterception],
 ) -> Vec<wire::SecretInterception> {
@@ -14734,16 +12865,6 @@ fn mirror_interceptions(
         .collect()
 }
 
-/// Deliver at most one queued follow-up, if the session has one and is between
-/// turns.
-///
-/// Called at every phase boundary and by the maintenance sweep, so a reconnect
-/// or a completion event nobody was listening for still gets the user's words
-/// delivered. Safe to call concurrently: the claim is a compare-and-swap, so a
-/// second caller finds the row already taken.
-///
-/// One per boundary. Two queued messages are two turns, not one turn carrying
-/// both — the second was written without knowing what the first would produce.
 pub fn drain_queued_input(core: &Arc<BridgeCore>, session_id: &str) -> bool {
     let Ok(_lifecycle) = core.claim_session_lifecycle(session_id, "queued input delivery") else {
         return false;
@@ -14751,10 +12872,6 @@ pub fn drain_queued_input(core: &Arc<BridgeCore>, session_id: &str) -> bool {
     drain_queued_input_claimed(core, session_id)
 }
 
-/// The row a drain would deliver now, if any: the session is a live chat,
-/// not archived, has no prompt proposal pending, is between turns, and has
-/// queued input. Only reads, so the drain asks on a read connection; the
-/// claim that follows is the compare-and-swap that decides.
 pub(crate) fn deliverable_queued_input(db: &Connection, session_id: &str) -> Option<session_input::QueuedInput> {
     if ensure_not_archived_in(db, session_id).is_err() {
         return None;
@@ -14783,13 +12900,6 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     let Some(queued) = state.with_read(|db| deliverable_queued_input(db, session_id)) else {
         return false;
     };
-    // Without a live adapter there is nothing to deliver into, and an
-    // unattended sweep must not spawn provider processes to make one. Leave
-    // the row unclaimed and quiet — claiming here made every sweep fail with
-    // "Structured adapter session is not running", release, and retry
-    // forever (#252). The next user-initiated send resumes the adapter
-    // (`resume_for_send`), and the first idle boundary after that delivers
-    // this row.
     if !state.adapters.lock().unwrap().contains_key(session_id) {
         return false;
     }
@@ -14803,15 +12913,10 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     let mut prepared = PreparedInput {
         display_text: queued.display_text.clone(),
         provider_text: queued.provider_text.clone(),
-        // Policy already ran at submission time; the queued row is the result.
         outbound: queued.display_text.clone(),
-        // The queue refuses image-carrying inputs at submission, so a drained
-        // row is always plain text by construction.
         images: Vec::new(),
         interceptions: Vec::new(),
     };
-    // A follow-up queued behind the turn that completed an Auto run resumes
-    // it, as a direct send would, so the turn it starts settles the run again.
     let _ = crate::auto_run::resume_for_follow_up(core, session_id);
     let started_planning = crate::auto_run::begin_planning_turn(core, session_id, &prepared.display_text)
         .unwrap_or(false);
@@ -14834,8 +12939,6 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
         Err(DeliveryFailure { error, accepted }) => {
             {
                 let db = state.db.lock().unwrap();
-                // Back to the front of the queue: a transient adapter error should
-                // postpone the follow-up, never eat it.
                 let _ = session_input::release(&db, &queued.id);
                 let _ = store::event(
                     &db,
@@ -14845,10 +12948,6 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
                     &error.to_string(),
                 );
             }
-            // The drain only delivers into an idle chat, so a running Auto
-            // run has no turn behind it once this input fails to land: the
-            // follow-up it resumed for, or the steer a redirect ended the
-            // last turn for.
             if !accepted {
                 if started_planning {
                     crate::auto_run::fail_undelivered_planning(core, session_id, &error.to_string());
@@ -14861,10 +12960,6 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     }
 }
 
-/// Tell each parent about its queue items that ended without a worker, then
-/// deliver that notice. Nearly every tick has nothing to report, so the probe
-/// asks on a read connection and the writer is taken only for a pass with a
-/// row to write.
 fn report_terminal_queue_outcomes_pass(core: &Arc<BridgeCore>) {
     let due = core
         .with_read(worker_pool::WorkerPool::has_terminal_queue_outcomes)
@@ -14882,15 +12977,8 @@ fn report_terminal_queue_outcomes_pass(core: &Arc<BridgeCore>) {
     }
 }
 
-/// How often the sweep looks for waiting input. This is the safety net behind
-/// the phase-boundary drain, not the primary path, so it can be unhurried.
 pub const QUEUED_INPUT_SWEEP_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Deliver waiting input for sessions that are idle with a live provider.
-///
-/// The phase-boundary drain covers the normal case. This covers the ones it
-/// cannot see: a daemon that restarted while input was queued, and a turn that
-/// ended without the completion event reaching the drain.
 pub fn start_queued_input_maintenance(core: Arc<BridgeCore>) {
     let mut attention_seen = recover_before_maintenance(&core);
     thread::spawn(move || loop {
@@ -14899,15 +12987,8 @@ pub fn start_queued_input_maintenance(core: Arc<BridgeCore>) {
     });
 }
 
-/// What the maintenance loop settles once, before its first tick. Returns
-/// the attention revision that the first tick compares with.
 fn recover_before_maintenance(core: &Arc<BridgeCore>) -> i64 {
-    // The process that sent an open early compaction is gone, so no signal
-    // can settle the attempt. Nothing is sent again.
     crate::early_compaction::settle_at_startup(core, Utc::now());
-    // Rows a previous process claimed but never confirmed. Redelivering could
-    // duplicate and silence would lose, so each one is surfaced to the session
-    // it belonged to and the user decides.
     let stranded = {
         let db = core.db.lock().unwrap();
         session_input::recover_claimed(&db).unwrap_or_default()
@@ -14929,9 +13010,6 @@ fn recover_before_maintenance(core: &Arc<BridgeCore>) -> i64 {
             )
             .ok()
         };
-        // The audit row above is for the client's fold; this is for the person.
-        // They wrote those words, so they get told the agent may never have seen
-        // them rather than being left to wonder.
         if let Some(harness) = harness {
             let _ = emit_local_assistant(
                 core,
@@ -14947,7 +13025,6 @@ fn recover_before_maintenance(core: &Arc<BridgeCore>) -> i64 {
     crate::attention::revision(&core.db.lock().unwrap()).unwrap_or(0)
 }
 
-/// One pass of the maintenance sweep. A test runs it on its own clock.
 fn queued_input_maintenance_tick(core: &Arc<BridgeCore>, attention_seen: &mut i64) {
     prepare_pending_worker_results(core);
     recover_prompt_mutation_feedback(core);
@@ -14958,45 +13035,27 @@ fn queued_input_maintenance_tick(core: &Arc<BridgeCore>, attention_seen: &mut i6
     for session_id in sessions {
         drain_queued_input(core, &session_id);
     }
-    // A bridge-wait past its deadline, including one a restart left armed.
     fire_due_orchestrator_waits(core);
-    // After the drain, so a chat with delivered input reads as busy.
     crate::early_compaction::sweep(core, Utc::now());
-    // What is still queued now has no adapter to drain into, or is waiting
-    // on a turn. The first kind is the person's to know about.
     escalate_stranded_input(core);
-    // Last, so this tick's escalations and anything committed without an
-    // agent event go out as one hint.
     publish_attention_if_moved(core, attention_seen);
 }
 
 fn escalate_stranded_input(core: &Arc<BridgeCore>) {
     let live: std::collections::HashSet<String> = core.adapters.lock().unwrap().keys().cloned().collect();
     let db = core.db.lock().unwrap();
-    // Its changes move the ledger revision; the sweep's next step publishes.
     let _ = crate::attention::escalate_stranded(&db, &live, Utc::now());
 }
 
-/// What Deliver now did. Every variant means the queue is handled, so the
-/// card can go; a failure is an error instead, so it stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueuedDelivery {
     Delivered,
-    /// Nothing was queued, or another drain had already claimed it.
     NothingQueued,
-    /// The adapter is live and mid-turn; the ordinary boundary drain delivers.
     AfterCurrentTurn,
 }
 
-/// Deliver a chat's queued input now, at the person's request: resume its
-/// adapter through the same path their own send takes if it is gone, then
-/// drain. The unattended sweep never does this (#252); a click is not
-/// unattended.
 pub fn deliver_queued_now(core: &Arc<BridgeCore>, session_id: &str) -> Result<QueuedDelivery, BridgeError> {
     ensure_session_not_archived(core, session_id)?;
-    // A worker resumes only through its orchestrator, inside its pool
-    // reservation and with its sandbox and write scope. `resume_for_send` is
-    // the generic chat launcher and would drop all three.
     let worker: bool = core.db.lock().unwrap().query_row(
         "SELECT parent_session_id IS NOT NULL OR COALESCE(depth,0)>0 FROM sessions WHERE id=?1",
         params![session_id],
@@ -15015,8 +13074,6 @@ pub fn deliver_queued_now(core: &Arc<BridgeCore>, session_id: &str) -> Result<Qu
     if drain_queued_input(core, session_id) {
         return Ok(QueuedDelivery::Delivered);
     }
-    // The drain answers only "delivered or not". Tell the cases apart, because
-    // only a handled queue may take the remedy away.
     let db = core.db.lock().unwrap();
     if session_input::next_queued(&db, session_id)?.is_none() {
         return Ok(QueuedDelivery::NothingQueued);
@@ -15034,11 +13091,6 @@ pub fn deliver_queued_now(core: &Arc<BridgeCore>, session_id: &str) -> Result<Qu
     ))
 }
 
-/// The guarantee behind `attention/changed`. The event bus derives the hint
-/// from published agent events, but some writes publish none (a typed scope
-/// approval from `policy::record_decision`, for one). The ledger's revision
-/// moves with every committed change, so comparing it each sweep catches
-/// those within one interval, and never before their commit.
 pub(crate) fn publish_attention_if_moved(core: &Arc<BridgeCore>, seen: &mut i64) -> bool {
     let Ok(revision) = crate::attention::revision(&core.db.lock().unwrap()) else { return false };
     if revision == *seen {
@@ -15049,8 +13101,6 @@ pub(crate) fn publish_attention_if_moved(core: &Arc<BridgeCore>, seen: &mut i64)
     true
 }
 
-/// The end of a failed native resume that keeps the thread. The row keeps
-/// its provider session id, and `failed` lets a save roll the choice back.
 fn fail_a_kept_thread(state: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
     state.try_db()?.execute(
         "UPDATE sessions SET status='failed',active_turn_id=NULL,ended_at=?2 WHERE id=?1",
@@ -15079,28 +13129,18 @@ fn record_recoverable_adapter_failure(
     Ok(())
 }
 
-/// Who asked for a native compaction. The origin selects nothing in the
-/// adapter call: each origin sends the same bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactOrigin {
-    /// A person typed `/compact`.
     Person,
-    /// Bridge asked at an idle turn boundary. It never names a focus.
     Early,
 }
 
-/// Whether the harness took the compaction command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forwarded {
     Yes,
-    /// The harness has no compaction command, or the process is gone.
-    /// Nothing was sent.
     Unsupported,
 }
 
-/// Send the harness its own compaction command. This is the one dispatch
-/// path for each origin, so a manual `/compact` and an early compaction
-/// write the same bytes.
 pub fn forward_native_compaction(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -15108,18 +13148,10 @@ pub fn forward_native_compaction(
     focus: Option<&str>,
     origin: CompactOrigin,
 ) -> Result<Forwarded, BridgeError> {
-    // The static half of the capability is asked here, off the
-    // adapters mutex, because answering it can cost a process launch:
-    // Codex reads its app-server schema, and doing that while holding
-    // the mutex would stall every other session's adapter I/O behind
-    // one chat's first `/compact`.
     let harness_compacts = core.adapter_registry.supports_native_compaction(harness);
     let requested = if harness_compacts {
         let adapters = core.adapters.lock().unwrap();
         match adapters.get(session_id) {
-            // The runtime refines the static answer with what only a
-            // live process knows, then serves the request under the
-            // same acquisition so nothing can slip in between.
             Some(runtime) => {
                 let support = runtime.native_compaction();
                 if support.is_supported() {
@@ -15127,10 +13159,6 @@ pub fn forward_native_compaction(
                 }
                 support
             }
-            // The process went away between the two questions. Falling
-            // through to the Bridge checkpoint is the honest answer:
-            // it reports the missing process rather than inventing a
-            // compaction that never happened.
             None => adapters::NativeCompaction::Unsupported,
         }
     } else {
@@ -15139,15 +13167,6 @@ pub fn forward_native_compaction(
     if !requested.is_supported() {
         return Ok(Forwarded::Unsupported);
     }
-    // A forwarded compaction is a turn the provider is now
-    // running: Claude reads the slash line off its input stream,
-    // Codex and OpenCode each run theirs as a turn of their own.
-    // Marking it before returning closes the window between this
-    // dispatch and the provider's `turn.started`, which is exactly
-    // where a message typed immediately after would otherwise be
-    // routed as a new turn and collide with the compaction. The
-    // provider's own `turn.completed` clears it, as it does for
-    // any other turn. See `turn_is_active`.
     let _ = core.db.lock().unwrap().execute(
         "UPDATE sessions SET status='working' WHERE id=?1",
         params![session_id],
@@ -15156,8 +13175,6 @@ pub fn forward_native_compaction(
         && focus.map(str::trim).is_some_and(|value| !value.is_empty())
         && !requested.accepts_focus();
     if focus_ignored {
-        // Naming what was ignored, rather than letting the reader
-        // believe a focus they typed was applied.
         emit_local_assistant(
             core,
             session_id,
@@ -15168,9 +13185,6 @@ pub fn forward_native_compaction(
             ),
         )?;
     }
-    // The harness says when it starts compacting too, but not all
-    // of them do (OpenCode reports only the boundary), and a click
-    // that shows nothing until then reads as ignored.
     emit_native_compacting(core, session_id, harness)?;
     core.events.publish(CoreEvent::StateChanged);
     Ok(Forwarded::Yes)
@@ -15203,11 +13217,6 @@ fn emit_local_assistant(
     Ok(())
 }
 
-/// Tell the transcript a forwarded `/compact` is running.
-///
-/// Live only: the store keeps no row for it (see
-/// [`agent::NATIVE_COMPACTING_KIND`]), and the harness's boundary is what
-/// settles it.
 fn emit_native_compacting(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -15224,7 +13233,6 @@ fn emit_native_compacting(
     Ok(())
 }
 
-/// Rate-limit snapshot carried by a Codex account frame, if this is one.
 fn codex_rate_limits_from_frame(value: &serde_json::Value) -> Option<serde_json::Value> {
     if let Some(rate_limits) = value.pointer("/result/rateLimits") {
         return Some(rate_limits.clone());
@@ -15272,8 +13280,6 @@ pub struct ResolvedDelegationApproval {
     pub approval_id: String,
     pub turn_id: String,
     pub request: delegation::DelegationRequest,
-    /// True only when the user accepted; a declined or cancelled approval still
-    /// returns the identity so the parent gets exactly one terminal notice.
     pub accepted: bool,
 }
 
@@ -15360,13 +13366,10 @@ pub fn resolve_policy_delegation_approval(
     })
 }
 
-/// Who ended a worker, and why. The reason is not decoration: it is what the
-/// parent's typed result and the user's timeline say instead of "cancelled".
 #[derive(Clone, Copy)]
 pub enum StopCause<'a> {
     User,
     Orchestrator(&'a str),
-    /// The chat's access changed; work started under the old posture ends.
     AccessChanged,
 }
 
@@ -15387,20 +13390,12 @@ impl StopCause<'_> {
     }
 }
 
-/// Stop one worker: interrupt it, settle it `Cancelled`, tear the process
-/// down, and tell its parent.
-///
-/// One path for both callers. The user's "End session" and the orchestrator's
-/// `bridge-stop` used to be different amounts of thorough, which is how a
-/// worker could end up cancelled in the forest and still holding a lease.
 pub fn stop_worker_session(
     core: &Arc<BridgeCore>,
     session_id: &str,
     cause: StopCause<'_>,
 ) -> Result<(), BridgeError> {
     let state = core.clone();
-    // Retire output before deciding the result. An unresponsive provider must
-    // not delay cancellation, and disposal must never own the adapter map.
     let runtime = {
         let db = state.db.lock().unwrap();
         deactivate_reader_launch(&state, session_id);
@@ -15424,8 +13419,6 @@ pub fn stop_worker_session(
     };
     let settled = settle_worker_after_result(core, session_id, &result);
     if !matches!(settled, Ok(true)) {
-        // Its output gate is already closed and it is out of the map, so a
-        // process left running here would be an orphan nobody can reach.
         if let Some(mut runtime) = runtime {
             runtime.stop(cause.shutdown());
         }
@@ -15434,13 +13427,6 @@ pub fn stop_worker_session(
             "cancelled worker cannot be retried".into(),
         ));
     }
-    // A cancellation the parent is never told about is the worst of both
-    // worlds: the worker is gone and the orchestrator is still waiting on it.
-    // `report_to_parent` claims once and returns `None` for an already-reported
-    // worker, so cancelling one that had reported used to be swallowed
-    // entirely — the forest gained a cancellation nobody was informed of.
-    // Capture declared artifacts before the report: the sandbox is transient
-    // and a cancelled worker may still have finished its report file.
     let artifacts = verify_read_only_worker(core, session_id);
     if !report_to_parent_with_artifacts(core, session_id, &result, &artifacts) {
         announce_worker_cancellation(core, session_id, &result.summary);
@@ -15463,11 +13449,6 @@ pub fn stop_worker_session(
     Ok(())
 }
 
-/// Tell a parent about a cancellation that `report_to_parent` would swallow.
-///
-/// The result was already claimed, so the typed-result seam is closed; this is
-/// a plain notice on the parent's own transcript, which is the surface the
-/// user reads anyway.
 fn announce_worker_cancellation(core: &Arc<BridgeCore>, child_session_id: &str, summary: &str) {
     let state = core.clone();
     let db = state.db.lock().unwrap();
@@ -15527,11 +13508,6 @@ fn stop_harness_subagent(core: &Arc<BridgeCore>, session_id: &str) -> Result<(),
     Ok(())
 }
 
-/// Stop one process an agent left running, through the provider's own call.
-///
-/// The person's action: no turn starts, the agent is told nothing and a
-/// running turn keeps running. `Ok(false)` when the task had already ended.
-/// The row ends when the provider reports the exit, never here.
 pub fn stop_background_task(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -15554,7 +13530,6 @@ pub fn stop_background_task(
             }
         }
     };
-    // Recorded before the call: the exit can arrive before the call returns.
     core.background_stops.lock().unwrap().insert(key.clone());
     if let Err(error) = run_provider_request(request) {
         core.background_stops.lock().unwrap().remove(&key);
@@ -15572,26 +13547,20 @@ pub fn stop_background_task(
     Ok(true)
 }
 
-/// Run a snapshotted provider call with no lock held. OpenCode's is blocking
-/// HTTP, kept on its own thread so its client never drops on an async runtime.
 fn run_provider_request(request: adapters::InterruptRequest) -> Result<(), BridgeError> {
     thread::spawn(request)
         .join()
         .map_err(|_| BridgeError::Adapter("Provider stop request panicked".into()))?
 }
 
-/// Keep the shared process and reader alive when cancelling only the root
-/// turn. Otherwise the normal hard-stop path would kill every provider child.
 fn interrupt_parent_with_live_subagents(core: &Arc<BridgeCore>, session_id: &str) -> Result<bool,BridgeError> {
     let has_children:bool=core.db.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE parent_session_id=?1 AND kind='harness_subagent' AND status IN ('working','waiting','starting','ready'))",[session_id],|r|r.get(0))?;
     if !has_children {return Ok(false);}
     let _lifecycle=core.claim_session_lifecycle(session_id,"stop parent turn")?;
-    // Only a stop that holds the session cancels the run it stops.
     crate::auto_run::cancel_on_user_stop(core, session_id);
     let request = {
         let adapters=core.adapters.lock().unwrap();
         let Some(runtime)=adapters.get(session_id) else {return Ok(false);};
-        // The abort error this provokes is the Stop, not a failure.
         core.user_stop_requested.lock().unwrap().insert(session_id.to_owned());
         match runtime.interrupt_request() {
             Some(request) => request,
@@ -15606,9 +13575,6 @@ fn interrupt_parent_with_live_subagents(core: &Arc<BridgeCore>, session_id: &str
     Ok(true)
 }
 
-/// Composer Stop is a cancellation boundary, not an unbounded graceful abort.
-/// Close the reader gate and settle this chat before disposing its process.
-/// Its persisted provider session remains available for the next user send.
 pub fn cancel_visible_turn(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
     if crate::harness_subagents::is_child(&core.db.lock().unwrap(), session_id)? {
         return stop_harness_subagent(core, session_id);
@@ -15617,26 +13583,19 @@ pub fn cancel_visible_turn(core: &Arc<BridgeCore>, session_id: &str) -> Result<(
         "SELECT parent_session_id IS NOT NULL FROM sessions WHERE id=?1",
         [session_id], |row| row.get::<_, bool>(0),
     )?;
-    // A worker's Stop cancels the worker, children included.
     if is_worker { return stop_worker_session(core, session_id, StopCause::User); }
     if interrupt_parent_with_live_subagents(core, session_id)? { return Ok(()); }
     stop_turn(core, session_id, TurnStop::User)
 }
 
-/// Why a chat's turn is being stopped.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TurnStop {
-    /// The Stop button: the person is done, so waiting follow-ups go too.
     User,
-    /// A steer whose in-band interrupt never settled. The steer itself is
-    /// queued and still has to be delivered.
     Steered,
 }
 
 fn stop_turn(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Result<(), BridgeError> {
     let _lifecycle = core.claim_session_lifecycle(session_id, "cancel turn")?;
-    // A Stop that could not claim the session stopped nothing, so it cancels
-    // nothing either. A steer's fallback stop is not the person ending the run.
     if cause == TurnStop::User {
         crate::auto_run::cancel_on_user_stop(core, session_id);
     }
@@ -15644,8 +13603,6 @@ fn stop_turn(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Resul
 }
 
 fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Result<(), BridgeError> {
-    // The DB lock serializes this boundary with normalization/publication.
-    // Once released, no buffered frame can reopen the stopped turn.
     let prepared = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let runtime = {
         let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
@@ -15671,8 +13628,6 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         transaction.commit()?;
         let _ = crate::harness_subagents::interrupt_children(&db, session_id);
         core.deactivate_reader_launch(session_id);
-        // The reader gate suppresses shutdown frames. Do not leave a marker
-        // that could swallow a genuine error during the next cold resume.
         core.user_stop_requested.lock().unwrap().remove(session_id);
         core.steer_requested.lock().unwrap().remove(session_id);
         let runtime = { core.adapters.lock().unwrap().remove(session_id) };
@@ -15684,27 +13639,15 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
     #[cfg(target_os = "macos")]
     core.browser_clone_orchestrator.destroy(session_id);
     if let Some(mut runtime) = runtime {
-        // Calling interrupt first could wait ten seconds on an HTTP abort or
-        // a blocked pipe. Process-group shutdown is the bounded hard guarantee.
         runtime.stop(adapters::ShutdownReason::UserStopped);
     }
     Ok(())
 }
 
-/// Archive and access changes already hold lifecycle claims for the whole
-/// family. End processes synchronously, without the optional before-shutdown
-/// checkpoint that can leave `stop_session` running a new model turn after it
-/// returns. Callers retire the root first, so a worker's cancellation cannot
-/// start a new turn on it.
 pub(crate) fn stop_session_for_archive(core: &Arc<BridgeCore>, session_id: &str, cause: StopCause<'_>) -> Result<(), BridgeError> {
     if crate::harness_subagents::is_child(&core.db.lock().unwrap(),session_id)? {
-        // Its owner was retired first; archive never starts a child process.
         return Ok(());
     }
-    // A worker is a child with a runtime record. Real workers keep the default
-    // `kind`, so the kind column cannot identify them. An unsettled worker is
-    // settled even without a live process: its lease still counts toward
-    // concurrency and writer conflicts until it is cancelled.
     let (live, worker, unsettled): (bool, bool, bool) = core.db.lock().unwrap().query_row(
         "SELECT active_turn_id IS NOT NULL OR adapter_pid IS NOT NULL
                 OR status IN ('working','waiting','starting','resuming','checkpointing','ready','warm','restored'),
@@ -15713,8 +13656,6 @@ pub(crate) fn stop_session_for_archive(core: &Arc<BridgeCore>, session_id: &str,
          FROM sessions WHERE id=?1",
         [session_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    // Waiting inputs must never revive an archived conversation, even when
-    // there is no live adapter left to retire.
     core.db.lock().unwrap().execute(
         "UPDATE queued_session_input SET state='abandoned' WHERE session_id=?1 AND state='queued'",
         [session_id],
@@ -15741,8 +13682,6 @@ pub(crate) fn stop_session_for_archive(core: &Arc<BridgeCore>, session_id: &str,
     Ok(())
 }
 
-/// A hidden family cannot be resumed by a stale window or queued input. Check
-/// under the lifecycle claim so a start cannot slip in after archive commits.
 pub(crate) fn ensure_session_not_archived(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
     ensure_not_archived_in(&core.db.lock().unwrap(), session_id)
 }
@@ -15766,10 +13705,6 @@ fn session_has_archived_ancestor(db: &Connection, session_id: &str) -> Result<bo
     )?)
 }
 
-/// Ending an orchestrator ends the work it owns: its queued delegations are
-/// cancelled and its live workers stopped. Only archive used to cascade, so
-/// ending a chat left its workers running with no parent to report to and its
-/// queue free to dispatch more. T3 Code cascades a stop to owned subagents.
 fn stop_orchestrator_workers(core: &Arc<BridgeCore>, parent_session_id: &str, why: &str) {
     let live: Vec<String> = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -15839,8 +13774,6 @@ pub fn stop_session(
                 "user.message" | "assistant.message" | "worker.result" | "tool.completed"
             )
         });
-        // A workflow run is one-shot: a checkpoint before shutdown would be a
-        // paid turn nobody resumes from.
         if has_process
             && meaningful
             && !matches!(status.as_str(), "working" | "waiting" | "checkpointing")
@@ -15880,18 +13813,6 @@ pub fn stop_session(
         }
     }
     deactivate_reader_launch(state, &session_id);
-    // Take the adapter out of the map first, then interrupt and stop it while
-    // holding nothing. Ask the provider to cancel the in-flight turn before
-    // teardown: workers already did this, but top-level/main sessions fell
-    // straight through to process teardown, so clicking Stop on a main chat
-    // SIGKILLed OpenCode's private HTTP server instead of POSTing
-    // /session/{id}/abort, and the turn kept streaming as if nothing happened
-    // (#492). interrupt() is best-effort and parity-safe: Codex/Claude
-    // soft-interrupt (or no-op when no turn is live), OpenCode aborts the turn.
-    // Its return value is discarded because stop() below is the hard guarantee;
-    // this just makes the stop graceful. The adapter is removed before the call
-    // so the blocking abort request — up to ~10s for OpenCode — never holds the
-    // adapters mutex.
     if let Some(mut runtime) = state.adapters.lock().unwrap().remove(&session_id) {
         state
             .user_stop_requested
@@ -15979,9 +13900,6 @@ mod compact_routing_tests {
         Arc, Mutex,
     };
 
-    /// The static half of the capability, which the routing asks through the
-    /// registry rather than through the runtime so a schema probe cannot run
-    /// while the adapters mutex is held.
     struct CompactingHarness {
         supports_compaction: bool,
     }
@@ -16023,7 +13941,6 @@ mod compact_routing_tests {
         }
     }
 
-    /// A runtime that records what `/compact` reached it as.
     struct CompactingRuntime {
         support: NativeCompaction,
         calls: Arc<Mutex<Vec<Option<String>>>>,
@@ -16063,9 +13980,6 @@ mod compact_routing_tests {
         fn stop(&mut self, _reason: ShutdownReason) {}
     }
 
-    /// One idle session with enough history that a Bridge checkpoint would be
-    /// allowed, so a test that sees no `compaction.requested` row is seeing a
-    /// forwarded compaction rather than a suppressed one.
     fn seeded(support: NativeCompaction) -> (
         tempfile::TempDir,
         Arc<BridgeCore>,
@@ -16233,11 +14147,6 @@ mod compact_routing_tests {
 
     #[test]
     fn a_forwarded_compaction_marks_the_turn_it_started() {
-        // The provider is now running a turn, and its `turn.started` is
-        // asynchronous. Until this was marked, a message typed in that window
-        // read the session as idle and was routed as a new turn, which lands
-        // on Claude and Codex either as a rejection or as a turn against
-        // half-compacted context.
         for support in [NativeCompaction::WithFocus, NativeCompaction::WholeConversation] {
             let (_scratch, core, _calls) = seeded(support);
             assert_eq!(session_status(&core), "idle", "the fixture starts idle");
@@ -16256,9 +14165,6 @@ mod compact_routing_tests {
 
     #[test]
     fn a_forwarded_compaction_is_not_a_bridge_maintenance_turn() {
-        // `checkpointing` is the marker that suppresses content frames as
-        // protocol traffic. A native compaction is the harness's own work, so
-        // claiming that status would hide whatever it says while compacting.
         let (_scratch, core, _calls) = seeded(NativeCompaction::WholeConversation);
         prepare_input(&core, "s", "/compact", true).unwrap();
         assert_ne!(session_status(&core), "checkpointing");
@@ -16266,10 +14172,6 @@ mod compact_routing_tests {
 
     #[test]
     fn a_harness_without_the_command_is_never_asked_through_the_runtime() {
-        // The static half of the capability is read off the registry, before
-        // the adapters mutex is taken, because answering it costs Codex a
-        // process launch. A harness that answers no there must not reach the
-        // runtime at all.
         let (_scratch, core, calls) =
             seeded_with_harness(NativeCompaction::WithFocus, false);
         prepare_input(&core, "s", "/compact the auth refactor", true).unwrap();
@@ -16286,10 +14188,6 @@ mod compact_routing_tests {
 
     #[test]
     fn a_session_with_no_runtime_takes_the_bridge_path_it_always_did() {
-        // Nothing to forward to, so the request routes to the Bridge
-        // checkpoint, which then reports that there is no process to ask.
-        // Recorded here because it is unchanged by the ownership split: a
-        // cold session's `/compact` failed this way before it too.
         let (_scratch, core, calls) = seeded(NativeCompaction::WithFocus);
         core.adapters.lock().unwrap().remove("s");
         let Err(error) = prepare_input(&core, "s", "/compact", true) else {
@@ -16331,8 +14229,6 @@ mod reuse_promotion_tests {
         (scratch, core)
     }
 
-    /// A reintroduced chained lock deadlocks the promotion thread; the
-    /// watchdog turns that into a test failure instead of a hung suite.
     fn promote_with_watchdog(
         run: impl FnOnce() -> Result<(), BridgeError> + Send + 'static,
     ) -> Result<(), BridgeError> {
@@ -16385,9 +14281,6 @@ mod worker_output_tests {
 
     #[test]
     fn the_typed_result_is_read_from_semantic_forest_entries() {
-        // The field failure this pins: entries carry `assistant.message`, the
-        // old query filtered on `message.completed`, matched nothing, and a
-        // compliant worker was ruled "missing bridge-worker-result block".
         let db = store::open(Path::new(":memory:")).unwrap();
         db.execute(
             "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source)
@@ -16414,7 +14307,6 @@ mod worker_output_tests {
 
         let output = latest_worker_output(&db, "worker-1").expect("assistant text found");
         assert_eq!(output, fenced);
-        // The full loop: what the query returns must parse as the contract.
         assert!(matches!(
             delegation::parse_worker_result(&output),
             delegation::ParseOutcome::Parsed(result) if result.summary == "mapped the delegation tree"
@@ -16431,8 +14323,6 @@ mod exit_result_tests {
     fn a_captured_failure_reaches_summary_and_risks() {
         let context = "Provider process exit status: 1. Stderr tail:\nAPI Error: fetch failed";
         let result = synthetic_exit_result("Research · standard", Some(context));
-        // Validation must hold — an invalid synthetic result would silently
-        // fail settlement and reintroduce the generic message.
         result.validate().expect("synthetic result validates");
         assert_eq!(
             result.summary,
@@ -16515,7 +14405,6 @@ mod peek_digest_tests {
         assert_eq!(rows[0]["harness"], "claude");
         assert!(rows[0]["model"].is_null());
         assert!(rows[0]["elapsedSeconds"].as_i64().is_some());
-        // A reported worker is settled business, not fleet status.
         db.execute("UPDATE worker_runtime SET result_status='reported' WHERE session_id='child'", []).unwrap();
         assert!(fleet_digest(&db, "parent").as_array().unwrap().is_empty());
     }
@@ -16588,11 +14477,9 @@ mod progress_summary_tests {
             )),
             Some("Tests pass.".to_string())
         );
-        // A user-role message, reasoning churn, and deltas say nothing new.
         assert_eq!(worker_progress_summary(&event("message.completed", Some("user"), None, Some("hi"))), None);
         assert_eq!(worker_progress_summary(&event("reasoning", Some("assistant"), None, Some("thinking"))), None);
         assert_eq!(worker_progress_summary(&event("message.delta", Some("assistant"), None, Some("t"))), None);
-        // Empty labels produce nothing rather than a blank line.
         assert_eq!(worker_progress_summary(&event("tool.started", None, Some("  "), None)), None);
     }
 
@@ -16675,9 +14562,6 @@ mod approval_deadline_tests {
         (fixture, Arc::new(core), managed_root)
     }
 
-    /// The stall watchdog deliberately skips `waiting`. Before the approval
-    /// deadline existed that meant an unanswered card left the worker pending
-    /// forever and the parent could never become ready.
     #[test]
     fn an_unanswered_approval_becomes_a_terminal_blocked_result_past_the_deadline() {
         let expired = (Utc::now()
@@ -16702,22 +14586,15 @@ mod approval_deadline_tests {
                 |row| row.get::<_, bool>(0),
             )
             .unwrap());
-        // The parent must be released, not left waiting on a child that can
-        // never report.
         assert_eq!(store::outstanding_children(&db, "parent").unwrap(), 0);
     }
 
-    /// The expiry pass snapshots expired workers, releases the lock, then acts.
-    /// If the user answers the approval inside that window the worker is back at
-    /// work, and killing it on the strength of a stale snapshot would destroy live
-    /// work. The `waiting -> working` transition is the gate that prevents it.
     #[test]
     fn an_approval_resolved_during_the_expiry_pass_does_not_kill_the_worker() {
         let expired = (Utc::now()
             - chrono::Duration::seconds(WORKER_APPROVAL_TIMEOUT_SECONDS + 60))
         .to_rfc3339();
         let (_fixture, core, _managed_root) = core_with_waiting_worker(Some(&expired));
-        // Stand in for the approval resolving between snapshot and action.
         {
             let db = core.db.lock().unwrap();
             session_supervisor::SessionSupervisor::transition(
@@ -16727,7 +14604,6 @@ mod approval_deadline_tests {
                 Some("approval_resolved"),
             )
             .unwrap();
-            // A stale stamp is what the snapshot would have carried.
             db.execute(
                 "UPDATE worker_runtime SET waiting_since=?2 WHERE session_id=?1",
                 params!["child", expired],
@@ -16775,8 +14651,6 @@ mod approval_deadline_tests {
         );
     }
 
-    /// Leaving `waiting` must clear the stamp, or a resolved approval would keep
-    /// an expired-looking timestamp and the deadline would fire on live work.
     #[test]
     fn resolving_an_approval_clears_the_deadline_stamp() {
         let expired = (Utc::now()
@@ -16808,8 +14682,6 @@ mod approval_deadline_tests {
         );
     }
 
-    /// The parent must get a visible, machine-readable notice naming the worker,
-    /// its objective, the command, cwd, and its owned-path scope.
     #[test]
     fn a_child_approval_is_mirrored_onto_the_parent_conversation() {
         let (_fixture, core, _managed_root) = core_with_waiting_worker(Some(&Utc::now().to_rfc3339()));
@@ -16861,13 +14733,6 @@ mod approval_deadline_tests {
     }
 }
 
-/// Serialize a test that boots a core against every other test that touches the
-/// process-wide managed-payload root.
-///
-/// `BridgeCore::boot` registers that root, so two booting tests — or a booting
-/// test and one asserting managed-payload read counts — clobber each other. The
-/// lock is the mechanism `managed_runtime` already provides for this; the guard
-/// has to outlive the whole test, not just the fixture, so fixtures hand it back.
 #[cfg(test)]
 fn managed_root_guard() -> std::sync::MutexGuard<'static, ()> {
     crate::managed_runtime::MANAGED_ROOT_TEST_LOCK
@@ -16884,7 +14749,6 @@ mod submit_input_tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
         core.db.lock().unwrap().execute("INSERT INTO sessions(id,harness,label,status) VALUES('s','opencode','Chat','ready')", []).unwrap();
-        // Another operation (a limit recovery, a launch) holds the session.
         let _held = core.claim_session_lifecycle("s", "limit recovery").unwrap();
         assert!(matches!(answer_pending_question(&core, "s", "hello"), Ok(None)), "no question: the message goes on as an ordinary one");
     }
@@ -16892,45 +14756,21 @@ mod submit_input_tests {
     use crate::api;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// A live provider that records what it was told, and can be made to fail
-    /// the write so the queue's release path is reachable.
     pub(super) struct FakeRuntime {
         runtime_pid: u32,
         steering: bool,
-        /// Whether this fake advertises image support. `false` keeps the
-        /// trait default so the refusal path stays reachable in tests.
         images: bool,
         sent: Arc<Mutex<Vec<String>>>,
-        /// The trusted context values each turn carried, in delivery order —
-        /// one entry per turn, empty for a turn that carried none. Recorded
-        /// rather than discarded because "the frame reached the provider
-        /// beside the message, not inside the system prompt" is the whole
-        /// assertion for #528.
         contexts: Arc<Mutex<Vec<Vec<String>>>>,
-        /// Image blocks the provider actually received, as
-        /// `[{mediaType, base64Data}]` — recorded rather than discarded so a
-        /// test can assert the exact payload.
         sent_images: Arc<Mutex<Vec<serde_json::Value>>>,
-        /// Approval answers, as `(requestId, decision)`. Recorded rather than
-        /// swallowed: "the provider was told accept" is the whole assertion for
-        /// an auto-approved request.
         responded: Arc<Mutex<Vec<(serde_json::Value, String)>>>,
-        /// Question answers, as `(requestId, answers)`.
         answered: Arc<Mutex<Vec<(serde_json::Value, serde_json::Value)>>>,
-        /// Question rejections, as `requestId`.
         rejected: Arc<Mutex<Vec<serde_json::Value>>>,
         refuse: Arc<AtomicBool>,
-        /// How many times `interrupt()` was called — the whole assertion for
-        /// "Stop gracefully aborted the turn before teardown".
         interrupts: Arc<std::sync::atomic::AtomicUsize>,
         steers: Arc<std::sync::atomic::AtomicUsize>,
-        /// When set, `interrupt()` returns an error, standing in for a provider
-        /// whose abort request fails. Teardown must still complete.
         refuse_interrupt: Arc<AtomicBool>,
-        /// When set, a native steer is refused as Codex refuses one aimed at a
-        /// turn it has not acknowledged.
         refuse_steer: Arc<AtomicBool>,
-        /// Whether a steer names the provider's turn, as Codex's does.
         steer_needs_ack: Arc<AtomicBool>,
     }
 
@@ -17044,7 +14884,6 @@ mod submit_input_tests {
             self.steering
         }
         fn interrupt_request(&self) -> Option<adapters::InterruptRequest> {
-            // Record the captured request synchronously; this fake has no I/O.
             let result = self.interrupt();
             Some(Box::new(move || result))
         }
@@ -17218,16 +15057,13 @@ mod submit_input_tests {
 
         handle_agent_value(&core, "chat", &turn, &ask("wf-1", "mcp__claude_ai_Slack__slack_send_message"));
         assert_eq!(handles.responded.lock().unwrap().as_slice(), &[(serde_json::json!("wf-1"), "accept".to_owned())]);
-        // The same call again in this run is a repeat: declined, no card.
         handle_agent_value(&core, "chat", &turn, &ask("wf-2", "mcp__claude_ai_Slack__slack_send_message"));
         assert_eq!(handles.responded.lock().unwrap()[1], (serde_json::json!("wf-2"), "decline".to_owned()));
-        // A write nobody always-allowed waits for the person.
         handle_agent_value(&core, "chat", &turn, &ask("wf-3", "mcp__claude_ai_Slack__slack_delete_message"));
         assert_eq!(handles.responded.lock().unwrap().len(), 2);
         let effects = crate::workflow_run::effects(&core.db.lock().unwrap(), &run_id).unwrap();
         assert_eq!(effects, vec![("mcp__claude_ai_Slack__slack_send_message".to_owned(), "always_allowed".to_owned(), None)]);
 
-        // "Always allow for this workflow" answers the pending card and records the tool.
         let card: i64 = core.db.lock().unwrap().query_row(
             "SELECT sequence FROM session_entries WHERE session_id='chat' AND kind='permission.requested' ORDER BY sequence DESC LIMIT 1",
             [],
@@ -17255,11 +15091,9 @@ mod submit_input_tests {
 
         let error = submit_input(&core, "chat".into(), "and also do this".into()).unwrap_err();
         assert!(error.to_string().contains("read-only"), "{error}");
-        // The legacy "deliver now" entry point is the same refusal.
         let error = send_turn(&core, "chat".into(), "and also do this".into()).unwrap_err();
         assert!(error.to_string().contains("read-only"), "{error}");
 
-        // Chat Full access never reaches a workflow session.
         let request = agent::normalize_claude_message(&ask("wf-4", "mcp__claude_ai_Slack__slack_delete_message"))
             .into_iter()
             .find(|event| event.kind == "permission.requested")
@@ -17348,8 +15182,6 @@ mod submit_input_tests {
         (output.status.success(), serde_json::from_slice(&output.stdout).unwrap())
     }
 
-    /// A ready Codex chat whose clone orchestrator drives the synthetic
-    /// browser, the browser's directory, and an unpacked extension to load.
     #[cfg(target_os = "macos")]
     fn chat_with_synthetic_clones() -> (ChatFixture, tempfile::TempDir, std::path::PathBuf) {
         let (fixture, mut core, managed_root) = core_with_chat("ready");
@@ -17368,15 +15200,10 @@ mod submit_input_tests {
         ((fixture, core, managed_root), browser, extension)
     }
 
-    /// Start a turn, have the agent request a clone, approve it for sign-in
-    /// inside with `agent_vision`, then type `typed` as the person during a
-    /// takeover and hand back. Returns the request and drive tools.
     #[cfg(target_os = "macos")]
     fn clone_signed_in_by_the_person(core: &Arc<BridgeCore>, browser: &std::path::Path, extension: &std::path::Path, agent_vision: Option<bool>, typed: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let directory = browser.join("tool");
         submit_input(core, "chat".into(), "Test my local extension with a browser".into()).unwrap();
-        // Clones are not offered on a turn (`OFFER_BROWSER_CLONES`), so the
-        // request capability is minted here the way a turn would mint it.
         let offered = core.browser_clone_orchestrator.request_capability_context("chat", std::process::id()).unwrap();
         assert!(offered.contains("clone-request-chat") && offered.contains("user's existing signed-in browser state"));
         let request_tool = directory.join("clone-request-chat");
@@ -17409,12 +15236,6 @@ mod submit_input_tests {
         (request_tool, drive)
     }
 
-    /// The whole clone path twice on one chat: request, approval, sign-in
-    /// takeover, hand back, guarded reads and turn cleanup. The fake browser
-    /// echoes typed text into read_page and the screenshot's title, so the
-    /// person's password stays out of the agent's replies only because the
-    /// guard tracked it. The first clone has vision off and the second the
-    /// saved default (on), so a blind clone does not leave the next one blind.
     #[cfg(target_os = "macos")]
     #[test]
     fn clone_application_request_approval_handoff_and_turn_cleanup_repeat() {
@@ -17460,9 +15281,6 @@ mod submit_input_tests {
         assert_eq!(commands.lines().filter(|line| line.contains("Extensions.loadUnpacked")).count(), 2);
     }
 
-    /// Short typed values (a PIN, a one-time code) reach the agent by design:
-    /// the guard tracks typed text only from `MIN_SECRET_LEN` characters, so
-    /// ordinary short text on the page is not scrubbed from every reply.
     #[cfg(target_os = "macos")]
     #[test]
     fn clone_short_typed_text_is_not_redacted() {
@@ -17477,8 +15295,6 @@ mod submit_input_tests {
         assert!(!drive.exists());
     }
 
-    /// Clones are switched off: a turn tells the agent about the ordinary
-    /// browser only, and mints no clone request tool.
     #[test]
     fn turn_offers_only_the_plain_browser() {
         let (_fixture, mut core, _managed_root) = core_with_chat("ready");
@@ -17515,10 +15331,6 @@ mod submit_input_tests {
         assert!(!PLAIN_BROWSER_CONTEXT.contains("clone-request") && !PLAIN_BROWSER_CONTEXT.contains('\u{2014}'));
     }
 
-    // -- session-context frame (#528) ---------------------------------------
-
-    /// The frame reaches the provider beside the message, once, and only while
-    /// it is owed. Everything the compiled prompt gave up has to arrive here.
     #[test]
     fn the_first_turn_after_a_launch_carries_the_session_frame() {
         let (_dir, core, _guard) = core_with_chat("ready");
@@ -17528,7 +15340,6 @@ mod submit_input_tests {
             Some("[a1] preference: prefers tabs"),
         )
         .unwrap();
-        // What a cold launch onto the fake's thread would have armed.
         core.session_context
             .lock()
             .unwrap()
@@ -17548,9 +15359,6 @@ mod submit_input_tests {
             "the user's words are untouched"
         );
         let contexts = handles.contexts.lock().unwrap().clone();
-        // The session frame is delivered on the first turn and not re-sent.
-        // (Every turn also carries the always-offered clone-request capability,
-        // which is not the frame.)
         assert!(contexts[0].iter().any(|c| c.as_str() == frame.text()), "the first turn carries the session frame");
         assert!(
             !contexts[1].iter().any(|c| c.as_str() == frame.text()),
@@ -17558,8 +15366,6 @@ mod submit_input_tests {
         );
     }
 
-    /// A relaunch onto the same thread with unchanged bytes owes nothing — the
-    /// slice-2 same-harness model switch, which resumes the provider session.
     #[test]
     fn a_same_thread_relaunch_sends_no_second_frame() {
         let (_dir, core, _guard) = core_with_chat("ready");
@@ -17587,8 +15393,6 @@ mod submit_input_tests {
         assert!(!contexts[1].iter().any(|c| c.as_str() == frame.text()), "the frame is not re-sent");
     }
 
-    /// A frame Bridge could not hand over is still owed. Otherwise a provider
-    /// that dropped the turn would lose the capability contract for good.
     #[test]
     fn a_failed_send_leaves_the_frame_owed() {
         let (_dir, core, _guard) = core_with_chat("ready");
@@ -17616,14 +15420,6 @@ mod submit_input_tests {
         );
     }
 
-    // -- stop / interrupt ----------------------------------------------------
-
-    /// Clicking Stop on a mid-turn top-level session must ask the provider to
-    /// abort the turn, not just SIGKILL the process. Without the interrupt call
-    /// OpenCode's private HTTP server kept streaming after Stop (#492). A
-    /// non-steering fake stands in for the OpenCode/Codex family here — the one
-    /// the bug was reported against — precisely because it does not get the
-    /// Claude-only steering fork.
     #[test]
     fn stopping_a_top_level_session_interrupts_the_in_flight_turn() {
         let (fixture, core, _managed_root) = core_with_chat("working");
@@ -17656,12 +15452,6 @@ mod submit_input_tests {
         );
     }
 
-    /// Interrupting a provider to honor Stop routinely makes it report the
-    /// turn it was just told to abort as a failure (Codex's "turn aborted",
-    /// Claude's SDK exception on interrupt). That is not a crash to report —
-    /// the user asked for exactly this — so the resulting "error" frame must
-    /// never reach the transcript or flip the session to "failed" once
-    /// `stop_session` has already flagged it as user-requested.
     #[test]
     fn a_provider_error_provoked_by_the_users_own_stop_is_not_reported_as_a_failure() {
         let (fixture, core, _managed_root) = core_with_chat("working");
@@ -17685,8 +15475,6 @@ mod submit_input_tests {
         super::stop_session(&core, "chat".into()).unwrap();
         assert_eq!(session_status(&core), "stopped");
 
-        // The reader thread races teardown: the interrupt Bridge just sent
-        // makes the (already-torn-down) provider report the turn as failed.
         handle_agent_value(&core, "chat", &current_turn, &codex_turn_aborted());
 
         assert_eq!(
@@ -17709,9 +15497,6 @@ mod submit_input_tests {
         );
     }
 
-    /// interrupt() is best-effort: a provider whose abort request fails must
-    /// not wedge the stop. Teardown is the hard guarantee, so the adapter is
-    /// still removed and the session still stops.
     #[test]
     fn stopping_still_tears_down_when_the_interrupt_fails() {
         let (fixture, core, _managed_root) = core_with_chat("working");
@@ -17756,12 +15541,6 @@ mod submit_input_tests {
         assert_eq!(status, "stopped");
     }
 
-    /// A session with no live adapter to interrupt has nothing that can turn
-    /// its own abort into a stray "error" frame, so it must not be flagged —
-    /// a stale flag would sit there until this session id is reused (e.g. a
-    /// resumed send), ready to swallow a completely unrelated, genuine error
-    /// as if it were fallout from a stop that, on this path, never even
-    /// touched a process.
     #[test]
     fn stopping_a_session_with_no_live_adapter_leaves_no_stale_stop_marker() {
         let (fixture, core, _managed_root) = core_with_chat("ready");
@@ -17784,8 +15563,6 @@ mod submit_input_tests {
             "no adapter was interrupted, so nothing should be waiting to be swallowed"
         );
     }
-
-    // -- image attachments ---------------------------------------------------
 
     #[test]
     fn an_image_turn_reaches_a_supporting_provider_and_persists_the_attachment() {
@@ -17825,8 +15602,6 @@ mod submit_input_tests {
         submit_input_with_attachments(&core, "chat".into(), String::new(), vec![png_image()])
             .unwrap();
 
-        // Anthropic content blocks require non-empty text; the placeholder
-        // keeps the frame valid while the transcript stays blank of text.
         assert_eq!(handles.sent.lock().unwrap().last().unwrap(), "(image)");
         assert!(!handles.sent_images.lock().unwrap().is_empty());
         let payload = latest_user_message_payload(&core).unwrap();
@@ -17855,8 +15630,6 @@ mod submit_input_tests {
         assert!(error.to_string().contains("does not exist"), "{error}");
     }
 
-    /// The composer's real sequence for a pasted image and no words: prepare
-    /// the empty text, then submit it with the image.
     #[test]
     fn an_image_only_send_prepares_then_delivers() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
@@ -17987,7 +15760,6 @@ mod submit_input_tests {
         assert!(error.to_string().contains("question is waiting"), "{error}");
         assert!(handles.answered.lock().unwrap().is_empty(), "the answer channel is untouched");
     }
-
 
     fn session_status(core: &Arc<BridgeCore>) -> String {
         core.db
@@ -18149,9 +15921,6 @@ mod submit_input_tests {
         ).unwrap();
         core.reader_launches.lock().unwrap().insert("chat".into(), Arc::new(Mutex::new(true)));
 
-        // The outer reader check has already admitted this frame. Shutdown
-        // closes that gate and commits first; handling the late frame must
-        // recheck under the database lock before it writes turn.completed.
         core.shutdown_session_adapter("chat").unwrap();
         handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("old-turn".into()))), &codex_turn_completed());
 
@@ -18196,8 +15965,6 @@ mod submit_input_tests {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
         let mut seen = crate::attention::revision(&core.db.lock().unwrap()).unwrap();
         let mut published = core.events.subscribe();
-        // policy::record_decision appends a scope approval through the typed
-        // forest and publishes no agent event for it.
         crate::session_forest::SessionForest::new(&core.db.lock().unwrap())
             .append("chat", crate::session_forest::EntryKind::ApprovalRequested, serde_json::json!({"approvalId": "scope:1"}))
             .unwrap();
@@ -18207,7 +15974,6 @@ mod submit_input_tests {
         assert!(matches!(published.try_recv(), Ok(CoreEvent::AttentionChanged)));
         assert!(!publish_attention_if_moved(&core, &mut seen), "and says so once");
 
-        // A seen stamp moves no sequence, but it is still news to other clients.
         crate::attention::mark_seen(&core.db.lock().unwrap(), "chat").unwrap();
         assert!(publish_attention_if_moved(&core, &mut seen));
     }
@@ -18223,13 +15989,10 @@ mod submit_input_tests {
                 .query_row("SELECT COUNT(*) FROM attention_events WHERE session_id='chat' AND kind='finished'", [], |row| row.get(0))
                 .unwrap()
         };
-        // The status is the maintenance-turn tombstone a checkpoint turn keeps
-        // until its own boundary.
         core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
         handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("turn-1".into()))), &codex_turn_completed());
         assert_eq!(finished(&core), 0, "a checkpoint's boundary is maintenance, not the person's turn");
 
-        // The same chat's own turn still raises one.
         core.db.lock().unwrap().execute("UPDATE sessions SET status='working' WHERE id='chat'", []).unwrap();
         handle_agent_value(&core, "chat", &Arc::new(Mutex::new(Some("turn-2".into()))), &codex_turn_completed());
         assert_eq!(finished(&core), 1);
@@ -18306,7 +16069,6 @@ mod submit_input_tests {
         assert_eq!(state_changes(&mut published), 1, "a task that starts is news to the sidebar");
         assert_eq!(reported(&core), Some(1));
 
-        // The same task again, and its output: the count holds, so no reload.
         handle_agent_value(&core, "chat", &turn, &command("item/started", "inProgress"));
         handle_agent_value(&core, "chat", &turn, &serde_json::json!({
             "method": "item/commandExecution/outputDelta",
@@ -18375,9 +16137,6 @@ mod submit_input_tests {
 
     #[test]
     fn a_background_request_does_not_make_the_new_readers_reply_a_checkpoint() {
-        // A detached model-switch summary leaves a background `compaction.requested`
-        // on the shared session. The incoming model's live reader must treat its
-        // OWN reply as ordinary chat, never as an answer to that request.
         let (_fixture, core, _managed_root) = core_with_chat("ready");
         core.db
             .lock()
@@ -18672,9 +16431,6 @@ mod submit_input_tests {
         );
     }
 
-    /// Persist an `opencode.question` `question.requested` for "chat" with
-    /// `questions`, as `agent.rs`'s `question.asked` normalization would have
-    /// produced it, and return its event id.
     fn persist_pending_question(core: &Arc<BridgeCore>, questions: serde_json::Value) -> i64 {
         let approval = agent::NormalizedEvent {
             kind: "question.requested".into(),
@@ -18717,11 +16473,6 @@ mod submit_input_tests {
         serde_json::json!([{"question": "How do you want to proceed?", "header": "Stale workspace", "options": []}])
     }
 
-    /// #282 review: an answer to a pending question skipped `prepare_input`
-    /// entirely (correctly, for slash dispatch — a question answer is literal
-    /// text) but that also skipped secret interception and the credential
-    /// broker, the one boundary every other input path crosses. A pasted key
-    /// would have reached both the adapter call and durable history raw.
     #[test]
     fn a_pasted_secret_in_a_question_answer_is_intercepted_not_leaked() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
@@ -18765,12 +16516,6 @@ mod submit_input_tests {
         );
     }
 
-    /// #282 review: reading "is a question pending" and writing its
-    /// resolution were two separate, unguarded steps. A second submission (or
-    /// this same answer racing a card's Decline through `resolve_approval`)
-    /// could read the request as unresolved before either writer had
-    /// finished, and both would call the adapter — two contradictory replies
-    /// to the same question.
     #[test]
     fn a_question_already_being_resolved_refuses_a_second_attempt() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
@@ -18798,11 +16543,6 @@ mod submit_input_tests {
         );
     }
 
-    /// #282 review: a single composer string was copied into every
-    /// positional slot of a multi-question `answers` array, so distinct
-    /// questions received the same unintended answer. OpenCode models
-    /// multiple questions with one answer array per question; Bridge has no
-    /// per-question input yet, so it must not guess.
     #[test]
     fn a_multi_question_request_is_left_for_ordinary_routing() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
@@ -18835,11 +16575,6 @@ mod submit_input_tests {
         );
     }
 
-    /// #282 review: a request id that can no longer be delivered to (most
-    /// often the adapter that raised it died and `resume_for_send` relaunched
-    /// a fresh one with an unrelated request namespace) stayed unresolved
-    /// forever, so every later submission retried the same dead id and failed
-    /// the same way — the session could never accept input again.
     #[test]
     fn a_failed_delivery_voids_the_stale_question_and_falls_through() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
@@ -18880,10 +16615,6 @@ mod submit_input_tests {
         );
     }
 
-    /// #282 review: an unresolved question row survived the session it
-    /// belonged to. `stop_session`'s teardown must settle it so a later
-    /// resume never finds a row from the dead process and retries its (now
-    /// meaningless) request id.
     #[test]
     fn void_orphaned_questions_resolves_pending_rows_so_a_resume_does_not_retarget_them() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
@@ -18903,12 +16634,6 @@ mod submit_input_tests {
         );
     }
 
-    /// #282 review: `question.replied`/`question.rejected` normalized to
-    /// `provider.unknown`, so a question settled through any channel other
-    /// than this exact `answer_pending_question` call — a decline, a
-    /// different client on the same OpenCode session — left Bridge's own
-    /// `question.requested` row open forever even though OpenCode itself
-    /// considers the question closed.
     #[test]
     fn a_question_settled_by_the_provider_directly_unblocks_a_waiting_session() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
@@ -18969,8 +16694,6 @@ mod submit_input_tests {
         }
     }
 
-    /// Submit a Steer on a provider without native steering and return the
-    /// queued guidance with the turn it was aimed at.
     fn redirect_turn_one(core: &Arc<BridgeCore>) -> (FakeHandles, String, Option<SteerTarget>) {
         core.db.lock().unwrap().execute(
             "UPDATE sessions SET active_turn_id='turn-1',started_at='launch-1',provider_session_id='p1' WHERE id='chat'", [],
@@ -18990,8 +16713,6 @@ mod submit_input_tests {
     fn a_late_steer_watchdog_never_touches_a_newer_turn() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
         let (handles, queued, target) = redirect_turn_one(&core);
-        // The interrupted turn ended and something else started a new one
-        // before the watchdog fired.
         core.db.lock().unwrap().execute("UPDATE sessions SET active_turn_id='turn-2' WHERE id='chat'", []).unwrap();
 
         settle_unanswered_steer(&core, "chat", &queued, target);
@@ -19025,8 +16746,6 @@ mod submit_input_tests {
     fn a_steer_watchdog_delivers_when_the_turn_boundary_lost_the_race() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
         let (handles, queued, target) = redirect_turn_one(&core);
-        // The interrupt settled the turn, but the boundary's drain found the
-        // lifecycle claimed by the watchdog and left the guidance waiting.
         core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
 
         settle_unanswered_steer(&core, "chat", &queued, target);
@@ -19035,9 +16754,6 @@ mod submit_input_tests {
         assert_eq!(handles.sent.lock().unwrap().as_slice(), ["use the other API".to_owned()]);
     }
 
-    /// The turn a steer interrupts may not have its provider id yet. Its
-    /// acknowledgement must not read as a replacement, or the watchdog gives
-    /// up on a turn that is still running and the guidance waits indefinitely.
     #[test]
     fn a_steer_sent_before_the_turn_is_acknowledged_still_redirects_that_turn() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
@@ -19058,7 +16774,6 @@ mod submit_input_tests {
             "the acknowledged turn is the one that was steered",
         );
 
-        // A turn that ended and was replaced is a different turn.
         {
             let db = core.db.lock().unwrap();
             store::session_event(&db, "chat", &agent::NormalizedEvent::new("turn.completed"), &serde_json::Value::Null).unwrap();
@@ -19072,7 +16787,6 @@ mod submit_input_tests {
         let (_fixture, core, _managed_root) = core_with_chat("working");
         let handles = attach_handles(&core, true);
         handles.steer_needs_ack.store(true, Ordering::SeqCst);
-        // Like Codex, it refuses a steer until `turn/started` names the turn.
         handles.refuse_steer.store(true, Ordering::SeqCst);
         let acknowledging = core.clone();
         let accepts = handles.refuse_steer.clone();
@@ -19091,8 +16805,6 @@ mod submit_input_tests {
         assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0);
     }
 
-    /// A steer the provider refuses is refused input. The turn it was aimed at
-    /// keeps running, and the words are redirected rather than lost.
     #[test]
     fn a_refused_native_steer_keeps_the_turn_running_and_redirects() {
         for acknowledged in [true, false] {
@@ -19103,7 +16815,6 @@ mod submit_input_tests {
             ).unwrap();
             let handles = attach_handles(&core, true);
             handles.refuse_steer.store(true, Ordering::SeqCst);
-            // Codex withholding `turn/started`: the steer cannot name a turn.
             handles.steer_needs_ack.store(!acknowledged, Ordering::SeqCst);
 
             let outcome = submit_input_with_preference(&core, "chat".into(), "use the other API".into(), Vec::new(), Some(wire::ActiveTurnInput::Steer)).unwrap();
@@ -19167,8 +16878,6 @@ mod submit_input_tests {
         assert_eq!(session_status(&core), "working");
     }
 
-    /// Sending into a chat mid-turn means "stop and do this instead", on every
-    /// provider: the turn is interrupted and its own end delivers the message.
     #[test]
     fn a_chat_send_mid_turn_interrupts_the_turn_and_runs_next() {
         for steering in [true, false] {
@@ -19210,8 +16919,6 @@ mod submit_input_tests {
                 assert_eq!(queued_rows, 0, "a steer is not shown as a waiting follow-up");
             }
 
-            // The interrupt makes the provider end the turn as failed. That end
-            // is the boundary, and the error it carries is not the person's.
             handle_agent_value(
                 &core,
                 "chat",
@@ -19247,8 +16954,6 @@ mod submit_input_tests {
         }
     }
 
-    /// A half-written compaction is worse than a short wait, so a checkpoint is
-    /// never cut short by a steer.
     #[test]
     fn a_steer_never_interrupts_a_checkpoint() {
         let (_fixture, core, _managed_root) = core_with_chat("checkpointing");
@@ -19296,8 +17001,6 @@ mod submit_input_tests {
         {
             let db = core.db.lock().unwrap();
             assert_eq!(session_input::pending_count(&db, "chat").unwrap(), 1);
-            // The message is in durable history too, so a reconnect still shows
-            // the user what they typed.
             let stored: String = db
                 .query_row(
                     "SELECT json_extract(payload,'$.data.delivery') FROM session_entries
@@ -19309,7 +17012,6 @@ mod submit_input_tests {
             assert_eq!(stored, "queued");
         }
 
-        // The turn ends: the phase boundary delivers it, exactly once.
         core.db
             .lock()
             .unwrap()
@@ -19340,10 +17042,6 @@ mod submit_input_tests {
         assert_eq!(delivered, 1);
     }
 
-    /// #282: a provider that cannot steer would otherwise queue a typed
-    /// reply behind a phase boundary a still-open question can never reach —
-    /// a deadlock the user could only escape by interrupting the turn. The
-    /// typed text must answer the question directly instead.
     #[test]
     fn a_pending_question_is_answered_instead_of_queued_behind_itself() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
@@ -19442,8 +17140,6 @@ mod submit_input_tests {
                 [],
             )
             .unwrap();
-        // One per boundary, in submission order: the second follow-up was
-        // written without knowing what the first would produce.
         assert!(drain_queued_input(&core, "chat"));
         assert_eq!(sent.lock().unwrap().as_slice(), ["one".to_owned()]);
         assert_eq!(
@@ -19466,7 +17162,6 @@ mod submit_input_tests {
             )
             .unwrap();
 
-        // Make the provider write fail, the way a dead pipe would.
         handles.refuse.store(true, Ordering::SeqCst);
         assert!(!drain_queued_input(&core, "chat"));
         assert!(handles.sent.lock().unwrap().is_empty());
@@ -19490,7 +17185,6 @@ mod submit_input_tests {
                 [],
             )
             .unwrap();
-        // The app restarted: the session row survived, the adapter did not.
         core.adapters.lock().unwrap().remove("chat");
 
         for _ in 0..3 {
@@ -19536,8 +17230,6 @@ mod submit_input_tests {
         handles.refuse.store(true, Ordering::SeqCst);
         session_input::enqueue(&core.db.lock().unwrap(), "chat", "worker report", "worker report").unwrap();
 
-        // The drain swallows the provider error and releases the row; the
-        // person must hear that it failed, not see their remedy vanish.
         let message = deliver_queued_now(&core, "chat").unwrap_err().to_string();
         assert!(message.contains("still queued"), "{message}");
         assert!(handles.sent.lock().unwrap().is_empty());
@@ -19558,8 +17250,6 @@ mod submit_input_tests {
             .unwrap();
         session_input::enqueue(&core.db.lock().unwrap(), "worker", "steer", "steer").unwrap();
 
-        // A worker resumes only through its orchestrator, inside its pool
-        // reservation and sandbox. The generic launcher would drop both.
         let message = deliver_queued_now(&core, "worker").unwrap_err().to_string();
         assert!(!message.contains("could not resume it"), "no launch was attempted: {message}");
         assert!(message.contains("orchestrator"), "{message}");
@@ -19580,8 +17270,6 @@ mod submit_input_tests {
             .unwrap();
         session_input::enqueue(&core.db.lock().unwrap(), "ghost", "worker report", "worker report").unwrap();
 
-        // The click attempts the same resume a send would; this harness cannot
-        // launch, so the reason comes back and the row waits.
         let message = deliver_queued_now(&core, "ghost").unwrap_err().to_string();
         assert!(message.contains("could not resume it"), "{message}");
         assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "ghost").unwrap(), 1);
@@ -19601,9 +17289,6 @@ mod submit_input_tests {
             )
             .unwrap();
 
-        // No adapter is attached, and the harness cannot launch: the send must
-        // surface the resume attempt and its reason, never the bare
-        // "Structured adapter session is not running" the user cannot act on.
         let error = submit_input(&core, "ghost".into(), "hello again".into()).unwrap_err();
         let message = error.to_string();
         assert!(
@@ -19616,10 +17301,6 @@ mod submit_input_tests {
         );
     }
 
-    /// A worker is steerable on its *own* liveness. Workers used to refuse every
-    /// message outright; now that they accept guidance, the live-runtime check has
-    /// to read the worker's adapter and not its parent's — otherwise a busy
-    /// orchestrator would make every one of its dead children look reachable.
     #[test]
     fn a_workers_liveness_is_its_own_not_its_parents() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
@@ -19652,7 +17333,6 @@ mod submit_input_tests {
             .unwrap();
         }
 
-        // The parent has a live provider; the worker does not.
         let error = submit_input(&core, "worker".into(), "do it differently".into()).unwrap_err();
         assert!(
             error.to_string().contains("not running"),
@@ -19708,7 +17388,6 @@ mod submit_input_tests {
         assert_eq!(session_status(&core), "stopped");
         assert_eq!(reason(&core), None, "the person's Stop does not bring the mark back");
 
-        // A person's Stop on a chat that is still marked clears the mark too.
         cut_off(&core);
         cancel_visible_turn(&core, "chat").unwrap();
         assert_eq!(session_status(&core), "stopped");
@@ -19794,8 +17473,6 @@ mod submit_input_tests {
             .unwrap();
         assert!(drain_queued_input(&core, "chat"));
 
-        // Persisted when the user submitted it, delivered later: one message in
-        // durable history, not the same words twice.
         let messages: i64 = core
             .db
             .lock()
@@ -19810,11 +17487,6 @@ mod submit_input_tests {
         assert_eq!(messages, 1);
     }
 
-    /* ── #261: a cold session's first message ─────────────────────────────── */
-
-    /// The reproduction. `start_chat` leaves a session up and idle; a provider
-    /// that cannot steer must still get the first message as a real turn, not a
-    /// queue entry waiting on a boundary that no turn will produce.
     #[test]
     fn a_cold_sessions_first_message_starts_a_turn_instead_of_queueing_forever() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
@@ -19848,16 +17520,12 @@ mod submit_input_tests {
         );
     }
 
-    /// The guard this fix deliberately keeps. `deliver_prepared_input` leaves
-    /// `status='working'` with no `active_turn_id` until the provider echoes
-    /// `turn.started`, and a second `turn/start` must not land in that window.
     #[test]
     fn a_turn_bridge_has_written_but_the_provider_has_not_echoed_still_blocks_a_second() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
         let sent = attach(&core, false);
 
         submit_input(&core, "chat".into(), "first".into()).unwrap();
-        // Exactly what deliver_prepared_input leaves behind: working, unechoed.
         assert!(core
             .db
             .lock()
@@ -19883,8 +17551,6 @@ mod submit_input_tests {
         );
     }
 
-    /* ── The drain, against a provider that is not there ──────────────────── */
-
     #[test]
     fn the_drain_does_not_claim_or_log_when_the_provider_is_gone() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
@@ -19898,7 +17564,6 @@ mod submit_input_tests {
                 [],
             )
             .unwrap();
-        // The provider dies before the boundary is reached.
         core.adapters.lock().unwrap().remove("chat");
 
         for _ in 0..5 {
@@ -19948,14 +17613,6 @@ mod submit_input_tests {
         assert_eq!(sent.lock().unwrap().as_slice(), ["held".to_owned()]);
     }
 
-    /// What the started status has to *mean*, not merely what it is spelled.
-    ///
-    /// The review of this fix pointed out that seeding `core_with_chat("ready")`
-    /// tests the state's meaning while leaving the line that produces it
-    /// unguarded. There is no fakeable seam around adapter launch to call
-    /// `start_chat` from a test, so the invariant is pinned two other ways: every
-    /// provider-boot path binds `STARTED_IDLE_STATUS` instead of a literal, and
-    /// this asserts the properties that constant has to keep.
     #[test]
     fn the_status_a_started_session_carries_is_one_the_router_reads_as_idle() {
         assert_ne!(
@@ -19969,19 +17626,10 @@ mod submit_input_tests {
             !turn_is_active(&core, "chat").unwrap(),
             "a started session must not read as having a turn in flight"
         );
-        // The other half of the deadlock: the drain's idle gate has to agree, or
-        // anything already queued could never be released.
         submit_input(&core, "chat".into(), "first".into()).unwrap();
         assert_eq!(sent.lock().unwrap().len(), 1, "it started a turn");
     }
 
-    /// No provider-boot path may reintroduce the deadlock shape.
-    ///
-    /// `start_chat` had it and `start_session` kept it after the first pass of
-    /// this fix — found in review, not by a test. A single SQL statement that
-    /// asserts `working` while nulling the turn id is that shape, wherever it is
-    /// written, so the guard reads the module instead of trusting the next author
-    /// to remember.
     #[test]
     fn no_provider_boot_path_claims_a_turn_it_does_not_have() {
         let module = include_str!("live_turn.rs");
@@ -20009,8 +17657,6 @@ mod submit_input_tests {
         );
     }
 
-    /* ── Steering a live worker ──────────────────────────────────────────── */
-
     fn attach_to(core: &Arc<BridgeCore>, session_id: &str, steering: bool) -> Arc<Mutex<Vec<String>>> {
         let (runtime, handles) = FakeRuntime::new(steering);
         core.adapters
@@ -20020,8 +17666,6 @@ mod submit_input_tests {
         handles.sent
     }
 
-    /// A parent orchestrator with one worker child, in whatever durable state the
-    /// test needs. No adapters attached: each test decides who is live.
     fn core_with_worker(session_status: &str, lifecycle: &str, result_status: &str) -> ChatFixture {
         let managed_root = managed_root_guard();
         let fixture = tempfile::tempdir().unwrap();
@@ -20151,7 +17795,6 @@ mod submit_input_tests {
     fn worker_result_delivery_survives_a_missing_parent_and_a_failed_send() {
         let (_fixture, core, _guard) = core_with_worker("working", "working", "pending");
         let result = result_delivery_fixture(&core);
-        // Only the committed record survives: no report_to_parent continuation.
         session_supervisor::SessionSupervisor::record_result(&core.db.lock().unwrap(), "child", &result).unwrap();
         prepare_pending_worker_results(&core);
         assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "parent").unwrap(), 1);
@@ -20254,8 +17897,6 @@ mod submit_input_tests {
         }
         assert!(drain_queued_input(&core, "parent"));
     }
-
-    /* ── bridge-wait: hold results, deliver them once ─────────────────────── */
 
     fn wait_request(json: &str) -> delegation::WaitRequest {
         let delegation::ParseOutcome::Parsed(request) = delegation::parse_wait_request(&format!("```bridge-wait\n{json}\n```")) else {
@@ -20380,9 +18021,6 @@ mod submit_input_tests {
         assert_eq!(delivered[0]["type"], "bridge-worker-result");
     }
 
-    /// The whole point of the change: a user who can see a worker going the wrong
-    /// way can now say so, and the orchestrator is told rather than left to fight
-    /// the new direction.
     #[test]
     fn a_user_steer_reaches_a_live_worker_and_tells_the_parent() {
         let (_fixture, core, _managed_root) = core_with_worker("working", "working", "pending");
@@ -20424,8 +18062,6 @@ mod submit_input_tests {
         assert!(ledger.contains(&"delegation.steer.user_notified".to_owned()));
     }
 
-    /// A provider that cannot take input mid-turn queues it, exactly as a chat
-    /// would — and the parent is still told, with the boundary named.
     #[test]
     fn a_worker_on_a_non_steering_provider_queues_the_guidance() {
         let (_fixture, core, _managed_root) = core_with_worker("working", "working", "pending");
@@ -20470,8 +18106,6 @@ mod submit_input_tests {
         assert!(!parent_event_kinds(&core).contains(&"delegation.steered".to_owned()));
     }
 
-    /// A worker with no process is not resumed by a message. The pool launches
-    /// workers; typing at one must not become a back door into that decision.
     #[test]
     fn a_worker_with_no_live_provider_is_not_launched_by_a_message() {
         let (_fixture, core, _managed_root) = core_with_worker("ready", "warm", "pending");
@@ -20497,9 +18131,6 @@ mod submit_input_tests {
         assert!(worker_sent.lock().unwrap().is_empty());
     }
 
-    /// Steering is supervision, never a substitute for the typed result. The
-    /// completion gate reads these two columns, so this is the assertion that
-    /// keeps a human sentence from being mistaken for a worker's report.
     #[test]
     fn steering_a_worker_leaves_the_result_contract_alone() {
         let (_fixture, core, _managed_root) = core_with_worker("working", "working", "pending");
@@ -20514,8 +18145,6 @@ mod submit_input_tests {
         assert_eq!(runtime.result_status, "pending");
         assert!(runtime.last_result.is_none());
     }
-
-    /* ── bridge-steer, the orchestrator's own verb ────────────────────────── */
 
     fn steer(session_id: &str, message: &str) -> delegation::SteerRequest {
         let delegation::ParseOutcome::Parsed(request) = delegation::parse_steer_request(&format!(
@@ -20565,16 +18194,12 @@ mod submit_input_tests {
         assert!(parent_event_kinds(&core).contains(&"delegation.steered".to_owned()));
     }
 
-    /// A model-supplied session id is untrusted input. Reaching a session that is
-    /// not this parent's worker would be a cross-session write dressed up as
-    /// guidance.
     #[test]
     fn an_orchestrator_cannot_steer_a_session_that_is_not_its_worker() {
         let (_fixture, core, _managed_root) = core_with_worker("working", "working", "pending");
         let worker_sent = attach_to(&core, "child", true);
         let parent_sent = attach_to(&core, "parent", true);
 
-        // A session that exists but belongs to nobody here.
         core.db.lock().unwrap().execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,depth) VALUES('stranger','w','codex','Stranger','working','reported','orchestrator',0)", []).unwrap();
 
         for target in ["stranger", "parent", "does-not-exist"] {
@@ -20612,7 +18237,6 @@ mod submit_input_tests {
             .unwrap()
             .contains("already reported"));
 
-        // Same worker, still pending, but the process is gone.
         core.db
             .lock()
             .unwrap()
@@ -20629,14 +18253,10 @@ mod submit_input_tests {
         assert!(!parent_event_kinds(&core).contains(&"delegation.steered".to_owned()));
     }
 
-    /// The review finding this exists for: `send_turn` on a provider that cannot
-    /// take input mid-turn *starts a second turn*, which races the worker's
-    /// objective turn and its typed result. An orchestrator steer is not exempt
-    /// from the active-turn contract just because the orchestrator sent it.
     #[test]
     fn an_orchestrator_steer_is_queued_when_the_worker_cannot_take_input_mid_turn() {
         let (_fixture, core, _managed_root) = core_with_worker("working", "working", "pending");
-        let worker_sent = attach_to(&core, "child", false); // cannot steer
+        let worker_sent = attach_to(&core, "child", false);
         let parent_sent = attach_to(&core, "parent", true);
 
         deliver_orchestrator_steer(&core, "parent", &steer("child", "use the existing store"));
@@ -20661,7 +18281,6 @@ mod submit_input_tests {
         assert!(ledger_kinds(&core, "delegation.steer.")
             .contains(&"delegation.steer.queued".to_owned()));
 
-        // And it lands for real at the boundary the drain is waiting for.
         core.db
             .lock()
             .unwrap()
@@ -20674,8 +18293,6 @@ mod submit_input_tests {
         assert_eq!(worker_sent.lock().unwrap().len(), 1);
     }
 
-    /// A steering-capable worker still gets it immediately — the routing change
-    /// must not have turned every steer into a deferred one.
     #[test]
     fn a_steering_capable_worker_takes_an_orchestrator_steer_immediately() {
         let (_fixture, core, _managed_root) = core_with_worker("working", "working", "pending");
@@ -20708,14 +18325,10 @@ mod submit_input_tests {
         assert!(refusal["reason"].as_str().unwrap().contains("checkpointing"));
     }
 
-    /// The second review finding: a landed steer was reported as failed whenever
-    /// the parent's runtime happened to be down, because one `delivered` flag
-    /// carried two unrelated facts.
     #[test]
     fn a_steer_that_reached_the_worker_is_not_reported_as_failed_when_the_parent_is_deaf() {
         let (_fixture, core, _managed_root) = core_with_worker("working", "working", "pending");
         let worker_sent = attach_to(&core, "child", true);
-        // No adapter for the parent: the notice cannot be delivered.
 
         submit_input(&core, "child".into(), "use the existing store".into()).unwrap();
 
@@ -21156,11 +18769,7 @@ mod permission_policy_tests {
         fn stop(&mut self, _: adapters::ShutdownReason) {}
     }
 
-    /// A provider approval as it arrives on the control channel. Codex's shape,
-    /// because it is the one with an explicit `requestId` to answer.
     fn approval_frame(request_id: i64) -> serde_json::Value {
-        // The JSON-RPC envelope `id` is both what routes this to the request
-        // normalizer and what becomes the `requestId` an answer is addressed to.
         serde_json::json!({
             "id": request_id,
             "method": "item/commandExecution/requestApproval",
@@ -21254,8 +18863,6 @@ mod permission_policy_tests {
         handle_agent_value(core, session_id, &current_turn, frame);
     }
 
-    /// A parent orchestrator with one live worker child, so the mirrored
-    /// blocked-card path is reachable.
     pub(super) fn core_with_worker(bypass: bool) -> Fixture {
         let managed_root = managed_root_guard();
         let fixture = tempfile::tempdir().unwrap();
@@ -21302,8 +18909,6 @@ mod permission_policy_tests {
         assert_eq!(answered.len(), 1, "the provider was answered exactly once");
         assert_eq!(answered[0].1, "acceptForSession");
         assert_eq!(answered[0].0, serde_json::json!(42));
-        // Visible, not silent: the conversation shows the resolution and the
-        // ledger names the policy that matched.
         let kinds = entry_kinds(&core);
         assert!(kinds.contains(&"permission.requested".to_owned()));
         assert!(kinds.contains(&"permission.resolving".to_owned()));
@@ -21321,12 +18926,10 @@ mod permission_policy_tests {
         let git=|args:&[&str]|{assert!(crate::git::git_command(repo.path()).args(args).output().unwrap().status.success(),"git {args:?}");};
         git(&["init","-q"]);git(&["config","user.email","t@example.invalid"]);git(&["config","user.name","T"]);git(&["config","commit.gpgsign","false"]);
         std::fs::write(repo.path().join("README.md"),"seed\n").unwrap();git(&["add","."]);git(&["commit","-qm","seed"]);
-        // Someone else's work, already sitting in the folder.
         std::fs::write(repo.path().join("leftover.txt"),"not this chat\n").unwrap();
         core.db.lock().unwrap().execute("UPDATE sessions SET cwd=?1 WHERE id='chat'",params![repo.path().to_string_lossy()]).unwrap();
         let turn=Arc::new(Mutex::new(None));
         handle_agent_value(&core,"chat",&turn,&serde_json::json!({"method":"turn/started","params":{"turn":{"id":"t1"}}}));
-        // The start snapshot runs in the background; the edit must land after it.
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(20);
         while !crate::git::git_command(repo.path()).args(["rev-parse","--verify","--quiet","refs/bridge/chats/chat"]).output().unwrap().status.success() {
             assert!(std::time::Instant::now()<deadline,"no start snapshot was recorded");
@@ -21382,8 +18985,6 @@ mod permission_policy_tests {
         let (_fixture,core,_managed_root)=core_with_session(false);
         core.db.lock().unwrap().execute("UPDATE sessions SET provider_session_id='root',active_turn_id='root-turn' WHERE id='chat'",[]).unwrap();
         let turn=Arc::new(Mutex::new(Some("root-turn".into())));
-        // A child thread's requests appear only in its own usage frames; the
-        // root thread's `last` never includes them.
         handle_agent_value(&core,"chat",&turn,&serde_json::json!({"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn"}}}));
         handle_agent_value(&core,"chat",&turn,&serde_json::json!({"method":"thread/tokenUsage/updated","params":{"threadId":"child","turnId":"child-turn","tokenUsage":{
             "last":{"inputTokens":1200,"outputTokens":300,"totalTokens":1500},
@@ -21418,10 +19019,6 @@ mod permission_policy_tests {
 
     #[test]
     fn an_approval_the_agent_already_settled_does_not_leave_the_session_waiting() {
-        // OpenCode clears every pending call a "for this session" approval
-        // covers, so answering the second of two concurrent requests returns
-        // 404. That used to be recorded as a failed resolution and the session
-        // stayed "waiting for approval" while it kept running tools.
         struct Settled;
         impl adapters::AdapterRuntime for Settled {
             fn process_id(&self)->u32 {0}
@@ -21483,14 +19080,11 @@ mod permission_policy_tests {
         assert!(submit_input(&core,child.clone(),"hello".into()).unwrap_err().to_string().contains("harness_subagent_processless"));
         assert!(core.begin_manual_compaction(&child).unwrap_err().to_string().contains("harness_subagent_processless"));
         assert!(core.fork_session(&child,"ignored",None,None,None,"shared").unwrap_err().to_string().contains("harness_subagent_processless"));
-        // Drop the spy without calling its process destructor contract.
         core.adapters.lock().unwrap().remove("chat");
     }
 
     #[test]
     fn harness_stops_never_hold_the_adapter_map_across_a_provider_call() {
-        // OpenCode's abort is a blocking HTTP request. Holding the map across
-        // it would stall every other chat's sends and approvals.
         struct Spy { core: std::sync::Weak<BridgeCore>, free: Arc<Mutex<Vec<bool>>> }
         impl Spy {
             fn probe(&self) -> Option<adapters::InterruptRequest> {
@@ -21524,8 +19118,6 @@ mod permission_policy_tests {
         core.adapters.lock().unwrap().remove("chat");
     }
 
-    /// A runtime that records each background Stop and whether the adapter
-    /// map was free when the provider call ran.
     struct StopSpy { core: std::sync::Weak<BridgeCore>, calls: Arc<Mutex<Vec<(adapters::BackgroundTaskTarget, bool)>>> }
     impl adapters::AdapterRuntime for StopSpy {
         fn process_id(&self)->u32 {0}
@@ -21570,9 +19162,7 @@ mod permission_policy_tests {
             assert!(calls[0].1,"the provider call runs with the adapter map free");
             assert_eq!(calls[0].0,adapters::BackgroundTaskTarget{item_id:"exec".into(),provider_id:"4242".into(),thread_id:None});
         }
-        // The request is not the exit: the row stays until the provider says so.
         assert_eq!(crate::background_activity::open_count(&core.db.lock().unwrap(),"chat").unwrap(),2);
-        // Codex reports a killed command as failed; the person asked for it.
         deliver(&core,&codex_command("exec","item/completed","failed"));
         let done=latest_status(&core,"exec");
         assert_eq!(done["status"],"stopped");
@@ -21582,7 +19172,6 @@ mod permission_policy_tests {
         let status:String=db.query_row("SELECT status FROM sessions WHERE id='chat'",[],|r|r.get(0)).unwrap();
         assert_eq!(status,"ready","a process Stop starts no turn");
         drop(db);
-        // A second Stop (a double click, another window) finds nothing to stop.
         assert!(!stop_background_task(&core,"chat","exec").unwrap());
         assert!(!stop_background_task(&core,"chat","never").unwrap());
         assert_eq!(calls.lock().unwrap().len(),1,"an ended task makes no provider call");
@@ -21601,7 +19190,6 @@ mod permission_policy_tests {
         done["params"]["item"]["exitCode"]=serde_json::json!(0);
         deliver(&core,&done);
         assert_eq!(latest_status(&core,"exec")["status"],"completed");
-        // The stop request is settled: a later failure of a new run is not "stopped".
         assert!(core.background_stops.lock().unwrap().is_empty());
         core.adapters.lock().unwrap().remove("chat");
     }
@@ -21669,7 +19257,6 @@ mod permission_policy_tests {
             crate::harness_subagents::route(&db,"chat",&event,&serde_json::json!({})).unwrap();
         }
         cancel_visible_turn(&core,"chat").unwrap();
-        // OpenCode answers an abort with a session error on the root.
         let turn=Arc::new(Mutex::new(None));
         handle_agent_value(&core,"chat",&turn,&serde_json::json!({"type":"session.error","properties":{"sessionID":"root","error":{"name":"MessageAbortedError","data":{"message":"The operation was aborted."}}}}));
         {
@@ -21777,9 +19364,6 @@ mod permission_policy_tests {
         assert!(!entry_kinds(&core).contains(&"permission.resolved".to_owned()));
     }
 
-    /// The gate that must survive bypass. Write scope is authorization, not
-    /// convenience — a worker writing outside its lease is the one thing a
-    /// convenience switch must never grant.
     #[test]
     fn a_write_scope_approval_is_never_auto_accepted() {
         let (_fixture, core, _managed_root) = core_with_session(true);
@@ -21797,7 +19381,6 @@ mod permission_policy_tests {
         assert!(!entry_kinds(&core).contains(&"permission.resolved".to_owned()));
     }
 
-    /// A failure to apply the policy must not read as a grant.
     #[test]
     fn a_policy_that_could_not_be_applied_says_so() {
         let (_fixture, core, _managed_root) = core_with_session(true);
@@ -21820,10 +19403,6 @@ mod permission_policy_tests {
         assert_eq!(failed, 1, "delivery failure must be visible inline");
     }
 
-    /// Two of the three Codex methods that normalize to `approval.requested` are
-    /// questions, not approvals. `respond` answers with `{"decision":…}`, which is
-    /// the wrong shape for them, so granting one sends the provider a malformed
-    /// result and the turn stops going anywhere.
     #[test]
     fn bypass_answers_approvals_and_leaves_questions_alone() {
         for method in ["item/tool/requestUserInput", "mcpServer/elicitation/request"] {
@@ -21840,8 +19419,6 @@ mod permission_policy_tests {
             );
             assert!(ledger(&core, "approval.").is_empty(), "{method}");
         }
-        // And the real thing still gets granted, so the narrowing did not turn
-        // the feature off.
         let (_fixture, core, _managed_root) = core_with_session(true);
         let handles = attach(&core, "chat");
         deliver(&core, &approval_frame(42));
@@ -21898,10 +19475,6 @@ mod permission_policy_tests {
         }
     }
 
-    /// The bug this guards: Claude's `AskUserQuestion` arrived as a
-    /// permission, Full access allowed it with no answers, and Claude went on
-    /// "since you didn't answer". It must wait for the person and then reach
-    /// Claude as answers keyed by question text.
     #[test]
     fn full_access_never_answers_a_claude_question_and_the_card_does() {
         let (_fixture, core, _managed_root) = core_with_session(true);
@@ -21950,7 +19523,6 @@ mod permission_policy_tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&submitted).unwrap(), serde_json::json!({"0": ["SQLite"], "1": ["Auth", "Something else"]}));
     }
 
-    /// OpenCode 2.x's web search consent form, as `opencode_v2` hands it on.
     fn websearch_consent_frame(form_kind: &str) -> serde_json::Value {
         serde_json::json!({"type": "question.asked", "properties": {
             "id": "frm_ws", "sessionID": "root", "formKind": form_kind,
@@ -21984,9 +19556,6 @@ mod permission_policy_tests {
         serde_json::from_str(&payload).unwrap()
     }
 
-    /// The 2026-11-25 regression: Full access was on and research workers
-    /// still raised "Allow OpenCode to search the web?" five times, because
-    /// the auto-approval only matched `permission.requested`.
     #[test]
     fn full_access_allows_opencode_web_search_without_a_card() {
         let (_fixture, core, _managed_root) = core_with_session(true);
@@ -22022,8 +19591,6 @@ mod permission_policy_tests {
         assert!(ledger(&core, "approval.").is_empty());
     }
 
-    /// The model's own `question` tool asks for information, and a form whose
-    /// options are provider ids is a choice only the person can make.
     #[test]
     fn full_access_never_answers_any_other_opencode_form() {
         let (_fixture, core, _managed_root) = core_with_session(true);
@@ -22048,7 +19615,6 @@ mod permission_policy_tests {
         ).unwrap();
         assert_eq!(pending, 2);
         assert!(ledger(&core, "approval.").is_empty());
-        // The policy resolver refuses a form it does not own, even if asked.
         let sequence: i64 = core.db.lock().unwrap().query_row(
             "SELECT MIN(sequence) FROM session_entries WHERE session_id='chat' AND kind='question.requested'",
             [],
@@ -22081,14 +19647,11 @@ mod permission_policy_tests {
         assert_eq!(runtime.waiting_reason, None);
     }
 
-    /// `session_event` returns sequence 0 for a frame it did not persist, and
-    /// answering 0 would resolve whatever approval happens to sit there.
     #[test]
     fn auto_approval_never_answers_an_unpersisted_approval() {
         let (_fixture, core, _managed_root) = core_with_session(true);
         let handles = attach(&core, "chat");
 
-        // A frame for a session that does not exist persists nothing.
         let current_turn = Arc::new(Mutex::new(Some("turn-1".to_owned())));
         handle_agent_value(&core, "no-such-session", &current_turn, &approval_frame(42));
 
@@ -22096,9 +19659,6 @@ mod permission_policy_tests {
         assert!(ledger(&core, "approval.").is_empty());
     }
 
-    /// The regression test for the bug this slice's review found: the grant ran,
-    /// and then the handler mirrored a blocked card anyway, telling the parent to
-    /// stop waiting on a worker that had already resumed.
     #[test]
     fn a_worker_approval_auto_accepted_leaves_the_worker_running_not_waiting() {
         let (_fixture, core, _managed_root) = core_with_worker(true);
@@ -22108,10 +19668,6 @@ mod permission_policy_tests {
         deliver_to(&core, "child", &approval_frame(42));
 
         assert_eq!(child.responded.lock().unwrap().len(), 1, "the child was granted");
-        // The blocked *state* is what must never appear. `delegation.blocked` is
-        // also the kind the resolution half uses (`childBlocked: false`, folded
-        // under one item id), so the assertion is on the payload, not the kind —
-        // asserting on the kind alone would forbid the correct event too.
         let blocked_cards: i64 = core
             .db
             .lock()
@@ -22128,12 +19684,7 @@ mod permission_policy_tests {
             blocked_cards, 0,
             "a granted approval must not tell the parent its worker is blocked"
         );
-        // The parent is still told the worker is running again, which is true and
-        // is the same notice a human resolution sends. Deliberately not
-        // suppressed: diverging from the human path here would be a second
-        // decision path, which is the thing this design avoids.
         let _ = &parent;
-        // The worker is running, and its wait was never stamped.
         let runtime = store::worker_runtime(&core.db.lock().unwrap(), "child")
             .unwrap()
             .unwrap();
@@ -22141,10 +19692,6 @@ mod permission_policy_tests {
         assert_eq!(runtime.waiting_reason, None);
     }
 
-    /// A permission the agent protocol cancelled on Bridge's behalf — a user
-    /// pressing stop mid-approval — retires its card. The agent has already
-    /// been answered; a card left pending would keep offering buttons whose
-    /// only outcome is "no longer outstanding".
     #[test]
     fn a_cancelled_agent_protocol_permission_retires_the_card_it_raised() {
         let (_fixture, core, _managed_root) = core_with_session(false);
@@ -22162,7 +19709,6 @@ mod permission_policy_tests {
                 status: Some("pending".into()),
                 title: Some("rm -rf build".into()),
                 text: None,
-                // The request id is a number on this wire, not a string.
                 data: serde_json::json!({
                     "requestId": 7,
                     "requestMethod": crate::acp_events::ACP_PERMISSION_REQUEST_METHOD,
@@ -22212,8 +19758,6 @@ mod permission_policy_tests {
             .unwrap();
         assert_eq!(resolved, 1, "the cancelled permission left a pending card");
 
-        // Delivering the same settlement twice is one resolution, not two:
-        // the lookup only ever finds a card nothing has resolved yet.
         deliver(
             &core,
             &serde_json::json!({
@@ -22236,10 +19780,6 @@ mod permission_policy_tests {
         assert_eq!(resolved_again, 1);
     }
 
-    /// One answer per request. The approval is published to every client before
-    /// anything resolves it, so a human click and the policy can both reach the
-    /// resolver for the same id — and two `respond` calls is a contradictory
-    /// answer to the provider plus two resolutions in the transcript.
     #[test]
     fn an_approval_is_answered_once_even_when_two_deciders_race() {
         let (_fixture, core, _managed_root) = core_with_session(false);
@@ -22312,12 +19852,6 @@ mod permission_policy_tests {
         assert_eq!((resolving, resolved), (1, 1));
     }
 
-    /// A question is answered with text over its own reply channel, never
-    /// with an accept/decline decision — a decision-only card has nothing to
-    /// answer a question with, and `respond` posts the wrong shape to the
-    /// wrong endpoint for one (#282). `accept` must be refused outright;
-    /// `decline` is the one decision this card can still mean (dismiss it),
-    /// and it must reach `reject_question`, not `respond`.
     #[test]
     fn resolve_approval_refuses_to_accept_a_question_and_declines_it_on_its_own_channel() {
         let (_fixture, core, _managed_root) = core_with_session(false);
@@ -22374,13 +19908,6 @@ mod permission_policy_tests {
         );
     }
 
-    /// #282 review: a typed answer through `submit_input` and a card's
-    /// Decline through this function both resolve a question, and both used
-    /// to read "still unresolved" before either had written a resolution — a
-    /// race that could send OpenCode two contradictory replies. The claim
-    /// they share is `BridgeCore::claim_session_lifecycle`, keyed by session,
-    /// so whichever path gets there first blocks the other outright rather
-    /// than letting both proceed.
     #[test]
     fn resolve_approval_refuses_a_question_another_path_is_already_resolving() {
         let (_fixture, core, _managed_root) = core_with_session(false);
@@ -22432,14 +19959,6 @@ mod permission_policy_tests {
         assert_eq!(handles.rejected.lock().unwrap().len(), 1);
     }
 
-    /// The browser gate is a different channel with a different state machine.
-    ///
-    /// The previous version of this test asserted that no session approval
-    /// existed while never raising a browser approval, so it was true either way
-    /// and proved nothing. Faking a browser approval would need an attached
-    /// browser and a lease; what actually matters is narrower and checkable: the
-    /// permission policy is consulted in exactly one place, and the browser
-    /// bridge is not it. If someone wires the policy into that module, this fails.
     #[test]
     fn the_permission_policy_is_not_reachable_from_the_browser_gate() {
         let browser = include_str!("browser_bridge.rs");
@@ -22450,9 +19969,6 @@ mod permission_policy_tests {
                  policy — it is authorization, not convenience (found {marker:?})"
             );
         }
-        // The approval seam asks for the chat's effective access exactly once,
-        // and that lookup holds the only read of the legacy global policy.
-        // Split so these assertions do not match their own source text.
         let policy_read = format!("{}::{}(", "agent_config", "permission_policy");
         let access_read = format!("{}::{}(", "chat_defaults", "effective_access");
         let live = include_str!("live_turn.rs");
@@ -22471,8 +19987,6 @@ mod permission_policy_tests {
 mod hot_worker_prompt_tests {
     use super::*;
 
-    /// Discovery and launches are local fakes: this regression observes the
-    /// exact bytes sent through the production hot-worker delivery path.
     struct HotHarness;
 
     impl adapters::HarnessAdapter for HotHarness {
@@ -22588,8 +20102,6 @@ mod retry_settlement_tests {
     use super::*;
     use crate::model::WorkerRuntimeRecord;
 
-    /// A worker with a live provider process, so the retry path is reachable and
-    /// what it does (or does not) send is observable.
     struct SpyRuntime {
         sent: Arc<Mutex<Vec<String>>>,
     }
@@ -22626,7 +20138,6 @@ mod retry_settlement_tests {
         std::sync::MutexGuard<'static, ()>,
     );
 
-    /// A live chat adapter that only counts interrupts and stays registered.
     struct ChatSpyRuntime {
         interrupts: Arc<Mutex<u32>>,
         current_turn: Arc<Mutex<Option<String>>>,
@@ -22655,7 +20166,6 @@ mod retry_settlement_tests {
         fn stop(&mut self, _: adapters::ShutdownReason) {}
     }
 
-    /// A depth-0 OpenCode chat mid-turn, with a live adapter and no worker row.
     fn core_with_working_chat() -> (tempfile::TempDir, Arc<BridgeCore>, Arc<Mutex<u32>>, std::sync::MutexGuard<'static, ()>) {
         let managed_root = managed_root_guard();
         let fixture = tempfile::tempdir().unwrap();
@@ -22721,7 +20231,6 @@ mod retry_settlement_tests {
         assert!(core.user_stop_requested.lock().unwrap().contains("chat"), "the error the interrupt provokes will be swallowed");
         let observed: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM events WHERE kind=?1 AND entity_id='chat'", params![CHAT_STALLED_OBSERVED], |row| row.get(0)).unwrap();
         assert_eq!(observed, 1);
-        // The heartbeat was reset, so the next tick does not stall it again.
         maintain_chat_liveness(&core);
         assert_eq!(*interrupts.lock().unwrap(), 1);
         assert_eq!(chat_entry_kinds(&core).len(), 2);
@@ -22745,7 +20254,6 @@ mod retry_settlement_tests {
         assert_eq!(*interrupts.lock().unwrap(), 0, "a running command buys the longer window");
         assert_eq!(chat_status(&core).0, "working");
 
-        // Once the command completes the short window applies again.
         {
             let db = core.db.lock().unwrap();
             let mut done = agent::NormalizedEvent::new("command.completed");
@@ -22781,8 +20289,6 @@ mod retry_settlement_tests {
             let mut started = agent::NormalizedEvent::new("turn.started");
             started.status = Some("working".into());
             store::session_event(&db, "chat", &started, &serde_json::json!({})).unwrap();
-            // A started tool with no item id can never be matched by a
-            // completion; it must not pin the session to the 30-minute window.
             let tool = agent::NormalizedEvent::new("tool.started");
             assert!(tool.item_id.is_none());
             store::session_event(&db, "chat", &tool, &serde_json::json!({})).unwrap();
@@ -22796,13 +20302,9 @@ mod retry_settlement_tests {
     #[test]
     fn chat_liveness_is_not_scanned_by_the_worker_watchdog() {
         let (_fixture, core, interrupts, _guard) = core_with_working_chat();
-        // A chat progress frame lands in the chat map only.
         record_session_activity(&core, "chat", false);
         assert!(core.chat_activity.lock().unwrap().contains_key("chat"));
         assert!(!core.worker_activity.lock().unwrap().contains_key("chat"));
-        // Age it past the worker watchdog's 60 s scan floor: the worker pass
-        // must still leave the chat alone — no worker_runtime row exists for
-        // it and no probe may settle or interrupt it.
         silent_for(&core, "chat", 700);
         assert!(!core.worker_activity.lock().unwrap().contains_key("chat"), "chats never enter the worker map");
         maintain_worker_pool(&core);
@@ -22824,8 +20326,6 @@ mod retry_settlement_tests {
 
         let (_fixture, core, sent, _guard) = core_with_working_worker();
         silent_worker_for(&core, "child", CHAT_TOOL_STALL_TIMEOUT_SECONDS + 1);
-        // A worker heartbeat must never land in the chat map, so the chat
-        // watchdog leaves it alone even when deeply silent.
         assert!(core.chat_activity.lock().unwrap().get("child").is_none());
         maintain_chat_liveness(&core);
         assert!(sent.lock().unwrap().is_empty(), "a worker belongs to the worker watchdog");
@@ -22833,8 +20333,6 @@ mod retry_settlement_tests {
         assert_eq!(status, "working");
     }
 
-    /// A `BufRead` fed line by line from a test, so the reader thread can be
-    /// observed between frames.
     struct FedLines(std::sync::mpsc::Receiver<String>, Vec<u8>, usize);
 
     impl std::io::Read for FedLines {
@@ -22887,7 +20385,6 @@ mod retry_settlement_tests {
             Box::new(FedLines(lines, Vec::new(), 0)),
             None,
         );
-        // The launch seeds a baseline; age it so a refresh is observable.
         thread::sleep(Duration::from_millis(50));
         silent_for(&core, "chat", 300);
         feed.send("{\"type\":\"server.heartbeat\",\"properties\":{}}\n".into()).unwrap();
@@ -23079,10 +20576,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// The failure the cooldown table existed for and never recorded: a
-    /// rate-limited Codex worker writes no assistant message and settles no
-    /// typed result, so every detector that reads those saw nothing. The
-    /// provider said it in its own error frame all along.
     #[test]
     fn a_codex_usage_limit_frame_cools_the_harness_down_with_no_worker_prose() {
         use chrono::Timelike;
@@ -23092,10 +20585,6 @@ mod retry_settlement_tests {
             .unwrap()
             .execute("UPDATE sessions SET harness='codex' WHERE id='child'", [])
             .unwrap();
-        // Codex names a date and a wall-clock time with no year and no zone,
-        // exactly as the live database recorded it. Written on the local
-        // clock, because that is the clock the provider printed it on.
-        // Anchored two days out so the test reads the same on any day.
         let reset = (Utc::now() + chrono::Duration::days(2))
             .with_timezone(&chrono::Local)
             .with_second(0)
@@ -23143,9 +20632,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// A limit with no readable reset falls back to the floor rather than
-    /// inventing a window, and a chat hits the same path a worker does — it
-    /// is the same account behind the same harness.
     #[test]
     fn a_chat_limit_without_a_reset_hint_still_cools_down_to_the_floor() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23202,16 +20688,11 @@ mod retry_settlement_tests {
         assert_eq!(cooldowns, 0, "a provider safety block must never cool down or auto-reroute");
     }
 
-    /// Turn limit recovery on, as a person does in Settings.
     fn resume_after_limits(core: &BridgeCore) {
         let settings = wire::LimitRecoverySettings { mode: wire::LimitRecoveryMode::Resume, backup: None };
         crate::limit_recovery::save_settings(&core.db.lock().unwrap(), &settings, |_| true).unwrap();
     }
 
-    /// The root chat reaches recovery through the harness's own reading.
-    /// Codex says `usageLimitExceeded` in a frame whose words name no limit
-    /// at all, so only the typed code can schedule this row, and the row
-    /// carries that code as its phrase.
     #[test]
     fn a_typed_codex_limit_on_a_root_chat_schedules_limit_recovery() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23264,12 +20745,6 @@ mod retry_settlement_tests {
         assert_eq!(cooldowns, 0);
     }
 
-    /// An expired warm worker on an exhausted provider cannot write a
-    /// checkpoint — but its expiry still has to complete. Treating the
-    /// suppression as "a checkpoint is already pending" left `warm_until` set,
-    /// so `warm_workers_due` reselected the same worker on every one-second
-    /// maintenance tick, held its adapter open, and re-logged the suppression
-    /// for the entire cooldown.
     #[test]
     fn an_expired_warm_worker_on_an_exhausted_provider_is_retired_once() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23320,9 +20795,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// The pass behind the read-connection probe: a terminal queue item is
-    /// reported to its parent once, the parent is told through the session
-    /// input queue, and a pass with nothing due writes and publishes nothing.
     #[test]
     fn the_terminal_queue_pass_reports_a_due_item_once_and_publishes() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23365,8 +20837,6 @@ mod retry_settlement_tests {
         assert_eq!(reported(&core.db.lock().unwrap()), 1, "reported once");
     }
 
-    /// The verb the vocabulary was missing. A stop is carried out by Bridge,
-    /// so it lands whether or not the worker cooperates.
     #[test]
     fn an_orchestrator_stop_cancels_the_worker_and_tells_the_parent() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23393,8 +20863,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// A model-supplied session id is untrusted input. Stopping a worker that
-    /// belongs to someone else would be a cross-session kill.
     #[test]
     fn a_stop_aimed_outside_the_orchestrator_s_own_workers_is_refused_visibly() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23426,9 +20894,6 @@ mod retry_settlement_tests {
         assert!(refusal.contains("not one of your workers"), "{refusal}");
     }
 
-    /// A provider subagent inside a worker must not turn the worker's Stop
-    /// into a parent-turn interrupt. The worker is still cancelled, and the
-    /// child it owned ends with its process.
     #[test]
     fn stopping_a_worker_with_a_live_harness_subagent_still_cancels_the_worker() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23449,9 +20914,6 @@ mod retry_settlement_tests {
         assert_eq!(status, "interrupted");
     }
 
-    /// `Waiting → Cancelled` is a legal transition the settle path used to
-    /// skip, leaving a cancelled worker parked in `waiting` — gone from the
-    /// UI, still counted as live by every "is anything running" query.
     #[test]
     fn cancelling_a_waiting_worker_actually_cancels_it() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23475,10 +20937,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// A provider that is not listening cannot hold Stop hostage. The worker
-    /// is cancelled from Bridge's side: its output gate closes first, nothing
-    /// asks the provider to interrupt, and disposal runs without the adapter
-    /// map so every other session stays reachable while it happens.
     #[test]
     fn stopping_a_worker_never_waits_on_the_provider_or_the_adapter_map() {
         struct UnresponsiveRuntime {
@@ -23529,9 +20987,6 @@ mod retry_settlement_tests {
         assert!(told > 0, "the parent sees the cancellation");
     }
 
-    /// `report_to_parent` claims the result seam once. A worker cancelled
-    /// after it had already reported used to vanish silently: the forest
-    /// gained a cancellation and the orchestrator was told nothing.
     #[test]
     fn cancelling_an_already_reported_worker_still_reaches_the_parent() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23561,8 +21016,6 @@ mod retry_settlement_tests {
         assert!(announced.contains("overtaken"), "{announced}");
     }
 
-    /// One slot per session dropped every request but the last, and told
-    /// nobody. A turn can carry several assistant messages.
     #[test]
     fn every_queued_steer_in_one_turn_is_delivered_not_just_the_last() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23606,9 +21059,6 @@ mod retry_settlement_tests {
         assert_eq!(delivered, 2, "both corrections reached the worker");
     }
 
-    /// "Not a live worker" was one sentence for three situations. Only one of
-    /// them is the orchestrator's mistake, and the other two need different
-    /// reactions than "fix the id".
     #[test]
     fn a_peek_that_finds_nothing_says_which_kind_of_nothing() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23639,9 +21089,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// The failover budget is per objective, not per cause. A worker that
-    /// already spent the objective's one automatic attempt does not get a
-    /// second one just because this failure was a quota wall.
     #[test]
     fn a_failover_does_not_buy_a_second_automatic_attempt() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23657,10 +21104,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// Failover starts a process and spends the objective's paid attempt, so
-    /// it must not be reachable from text the worker wrote about itself. A
-    /// worker that says "usage limit" in its own result is making a claim,
-    /// not producing evidence.
     #[test]
     fn worker_prose_alone_cannot_trigger_a_failover() {
         let (_fixture, core, sent, _guard) = core_with_working_worker();
@@ -23689,8 +21132,6 @@ mod retry_settlement_tests {
         assert!(sent.lock().unwrap().is_empty(), "and no turn was spent");
     }
 
-    /// The same wording, once Bridge has watched the provider say it, is
-    /// evidence — and then the reroute is exactly what should happen.
     #[test]
     fn an_observed_provider_limit_does_reach_the_failover_path() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23717,13 +21158,9 @@ mod retry_settlement_tests {
         );
     }
 
-    /// The error frame is the only writer of the provenance marker, so a
-    /// worker cannot forge the evidence that unlocks the failover path.
     #[test]
     fn only_the_provider_s_own_frame_writes_the_observation_marker() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
-        // Frames are parsed per harness, so the session has to be the one
-        // whose shape this frame is.
         core.db
             .lock()
             .unwrap()
@@ -23741,10 +21178,6 @@ mod retry_settlement_tests {
         assert!(provider_limit_was_observed(&core.db.lock().unwrap(), "child"));
     }
 
-    /// `Cancelled` used to be reachable only from `working` and `waiting`, so
-    /// stopping a warm worker tore down its process, told the parent it had
-    /// ended, and left the session `warm` — still on offer to the pool, with
-    /// nothing behind it.
     #[test]
     fn stopping_a_warm_worker_retires_it_instead_of_leaving_it_reusable() {
         for state in ["warm", "starting", "checkpointing", "resuming", "restored"] {
@@ -23806,9 +21239,6 @@ mod retry_settlement_tests {
         ).unwrap();
     }
 
-    /// A provider error frame moves a worker to `failed` before its result
-    /// arrives, so a real usage limit always took the early return in
-    /// `settle_worker_after_result` and never reached the reroute.
     #[test]
     fn a_real_usage_limit_reaches_the_reroute_and_schedules_a_resume_at_the_reset() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23872,9 +21302,6 @@ mod retry_settlement_tests {
         assert!(fact.contains("previous attempt") && fact.contains("src/auth/token.rs"), "{fact}");
     }
 
-    /// A worker whose process died used to stay failed until someone noticed:
-    /// the exit put it in `failed`, the early return skipped every retry path,
-    /// and nothing relaunched it.
     #[test]
     fn a_crashed_worker_is_relaunched_once_per_objective() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23908,8 +21335,6 @@ mod retry_settlement_tests {
         assert_eq!(relaunches, 0);
     }
 
-    /// Only archive cascaded. Ending an orchestrator left its workers running
-    /// with nobody to report to, and its queue free to dispatch more.
     #[test]
     fn ending_an_orchestrator_stops_its_workers_and_cancels_its_queue() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23930,9 +21355,6 @@ mod retry_settlement_tests {
         assert_eq!(queue, "cancelled");
     }
 
-    /// When nothing else is installed, the orchestrator has to be told that
-    /// waiting is the only option — with the reset time, so "wait" is
-    /// actionable rather than indefinite.
     #[test]
     fn a_failover_with_no_eligible_harness_says_so_with_the_reset_time() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -23970,9 +21392,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// A worker that reports and then says "Done!" used to have its result
-    /// go unseen: only the newest assistant message was ever read, so a valid
-    /// envelope one message up bought a repair turn and a `protocol_invalid`.
     #[test]
     fn a_result_followed_by_chatter_is_still_found() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -24017,8 +21436,6 @@ mod retry_settlement_tests {
             Some("New task failed before I could report"));
     }
 
-    /// With no envelope anywhere, the newest message is still what gets
-    /// reported — the scan changes which message is chosen, not whether one is.
     #[test]
     fn with_no_envelope_the_newest_message_is_still_used() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -24042,9 +21459,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// A stall is Bridge's observation, not the worker's account of itself.
-    /// The synthetic summary contains "timeout", so prose classification read
-    /// a hung worker as transient and offered a retry.
     #[test]
     fn a_stalled_worker_is_classified_stalled_and_not_retried() {
         let (_fixture, core, sent, _guard) = core_with_working_worker();
@@ -24069,14 +21483,10 @@ mod retry_settlement_tests {
             Some("stalled"),
             "the verdict is stored, not re-derived from the summary by each surface"
         );
-        // `declined_reason` takes the db lock itself, so nothing may be
-        // holding it here: the mutex is not reentrant.
         let reason = declined_reason(&core).expect("the decline is recorded");
         assert!(reason.contains("stopped responding"), "{reason}");
     }
 
-    /// The same summary without the observation is just prose, and must not
-    /// promote itself to a stall.
     #[test]
     fn stall_wording_alone_does_not_make_a_stall() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -24094,9 +21504,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// Compaction is a provider turn too. Against an exhausted account it
-    /// fails exactly as fast as real work, which is how one worker logged
-    /// 3,703 identical compaction errors.
     #[test]
     fn compaction_is_not_attempted_against_a_harness_in_cooldown() {
         let (_fixture, core, _sent, _guard) = core_with_working_worker();
@@ -24110,7 +21517,6 @@ mod retry_settlement_tests {
         .unwrap().prompt();
         assert!(before.is_some(), "a healthy harness compacts normally");
 
-        // Clear the request that first call appended, then exhaust the harness.
         let _ =
             compaction_controller::CompactionController::record_failure(&db, "child", "reset", 0);
         learning_router::mark_harness_quota_exhausted(&db, "w", "claude", "usage limit", "child")
@@ -24307,8 +21713,6 @@ mod retry_settlement_tests {
         let (_fixture, core, sent, _managed_root) = core_with_working_worker();
         let result = failed("Connection reset by peer while streaming from the provider");
 
-        // First: worth one attempt, and the instruction says what to re-check
-        // rather than "retry the same task once".
         assert!(
             !settle_worker_after_result(&core, "child", &result).unwrap(),
             "the worker is retrying, so it is not settled"
@@ -24321,7 +21725,6 @@ mod retry_settlement_tests {
             "the worker is given a way to stop rather than loop: {prompt}"
         );
 
-        // The objective's budget was spent, and the condition was recorded.
         {
             let db = core.db.lock().unwrap();
             let key = worker_objective_key(&db, "child").expect("the objective has a key");
@@ -24333,7 +21736,6 @@ mod retry_settlement_tests {
             );
         }
 
-        // Second time round, the same objective is out of budget.
         let sent_before = sent.lock().unwrap().len();
         assert!(settle_worker_after_result(&core, "child", &result).unwrap());
         assert_eq!(
@@ -24343,13 +21745,6 @@ mod retry_settlement_tests {
         );
     }
 
-    /// A rate-limited provider will not answer differently seconds later just
-    /// because Bridge asked again on the same process — that retry is
-    /// guaranteed to fail a second time, at full price. So unlike a network
-    /// blip, this must not be retried in place; instead the harness is marked
-    /// out of quota for the workspace, so the *next* delegation (a fresh
-    /// re-delegation from the parent) routes to a different provider instead
-    /// of repeating the same failure.
     #[test]
     fn a_quota_exhausted_failure_declines_the_same_harness_retry_and_marks_it_exhausted() {
         let (_fixture, core, sent, _managed_root) = core_with_working_worker();
@@ -24380,10 +21775,6 @@ mod retry_settlement_tests {
         assert!(cooldown_set);
     }
 
-    /// A quota signal must be marked even when `decide` was always going to
-    /// decline the in-place retry for some other reason (already retried
-    /// once, here) — the harness is still out of quota right now, and the
-    /// next delegation still needs to route around it.
     #[test]
     fn a_quota_signal_is_marked_exhausted_even_when_the_retry_is_declined_for_another_reason() {
         let (_fixture, core, sent, _managed_root) = core_with_working_worker();
@@ -24432,8 +21823,6 @@ mod retry_settlement_tests {
                 "source": "typed"
             }
         });
-        // The error frame as the live loop sees it: the child's harness
-        // resolves it, and only a limit is recorded.
         let record = |data: &serde_json::Value, text: &str| {
             let event = agent::NormalizedEvent {
                 kind: "error".into(),
@@ -24485,8 +21874,6 @@ mod verification_binding_tests {
     use super::*;
     use crate::model::WorkerRuntimeRecord;
 
-    /// A parent that is waiting on one reserved verifier and nothing else, so
-    /// what the abort leaves behind is observable.
     fn core_with_reserved_verifier() -> (
         tempfile::TempDir,
         Arc<BridgeCore>,
@@ -24578,9 +21965,6 @@ mod verification_binding_tests {
         }
     }
 
-    /// The regression behind finding 1: settling this reservation as a failed
-    /// verifier would record a `gate-error` attempt that readiness can never
-    /// forgive, so the parent would sit in `waiting` forever.
     #[test]
     fn an_unroutable_verifier_is_aborted_without_a_gate() {
         let (_fixture, core, _managed_root) = core_with_reserved_verifier();
@@ -24884,7 +22268,6 @@ mod chat_reference_turn_tests {
         assert!(prepared.provider_text.contains("chat \"Refresh tokens\" (claude)"), "{}", prepared.provider_text);
         assert!(prepared.provider_text.contains("user.message: rotate refresh tokens"), "{}", prepared.provider_text);
         assert!(prepared.provider_text.contains("assistant.message: done; old tokens invalid"), "{}", prepared.provider_text);
-        // The credential broker keys off `outbound`, which stays the user's text.
         assert_eq!(prepared.outbound, prepared.display_text);
     }
 
@@ -24898,12 +22281,10 @@ mod chat_reference_turn_tests {
     }
 }
 
-
 #[cfg(test)]
 mod shell_context_tests {
     use super::*;
 
-    /// A live provider that keeps every text it was sent.
     struct Spy {
         sent: Arc<Mutex<Vec<String>>>,
     }

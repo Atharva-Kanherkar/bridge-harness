@@ -61,7 +61,6 @@ describe("overview", () => {
     const tip = host.querySelector('[aria-label="Key figures"] [data-tip]')?.getAttribute("data-tip") ?? "";
     expect(tip).toContain("Cache read: 20,000");
     expect(tip).toContain("Reasoning: Not measured");
-    // Tokens and the two costs sit side by side, never one blended total.
     const labels = [...host.querySelectorAll('[aria-label="Key figures"] dt')].map((dt) => dt.textContent);
     expect(labels.slice(2, 5)).toEqual(["Tokens", "Billed spend", "API-equivalent value"]);
     expect(host.textContent).not.toContain("Total cost");
@@ -100,16 +99,13 @@ describe("overview", () => {
     const host = await show(cloud);
     const bars = () =>
       [...host.querySelectorAll('[aria-label="Daily trend"] rect')].map((rect) => `${rect.getAttribute("data-day")}:${rect.getAttribute("data-harness")}`);
-    // Tokens by default: every day and harness with tokens.
     expect(bars()).toEqual(["2026-12-09:claude", "2026-12-10:claude", "2026-12-10:codex"]);
     await click(byText("Billed spend"));
-    // Billed: only the API-key day; subscription value never stacks with it.
     expect(bars()).toEqual(["2026-12-10:codex"]);
     await click(byText("API-equivalent"));
     expect(bars()).toEqual(["2026-12-09:claude"]);
     expect(queries(cloud)).toHaveLength(1);
     expect(host.querySelector('[aria-label="Harnesses"]')?.textContent).toBe("ClaudeCodex");
-    // The top lists follow the trend's metric.
     expect(host.querySelector('[aria-label="People"]')?.textContent).toBe("Ada Lovelace$2.50");
   });
 
@@ -186,7 +182,6 @@ describe("overview", () => {
     const host = await show(cloudWith(emptyBoard(1)));
     expect(host.textContent).toContain("Nothing recorded in this range yet");
     expect(host.textContent).toContain("within a few minutes of their next agent session");
-    // Coverage still shows who has not reported.
     expect(host.querySelector('[aria-label="Coverage"]')).not.toBeNull();
   });
 

@@ -6,7 +6,6 @@ import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import type { MemoryCleanupSuggestion } from "../types";
 
-/** Mirrors `MAX_MEMORY_REVIEW_BATCH`: the most ids one clean-up may decide. */
 const CLEANUP_BATCH = 200;
 
 const REASON: Record<string, string> = {
@@ -14,13 +13,9 @@ const REASON: Record<string, string> = {
   duplicate: "Repeats another memory",
 };
 
-/** Saved memories that were never worth keeping, and one click to clear them.
- *  Nothing shows when there are none. */
 export function MemoryCleanup({ found, onError }: { found: MemoryCleanupSuggestion[]; onError: (message: string) => void }) {
   const [open, setOpen] = useState(false);
-  /** The memory being kept, or every one being cleared. */
   const [pending, setPending] = useState<string | null>(null);
-  // Decided here, and gone from `found` once the screen reads again.
   const [decided, setDecided] = useState<ReadonlySet<string>>(new Set());
   const suggestions = found.filter(entry => !decided.has(entry.record.id));
 

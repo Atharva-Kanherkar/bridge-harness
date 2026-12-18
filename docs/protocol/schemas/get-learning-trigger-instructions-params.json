@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "definitions": {
     "ExternalLearningTriggerKind": {
-      "description": "A trigger backed by an external harness registration. Manual and in-app runs never have credentials, enablement, or scheduled-task instructions.",
       "enum": [
         "codex",
         "claude",
@@ -15,7 +14,6 @@
   },
   "properties": {
     "databasePath": {
-      "description": "The database the external trigger should wake, quoted into the instructions verbatim.",
       "type": "string"
     },
     "kind": {

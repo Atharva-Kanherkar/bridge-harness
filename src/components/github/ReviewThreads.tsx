@@ -16,13 +16,6 @@ import { Button } from "@/components/ui/button";
 import { useNow } from "../../useNow";
 import { useResetOnChange } from "../../useResetOnChange";
 
-// Review conversations: the part of a pull request a reviewer works through
-// and closes. Each one is a card that says where it is, shows the lines it is
-// about, lets you answer in place, and resolves with one button. A resolved
-// conversation folds to a single line so the open ones are what the eye lands
-// on; unfolding it is one click.
-
-/** Run one write; `undefined` on success, otherwise GitHub's reason. */
 export type ThreadWrite = (action: GithubAction) => Promise<string | undefined>;
 
 type Filter = "all" | "open" | "resolved";
@@ -35,7 +28,6 @@ function Timestamp({ iso }: { iso: string }) {
   return <Tip label={new Date(iso).toLocaleString()}><time dateTime={iso} className="text-caption text-muted-foreground">{relativeTime(iso, new Date(now))}</time></Tip>;
 }
 
-/** The lines a conversation was opened on. */
 function Hunk({ hunk }: { hunk: string }) {
   const lines = useMemo(() => hunkTail(hunk), [hunk]);
   if (!lines.length) return null;
@@ -58,9 +50,6 @@ function ThreadCard({ thread, index, number, repositoryUrl, headBranch, checkedO
   onJumpToFile: (path: string, line: number | undefined, headBranch: string) => void;
 }) {
   const reduced = useReducedMotion();
-  // What the reader just asked for, shown before GitHub's next read confirms
-  // it. It is dropped the moment the thread's own state catches up or the
-  // write is refused, so the card can never sit on a state GitHub rejected.
   const [intent, setIntent] = useState<boolean>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();

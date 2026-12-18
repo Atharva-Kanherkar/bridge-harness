@@ -1,7 +1,3 @@
-// The web preview has no Keychain. It keeps pairings in memory for the
-// session only, so a browser never stores a device key. The phone app never
-// loads this file.
-
 import type { SecureStorage } from './credential-store'
 
 const items = new Map<string, string>()

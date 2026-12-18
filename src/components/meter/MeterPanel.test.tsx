@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// The menu-bar panel contract. This surface runs in its own window with no App
-// around it, so the thing worth testing is that it feeds itself: registry,
-// usage stream, refresh, and a close that hides the window rather than
-// unmounting a modal.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +18,6 @@ const REGISTRY = {
   attribution: "CodexBar (MIT)",
 };
 
-/** The shape the account-usage channel delivers for Codex. */
 const CODEX_FRAME = {
   provider: "codex",
   rateLimits: {
@@ -67,12 +62,9 @@ describe("MeterPanel", () => {
     await settle();
 
     expect(container.textContent).toContain("Codex");
-    // The 5h window, and the weekly one, both from the pushed frame.
     expect(container.textContent).toContain("44%");
     expect(container.textContent).toContain("8%");
-    // The worst window is the headline.
     expect(container.textContent).toContain("44% worst");
-    // Planned providers are not a limit and take no room on the card.
     expect(container.textContent).not.toContain("providers planned");
   });
 
@@ -92,8 +84,6 @@ describe("MeterPanel", () => {
     await settle();
     expect(container.textContent).toContain("44%");
 
-    // The window resets with no session running, so the disk path reports an
-    // empty payload. Ignoring it would leave 44% on screen indefinitely.
     await act(async () => { push?.({ provider: "codex", rateLimits: {} }); });
     await settle();
 
@@ -127,7 +117,6 @@ describe("MeterPanel", () => {
     await act(async () => { close!.click(); });
 
     expect(hide).toHaveBeenCalledTimes(1);
-    // Still mounted: the window went away, the React tree did not.
     expect(container.querySelector('[role="dialog"][aria-label="Usage meter"]')).not.toBeNull();
   });
 
@@ -146,7 +135,6 @@ describe("MeterPanel", () => {
     await act(async () => { open!.click(); });
 
     expect(reveal).toHaveBeenCalledTimes(1);
-    // The panel must not be left floating over the window it just raised.
     expect(hide).toHaveBeenCalledTimes(1);
   });
 

@@ -1,14 +1,7 @@
-// The hourly cron (#1436): wake each organization's telemetry store once a
-// day, so a store no request has opened since a deploy still sets its
-// retention run and alarm. Each hour wakes the organizations whose id hashes
-// to it, a twenty-fourth of them, a few at a time.
-
 import type { Env } from "./env";
 
-/** Stores one cron run opens at once. */
 const WAKE_AT_ONCE = 50;
 
-/** The UTC hour `orgId` is woken in: FNV-1a of its id, mod 24. */
 export function wakeHourOf(orgId: string): number {
   let hash = 0x811c9dc5;
   for (let at = 0; at < orgId.length; at += 1) {
@@ -18,7 +11,6 @@ export function wakeHourOf(orgId: string): number {
   return hash % 24;
 }
 
-/** Wake this hour's stores, deleted organizations' too, so their retention run erases them. Returns how many answered. */
 export async function wakeTelemetryStores(env: Env, nowMs: number): Promise<{ woken: number; failed: number }> {
   const hour = new Date(nowMs).getUTCHours();
   let results: { id: string }[];

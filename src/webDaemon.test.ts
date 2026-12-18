@@ -30,11 +30,9 @@ class FakeSocket implements SocketLike {
   notify(method: string, params?: unknown) { this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }) }) }); }
 }
 
-/** A daemon in memory: answers handshakes, hands other requests to `onCall`. */
 class FakeDaemon {
   sockets: FakeSocket[] = [];
   up = true;
-  /** Connection slots left, like `bridged`'s shared cap; beyond it an upgrade fails. */
   capacity = Number.POSITIVE_INFINITY;
   private opened = new Set<FakeSocket>();
   token = "secret";
@@ -160,7 +158,6 @@ describe("WebDaemonClient", () => {
     ];
     await until(() => held.length === 4);
     const lanes = held.map(entry => entry.socket.index);
-    // 0 is the events socket, 1-4 general, 5-6 github.
     expect(lanes.slice(0, 2).sort()).toEqual([5, 6]);
     expect(lanes.slice(2).every(index => index >= 1 && index <= 4)).toBe(true);
     expect(new Set(lanes.slice(2)).size).toBe(2);
@@ -194,8 +191,6 @@ describe("WebDaemonClient", () => {
       await expect(web.call("health/health")).resolves.toBe("health/health");
       await expect(web.call("github/github_prs", { workspaceId: "w" })).resolves.toBe("github/github_prs");
       expect(daemon.live()).toHaveLength(1 + callSockets);
-      // With no call sockets the events socket serves calls; otherwise calls
-      // stay off it, and GitHub shares the general lanes.
       expect(lanes.every(index => callSockets === 0 ? index === 0 : index > 0)).toBe(true);
       daemon.sockets[0].notify("state-changed");
       expect(seen).toEqual([null]);
@@ -224,7 +219,6 @@ describe("WebDaemonClient", () => {
     web.subscribe("state-changed", payload => seen.push(payload));
     const pending = web.call("state/get_state");
     await until(() => held.length === 1);
-    // Multi-byte text, so a character count would pass where the byte count fails.
     const image = "é".repeat(MAX_FRAME_BYTES / 2);
     const error = await web.call("sessions/send_turn", { sessionId: "s", text: image }).catch((cause: unknown) => cause);
     expect(error).toMatch(new RegExp(`^request frame exceeds ${MAX_FRAME_BYTES} bytes \\(sessions/send_turn is \\d+\\)$`));
@@ -351,7 +345,6 @@ describe("WebDaemonClient", () => {
     await expect(web.call("health/health")).resolves.toEqual({ echo: "health/health" });
     await flush();
     await flush();
-    // One pool, not one per loop.
     expect(daemon.live()).toHaveLength(7);
     web.stop();
   });

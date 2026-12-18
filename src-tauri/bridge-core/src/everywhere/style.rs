@@ -1,20 +1,10 @@
-//! "Sounds like you": a few of the person's own messages from the same app
-//! and place ride along as style examples.
-//!
-//! A place is what makes two windows the same conversation: a browser's host,
-//! or a window title without its counters and app suffix, so "general (3) -
-//! Acme - Slack" and "general - Acme - Slack" are one place.
-
 use bridge_protocol::messages::EverywhereFieldSnapshot;
 use rusqlite::Connection;
 
 use crate::BridgeError;
 
-/// Examples per request.
 pub const MAX_EXAMPLES: usize = 3;
-/// Longest sample kept.
 pub const MAX_SAMPLE_CHARS: usize = 600;
-/// A sample this short says nothing about style.
 pub const MIN_SAMPLE_CHARS: usize = 12;
 
 pub fn place_of(field: &EverywhereFieldSnapshot) -> String {
@@ -26,7 +16,6 @@ pub fn place(window_title: &str, url: Option<&str>) -> String {
         return host;
     }
     let lowered = window_title.to_lowercase();
-    // Drop "(3)" style counters and "• 2 new" noise before splitting.
     let mut cleaned = String::new();
     let mut depth = 0usize;
     let mut held = String::new();
@@ -65,12 +54,10 @@ fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.trim_start_matches("www.").to_owned())
 }
 
-/// Up to three samples: the same place first, then the same app.
 pub fn examples(db: &Connection, bundle_id: &str, place: &str) -> Result<Vec<String>, BridgeError> {
     super::store::samples(db, bundle_id, place, MAX_EXAMPLES)
 }
 
-/// Whether `text` is worth keeping as a sample.
 pub fn sample_worthy(text: &str) -> Option<String> {
     let trimmed = text.trim();
     (trimmed.chars().count() >= MIN_SAMPLE_CHARS).then(|| trimmed.chars().take(MAX_SAMPLE_CHARS).collect())

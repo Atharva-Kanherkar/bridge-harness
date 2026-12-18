@@ -12,8 +12,6 @@ fn at(hour: u32) -> DateTime<Utc> {
     parse_time(&format!("2026-12-01T{hour:02}:00:00Z")).unwrap()
 }
 
-/// A history that answers from fields. Defaults describe one pull request,
-/// squashed at noon, written after the chat began.
 struct Fake {
     landings: HashMap<u64, Landing>,
     reverted: bool,
@@ -260,8 +258,6 @@ fn a_change_two_chats_hold_belongs_to_the_older_one() {
     assert_eq!((mined.excluded.len(), mined.excluded[0].session_id.as_str()), (1, "newer"));
 }
 
-// Real repositories.
-
 fn mine(chats: &[Chat]) -> Mined {
     Miner::open(chats, &Memo::default()).mine(chats)
 }
@@ -275,7 +271,6 @@ fn real_chat(repo: &Repo, head: &str, began: DateTime<Utc>) -> Chat {
     }
 }
 
-/// A branch with one commit, and where it forked.
 fn branch(repo: &Repo) -> (String, String, DateTime<Utc>) {
     let fork = repo.git(&["rev-parse", "HEAD"]);
     let began = repo.now();
@@ -371,8 +366,6 @@ fn a_chats_own_snapshots_are_mined_when_main_kept_the_content() {
     assert_eq!(mine(&[chat]).excluded[0].reason, BenchExclusion::Reverted);
 }
 
-/// The second look costs no Git for what cannot change, and still sees the
-/// default branch move.
 #[test]
 fn a_second_look_is_cheap_and_still_sees_a_revert() {
     let repo = Repo::new();
@@ -405,8 +398,6 @@ fn only_chats_whose_work_landed_need_their_messages() {
     let miner = Miner::open(&chats, &memo);
     assert_eq!(chats.iter().enumerate().map(|(index, chat)| miner.needs_words(index, chat)).collect::<Vec<_>>(), [true, false, true, false]);
 }
-
-// The store.
 
 fn store() -> (tempfile::TempDir, Connection) {
     let dir = tempfile::tempdir().unwrap();

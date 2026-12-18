@@ -1,5 +1,3 @@
-//! Host-owned personal defaults and immutable-at-creation session settings.
-//! No project files, provider calls, or credentials are read by this module.
 use crate::{
     adapters, agent_config,
     delegation::WriteMode,
@@ -75,8 +73,6 @@ pub(crate) fn write<T: serde::Serialize>(
 fn record(db: &Connection, key: &str) -> Result<ChatDefaultsRecord, BridgeError> {
     Ok(read(db, DEFAULTS_KIND, key)?.unwrap_or_default())
 }
-/// The model the application new-chat default names, if any. Memory is
-/// account-wide, so project overrides and the chosen login do not apply.
 pub(crate) fn application_model(db: &Connection) -> Result<Option<ChatModelChoice>, BridgeError> {
     Ok(record(db, "application")?.defaults.model.map(|model| ChatModelChoice {
         account: None,
@@ -126,10 +122,6 @@ fn find_selectable_model<'a>(
     {
         return Some(exact);
     }
-    // Claude's startup fallback uses family aliases (`haiku`, `sonnet`,
-    // `opus`) until background discovery replaces them with resolved ids
-    // (`claude-sonnet-...`). Resolve those aliases against the live family
-    // model so chats created before discovery completes still launch.
     if descriptor.id == "claude" && matches!(id, "haiku" | "sonnet" | "opus") {
         let needle = format!("-{id}");
         let matches_family = |m: &&crate::model::ModelOption| {
@@ -158,9 +150,6 @@ pub(crate) fn validate_model(
     if !agent_config::is_harness_enabled(db, &choice.harness) {
         return Err(invalid(format!("{} is disabled", descriptor.label)));
     }
-    // The adapter's own sentence, as the start gate gives it: a restart of an
-    // existing chat must say why (and keep the Update Codex action), not
-    // only that the agent cannot start.
     if !descriptor.available {
         return Err(invalid(
             descriptor
@@ -258,15 +247,10 @@ pub fn save(
     Ok(result)
 }
 
-/// The application-wide defaults, as stored.
 pub(crate) fn application_defaults(db: &Connection) -> Result<ChatDefaults, BridgeError> {
     Ok(record(db, "application")?.defaults)
 }
 
-/// Replace the application-wide defaults with `defaults` as a whole, for a
-/// value synced from another Mac. Bumps the revision only on a change, so an
-/// open settings window's next save sees "changed in another window".
-/// `true` when something changed.
 pub(crate) fn replace_application_defaults(db: &Connection, defaults: ChatDefaults) -> Result<bool, BridgeError> {
     validate_shape(&defaults)?;
     let current = record(db, "application")?;
@@ -278,8 +262,6 @@ pub(crate) fn replace_application_defaults(db: &Connection, defaults: ChatDefaul
     Ok(true)
 }
 
-/// Names of the projects whose own defaults set `field` (a wire name such as
-/// `model`), so a change to the application default does not reach them.
 pub fn projects_overriding(db: &Connection, field: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT p.name, c.payload FROM configuration_entries c JOIN projects p ON c.id = 'project:' || p.id WHERE c.kind=?1 ORDER BY p.name",
@@ -296,7 +278,6 @@ pub fn projects_overriding(db: &Connection, field: &str) -> Result<Vec<String>, 
     Ok(names)
 }
 
-/// Layer fields without treating false or an explicit provider default as absent.
 fn overlay(
     base: &mut ChatDefaults,
     layer: &ChatDefaults,
@@ -334,7 +315,6 @@ fn workspace_project(
         }
     }
 }
-/// The refusal of a resolve whose reviewed revision is no longer current.
 pub const STALE_DEFAULTS: &str = "New chat defaults changed. Review the refreshed choices before sending";
 
 pub fn resolve(
@@ -413,7 +393,6 @@ pub fn resolve(
             }),
     });
     let effort = combined.effort.map(|e| e.value).unwrap_or_else(|| {
-        // A different explicit model never inherits an incompatible legacy effort.
         if sources.contains_key("model") {
             None
         } else {
@@ -427,17 +406,11 @@ pub fn resolve(
                 })
         }
     });
-    // The harness id is the user's own login, the same as no account. A
-    // specialist runs as a worker, and workers always use the user's own
-    // login, so the resolved settings say so rather than naming an account
-    // the run would never use.
     model.account = crate::provider_accounts::normalize_choice(&model.harness, model.account.as_deref())
         .filter(|_| preset.is_none());
     let descriptors = registry.descriptors();
     validate_model(&model, effort.as_deref(), &descriptors, db)?;
     if let (Some(_), Some(value)) = (&preset, effort.as_deref()) {
-        // A specialist runs as a worker. Its delegation contract and cost model
-        // carry low..xhigh, so reject anything else here rather than at create.
         if serde_json::from_value::<crate::delegation::Effort>(serde_json::json!(value)).is_err() {
             return Err(invalid(format!(
                 "Specialist agents support low, medium, high or xhigh thinking effort, not {value}. Choose one of those or Provider default"
@@ -486,9 +459,6 @@ pub fn resolve(
         sources,
     })
 }
-/// The access a new chat gets when no layer chose one: Full access wherever the
-/// harness can enforce it, so a fresh install does not stop on an approval card
-/// for every action. A saved or per-chat Ask still wins.
 fn default_access(harness: &str, descriptors: &[AdapterDescriptor]) -> ChatAccess {
     let enforces_full = descriptors
         .iter()
@@ -549,8 +519,6 @@ pub fn session_settings(
             workspace_id: workspace_id.clone(),
             project_id: workspace_project(db, workspace_id.as_deref())?,
             revision: ChatDefaultsRevision::default(),
-            // A legacy chat has no snapshot; its stored kind is the only record
-            // of how it started, and it is what save-as-default exports.
             target: if kind == "orchestrator" {
                 ChatLaunchTarget::Orchestrator
             } else {
@@ -572,14 +540,10 @@ pub fn session_settings(
     snapshot.settings.effort = effort;
     Ok(snapshot)
 }
-/// Follow only real parent rows. New root sessions always have an explicit
-/// snapshot; older roots keep the legacy global policy until edited by a user.
 pub fn scoped_access(db: &Connection, session_id: &str) -> Result<Option<ChatAccess>, BridgeError> {
     Ok(scoped_snapshot(db, session_id)?.map(|stored| stored.settings.access))
 }
 
-/// The nearest snapshot on the session's real parent chain: its own for a
-/// root, its root's for a worker.
 fn scoped_snapshot(
     db: &Connection,
     session_id: &str,
@@ -603,8 +567,6 @@ fn scoped_snapshot(
     Ok(None)
 }
 
-/// The legacy global policy, for a chat with no access of its own. The only
-/// read of that policy: every access lookup falls back through here.
 fn legacy_global_access(db: &Connection) -> Result<ChatAccess, BridgeError> {
     Ok(
         if agent_config::permission_policy(db)?.auto_approve_provider_permissions {
@@ -615,8 +577,6 @@ fn legacy_global_access(db: &Connection) -> Result<ChatAccess, BridgeError> {
     )
 }
 
-/// Access configured explicitly for the chat, its ancestry, or the global policy
-/// — excluding the implicit Full access granted while an Auto run is active.
 pub(crate) fn explicit_access(db: &Connection, session_id: &str) -> Result<ChatAccess, BridgeError> {
     if let Some(access) = scoped_access(db, session_id)? {
         return Ok(access);
@@ -635,7 +595,6 @@ pub fn effective_access(db: &Connection, session_id: &str) -> Result<ChatAccess,
     legacy_global_access(db)
 }
 
-/// A top-level chat a person reads: no parent and no worker runtime.
 pub fn is_top_level_chat(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row(
         "SELECT parent_session_id IS NULL AND NOT EXISTS(SELECT 1 FROM worker_runtime WHERE session_id=?1) FROM sessions WHERE id=?1",
@@ -657,7 +616,6 @@ pub fn root_write_mode(
     Ok(snapshot(db, session_id)?.map(|s| access_write_mode(s.settings.access)))
 }
 
-/// The write mode a root chat with this access launches under.
 pub fn access_write_mode(access: ChatAccess) -> WriteMode {
     match access {
         ChatAccess::Ask => WriteMode::Shared,
@@ -665,8 +623,6 @@ pub fn access_write_mode(access: ChatAccess) -> WriteMode {
     }
 }
 
-/// Create a chat. `tool_selection` is its first tool choice: it commits in the
-/// same transaction, or the whole create fails.
 pub fn create(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
@@ -675,7 +631,6 @@ pub fn create(
     create_reserved(core, params, tool_selection, None)
 }
 
-/// [`create`] with the `reservedId` a prewarm returned for the draft.
 pub fn create_reserved(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
@@ -710,11 +665,6 @@ pub fn create_reserved(
     {
         return Err(invalid(crate::incognito::UNSUPPORTED));
     }
-    // A reserved id is the chat's id only when this core issued it to a
-    // prewarm and no create used it. Anything else (unknown, expired, used,
-    // malformed) gets a fresh id; it never fails the create. The claim is
-    // given back unless the create commits. An incognito chat never takes a
-    // warm process: it was started to keep its transcript.
     let reservation = ReservationClaim::take(core, reserved_id.filter(|_| !incognito));
     let id = reservation.id().map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let auto_mode_requested = params.auto_mode.unwrap_or(false);
@@ -779,7 +729,6 @@ pub fn create_reserved(
     let result = (|| {
         let db = core.db.lock().unwrap();
         let tx = db.unchecked_transaction()?;
-        // Revalidate the same reviewed revision inside the commit, after Git work.
         let settings = resolve(
             &tx,
             &core.adapter_registry,
@@ -856,8 +805,6 @@ pub fn create_reserved(
             &id,
             "Created chat with reviewed defaults",
         )?;
-        // Before the commit, so no launch of this chat can see it as an
-        // ordinary one. A failed create leaves an id nothing will use.
         if incognito {
             crate::incognito::mark(&id);
         }
@@ -876,8 +823,6 @@ pub fn create_reserved(
     result
 }
 
-/// A create's hold on a reserved id: consumed when the create commits, given
-/// back when it does not.
 struct ReservationClaim<'core> {
     core: &'core BridgeCore,
     id: Option<String>,
@@ -908,8 +853,6 @@ impl Drop for ReservationClaim<'_> {
     }
 }
 
-/// What the app reads after creating a chat: the new session and its reviewed
-/// configuration, without building the aggregate state.
 pub fn create_for_app(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
@@ -918,7 +861,6 @@ pub fn create_for_app(
     create_for_app_reserved(core, params, tool_selection, None)
 }
 
-/// [`create_for_app`] with the `reservedId` a prewarm returned for the draft.
 pub fn create_for_app_reserved(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
@@ -936,8 +878,6 @@ pub fn create_for_app_reserved(
     })
 }
 
-/// Legacy compatibility result: the same commit as [`create`], then the
-/// aggregate state read after the transaction.
 pub fn create_with_state(
     core: &Arc<BridgeCore>,
     params: &CreateConfiguredChatParams,
@@ -1009,7 +949,6 @@ pub fn update_options(
         .collect::<Result<Vec<_>, _>>()?;
     let access_changed = current.settings.access != params.access || current.revision == 0;
     if access_changed {
-        // Block queued dispatch and stale permission replies before retiring any process.
         let db = core.db.lock().unwrap();
         let tx = db.unchecked_transaction()?;
         for id in &family {
@@ -1019,8 +958,6 @@ pub fn update_options(
         }
         tx.commit()?;
         drop(db);
-        // Root first, as archive does, so a worker's cancellation cannot start
-        // a new turn on it under the old posture.
         let root = std::iter::once(&params.session_id);
         for id in root.chain(family.iter().filter(|id| **id != params.session_id)) {
             crate::live_turn::stop_session_for_archive(
@@ -1193,7 +1130,6 @@ mod tests {
         )
         .unwrap()
     }
-    /// Codex as it looks when the installed copy is older than Bridge needs.
     struct OldCodex;
     fn old_codex_reason() -> String {
         crate::codex_adapter::incompatible_version_message("codex-cli 0.150.0")
@@ -1341,7 +1277,6 @@ mod tests {
         );
         let reset = save_value(&core, Some("a"), 1, json!({}));
         assert_eq!(reset.project.unwrap().revision, 2);
-        // A reset project inherits the Bridge default again, which is Full.
         assert_eq!(
             resolve_value(&core, Some("a"), json!({})).access,
             ChatAccess::Full
@@ -1372,9 +1307,7 @@ mod tests {
         descriptor.sandbox_modes = vec![SandboxMode::WorkspaceWrite];
         assert_eq!(default_access("codex", &[descriptor.clone()]), ChatAccess::Ask);
         assert!(validate_access("codex", default_access("codex", &[descriptor.clone()]), &[descriptor]).is_ok());
-        // An unknown harness never gets Full by default.
         assert_eq!(default_access("missing", &[]), ChatAccess::Ask);
-        // A Full-only harness (Pi) now starts without a validation error.
         let mut pi = self::descriptor();
         pi.id = "pi".into();
         pi.sandbox_modes = vec![SandboxMode::DangerFullAccess];
@@ -1536,7 +1469,6 @@ mod tests {
             .unwrap();
         assert_eq!(stored.as_deref(), Some("work"));
         assert_eq!(session_settings(&core.db.lock().unwrap(), &created.session_id).unwrap().settings.model.account.as_deref(), Some("work"));
-        // The harness id is the user's own login, stored as no account.
         let own = create_value(&core, "a", json!({"model":{"harness":"codex","model":"standard","account":"codex"}}));
         assert_eq!(own.configuration.settings.model.account, None);
     }
@@ -1553,8 +1485,6 @@ mod tests {
             .id;
         let direct = resolve_value(&core, Some("a"), json!({"model":{"harness":"codex","model":"standard","account":"work"}}));
         assert_eq!(direct.model.account.as_deref(), Some("work"));
-        // The same account choice, then a specialist picked: the run is a
-        // worker on the user's own login, and the settings say so.
         let value = json!({"target":{"kind":"agent","agentId":agent},"model":{"harness":"codex","model":"standard","account":"work"}});
         assert_eq!(resolve_value(&core, Some("a"), value.clone()).model.account, None);
         let created = create_value(&core, "a", value);
@@ -1601,7 +1531,6 @@ mod tests {
             Some(&choice),
         )
     }
-    /// Sessions, tool choice rows and chat.created events.
     fn chat_rows(core: &BridgeCore) -> (i64, i64, i64) {
         let db = core.db.lock().unwrap();
         let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
@@ -1621,9 +1550,6 @@ mod tests {
         assert_eq!((row.servers_off.as_slice(), row.codex_apps_off), (["github".to_owned()].as_slice(), true));
         assert_eq!(chat_rows(&core), (1, 1, 1));
 
-        // Create checks the choice after the session insert, inside the same
-        // transaction. A refused choice rolls the insert back, so no chat
-        // exists without the choice that the person made for it.
         let error = create_with_tools(&core, codex, json!({"harness":"codex","serversOff":["my.server"]})).unwrap_err().to_string();
         assert!(error.contains("safe set"), "{error}");
         assert_eq!(chat_rows(&core), (1, 1, 1));
@@ -1693,8 +1619,6 @@ mod tests {
             },
         )
         .unwrap();
-        // The legacy switch never overrides what new chats resolve to: a saved
-        // Ask default still starts the chat with Ask.
         save_value(&core, None, 0, json!({"access":"ask"}));
         let chat = create_value(&core, "a", json!({}));
         let db = core.db.lock().unwrap();
@@ -2008,8 +1932,6 @@ mod tests {
         assert!(error.to_string().contains("requires user approval"));
     }
     fn real_worker(db: &Connection, id: &str, parent: &str, lifecycle: &str) {
-        // Shaped like `reserve_worker_launch_outcome`: default `kind`, a
-        // runtime row and an active lease.
         db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth) VALUES(?1,'a','codex','Worker','working','reported',?2,1)",params![id,parent]).unwrap();
         store::upsert_worker_runtime(
             db,
@@ -2044,7 +1966,6 @@ mod tests {
         real_worker(&db, "worker", &root.session_id, "working");
         assert!(is_top_level_chat(&db, &root.session_id).unwrap());
         assert!(!is_top_level_chat(&db, "worker").unwrap());
-        // The worker carries an explicit write mode and is not interactive.
         assert!(!crate::mcp_apps::attaches_to(
             false,
             Some(WriteMode::Shared),
@@ -2176,7 +2097,6 @@ mod tests {
                     expected_revision: None,
                 },
             );
-            // Whatever resolve accepts must also create; nothing fails later.
             assert_eq!(resolved.is_ok(), starts, "{effort}: {resolved:?}");
             if let Ok(settings) = resolved {
                 assert!(
@@ -2224,7 +2144,6 @@ mod tests {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            // Arbitrary scope ids, including path-like and name-like ones, never bind.
             let id = (0..1 + seed % 24)
                 .map(|i| char::from(b' ' + ((seed >> ((i * 5) % 60)) % 95) as u8))
                 .collect::<String>();
@@ -2234,7 +2153,6 @@ mod tests {
                 known,
                 "seed {seed} scope {id:?}"
             );
-            // The catalog is the oracle: standard advertises low..xhigh, fast none.
             let model = ["standard", "fast", "removed"][(seed >> 8) as usize % 3];
             let effort = [
                 None,
@@ -2287,7 +2205,6 @@ mod tests {
                 rejected += 1
             }
             if let Ok(settings) = result {
-                // Unset access takes the Bridge default, Full on this harness.
                 assert_eq!(
                     settings.access,
                     if access == Some("ask") {
@@ -2300,7 +2217,6 @@ mod tests {
                 assert_eq!(settings.model.model.as_deref(), Some(model), "seed {seed}");
             }
         }
-        // Both outcomes are exercised, so the oracle is not vacuous.
         assert!(
             accepted > 500 && rejected > 500,
             "accepted {accepted}, rejected {rejected}"
@@ -2314,7 +2230,6 @@ mod tests {
     }
     #[test]
     fn seeded_fuzz_layering_and_strict_payloads() {
-        // xorshift64, fixed seed: replayable without OS randomness or extra dependencies.
         let mut seed = 0x840_20261026u64;
         for _ in 0..10_000 {
             seed ^= seed << 13;
@@ -2399,10 +2314,6 @@ mod tests {
         assert_eq!(store::state_builds_on_this_thread(), 1);
     }
 
-    /// Today every create mints its own id, a fresh v4 UUID, and picks the cwd
-    /// from it: the scratch folder for a chat with no project, the workspace
-    /// path for a workspace chat, the worktree named by the id for a worktree
-    /// chat. Nothing is created on disk for the first two.
     #[test]
     fn create_mints_a_fresh_v4_id_and_scratch_cwd() {
         let (dir, core) = fixture();
@@ -2451,7 +2362,6 @@ mod tests {
         v4(&orchestrator);
         assert_eq!(cwd_of(&orchestrator), dir.path().join("a").to_string_lossy());
 
-        // A worktree chat needs a repository at the workspace path.
         let repo = dir.path().join("a");
         std::fs::create_dir_all(&repo).unwrap();
         for args in [
@@ -2501,8 +2411,6 @@ mod tests {
 
 }
 
-/// Provider flags are checked on every launch/resume, including after a model
-/// change. An explicit provider default must not become an unrelated tier pin.
 pub fn validate_launch(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
@@ -2517,8 +2425,6 @@ pub fn validate_launch(
     validate_scoped_launch(db, registry, harness, model, effort, settings.settings.access)
 }
 
-/// [`validate_launch`] for a chat whose access snapshot is in hand: a draft's,
-/// before the create writes it. Always scoped.
 pub fn validate_scoped_launch(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
@@ -2529,8 +2435,6 @@ pub fn validate_scoped_launch(
 ) -> Result<bool, BridgeError> {
     let descriptors = registry.descriptors();
     validate_model(
-        // The account is resolved by the launch itself, which names a removed
-        // one in its error; this check is about the model.
         &ChatModelChoice {
             harness: harness.into(),
             model: model.map(str::to_owned),
@@ -2543,16 +2447,11 @@ pub fn validate_scoped_launch(
     validate_access(harness, access, &descriptors)?;
     Ok(true)
 }
-/// Forks/asides are independent roots, so authority must travel explicitly in
-/// the same insertion transaction rather than falling back to global policy.
 pub fn inherit_session_settings(
     db: &Connection,
     source: &str,
     target: &str,
 ) -> Result<(), BridgeError> {
-    // A worker has no snapshot of its own; it holds its root's authority. The
-    // detached copy must carry that authority, not fall back to the legacy
-    // global policy.
     if let Some(mut stored) = scoped_snapshot(db, source)? {
         let (harness, model, effort, workspace, account): (
             String,

@@ -1,9 +1,3 @@
-// Comments on a shared page for a signed-in reader (A8): the same-origin API
-// `bridge-pages` serves at `/api/a/:id/comments*`, and quote anchors built
-// from, and found again in, the page as it renders. The web has no Yjs: an
-// anchor here is the quoted text with a little context, which Bridge places
-// in the page's Markdown and gives a sticky pair later.
-
 export interface WebAnchor {
   exact: string;
   prefix: string;
@@ -33,7 +27,6 @@ export interface WebDispatch {
   requested_by_name: string;
   waiting_for_owner: boolean;
   waiting_for_you: boolean;
-  /** Why a failed request failed: `no_agent`, `agent_failed` and the like. */
   error_code?: string | null;
 }
 
@@ -68,7 +61,6 @@ function isComments(value: unknown): value is WebComments {
   );
 }
 
-/** A refusal the reader can act on, worded for them. `saved`: the comment itself went in. */
 export class CommentError extends Error {
   constructor(message: string, readonly saved = false) {
     super(message);
@@ -100,7 +92,6 @@ async function send(path: string, init?: RequestInit): Promise<unknown> {
 export const commentsApi = (artifactId: string) => {
   const base = `/api/a/${artifactId}/comments`;
   return {
-    /** Null when the page takes no comments here (public, or not synced). */
     list: async (): Promise<WebComments | null> => {
       try {
         const body = await send(base);
@@ -116,21 +107,14 @@ export const commentsApi = (artifactId: string) => {
   };
 };
 
-// ---------------------------------------------------------------- page text
-
 const BLOCKS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "PRE", "BLOCKQUOTE", "TR", "TD", "TH", "DIV", "FIGURE", "FIGCAPTION", "UL", "OL", "TABLE", "HR", "BR", "SUMMARY", "DETAILS"]);
 const SKIPPED = "svg, script, style, .katex-mathml, [data-comment-skip]";
 
-/** Where each character of the page's text came from; a gap between blocks has no node. */
 export interface PageText {
   text: string;
   at: ({ node: Text; offset: number } | null)[];
 }
 
-/**
- * The page's words in reading order, blocks one space apart and every run of
- * whitespace one space, with each character's text node and offset.
- */
 export function pageText(root: Node): PageText {
   let text = "";
   const at: PageText["at"] = [];
@@ -163,7 +147,6 @@ export function pageText(root: Node): PageText {
   return { text, at };
 }
 
-/** The page-text index of a DOM boundary: the first character at or after it. */
 function indexOf(page: PageText, root: Node, container: Node, offset: number): number {
   const probe = document.createRange();
   for (let index = 0; index < page.at.length; index += 1) {
@@ -171,13 +154,11 @@ function indexOf(page: PageText, root: Node, container: Node, offset: number): n
     if (!spot) continue;
     probe.setStart(spot.node, spot.offset);
     probe.collapse(true);
-    // The first character that is not before the boundary.
     if (probe.comparePoint(container, offset) <= 0) return index;
   }
   return page.text.length;
 }
 
-/** A quote anchor for the selected passage, or null when it is not in the page. */
 export function anchorFor(root: Node, range: Range, versionHash?: string): WebAnchor | null {
   if (!root.contains(range.commonAncestorContainer)) return null;
   const page = pageText(root);
@@ -196,16 +177,8 @@ export function anchorFor(root: Node, range: Range, versionHash?: string): WebAn
   };
 }
 
-// ---------------------------------------------------------------- finding
-
 const MARKS = new Set(["*", "_", "`", "~", "|", "[", "]"]);
 
-/**
- * Text as Bridge's matcher reads it: inline Markdown marks, link targets and
- * escapes dropped, list and heading markers gone after a line break, and
- * whitespace one space. An anchor made in Bridge quotes Markdown; one made
- * here quotes rendered text; both read the same way.
- */
 export function matchable(text: string): string {
   const lines = text.split("\n").map((line, index) => (index === 0 ? line : line.replace(/^\s*(?:(?:>|#{1,6}|[-*+]|\d{1,9}[.)])\s+)*(?:\[[ xX]\]\s+)?/, "")));
   let out = "";
@@ -227,7 +200,6 @@ export function matchable(text: string): string {
   return out.replace(/\s+/g, " ");
 }
 
-/** The page text without Markdown marks, and the page-text index of each character. */
 function readable(page: PageText): { text: string; from: number[] } {
   let text = "";
   const from: number[] = [];
@@ -239,7 +211,6 @@ function readable(page: PageText): { text: string; from: number[] } {
   return { text, from };
 }
 
-/** Where a thread's quote is in the page now: its context nearest where it was, else the only match. */
 export function locate(page: PageText, anchor: WebAnchor): { start: number; end: number } | null {
   const exact = matchable(anchor.exact).trim();
   if (!exact) return null;
@@ -254,7 +225,6 @@ export function locate(page: PageText, anchor: WebAnchor): { start: number; end:
   return { start: from[best], end: from[best + exact.length - 1] + 1 };
 }
 
-/** A DOM range over page-text characters `start..end`. */
 export function rangeOf(page: PageText, start: number, end: number): Range | null {
   let first = start;
   while (first < end && !page.at[first]) first += 1;

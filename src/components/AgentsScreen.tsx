@@ -1,7 +1,3 @@
-// The Agents app: the person's saved agents and Bridge's own, in one list.
-// Opening one shows the same editor as Settings > Your agents, on the same
-// stored config. Coding agents and models stay in Settings, one link away.
-
 import { useEffect, useState } from "react";
 import { ChevronRight, Plus, SearchX, Settings2 } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
@@ -22,7 +18,6 @@ type Show = "all" | "personal" | "builtIn";
 
 export function AgentsScreen({ adapters, onOpenSettings, onError }: {
   adapters: AdapterDescriptor[];
-  /** Opens Settings on Coding agents. */
   onOpenSettings: () => void;
   onError: (message: string) => void;
 }) {

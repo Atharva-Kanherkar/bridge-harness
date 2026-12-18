@@ -101,12 +101,10 @@ describe("audit log", () => {
     const host = await render(<AuditScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(byText("Load more")).toBeTruthy();
     await choose("Action", "Created a team");
-    // The new first page is on its way: the old cursor must not be followed with the new filter.
     expect([...host.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Load more");
     await choose("Action", "Changed the policy");
     const ids = () => [...host.querySelectorAll("tbody tr[data-audit-id]")].map((row) => row.getAttribute("data-audit-id"));
     expect(ids()).toEqual(["aud_all"]);
-    // The answer for the older filter arrives last and is dropped.
     await act(async () => held[0]?.({ events: [event("aud_old", "team.create")], next_after: null }));
     await settle();
     expect(ids()).toEqual(["aud_all"]);
@@ -162,7 +160,6 @@ describe("audit log", () => {
       from: "2026-12-01T00:00:00.000Z",
     });
     expect(clicked).toEqual(["bridge-audit-2026-12-05.csv"]);
-    // Released after the download has had time to start, not during the click.
     expect(released).not.toHaveBeenCalled();
     await new Promise((done) => setTimeout(done, 1_100));
     expect(released).toHaveBeenCalledWith("blob:audit");

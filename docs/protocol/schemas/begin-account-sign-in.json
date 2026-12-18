@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
     "authorizationUrl": {
-      "description": "The page to open in the person's own browser.",
       "type": "string"
     }
   },

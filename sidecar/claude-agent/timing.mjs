@@ -1,11 +1,3 @@
-// Where one Claude turn spent its time inside the harness, from the moment
-// its user message arrived on stdin. Bridge sees only stdin and stdout; this is
-// the inside of that box, reported as one `system/bridge_timing` frame after
-// the turn's result. Bridge's normalizer drops unknown system subtypes, so a
-// reader that does not know this frame ignores it.
-//
-// Durations only: no text, tool input or model output.
-
 export function createTurnTiming(boot, now = () => performance.now()) {
   let pendingBoot = boot;
   let turn = null;
@@ -17,8 +9,6 @@ export function createTurnTiming(boot, now = () => performance.now()) {
 
   return {
     userFrame() {
-      // A message sent mid-turn is steering, not a new turn: keep timing the
-      // turn already in flight.
       if (!turn) turn = { received: now(), marks: {}, requests: 0 };
     },
     observe(message) {

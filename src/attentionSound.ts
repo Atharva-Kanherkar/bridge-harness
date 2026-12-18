@@ -1,11 +1,5 @@
 import type { AttentionItem } from "./types";
 
-// Two short tones through the Web Audio API, synthesized so no audio file
-// ships. A request rises (it wants an answer); a failed or finished turn gets
-// one soft tone. Playing is best effort: no device or an autoplay policy that
-// refuses is not worth an error.
-
-/** Frequencies in Hz, played one after another. */
 export const SOUND_PATTERNS: Record<"request" | "turn", readonly number[]> = {
   request: [660, 880],
   turn: [523],
@@ -36,7 +30,6 @@ export function playAttentionSound(
       const gain = audio.createGain();
       oscillator.type = "sine";
       oscillator.frequency.value = frequency;
-      // A quick fade in and out, so the tone has no click.
       gain.gain.setValueAtTime(0, start);
       gain.gain.linearRampToValueAtTime(PEAK_GAIN, start + 0.01);
       gain.gain.linearRampToValueAtTime(0, start + NOTE_SECONDS);
@@ -50,7 +43,6 @@ export function playAttentionSound(
   }
 }
 
-/** Tests only: forget the shared context. */
 export function resetAttentionSound(): void {
   context = undefined;
 }

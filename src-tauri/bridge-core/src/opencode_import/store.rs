@@ -1,17 +1,3 @@
-//! OpenCode's store (`<data home>/opencode/opencode.db`) read into
-//! transfer-bundle chats, at the fidelity the person saw them.
-//!
-//! Shapes were taken from a real store (opencode 2.1.1). Chats are rows in one
-//! SQLite database, in two generations of tables: 2.x writes `session_v2` and
-//! `session_message`; 1.x wrote `session`, `message` and `part`, and 2.x copies
-//! those sessions into `session_v2` when it upgrades a store. A session in both
-//! is read once, from `session_v2`.
-//!
-//! The store is opened read-only, so OpenCode keeps running while it is read.
-//! Only the session, message and part tables are queried. The same database
-//! holds `account`, `credential` and `control_account` with tokens; nothing
-//! here reads them.
-
 use crate::import_bundle::{
     AgentRole, BundleAttachment, BundleChat, BundleEntry, BundleEntryKind, BundleTool, EntriesSource, NativeRef,
     TitleSource, ToolStatus,
@@ -23,16 +9,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
-/// Which generation of tables a session lives in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Generation {
-    /// `session_v2` with `session_message` (opencode 2.x).
     V2,
-    /// `session` with `message` and `part` (opencode 1.x).
     V1,
 }
 
-/// One session as the listing sees it, without its messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRow {
     pub id: String,
@@ -43,13 +25,10 @@ pub struct SessionRow {
     pub updated_ms: i64,
     pub archived: bool,
     pub version: Option<String>,
-    /// The bytes its messages take in the store, for batching.
     pub bytes: u64,
     pub generation: Generation,
 }
 
-/// Open a store read-only. A running OpenCode keeps writing; a reader waits
-/// briefly for its lock instead of failing.
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     conn.busy_timeout(Duration::from_secs(5))?;
@@ -75,8 +54,6 @@ fn sizes(conn: &Connection, sql: &str) -> rusqlite::Result<HashMap<String, u64>>
     Ok(out)
 }
 
-/// Every session in the store, 2.x first, then 1.x sessions 2.x does not
-/// have. Reads the session tables and message sizes, never a message.
 pub fn list_sessions(conn: &Connection) -> rusqlite::Result<Vec<SessionRow>> {
     let v2 = has_table(conn, "session_v2")? && has_table(conn, "session_message")?;
     let v1 = has_table(conn, "session")? && has_table(conn, "message")?;
@@ -98,8 +75,6 @@ pub fn list_sessions(conn: &Connection) -> rusqlite::Result<Vec<SessionRow>> {
     Ok(out)
 }
 
-/// Every session's folder and whether it is a subagent's, for counting.
-/// Reads the session tables only.
 pub fn list_session_heads(conn: &Connection) -> rusqlite::Result<Vec<(String, bool)>> {
     let v2 = has_table(conn, "session_v2")?;
     let v1 = has_table(conn, "session")?;
@@ -158,7 +133,6 @@ fn read_sessions(
     Ok(())
 }
 
-/// One session by id, from whichever generation holds it.
 pub fn find_session(conn: &Connection, id: &str) -> rusqlite::Result<Option<SessionRow>> {
     for (table, generation) in [("session_v2", Generation::V2), ("session", Generation::V1)] {
         if !has_table(conn, table)? {
@@ -191,23 +165,16 @@ pub fn find_session(conn: &Connection, id: &str) -> rusqlite::Result<Option<Sess
     Ok(None)
 }
 
-/// A session read into a chat, with what Bridge did not carry.
 #[derive(Debug)]
 pub struct ParsedSession {
     pub chat: BundleChat,
-    /// Rows and parts Bridge does not carry, by reason.
     pub skipped: BTreeMap<String, u32>,
-    /// Messages the person typed in OpenCode.
     pub typed_messages: u32,
 }
 
-/// Where a session is read from, besides the row itself.
 pub struct SessionSource<'a> {
-    /// The store file, recorded on the native reference.
     pub store: &'a Path,
-    /// The data folder holding the store.
     pub home: &'a Path,
-    /// The source reference the chat is filed under.
     pub source_ref: String,
     pub label: String,
 }
@@ -230,8 +197,6 @@ impl Reading {
         self.entries.push(BundleEntry { source_id: id, at: at.unwrap_or_default(), kind, text, tool, attachments: Vec::new() });
     }
 
-    /// The model and its variant, from an assistant message. Bridge names an
-    /// OpenCode model `<provider>/<model>`, as OpenCode's own `--model` does.
     fn note_model(&mut self, provider: Option<&str>, model: Option<&str>, variant: Option<&str>) {
         if let Some(model) = model.filter(|model| !model.is_empty()) {
             self.model = Some(match provider.filter(|provider| !provider.is_empty()) {
@@ -245,7 +210,6 @@ impl Reading {
     }
 }
 
-/// Read one session into a chat.
 pub fn read_session(conn: &Connection, row: &SessionRow, source: &SessionSource<'_>) -> rusqlite::Result<ParsedSession> {
     let mut reading = Reading::default();
     match row.generation {
@@ -301,9 +265,6 @@ pub fn read_session(conn: &Connection, row: &SessionRow, source: &SessionSource<
     Ok(ParsedSession { chat, skipped: reading.skipped, typed_messages: reading.typed_messages })
 }
 
-/// OpenCode names a session it has not titled yet "New session - <time>"
-/// (a subagent's, "Child session - <time>"), and while its title model runs,
-/// the first message in quotes.
 fn is_placeholder_title(title: &str, first_message: Option<&str>) -> bool {
     let quoted = title
         .strip_prefix('"')
@@ -320,7 +281,6 @@ fn str_at<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
-/// Row types that are OpenCode's own bookkeeping.
 const V2_BOOKKEEPING: &[&str] = &["system", "idle", "location-switched"];
 
 fn read_v2(conn: &Connection, session: &str, reading: &mut Reading) -> rusqlite::Result<()> {
@@ -369,7 +329,6 @@ fn read_v2(conn: &Connection, session: &str, reading: &mut Reading) -> rusqlite:
     Ok(())
 }
 
-/// A user message's inline images (`files: [{mime, name, source, data}]`).
 fn v2_attachments(data: &Value) -> Vec<BundleAttachment> {
     data.get("files")
         .and_then(Value::as_array)
@@ -431,9 +390,6 @@ fn v2_assistant(id: &str, at: Option<String>, data: &Value, reading: &mut Readin
     }
 }
 
-/// A row OpenCode wrote into the chat itself: a background subagent's or
-/// command's result, shown as the row it finished; or its own nudge to carry
-/// on, which nobody typed.
 fn v2_synthetic(id: &str, at: Option<String>, data: &Value, reading: &mut Reading) {
     let text = str_at(data, "/text").unwrap_or("").to_owned();
     let description = str_at(data, "/description").unwrap_or("").to_owned();
@@ -463,7 +419,6 @@ fn v2_synthetic(id: &str, at: Option<String>, data: &Value, reading: &mut Readin
     reading.push(id.to_owned(), at, BundleEntryKind::ToolCall, None, Some(tool));
 }
 
-/// The text of a content list: `[{type: "text", text}, ...]`.
 fn content_text(content: &Value) -> Option<String> {
     let text = content
         .as_array()?
@@ -475,7 +430,6 @@ fn content_text(content: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// One tool call, from either generation.
 struct Call<'a> {
     id: &'a str,
     name: &'a str,
@@ -486,7 +440,6 @@ struct Call<'a> {
     error: Option<String>,
 }
 
-/// A tool call as the row Bridge draws for the same tool run live.
 fn tool_row(call: &Call<'_>) -> BundleTool {
     let key = call.name.to_ascii_lowercase();
     let exit_failed = call.metadata.get("exit").and_then(Value::as_i64).is_some_and(|code| code != 0);
@@ -514,8 +467,6 @@ fn tool_row(call: &Call<'_>) -> BundleTool {
         "shell" | "bash" => ("bash".to_owned(), call.input.clone(), output),
         "read" => ("read".to_owned(), with_file(call.input), output),
         "edit" | "multiedit" => {
-            // OpenCode keeps the edit's diff beside it; the diff is what the
-            // person saw.
             let diff = call.metadata.get("diff").and_then(Value::as_str).filter(|diff| !diff.is_empty());
             ("edit".to_owned(), with_file(call.input), diff.map(str::to_owned).or(output))
         }
@@ -536,7 +487,6 @@ fn tool_row(call: &Call<'_>) -> BundleTool {
     BundleTool { call_id: call.id.to_owned(), name, input, output, status }
 }
 
-/// 1.x part types that are OpenCode's own bookkeeping.
 const V1_BOOKKEEPING: &[&str] = &["step-start", "step-finish", "snapshot", "patch", "agent", "retry", "subtask"];
 
 fn read_v1(conn: &Connection, session: &str, reading: &mut Reading) -> rusqlite::Result<()> {
@@ -553,8 +503,6 @@ fn read_v1(conn: &Connection, session: &str, reading: &mut Reading) -> rusqlite:
         };
         let role = str_at(&message, "/role").unwrap_or("");
         let summary = message.get("summary").and_then(Value::as_bool) == Some(true);
-        // A compaction's summary may run on another model; the chat's is
-        // the one its replies used.
         if role == "assistant" && !summary {
             reading.note_model(str_at(&message, "/providerID"), str_at(&message, "/modelID"), str_at(&message, "/variant"));
         }
@@ -588,8 +536,6 @@ fn v1_user(id: &str, at: Option<String>, parts: &[(String, Value)], reading: &mu
     let mut compacted = false;
     for (_, part) in parts {
         match part.get("type").and_then(Value::as_str).unwrap_or("") {
-            // OpenCode's own words in the user's turn (file contents it read
-            // in, reminders) are not what the person typed.
             "text" if part.get("synthetic").and_then(Value::as_bool) == Some(true) => {}
             "text" => text.extend(part.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty())),
             "file" => {
@@ -626,7 +572,6 @@ fn v1_user(id: &str, at: Option<String>, parts: &[(String, Value)], reading: &mu
     }
 }
 
-/// The summary a 1.x compaction wrote: the text of the compaction point.
 fn v1_summary(id: &str, at: Option<String>, parts: &[(String, Value)], reading: &mut Reading) {
     let summary = parts
         .iter()

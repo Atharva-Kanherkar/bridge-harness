@@ -177,10 +177,8 @@ describe("worker launch failures", () => {
     expect(humanizeLaunchFailure("Could not create worktree: fatal: bad ref\n  at git worktree add")).toEqual({
       summary: "Could not create worktree: fatal: bad ref",
     });
-    // Ordinary words that happen to be harness ids elsewhere stay as written.
     expect(humanizeLaunchFailure("the cursor moved").summary).toBe("The cursor moved");
     expect(humanizeLaunchFailure("").summary).toBe("");
-    // Literal wire values in backticks are what the agent must write: untouched.
     expect(humanizeLaunchFailure("unknown variant `none`, expected one of `read_only`, `shared` for codex").summary)
       .toBe("Unknown variant `none`, expected one of `read_only`, `shared` for Codex");
   });

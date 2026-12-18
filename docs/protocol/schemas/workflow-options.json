@@ -3,10 +3,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "WorkBriefingModel": {
-      "description": "One model a briefing could run on, as Settings offers it.",
       "properties": {
         "defaultForBriefing": {
-          "description": "Whether this is the model a briefing defaults to on this harness.",
           "type": "boolean"
         },
         "id": {
@@ -16,7 +14,6 @@
           "type": "string"
         },
         "tier": {
-          "description": "The capability tier, `fast` being the cheapest capable one.",
           "type": "string"
         }
       },
@@ -29,17 +26,14 @@
       "type": "object"
     },
     "WorkflowHarnessOption": {
-      "description": "What a harness may do as a workflow runner.",
       "properties": {
         "available": {
           "type": "boolean"
         },
         "connectorsAllowed": {
-          "description": "Connector grants, and runs with no built-in tools, need an adapter that can enforce exact tool identities.",
           "type": "boolean"
         },
         "connectorsReason": {
-          "description": "The gate's own reason when it refused.",
           "type": [
             "string",
             "null"
@@ -64,7 +58,6 @@
           "type": "array"
         },
         "worktreeAllowed": {
-          "description": "Project worktree jobs with no connector grants.",
           "type": "boolean"
         }
       },
@@ -79,17 +72,14 @@
       "type": "object"
     },
     "WorkflowServerOption": {
-      "description": "A connector server the harness's own configuration holds.",
       "properties": {
         "connected": {
-          "description": "`None` when the harness did not report health for it.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "family": {
-          "description": "`slack`, `gmail`, `github`, `linear`, `notion`, or `unknown`.",
           "type": "string"
         },
         "id": {
@@ -106,7 +96,6 @@
   "properties": {
     "connectorsError": {
       "default": null,
-      "description": "Why `servers` may be incomplete: Bridge could not ask Claude just now.",
       "type": [
         "string",
         "null"

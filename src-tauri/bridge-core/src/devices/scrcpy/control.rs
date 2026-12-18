@@ -1,12 +1,7 @@
-//! scrcpy v2.4 control messages (`app/src/control_msg.c`), big-endian.
-
 use crate::devices::ScreenSize;
 
-/// POINTER_ID_GENERIC_FINGER: injected as a touchscreen finger.
 const GENERIC_FINGER: i64 = -2;
-/// The official client's limit for one inject-text message.
 const TEXT_MAX_BYTES: usize = 300;
-/// The server's 256 KiB buffer minus the header.
 pub const CLIPBOARD_MAX_BYTES: usize = (1 << 18) - 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,21 +21,19 @@ pub fn touch(action: Touch, (x, y): (i32, i32), screen: ScreenSize) -> Vec<u8> {
     message.extend(side(screen.width));
     message.extend(side(screen.height));
     message.extend(if pressed { u16::MAX } else { 0 }.to_be_bytes());
-    message.extend(1u32.to_be_bytes()); // the primary button
+    message.extend(1u32.to_be_bytes());
     message.extend(u32::from(pressed).to_be_bytes());
     message
 }
 
-/// One key going down or up.
 pub fn key(down: bool, keycode: i32, meta: i32) -> Vec<u8> {
     let mut message = vec![0, u8::from(!down)];
     message.extend(keycode.to_be_bytes());
-    message.extend(0i32.to_be_bytes()); // repeat
+    message.extend(0i32.to_be_bytes());
     message.extend(meta.to_be_bytes());
     message
 }
 
-/// Typed text, split between characters to fit the message limit.
 pub fn text(text: &str) -> Vec<Vec<u8>> {
     let mut chunks: Vec<String> = Vec::new();
     for character in text.chars() {
@@ -52,12 +45,10 @@ pub fn text(text: &str) -> Vec<Vec<u8>> {
     chunks.iter().map(|chunk| [&[1][..], &(chunk.len() as u32).to_be_bytes(), chunk.as_bytes()].concat()).collect()
 }
 
-/// Put text on the device clipboard and press paste. `None` when too long.
 pub fn paste(text: &str) -> Option<Vec<u8>> {
     if text.len() > CLIPBOARD_MAX_BYTES {
         return None;
     }
-    // Sequence 0 asks for no acknowledgement.
     Some([&[9][..], &0u64.to_be_bytes(), &[1], &(text.len() as u32).to_be_bytes(), text.as_bytes()].concat())
 }
 

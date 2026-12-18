@@ -1,18 +1,3 @@
-//! The memory tools, core side: `memory_search` and `memory_propose`.
-//!
-//! They ride the chat-tools listener the notes tools use (same per-chat HMAC
-//! token, same `bridge` MCP server), so a call proves which chat it speaks for
-//! and every harness that loads the `bridge` server gets them. Before these
-//! existed an agent that wanted to remember a rule had nowhere to put it but a
-//! Bridge Note or a skill file, and neither reaches another chat's packet.
-//!
-//! `memory_propose` writes a proposal and nothing else. It runs the gate an
-//! extraction candidate runs (body cap, secret interception, kind vocabulary,
-//! duplicate refusal, the scope budget) and lands `proposed` /
-//! `agent_proposal`. The agent cannot set a status, scope, provenance,
-//! interval, or expiry, and no mode activates an agent proposal on its own: a
-//! person approves it or it expires.
-
 use bridge_protocol::messages::{MemoryRecord, ACCOUNT_MEMORY_SCOPE};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
@@ -25,37 +10,23 @@ pub const SEARCH: &str = "memory_search";
 pub const PROPOSE: &str = "memory_propose";
 pub const READ_TOOLS: [&str; 1] = [SEARCH];
 pub const WRITE_TOOLS: [&str; 1] = [PROPOSE];
-/// Proposals one chat may write. A chat that wants more is mistaking memory
-/// for a notebook; the person reviews every one of them.
 pub const MAX_AGENT_PROPOSALS_PER_SESSION: i64 = 5;
 const MAX_SEARCH_RESULTS: u32 = 20;
 const MAX_RATIONALE_CHARS: usize = 500;
 
-/// One line for the session-context frame of a chat that has the memory
-/// tools. Tool descriptions alone lost to other connected memory servers about
-/// half the time in the live eval: an agent searching its deferred tools for
-/// "memory" found several and picked one. The frame is in the conversation, so
-/// the agent reads it before it searches.
 pub const SESSION_GUIDANCE: &str = "Bridge memory: memory_search recalls and memory_propose remembers, across every chat, agent and harness in Bridge, and nothing else reaches all of them. When the person asks what you remember, or asks you to remember something for later chats, use these two tools, not another memory tool and not a note. When an answer depends on the person's own past (what they did, own, said or decided before) and the memory packet does not settle it, search before answering: the packet is only the top of what Bridge remembers. Memory keeps short claims, not whole chats, so when it lacks a detail, or the answer counts or adds up things across chats, also search past chats with chats_search.";
 
-/// Harnesses whose adapter attaches the `bridge` MCP server to a chat.
 const HARNESSES_WITH_BRIDGE_TOOLS: [&str; 3] = ["claude", "codex", "opencode"];
 
-/// Whether a launch should carry [`SESSION_GUIDANCE`]: a top-level chat, on a
-/// harness that attaches the `bridge` server, in a host that serves the
-/// chat-tools route. A frame never names tools the chat will not have.
 pub fn guidance_applies(harness: &str, top_level_chat: bool, tools_served: bool) -> bool {
     top_level_chat && tools_served && HARNESSES_WITH_BRIDGE_TOOLS.contains(&harness)
 }
 
-/// Whether `session_id` will be able to call `memory_search`: the same test
-/// [`SESSION_GUIDANCE`] and the packet's clipping both depend on.
 pub fn has_memory_search(db: &Connection, session_id: &str) -> bool {
     let served = crate::notes::tool::listener_url().is_some() && crate::mcp_apps::helper_binary().is_some();
     session_has_memory_search(db, session_id, served)
 }
 
-/// [`has_memory_search`] with whether this host serves the chat tools given.
 pub(crate) fn session_has_memory_search(db: &Connection, session_id: &str, tools_served: bool) -> bool {
     let Ok(harness) = db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0)) else {
         return false;
@@ -64,13 +35,10 @@ pub(crate) fn session_has_memory_search(db: &Connection, session_id: &str, tools
     memory_tools_reach(db, &harness, top_level, tools_served)
 }
 
-/// [`guidance_applies`], and the Memory app is on: with it off the chat gets
-/// no memory tools, so it must not be told about them either.
 fn memory_tools_reach(db: &Connection, harness: &str, top_level_chat: bool, tools_served: bool) -> bool {
     guidance_applies(harness, top_level_chat, tools_served) && crate::apps::registry::is_enabled(db, "memory").unwrap_or(true)
 }
 
-/// [`SESSION_GUIDANCE`] for `session_id` when it applies.
 pub fn session_guidance(db: &Connection, session_id: &str) -> Option<&'static str> {
     has_memory_search(db, session_id).then_some(SESSION_GUIDANCE)
 }
@@ -80,14 +48,10 @@ pub fn session_guidance(db: &Connection, session_id: &str) -> Option<&'static st
 struct SearchArgs {
     query: String,
     limit: Option<u32>,
-    /// Records to skip. Absent is 0, and null is refused like any other value
-    /// that is not a non-negative integer.
     #[serde(default)]
     offset: u64,
 }
 
-/// Exactly the three fields the tool offers. A `status`, `scope`,
-/// `provenance` or anything else makes the call invalid rather than honored.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProposeArgs {
@@ -111,22 +75,16 @@ fn summary(record: &MemoryRecord) -> Value {
         "body": record.body,
         "status": record.status,
         "provenance": record.provenance,
-        // When Bridge learned it: what makes "when did I" and "what is my
-        // latest" answerable, and tells an old claim from its correction.
         "since": record.valid_from.get(..10).unwrap_or(&record.valid_from),
     })
 }
 
-/// What one memory tool call did. `changed` says whether the ledger moved,
-/// so the host can tell the UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub result: Value,
     pub changed: bool,
 }
 
-/// Run one memory tool for `session_id`. `may_propose` is the chat's write
-/// access: top-level chats may propose, every session may search.
 pub fn run(
     db: &Connection,
     session_id: &str,
@@ -173,7 +131,6 @@ fn proposals_by(db: &Connection, session_id: &str) -> Result<i64, ToolError> {
 
 fn propose(db: &Connection, session_id: &str, args: &Value) -> Result<Outcome, ToolError> {
     let internal = |error: BridgeError| refused(500, error.to_string());
-    // An incognito chat leaves nothing behind, so it proposes nothing.
     if crate::incognito::stored_is_incognito(db, session_id).map_err(internal)? {
         return Err(refused(
             403,
@@ -331,8 +288,6 @@ mod tests {
 
     #[test]
     fn a_credential_in_the_rationale_alone_is_refused() {
-        // Killed a surviving mutant: with the secret check's `||` turned into
-        // `&&`, a clean body let a credential in the rationale through.
         let (_dir, db) = tools_db();
         let args = json!({"body": "Deploys only from the release branch", "kind": "constraint", "rationale": "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH to deploy"});
         assert_eq!(run(&db, "chat", true, PROPOSE, &args).unwrap_err().status, 400);
@@ -442,8 +397,6 @@ mod tests {
         assert_eq!(run(&db, "chat", true, "memory_forget", &json!({})).unwrap_err().status, 404);
     }
 
-    /// What the `bridge` server sends for `result`: the forwarded reply,
-    /// through the limiter with `ceiling` for `memory_search`.
     fn bounded(ceiling: usize, args: &Value, result: Value) -> Value {
         use crate::tool_limit::{bound_reply_within, limit_of, Limit};
         let class = limit_of(SEARCH).unwrap().class;
@@ -459,7 +412,6 @@ mod tests {
         let (_dir, db) = tools_db();
         let topics = ["kiwi", "mango", "plum", "pear", "fig", "lime", "date", "yuzu", "guava", "lychee", "quince", "melon", "papaya", "cherry", "apricot", "peach", "grape", "lemon"];
         for (index, topic) in topics.iter().enumerate() {
-            // Two lengths, so the rank of the search has ties to break.
             let filler = if index % 2 == 0 { "short" } else { "a much longer clause about the orchard rows and the harvest" };
             memory_ledger::save(&db, &format!("Deploy notes for the {topic} service: {filler}. {}", "Keep the rollout steps. ".repeat(8)), Some("fact"), None).unwrap();
         }

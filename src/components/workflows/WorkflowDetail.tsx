@@ -24,11 +24,8 @@ export type WorkflowDetailProps = {
   onEdit: () => void;
   onDelete: () => void;
   onOpenRun: (run: WorkflowRun) => void;
-  /** "Copy to personal", offered on a shared workflow. */
   onCopy?: () => void;
-  /** "Share with team", offered on a personal workflow when the person is in a team. */
   onShare?: () => void;
-  /** Take back one of the person's own "always allow" grants. */
   onRevoke?: (toolIdentity: string) => void;
 };
 
@@ -38,7 +35,6 @@ function duration(run: WorkflowRun): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-/** How a run started, when it was not its schedule: "Dry run", "Catch-up", the event. */
 function runTriggerLabel(run: WorkflowRun): string | null {
   if (run.triggerKind === "catch_up") return "Catch-up";
   if (run.triggerKind === "manual") return run.dryRun ? "Dry run" : "Run now";
@@ -46,10 +42,8 @@ function runTriggerLabel(run: WorkflowRun): string | null {
   return null;
 }
 
-/** Approval and "always allow" are per person; an older daemon sends neither field. */
 const approvedByMe = (workflow: Workflow) => workflow.approvedByMe ?? workflow.approved;
 
-/** "GitHub · Read", "Notion · Ask before writing", "Slack · Read, ask before writing". */
 export function grantLine(grant: WorkflowGrant): string {
   const server = grant.server.replace(/^claude\.ai /, "");
   const asks = grant.write === "ask";
@@ -58,7 +52,6 @@ export function grantLine(grant: WorkflowGrant): string {
   return `${server} · ${grant.read ? "Read" : "No access"}`;
 }
 
-/** A step's heading and body: the first line names it when the instructions have more than one. */
 export function stepText(instructions: string, index: number): { title: string; body: string } {
   const [first, ...rest] = instructions.split("\n");
   const body = rest.join("\n").trim();
@@ -66,11 +59,6 @@ export function stepText(instructions: string, index: number): { title: string; 
   return { title: `Step ${index + 1}`, body: instructions.trim() };
 }
 
-/**
- * The details toolbar's actions: Dry run, Run now (or Approve first), and the
- * More menu with the rarer ones. A shared workflow is the team's: approving it
- * is for you only, and a member who cannot write it copies it to change it.
- */
 export function WorkflowDetailActions({ workflow, busy, onRun, onToggle, onApprove, onEdit, onDelete, onCopy, onShare }: WorkflowDetailProps) {
   const approved = approvedByMe(workflow);
   const shared = Boolean(workflow.owner);
@@ -89,13 +77,11 @@ export function WorkflowDetailActions({ workflow, busy, onRun, onToggle, onAppro
   </>;
 }
 
-/** The details page under the toolbar: the steps and recent runs, and what the workflow may use. */
 export function WorkflowDetail({ workflow, runs, projects, nextRunAt, estimatedCost, busy, onOpenRun, onRevoke }: WorkflowDetailProps) {
   const definition = workflow.definition;
   const project = definition.projectId ? projects.find(candidate => candidate.id === definition.projectId)?.name ?? "missing project" : "No project";
   const now = useNow(60_000);
   const approved = approvedByMe(workflow);
-  // Only the person's own grants: a definition's `alwaysAllow` never decides anything.
   const alwaysAllowed = workflow.myAlwaysAllow ?? [];
   const shared = Boolean(workflow.owner);
   const readOnly = workflow.readOnly === true;
@@ -199,7 +185,6 @@ export function WorkflowDetail({ workflow, runs, projects, nextRunAt, estimatedC
   </div>;
 }
 
-/** One fact in the side column: a labelled glyph over its value. */
 function Fact({ icon: Icon, label, children }: { icon: LucideIcon; label: string; children: ReactNode }) {
   return <section aria-label={label} className="mb-7 text-ui text-foreground last:mb-0">
     <h3 className="mb-2 flex items-center gap-2 text-meta font-normal text-foreground/68"><Icon size={15} strokeWidth={1.6} aria-hidden="true"/>{label}</h3>

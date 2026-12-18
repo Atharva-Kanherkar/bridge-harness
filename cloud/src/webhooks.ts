@@ -4,18 +4,6 @@ import type { Env } from "./env";
 import { badRequest, HttpError, json } from "./http";
 import { readBody } from "./validate";
 
-/**
- * `POST /v1/webhooks/workos`: WorkOS tells Bridge Cloud what a company's
- * directory, SSO connection and domains did. Nothing here trusts the body
- * until its signature checks out against `WORKOS_WEBHOOK_SECRET`.
- *
- * Every handled event writes one audit row whose id comes from the event id,
- * in the same D1 batch as the event's effects. D1 runs a batch as one
- * transaction, so a repeat delivery fails on that primary key and changes
- * nothing, and a crash part way records nothing.
- */
-
-/** WorkOS's SDKs accept a signature up to about this old; so does Bridge. */
 export const WEBHOOK_TOLERANCE_MS = 5 * 60 * 1000;
 export const MAX_WEBHOOK_BYTES = 1024 * 1024;
 
@@ -29,7 +17,6 @@ export interface WorkosEvent {
   id: string;
   event: string;
   data: Record<string, unknown>;
-  /** The event's own time, used to ignore an older event that arrives late. */
   created_at: string | null;
 }
 
@@ -41,11 +28,6 @@ function hexBytes(hex: string): Uint8Array {
   return out;
 }
 
-/**
- * `WorkOS-Signature: t=<ms>, v1=<hex HMAC-SHA256 of "<t>.<body>">`. The MAC
- * is checked with `crypto.subtle.verify`, which compares in constant time,
- * and before the timestamp, so only an authentic delivery learns it is stale.
- */
 export async function verifySignature(
   header: string | null,
   body: Uint8Array,
@@ -107,12 +89,6 @@ function storeFor(env: Env, ownerId: string) {
   return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(ownerId));
 }
 
-/**
- * What an event left to do outside D1: wiping the records of owners it
- * deleted and the paired phones of people it offboarded. Each wipe is
- * idempotent, so a repeat delivery runs them again from the audit row and
- * finishes what a failed first try started.
- */
 async function finish(env: Env, wipeOwnerIds: string[], wipePersonIds: string[], now: string): Promise<void> {
   for (const ownerId of wipeOwnerIds) await storeFor(env, ownerId).wipe(now);
   for (const personId of wipePersonIds) await hubForPerson(env, personId).wipe();
@@ -185,7 +161,6 @@ export async function workosWebhook(ctx: PublicContext): Promise<Response> {
   try {
     await ctx.env.DB.batch([markerStatement(ctx.env, event, plan, now), ...plan.statements]);
   } catch (error) {
-    // Another delivery of the same event won the race: it is handled.
     const raced = await findMarker(ctx.env, event.id);
     if (!raced) throw error;
     await finishFromMarker(ctx.env, raced, now);

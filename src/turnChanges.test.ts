@@ -53,13 +53,11 @@ describe("turnChangesByTurn", () => {
       ["src/policy.rs", "M"],
       ["src/unknown.rs", "M"],
     ]);
-    // Counts come off the patch when the call left them out.
     expect([turn.files[0].additions, turn.files[0].deletions]).toEqual([2, 0]);
     expect([turn.files[1].additions, turn.files[1].deletions]).toEqual([2, 1]);
   });
 
   it("reads a creation over a file the chat already saw as a rewrite", () => {
-    // Claude reports every Write as a creation, existing file or not.
     const rewrite = "--- /dev/null\n+++ b/src/policy.rs\n@@ -0,0 +1,1 @@\n+fn a() {}";
     const turns = turnChangesByTurn(items([
       ask("look"),
@@ -73,7 +71,6 @@ describe("turnChangesByTurn", () => {
     expect(turns.get(1)).toBeUndefined();
     expect(turns.get(2)!.files.map(file => [file.path, file.mark])).toEqual([
       ["src/policy.rs", "M"],
-      // Created this turn stays created through a later edit in the same turn.
       ["src/fresh.rs", "A"],
     ]);
   });
@@ -83,7 +80,6 @@ describe("turnChangesByTurn", () => {
       ask("go"),
       read("src/a.rs"),
       edit("src/b.rs", { additions: 4, deletions: 0 }, { status: "failed" }),
-      // Codex's turn diff: the whole turn again, with no file of its own.
       event("diff.updated", { itemId: null, data: { turnId: "t1", diff: "diff --git a/src/c.rs b/src/c.rs\n--- a/src/c.rs\n+++ b/src/c.rs\n@@ -1 +1 @@\n-a\n+b" } }),
       edit("src/c.rs", { additions: 1, deletions: 1 }),
     ]));
@@ -171,7 +167,6 @@ describe("patchBody", () => {
   it("drops the file headers ahead of the first hunk and keeps everything else", () => {
     expect(patchBody(CREATE)).toBe("@@ -0,0 +1,2 @@\n+# Retry\n+budget");
     expect(patchBody("diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b")).toBe("@@ -1 +1 @@\n-a\n+b");
-    // Prose ahead of a fragment is not a header; leave the patch alone.
     expect(patchBody("Success\n@@ -1 +1 @@\n-a\n+b")).toBe("Success\n@@ -1 +1 @@\n-a\n+b");
     expect(patchBody("@@ -1 +1 @@\n-a\n+b")).toBe("@@ -1 +1 @@\n-a\n+b");
   });
@@ -277,7 +272,6 @@ describe("describeTurnEnds", () => {
   it("omits every part of the caption it does not know", () => {
     const list = items([ask("hi", { createdAt: "now" }), reply("Hello.", { createdAt: "now" })]);
     const ends = describeTurnEnds(groupItems(list), list, {});
-    // No timestamp, no tool work, no model: nothing to say and nothing changed.
     expect(ends.size).toBe(0);
     const withModel = describeTurnEnds(groupItems(list), list, { sessionModel: "gpt-5.6-luna" });
     expect([...withModel.values()].map(end => [end.line, end.changes])).toEqual([["GPT Luna", null]]);
@@ -297,8 +291,6 @@ describe("describeTurnEnds", () => {
     expect(keys.has(2)).toBe(false);
   });
 
-  // Contract: testing/feat-composer-shell-mode.md. A `!` run after a turn is
-  // the person's, so the turn's card and caption stay on the agent's last row.
   it("never ends a turn on a command the person ran after it", () => {
     const shell = { type: "commandExecution", command: "git status", origin: "person" };
     const list = items([
@@ -317,14 +309,12 @@ describe("describeTurnEnds", () => {
     expect(end.line).not.toMatch(/10m/);
   });
 
-  // Contract: testing/feat-tool-calls-in-chat.md, T8.
   it("closes a turn with no row left under the person's message, only when asked to", () => {
     const list = items([ask("Rename it"), edit("src/a.rs", { additions: 1, deletions: 1 }), ask("only a question"), ask("again"), edit("src/b.rs", { additions: 2, deletions: 0 })]);
     const messages = groupItems(list.filter(item => item.type === "message"));
     expect(describeTurnEnds(messages, list, {}).size).toBe(0);
     const ends = describeTurnEnds(messages, list, { underPrompt: true });
     expect([...ends].map(([key, end]) => [key, end.changes?.files.map(file => file.path)])).toEqual([[messages[0].key, ["src/a.rs"]], [messages[2].key, ["src/b.rs"]]]);
-    // The turn still running has no end, and a turn with a row of its own keeps it there.
     expect([...describeTurnEnds(messages, list, { underPrompt: true, liveTurn: 3 }).keys()]).toEqual([messages[0].key]);
     const whole = groupItems(list);
     expect([...describeTurnEnds(whole, list, { underPrompt: true }).keys()]).toEqual([...describeTurnEnds(whole, list, {}).keys()]);

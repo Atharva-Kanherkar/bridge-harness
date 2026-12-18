@@ -5,22 +5,11 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { useLook } from "@/components/ui/look";
 
-// Where Bridge's notices go.
-//
-// In a chat they float in the top right corner. An app screen has its actions
-// there, so its notices take a row of their own under the toolbar and push the
-// page down: nothing sits under them. The cards are one React tree in both
-// places (a portal into an element that moves), so going from a chat to an app
-// never restarts a notice's timer.
-
-/** Notices an app screen shows before the rest fold into a count. */
 export const NOTICES_SHOWN = 2;
 
 type Tray = { register: (id: string, node: HTMLElement) => () => void; folded: (id: string) => boolean };
 const TrayContext = createContext<Tray | null>(null);
 
-/** A notice's place in the tray. `folded`: waiting behind the count, so it is
- *  not drawn and its timer has not started. */
 export function useNoticePlace<T extends HTMLElement>(): { ref: RefObject<T>; folded: boolean } {
   const tray = useContext(TrayContext);
   const ref = useRef<T>(null);
@@ -30,7 +19,6 @@ export function useNoticePlace<T extends HTMLElement>(): { ref: RefObject<T>; fo
   return { ref, folded: tray?.folded(id) ?? false };
 }
 
-/** The element the notices are drawn into. It outlives every screen. */
 export function useNoticeHost(): HTMLElement {
   const [host] = useState(() => {
     const element = document.createElement("div");

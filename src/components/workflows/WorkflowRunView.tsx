@@ -20,24 +20,20 @@ import { useNow } from "../../useNow";
 
 const TRIGGER_LABEL: Record<WorkflowRun["triggerKind"], string> = { manual: "Run now", schedule: "schedule", catch_up: "catch-up", event: "event" };
 
-/** Where a person signs a claude.ai connector back in. */
 export const CLAUDE_CONNECTORS_URL = "https://claude.ai/settings/connectors";
 
-/** What a queued run is waiting for, in words. */
 export function queuedLine(position: number | null | undefined): string {
   return position ? `Waiting for a free slot: ${ordinal(position)} in line.` : "Waiting for a free slot.";
 }
 
 type Step = { key: string; icon: "ok" | "denied" | "ask" | "say" | "wait"; title: string; detail: string; identity?: string; pending?: AgentEvent };
 
-/** `mcp__claude_ai_Slack__slack_send_message` reads as `Slack · slack_send_message`. */
 export function toolLabel(identity: string): string {
   const match = /^mcp__(.+?)__(.+)$/.exec(identity);
   if (!match) return identity;
   return `${match[1].replace(/^claude_ai_/, "").replace(/_/g, " ")} · ${match[2]}`;
 }
 
-/** What Bridge or the person decided about a write, in words. */
 function decisionText(resolution: Record<string, unknown>): string {
   const byWorkflow = resolution.resolvedBy === "workflow";
   const reason = typeof resolution.reason === "string" ? resolution.reason : "";
@@ -46,16 +42,10 @@ function decisionText(resolution: Record<string, unknown>): string {
   return byWorkflow ? reason || "declined by Bridge" : "declined by you";
 }
 
-/** The agent's text without the machine-read result block: the summary shows it. */
 function withoutResultBlock(text: string): string {
   return text.replace(/\n?```workflow-result[\s\S]*?```/g, "").trim();
 }
 
-/**
- * The run's transcript, reduced to what a person reviewing it needs: one row
- * per tool call (its events share an `itemId`), saying what was decided and
- * whether it ran, and what the agent said.
- */
 export function runSteps(events: AgentEvent[], active = true): Step[] {
   const resolutions = new Map<number, Record<string, unknown>>();
   for (const event of events) {
@@ -108,17 +98,9 @@ export function runSteps(events: AgentEvent[], active = true): Step[] {
   });
 }
 
-/** The most events one replay call returns. */
 const REPLAY_PAGE = 1000;
-/** A ceiling on pages, so a cursor that stops moving cannot loop forever. */
 const MAX_REPLAY_PAGES = 50;
 
-/**
- * Every durable event of a run, oldest first. A long run outgrows one page
- * (a call is several events), and its pending approval and last message are
- * at the end, so a run read only from its first page could never be answered
- * here.
- */
 export async function allSessionEvents(sessionId: string): Promise<AgentEvent[]> {
   const events: AgentEvent[] = [];
   let after = 0;
@@ -140,13 +122,10 @@ const STEP_GLYPH: Record<Step["icon"], { icon: LucideIcon; tint: string }> = {
   wait: { icon: Circle, tint: "text-foreground/50" },
 };
 
-/** A run's name: when it started. */
 export const runTitle = (run: WorkflowRun) => `Run · ${new Date(run.startedAt ?? run.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
 
-/** One row of a multi-step run's step list. */
 export type RunStepRow = { index: number; agent: string; status: string; summary: string | null; sessionId: string | null };
 
-/** Every step of a run, started or not, for its step list. */
 export function runStepRows(workflow: Workflow, run: WorkflowRun): RunStepRow[] {
   const started = run.steps ?? [];
   const count = Math.max(workflow.definition.steps.length, started.length);
@@ -158,27 +137,18 @@ export function runStepRows(workflow: Workflow, run: WorkflowRun): RunStepRow[] 
   });
 }
 
-/**
- * One run, read like a page: how it stands, what it found, its steps, and
- * every call it made. Its actions go in the screen's toolbar (`toolbar`), or
- * beside the title where there is none.
- */
 export function WorkflowRunView({ workflow, run, toolbar, onContinue, queuePosition = null, removed = false }: {
   workflow: Workflow;
   run: WorkflowRun;
   toolbar?: HTMLElement | null;
   onContinue: (result: ForkSessionResult) => void;
-  /** Its place in line, when it waits for a free slot. */
   queuePosition?: number | null;
-  /** The workflow, and so this run, is no longer on this Mac: what is shown
-   *  is the last the run was sent, and nothing can act on it. */
   removed?: boolean;
 }) {
   const [loaded, setLoaded] = useState<{ sessionId: string; events: AgentEvent[] } | null>(null);
   const request = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The step a person chose to read; otherwise the current or last one.
   const [chosen, setChosen] = useState<string | null>(null);
   const active = !removed && ACTIVE_RUN_STATUSES.includes(run.status);
   const sessionId = chosen ?? run.sessionId;
@@ -255,8 +225,6 @@ export function WorkflowRunView({ workflow, run, toolbar, onContinue, queuePosit
           : run.event.title}</p></Note>}
       {removed && <Note role="status">This workflow is no longer on this Mac, so this run cannot go on or be continued.</Note>}
       {!removed && run.status === "queued" && !run.sessionId && <Note><p>{queuedLine(queuePosition)}</p><p className="mt-0.5 text-meta text-foreground/65">At most a few workflows run at once, so your plan is not spent in one burst. Change it in Workflow settings.</p></Note>}
-      {/* A shared run that could not confirm the person is still in the team:
-          one plain line, with core's reason (signed out, offline) under it. */}
       {run.failureCode === "membership_unconfirmed" ? <Note><p>{membershipFailureText(workflow.owner)}</p>
         {run.summary && <p className="mt-1 text-meta text-foreground/65">{run.summary}</p>}</Note>
       : run.summary && <div className="pt-1 pb-2"><p className="text-body leading-relaxed whitespace-pre-wrap text-foreground/85 wrap-anywhere">{run.summary}</p>{run.failureCode && <p className="mt-1.5 font-mono text-meta text-foreground/65">{run.failureCode}</p>}
@@ -299,8 +267,6 @@ export function WorkflowRunView({ workflow, run, toolbar, onContinue, queuePosit
         <div className="min-w-0 flex-1">
           <p className={cn("text-ui wrap-anywhere text-foreground", step.icon === "say" ? "font-medium" : "font-mono text-meta leading-5")}>{step.title}</p>
           {step.icon === "say"
-            // What the agent said reads as it would in a chat. It may quote
-            // event text written by others, so no rich fences.
             ? <div className="mt-1 text-ui break-words text-foreground/75 [&_.md]:text-ui!"><Markdown text={step.detail} richFences={false}/></div>
             : <p className="mt-0.5 text-meta whitespace-pre-wrap break-words text-foreground/65">{step.detail}</p>}
           {step.pending && !removed && <div className="mt-3 flex flex-wrap gap-1.5">

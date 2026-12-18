@@ -1,7 +1,3 @@
-// Playbooks (Team Dashboard 16) through the Worker: who may write, propose,
-// publish, dismiss, withdraw and retire; what publishing a rule writes on the
-// target owner; the locks, the policy, the duplicates and the audit rows.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { OrgTelemetry } from "../src/org-telemetry";
@@ -74,7 +70,6 @@ const list = (org: Org, who: Person, status = "candidates") =>
 const mine = (org: Org, who: Person) =>
   callJson<{ proposals: PlaybookBody[]; active: PlaybookBody[] }>(`/v1/organizations/${org.id}/playbooks/mine`, as(who));
 
-/** Acme, with Tess and Max in team A, Bea in team B, and an outsider. */
 async function world() {
   const org = await organization();
   const tess = await person("tess");
@@ -84,7 +79,6 @@ async function world() {
   await join(org, tess, org.teamA);
   await join(org, max, org.teamA);
   await join(org, bea, org.teamB);
-  // The fixture's team admin administers team A; make them a plain member there too, as the fixture does.
   const outsider = await person("outsider");
   return { org, tess, max, bea, outsider };
 }
@@ -117,7 +111,6 @@ describe("writing a playbook by hand", () => {
     expect(record.locked).toBe(true);
     expect(record.payload).toMatchObject({ kind: "code_prefer", body: playbook.text, status: "active", provenance: "team_playbook", pinned: false });
 
-    // A team admin cannot change it either: it is locked.
     const overwrite = await push(org.teamAdmin, [{ collection: "taste_rule", id: playbook.playbook_id, scope_key: "account", schema_version: 1, payload: { body: "x" }, base_rev: 3, deleted: false }], org.teamA);
     expect(overwrite.body.results[0]).toMatchObject({ status: "refused", reason: "locked" });
   });
@@ -127,9 +120,7 @@ describe("writing a playbook by hand", () => {
     const own = await write(org, org.teamAdmin, { ...rule(org.teamA), publish: true });
     expect(own.status).toBe(201);
     expect(own.body.playbook.required).toBe(false);
-    // Team B is visible to nobody but its members and the org admins: 404.
     expect((await write(org, org.teamAdmin, rule(org.teamB, { text: "Another" }))).status).toBe(404);
-    // The organization is visible to every member, but only admins write it: 403.
     const orgWide = await write(org, org.teamAdmin, rule(org.ownerId, { text: "Org wide" }));
     expect(orgWide.status).toBe(403);
     expect(orgWide.body.error).toBe("role_required");
@@ -198,7 +189,6 @@ describe("member proposals", () => {
     const id = proposed.body.playbook.playbook_id;
     expect(proposed.body.playbook).toMatchObject({ status: "candidate", source: "member", author_person_id: tess.sub });
 
-    // The proposer cannot publish their own.
     const self = await act(org, tess, id, "publish");
     expect(self.status).toBe(403);
     expect(self.body.error).toBe("role_required");
@@ -227,7 +217,6 @@ describe("member proposals", () => {
     const orgWide = await propose(org, bea, rule(org.ownerId, { text: "Write commit messages in the imperative." }));
     expect(orgWide.status).toBe(201);
     expect(orgWide.body.playbook.target_kind).toBe("org");
-    // A team admin cannot decide an org-wide one; an org admin can.
     expect((await act(org, org.teamAdmin, orgWide.body.playbook.playbook_id, "publish")).status).toBe(403);
     expect((await act(org, org.admin, orgWide.body.playbook.playbook_id, "publish")).status).toBe(200);
   });
@@ -328,7 +317,6 @@ describe("the queue and what reaches people", () => {
     const record = (await pull(tess, "", org.teamA)).body.records.find((item) => item.id === id);
     expect(record?.deleted).toBe(true);
     expect((await act(org, org.teamAdmin, id, "retire")).status).toBe(409);
-    // The same rule can be written again once the first is retired.
     expect((await write(org, org.admin, { ...rule(org.teamA), publish: true })).status).toBe(201);
   });
 
@@ -346,7 +334,6 @@ describe("the queue and what reaches people", () => {
 
 const storeOf = (orgId: string) => env.ORG_TELEMETRY.get(env.ORG_TELEMETRY.idFromName(orgId));
 
-/** A session of `person` in the organization's store. */
 async function session(org: Org, personId: string, sessionId: string): Promise<void> {
   await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
     const at = new Date().toISOString();
@@ -383,7 +370,6 @@ describe("races, refused requests and what a member is shown", () => {
     expect(record.payload?.body).toBe(winner.body.playbook.text);
     const active = (await list(org, org.admin, "active")).body.playbooks.find((item) => item.playbook_id === id);
     expect(active?.text).toBe(winner.body.playbook.text);
-    // A dismiss after the publish finished is refused as decided, not busy.
     expect((await act(org, org.admin, id, "dismiss")).body.error).toBe("playbook_closed");
   });
 
@@ -489,7 +475,6 @@ describe("reviewing before publishing (#1440 P6)", () => {
     const lineOf = (item: typeof live) =>
       bytesOf(teamLine({ id: item.playbook_id, required: item.required, owner_name: nameOf(item.target_owner_id), path_globs: item.path_globs, rule_kind: item.rule_kind, text: item.text })) + 1;
     expect(answer.body.section).toEqual({ bytes: bytesOf(TEAM_HEADING) + lineOf(live) + lineOf(orgWide), budget: 2000, owner_name: nameOf(org.teamA) });
-    // 800 two-byte characters: well under 2,000 tokens, but most of the section's bytes.
     expect(answer.body.section.bytes).toBeGreaterThan(1600);
   });
 

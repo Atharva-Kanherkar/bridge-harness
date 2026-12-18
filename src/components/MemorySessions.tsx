@@ -1,7 +1,3 @@
-// Memory → Sessions: the stretches of work Bridge Everywhere saw, named, by
-// day. Search reads names, summaries and apps; deleting a session deletes
-// what Everywhere kept from it.
-
 import { useCallback, useEffect, useState } from "react";
 import { Search, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -13,13 +9,10 @@ import { formatMinutes, groupSessionsByDay, sessionSpan } from "../everywhere";
 import { friendlyError } from "../errors";
 import type { EverywhereWorkSession } from "../protocol/generated/protocol";
 
-/** How long typing settles before the search runs. */
 const SEARCH_DELAY_MS = 200;
 
 export function MemorySessions({ onError }: { onError: (message: string) => void }) {
   const [query, setQuery] = useState("");
-  // The clock is read when a list arrives, not while rendering, so "Today"
-  // means the day the list was fetched.
   const [loaded, setLoaded] = useState<{ sessions: EverywhereWorkSession[]; at: number }>();
   const [removing, setRemoving] = useState<string>();
 

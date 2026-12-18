@@ -1,23 +1,3 @@
-//! The Bridge Verified compatibility catalog: which agents, at which exact
-//! versions, Bridge is willing to support.
-//!
-//! **Not a mirror.** [`crate::acp_registry`] reads an upstream index and is
-//! useful for discovering that an agent exists; nothing in it can produce an
-//! entry here. Upstream publication is an input to a decision, never a
-//! substitute for one, so there is deliberately no conversion in either
-//! direction — a test asserts the absence.
-//!
-//! **Profiles are data, and only data.** No type in this module has a field
-//! that could carry a command, an argv, a script, an interpreter, or a path to
-//! execute. Everything executable lives in a named integration module compiled
-//! into Bridge. A catalog that could deliver behaviour would be a code-delivery
-//! channel wearing a catalog's clothes.
-//!
-//! **Trust is a signature over exact bytes.** A snapshot is authenticated
-//! before it is parsed, validated in full before it replaces anything, and
-//! cached as the bytes that were verified rather than as the parse they
-//! produced.
-
 use crate::{
     acp_registry::PlatformTarget,
     backend_binding::BackendKind,
@@ -35,42 +15,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The snapshot schema this build understands. A document declaring anything
-/// else is refused rather than parsed leniently: a catalog is the one place
-/// where "read what you can" is the wrong instinct.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Maximum size of a catalog snapshot document. The bundled bootstrap is a few
-/// kilobytes; two MiB allows very large growth while keeping a hostile or
-/// broken publisher from making the desktop buffer an unbounded response.
 pub const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 
-/// Publishing keys this build trusts.
-///
-/// **Empty, deliberately.** Release signing is not set up yet, and a placeholder
-/// key is strictly worse than no key: it is a public key whose private half
-/// nobody holds, so it can never admit a real snapshot, and it invites someone
-/// to "fill in the real one later" in a diff that reviews as a constant change.
-///
-/// An empty trust root fails closed — every remote snapshot is refused with
-/// `unknown_key`, and the bundled bootstrap is what serves. That is the correct
-/// behaviour for a build that cannot yet authenticate anything, and it is the
-/// behaviour `an_empty_trust_root_refuses_every_snapshot` pins.
 const TRUSTED_KEYS: &[(&str, [u8; 32])] = &[];
 
-/// The keys a catalog will accept a snapshot from.
-///
-/// A value rather than a constant so #168's pipeline can verify against a
-/// staging key without that key ever being compiled into a shipped build, and
-/// so the verification path itself is testable. [`TrustRoot::production`] is
-/// the only one a shipped Bridge uses.
 #[derive(Debug, Clone, Default)]
 pub struct TrustRoot {
     keys: Vec<(String, VerifyingKey)>,
 }
 
 impl TrustRoot {
-    /// The keys compiled into this build.
     pub fn production() -> Self {
         Self::from_keys(
             TRUSTED_KEYS
@@ -80,9 +36,6 @@ impl TrustRoot {
         .expect("compiled-in trusted keys are valid")
     }
 
-    /// A trust root over caller-supplied keys. Fails if any is not a valid
-    /// Ed25519 public key, so an unusable root cannot be built and then quietly
-    /// refuse everything for the wrong reason.
     pub fn from_keys(
         keys: impl IntoIterator<Item = (String, [u8; 32])>,
     ) -> Result<Self, CatalogError> {
@@ -104,7 +57,6 @@ impl TrustRoot {
     }
 }
 
-/// A snapshot document and the detached signature offered with it.
 #[derive(Debug, Clone, Copy)]
 pub struct SignedSnapshot<'bytes> {
     pub document: &'bytes [u8],
@@ -112,25 +64,16 @@ pub struct SignedSnapshot<'bytes> {
     pub signature: &'bytes [u8],
 }
 
-/// Why a snapshot was refused. One code per condition, so a caller can act on
-/// them differently and a UI can say which one happened without parsing prose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatalogError {
-    /// The document is larger than a catalog has any reason to be.
     TooLarge {
         bytes: usize,
     },
-    /// No trusted key produced this signature — including a signature that is
-    /// well-formed but over different bytes.
     SignatureRejected,
-    /// The signature names a key this build does not carry.
     UnknownKey {
         key_id: String,
     },
-    /// The signature is not 64 bytes of Ed25519.
     MalformedSignature,
-    /// The document did not parse, or declared a schema this build has no
-    /// reader for.
     Unreadable {
         reason: String,
     },
@@ -138,25 +81,18 @@ pub enum CatalogError {
         found: u32,
         supported: u32,
     },
-    /// The snapshot is not newer than the one already installed. Refusing this
-    /// is what stops a replayed older document reinstating a withdrawn entry.
     NotNewer {
         installed: u64,
         offered: u64,
     },
-    /// This Bridge build is outside the snapshot's declared range.
     BridgeVersionUnsupported {
         required: String,
         running: String,
     },
-    /// One entry failed validation, which refuses the whole document.
     EntryInvalid {
         agent: String,
         reason: String,
     },
-    /// The snapshot verified, but could not be cached. Refused rather than
-    /// served, so nothing runs on a catalog that will silently disappear on the
-    /// next restart.
     CacheUnwritable {
         reason: String,
     },
@@ -226,52 +162,24 @@ impl std::fmt::Display for CatalogError {
 
 impl std::error::Error for CatalogError {}
 
-/// Whether Bridge has run its own suite against this exact entry.
-///
-/// Modelled here and *written* by #168. An entry that is not [`Verified`] never
-/// loads, so promotion is gated by producing evidence rather than by trusting
-/// a reader to filter.
-///
-/// [`Verified`]: VerificationStatus::Verified
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationStatus {
     Verified,
-    /// Verification ran and the entry failed. Kept in the document so a
-    /// withdrawal is explicit rather than an absence a reader has to notice.
     Failed,
-    /// Queued for verification. Never served.
     Pending,
 }
 
-/// What Bridge ran, when, and where the evidence lives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Verification {
     pub status: VerificationStatus,
-    /// Which revision of the conformance suite produced this verdict. A verdict
-    /// without it cannot be compared across suite changes.
     pub suite_version: u32,
     pub verified_at: String,
-    /// An opaque reference to the evidence #168 produces. Deliberately not a
-    /// path or a URL: this must not become a fetch instruction — it is the
-    /// evidence's own digest, which keeps that property and adds one: the
-    /// reference can be *checked* against the evidence rather than quoted.
     pub evidence_ref: String,
 }
 
 impl Verification {
-    /// The only function in this crate that returns a `Verified` verdict.
-    ///
-    /// It takes evidence it cannot fabricate, which is what makes "evidence is
-    /// the only way to Verified" structural rather than procedural.
-    /// `only_evidence_can_produce_a_verified_status` reads this module and
-    /// `verification_pipeline` and fails if a second producer appears.
-    ///
-    /// Deserializing a snapshot is the one other way a `Verified` verdict
-    /// enters the process, and it is not a hole: that path is gated on an
-    /// Ed25519 signature over the exact bytes, so the publisher's own run of
-    /// this pipeline is what the signature attests to.
     pub fn verified(evidence: &crate::verification_pipeline::Evidence) -> Self {
         Self {
             status: VerificationStatus::Verified,
@@ -281,8 +189,6 @@ impl Verification {
         }
     }
 
-    /// A verdict for something queued but not yet run. Never served — an entry
-    /// carrying it fails `validate`.
     pub fn pending() -> Self {
         Self {
             status: VerificationStatus::Pending,
@@ -293,23 +199,14 @@ impl Verification {
     }
 }
 
-/// What the vendor requires before their agent will run. Guidance, never a
-/// value — there is no field here a secret could be delivered in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VendorRequirement {
-    /// The vendor's own login command must have been run.
     VendorLogin,
-    /// An environment variable the vendor reads must be set by the user.
     VendorApiKeyEnvironment,
-    /// Nothing beyond installing it.
     None,
 }
 
-/// How a payload is fetched, as data. Mirrors the shapes
-/// [`RuntimeSource`] already validates rather than inventing a second
-/// vocabulary; [`CatalogRecipe::to_runtime_source`] is the only conversion, and
-/// the result faces exactly the engine's own validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum CatalogRecipe {
@@ -319,15 +216,12 @@ pub enum CatalogRecipe {
         version: String,
         manifest: String,
         lockfile: String,
-        /// Module entry inside the installed tree. Relative, and validated as
-        /// such by the engine — an absolute or climbing path is refused there.
         entrypoint: String,
     },
     #[serde(rename_all = "camelCase")]
     ReleaseArtifact {
         url: String,
         sha256: String,
-        /// `raw_binary` or `tar_gz`. Not an interpreter or a command.
         archive: ArchiveKind,
         entrypoint: String,
     },
@@ -341,9 +235,6 @@ pub enum ArchiveKind {
 }
 
 impl CatalogRecipe {
-    /// Convert to the engine's own source type. The conversion is total; the
-    /// *validation* is the engine's, so catalog data cannot get a weaker rule
-    /// than a compiled-in recipe.
     pub fn to_runtime_source(&self) -> RuntimeSource {
         match self {
             Self::NpmClosure {
@@ -371,10 +262,6 @@ impl CatalogRecipe {
                     ArchiveKind::RawBinary => ArtifactKind::RawBinary,
                     ArchiveKind::TarGz => ArtifactKind::TarGz,
                 },
-                // A catalog entry carries no version of its own, so the digest
-                // prefix stays its identifier — the same string this produced
-                // before release artifacts became versioned. Sliced defensively:
-                // this conversion runs before the engine validates the digest.
                 version: sha256.get(..12).unwrap_or(sha256).to_owned(),
                 entrypoint: PathBuf::from(entrypoint),
             },
@@ -382,24 +269,17 @@ impl CatalogRecipe {
     }
 }
 
-/// Bridge-owned configuration for an integration. Data the named integration
-/// module *reads*; never behaviour it executes.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IntegrationConfig {
-    /// How long to wait for the backend to become answerable, in milliseconds.
     #[serde(default)]
     pub handshake_timeout_ms: Option<u32>,
-    /// Whether this backend can serve more than one session per process.
     #[serde(default)]
     pub multiplexes_sessions: bool,
-    /// Vendor-specific official methods the integration has a typed handler
-    /// for. A method not named here is reported, never dispatched.
     #[serde(default)]
     pub extension_methods: Vec<String>,
 }
 
-/// One agent, at one exact version, that Bridge supports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VerifiedEntry {
@@ -407,7 +287,6 @@ pub struct VerifiedEntry {
     pub label: String,
     pub vendor: String,
     pub license: String,
-    /// Where the agent itself is published. Shown to a user; never fetched.
     pub source_url: String,
     pub version: BackendVersion,
     pub platforms: Vec<PlatformTarget>,
@@ -417,18 +296,13 @@ pub struct VerifiedEntry {
     #[serde(default)]
     pub integration: IntegrationConfig,
     pub vendor_requirement: VendorRequirement,
-    /// What this entry is expected to be able to do. The profile a runtime's
-    /// advertised capabilities are checked *against* — never widened by them.
     pub capabilities: Vec<String>,
     #[serde(default)]
     pub blocked_versions: Vec<BackendVersion>,
-    /// Inclusive lower bound of Bridge versions this entry supports.
     pub minimum_bridge_version: String,
     pub verification: Verification,
 }
 
-/// The wire spelling of [`BackendKind`], kept separate so the catalog's schema
-/// does not move whenever the internal enum is reordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogBackendKind {
@@ -450,16 +324,12 @@ impl From<CatalogBackendKind> for BackendKind {
 }
 
 impl VerifiedEntry {
-    /// Every reason this entry may not be served. Checked before any entry in a
-    /// snapshot is served, because one bad entry refuses the whole document.
     fn validate(&self, running_bridge_version: &str) -> Result<(), CatalogError> {
         let invalid = |reason: String| CatalogError::EntryInvalid {
             agent: self.agent.as_str().to_owned(),
             reason,
         };
 
-        // Unverified entries never load. #168 promotes by writing this field;
-        // nothing downstream is trusted to filter on it.
         if self.verification.status != VerificationStatus::Verified {
             return Err(invalid(format!(
                 "verification status is {:?}, not Verified",
@@ -489,7 +359,6 @@ impl VerifiedEntry {
                 self.minimum_bridge_version
             )));
         }
-        // The recipe faces the engine's validation, not a copy of it.
         self.recipe
             .to_runtime_source()
             .validate()
@@ -497,45 +366,31 @@ impl VerifiedEntry {
         Ok(())
     }
 
-    /// Whether this entry can be installed on the machine it is read on.
     pub fn installable_here(&self) -> bool {
         PlatformTarget::current().is_some_and(|current| self.platforms.contains(&current))
     }
 }
 
-/// A signed set of entries. The unit of trust: a snapshot is verified,
-/// validated, and installed whole or not at all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CatalogSnapshot {
     pub schema_version: u32,
-    /// Monotonic. A snapshot that does not advance it is refused, which is what
-    /// keeps a replayed older document from reinstating a withdrawn entry.
     pub generation: u64,
     pub published_at: String,
-    /// The oldest Bridge this whole document is meant for. Separate from an
-    /// entry's own floor: this one says "do not read me at all", which is the
-    /// only way a future schema change can be announced to a build that
-    /// predates it.
     pub minimum_bridge_version: String,
     pub entries: Vec<VerifiedEntry>,
 }
 
-/// How a catalog came to be trusted: what was verified, by which key, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Provenance {
-    /// SHA-256 of the exact bytes whose signature verified.
     pub document_sha256: String,
     pub key_id: String,
     pub generation: u64,
     pub installed_at: String,
-    /// True for the compiled-in bootstrap, which is trusted by being part of
-    /// the binary rather than by a signature over it.
     pub bundled: bool,
 }
 
-/// The catalog in force, and the record of why it is trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
     snapshot: CatalogSnapshot,
@@ -555,23 +410,14 @@ impl Catalog {
         &self.provenance
     }
 
-    /// The oldest Bridge this document is meant for.
     pub fn minimum_bridge_version(&self) -> &str {
         &self.snapshot.minimum_bridge_version
     }
 
-    /// The snapshot in force. Needed by #168's rollback, which restores one
-    /// agent's entry from the document a prior generation served.
     pub fn snapshot(&self) -> &CatalogSnapshot {
         &self.snapshot
     }
 
-    /// Whether an already-parsed snapshot would survive installation.
-    ///
-    /// The same validation `install_snapshot` runs, minus the signature and the
-    /// generation check — those are questions about a document that arrived,
-    /// and this is asked of one Bridge is about to publish. #168 uses it so the
-    /// pipeline cannot mint a document the catalog would refuse.
     pub fn would_accept(
         snapshot: &CatalogSnapshot,
         running_bridge_version: &str,
@@ -579,7 +425,6 @@ impl Catalog {
         validate_snapshot(snapshot, running_bridge_version)
     }
 
-    /// The entry serving one agent, if the catalog has one.
     pub fn entry(&self, agent: &AgentId) -> Option<&VerifiedEntry> {
         self.snapshot
             .entries
@@ -587,12 +432,6 @@ impl Catalog {
             .find(|entry| &entry.agent == agent)
     }
 
-    /// The compiled-in last-known-good catalog.
-    ///
-    /// It passes exactly the validation a remote snapshot must pass — a
-    /// bootstrap that could not be installed as a snapshot is not a catalog,
-    /// and `the_bundled_bootstrap_catalog_validates` fails the build if it ever
-    /// stops being one.
     pub fn bundled(running_bridge_version: &str) -> Result<Self, CatalogError> {
         let snapshot = parse_and_validate(BUNDLED_CATALOG, running_bridge_version)?;
         Ok(Self {
@@ -607,13 +446,6 @@ impl Catalog {
         })
     }
 
-    /// Authenticate, validate, and install a snapshot over this catalog.
-    ///
-    /// Order matters and is the point: the signature is checked over the exact
-    /// bytes *before* anything parses them, the document is validated in full
-    /// before anything is served, and only then does the catalog change. Any
-    /// refusal leaves `self` exactly as it was — the caller keeps serving
-    /// last-known-good.
     pub fn install_snapshot(
         &self,
         offered: SignedSnapshot<'_>,
@@ -651,49 +483,25 @@ impl Catalog {
     }
 }
 
-/// Where a verified snapshot survives a restart.
-///
-/// The cache holds the **exact bytes** that were verified and the detached
-/// signature over them, in two files, so a reload re-runs the whole
-/// authentication path rather than trusting the parse that admitted the
-/// document the first time. A cache is a convenience; it is never a second,
-/// weaker way for a snapshot to become trusted.
 #[derive(Debug, Clone)]
 pub struct CatalogStore {
     root: PathBuf,
 }
 
-/// The exact bytes that verified. Public because the cache layout is part of
-/// what the store promises: a snapshot on disk is the document itself, not a
-/// re-encoding of the parse it produced.
 pub const SNAPSHOT_FILE: &str = "snapshot.json";
-/// The detached signature over them, plus which key produced it.
 pub const SIGNATURE_FILE: &str = "snapshot.signature.json";
 
-/// The sidecar beside a cached snapshot.
-///
-/// Not itself signed, and it does not need to be: every field that decides
-/// anything is checked against the document. Editing `keyId` or `signature`
-/// makes verification fail, which drops the cache; `installedAt` is a
-/// timestamp Bridge displays and nothing branches on.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CachedSignature {
     key_id: String,
-    /// Base64, detached, over `snapshot.json`'s bytes as they sit on disk.
     signature: String,
     installed_at: String,
 }
 
-/// What [`CatalogStore::load`] found, including a cache it refused.
-///
-/// A refused cache is reported rather than swallowed: falling back to the
-/// bootstrap is the right behaviour, and being unable to say why it happened
-/// is not.
 #[derive(Debug, Clone)]
 pub struct LoadOutcome {
     pub catalog: Catalog,
-    /// Why the cached snapshot was not used, if there was one and it failed.
     pub cache_rejected: Option<CatalogError>,
 }
 
@@ -706,15 +514,6 @@ impl CatalogStore {
         &self.root
     }
 
-    /// The catalog in force: the bundled bootstrap, replaced by the cached
-    /// snapshot only if that snapshot still verifies and still validates.
-    ///
-    /// Re-verification is not a re-read of a stored verdict — the cached bytes
-    /// go through [`Catalog::install_snapshot`], the same call a freshly fetched
-    /// document faces. A cache that is missing, truncated, tampered with, or
-    /// valid-but-now-refused (a key withdrawn, a Bridge downgrade, an entry this
-    /// build no longer accepts) loses to the bootstrap, so this never fails for
-    /// a bad cache: a Bridge with a corrupt cache still has a catalog.
     pub fn load(
         &self,
         trust: &TrustRoot,
@@ -736,9 +535,6 @@ impl CatalogStore {
                 })
             }
         };
-        // A cached snapshot always outranks the bootstrap's generation 1, so
-        // the no-rollback rule does the right thing here for free rather than
-        // needing a separate "but this one is ours" path.
         match bootstrap.install_snapshot(
             SignedSnapshot {
                 document: &document,
@@ -749,7 +545,6 @@ impl CatalogStore {
             running_bridge_version,
         ) {
             Ok(mut catalog) => {
-                // When it was installed, not when it was re-read.
                 catalog.provenance.installed_at = sidecar.installed_at;
                 Ok(LoadOutcome {
                     catalog,
@@ -763,12 +558,6 @@ impl CatalogStore {
         }
     }
 
-    /// Verify, validate, install over `current`, and cache what was verified.
-    ///
-    /// The catalog is only returned once the cache is written, so a caller
-    /// cannot end up serving a snapshot that will vanish on restart without
-    /// having been told. A refusal of any kind leaves both `current` and the
-    /// existing cache untouched.
     pub fn install(
         &self,
         current: &Catalog,
@@ -788,10 +577,6 @@ impl CatalogStore {
         Ok(installed)
     }
 
-    /// The cached document, its sidecar, and the decoded signature.
-    ///
-    /// `None` when there is no cache at all, which is the ordinary state of a
-    /// fresh install and not a refusal worth reporting.
     #[allow(clippy::type_complexity)]
     fn read_cache(&self) -> Option<Result<(Vec<u8>, CachedSignature, Vec<u8>), CatalogError>> {
         let document = std::fs::read(self.root.join(SNAPSHOT_FILE)).ok()?;
@@ -810,11 +595,6 @@ impl CatalogStore {
         })())
     }
 
-    /// Write both halves of the cache, each atomically.
-    ///
-    /// A crash between the two leaves a document and a signature that do not
-    /// match, in either order — and that combination fails verification on the
-    /// next load, so a torn cache is refused rather than half-trusted.
     fn write_cache(&self, document: &[u8], sidecar: &CachedSignature) -> Result<(), CatalogError> {
         let unwritable = |error: std::io::Error| CatalogError::CacheUnwritable {
             reason: error.to_string(),
@@ -837,7 +617,6 @@ fn write_atomic(parent: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()>
     Ok(())
 }
 
-/// Verify a detached Ed25519 signature over exactly these bytes.
 fn verify_signature(offered: SignedSnapshot<'_>, trust: &TrustRoot) -> Result<(), CatalogError> {
     let key = trust
         .key(offered.key_id)
@@ -852,9 +631,6 @@ fn verify_signature(offered: SignedSnapshot<'_>, trust: &TrustRoot) -> Result<()
         .map_err(|_| CatalogError::SignatureRejected)
 }
 
-/// Parse a document and validate every entry. All-or-nothing: one invalid entry
-/// refuses the whole snapshot, because a partially applied catalog is one
-/// nobody can reason about.
 fn parse_and_validate(
     text: &str,
     running_bridge_version: &str,
@@ -867,11 +643,6 @@ fn parse_and_validate(
     Ok(snapshot)
 }
 
-/// Everything that makes a parsed snapshot servable.
-///
-/// Split out of `parse_and_validate` so #168 can ask the question of a document
-/// it is about to publish, against exactly the rules a document that arrives
-/// must satisfy. Two copies of this would be two definitions of "valid".
 fn validate_snapshot(
     snapshot: &CatalogSnapshot,
     running_bridge_version: &str,
@@ -905,9 +676,6 @@ fn sha256_hex(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-/// Whether `running` sorts below `required`, comparing dotted numeric parts.
-/// Deliberately simple: Bridge's own version is the only thing compared here,
-/// and it is a plain `major.minor.patch` this repository controls.
 fn version_is_below(running: &str, required: &str) -> bool {
     let parts = |value: &str| {
         value
@@ -928,14 +696,6 @@ fn version_is_below(running: &str, required: &str) -> bool {
     false
 }
 
-/// The compiled-in last-known-good catalog.
-///
-/// Empty of agents by design. #171 states that adding a specific agent is not
-/// part of this epic, and #166's acceptance demonstrates the framework with
-/// *fake* integrations — so shipping a real marketplace agent here would be the
-/// one thing every issue in this epic says not to do. The bootstrap exists so
-/// that a build with no snapshot yet has a valid catalog to serve rather than
-/// an absence every caller has to special-case.
 pub const BUNDLED_CATALOG: &str = r#"{
   "schemaVersion": 1,
   "generation": 1,
@@ -951,9 +711,6 @@ mod tests {
 
     const BRIDGE: &str = "0.1.0";
 
-    /// A deterministic signing key for tests. Deterministic on purpose: a test
-    /// key with a known seed is a *test* key, and the production trust root is
-    /// empty precisely so this one can never admit anything in a shipped build.
     fn test_key() -> SigningKey {
         SigningKey::from_bytes(&[7u8; 32])
     }
@@ -975,8 +732,6 @@ mod tests {
         }
     }
 
-    /// One valid entry for the named agent. `overrides` is appended as extra
-    /// JSON fields, so a test can add one without restating the whole entry.
     fn entry(agent: &str, overrides: &str) -> String {
         format!(
             r#"{{
@@ -1010,9 +765,6 @@ mod tests {
         )
     }
 
-    /// A snapshot document at the given generation over the given entries.
-    /// Composed rather than string-surgeried, so a test that wants two entries
-    /// says so instead of splicing braces.
     fn document(generation: u64, entries: &[String]) -> String {
         format!(
             r#"{{
@@ -1026,7 +778,6 @@ mod tests {
         )
     }
 
-    /// The common case: one valid entry named `example`.
     fn snapshot_with(generation: u64, entry_overrides: &str) -> String {
         document(generation, &[entry("example", entry_overrides)])
     }
@@ -1042,9 +793,6 @@ mod tests {
 
     #[test]
     fn the_bundled_bootstrap_catalog_validates() {
-        // A bootstrap that could not be installed as a snapshot is not a
-        // catalog. Prove it by running the real thing through the same parse
-        // and validation a remote document faces.
         let catalog = bundled();
         assert_eq!(catalog.generation(), 1);
         assert!(catalog.provenance().bundled);
@@ -1057,7 +805,6 @@ mod tests {
         parse_and_validate(BUNDLED_CATALOG, BRIDGE)
             .expect("bootstrap must pass snapshot validation");
 
-        // Empty of agents on purpose: #171 says this epic adds no agent.
         assert!(
             catalog.entries().is_empty(),
             "the bootstrap must not ship a marketplace agent"
@@ -1073,14 +820,12 @@ mod tests {
             "a correctly signed snapshot installs"
         );
 
-        // A signature over different bytes.
         let elsewhere = sign(&snapshot_with(3, ""));
         let error = bundled()
             .install_snapshot(offered(&document, &elsewhere), &trust(), BRIDGE)
             .unwrap_err();
         assert_eq!(error.code(), "signature_rejected");
 
-        // A key this trust root does not carry.
         let error = bundled()
             .install_snapshot(
                 SignedSnapshot {
@@ -1094,22 +839,16 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), "unknown_key");
 
-        // A signature that is not an Ed25519 signature at all.
         let error = bundled()
             .install_snapshot(offered(&document, b"short"), &trust(), BRIDGE)
             .unwrap_err();
         assert_eq!(error.code(), "malformed_signature");
 
-        // In every refusal, last-known-good is untouched — install_snapshot
-        // returns a new catalog rather than mutating, so the caller keeps
-        // serving what it had.
         assert!(bundled().entries().is_empty());
     }
 
     #[test]
     fn an_empty_trust_root_refuses_every_snapshot() {
-        // What a shipped build does today: it cannot authenticate anything, so
-        // it authenticates nothing and serves the bootstrap.
         let document = snapshot_with(2, "");
         let signature = sign(&document);
         let error = bundled()
@@ -1124,16 +863,12 @@ mod tests {
 
     #[test]
     fn signature_is_verified_over_exact_bytes_before_parsing() {
-        // Not even valid JSON. It must be refused for its signature, which is
-        // the proof that nothing parses a document Bridge has not authenticated.
         let garbage = "}{ this is not json";
         let error = bundled()
             .install_snapshot(offered(garbage, &[0u8; 64]), &trust(), BRIDGE)
             .unwrap_err();
         assert_eq!(error.code(), "signature_rejected");
 
-        // And once signed, the same garbage fails at the parse instead — the
-        // two stages are ordered, not merged.
         let signature = sign(garbage);
         let error = bundled()
             .install_snapshot(offered(garbage, &signature), &trust(), BRIDGE)
@@ -1143,13 +878,8 @@ mod tests {
 
     #[test]
     fn one_bad_entry_rejects_the_whole_snapshot() {
-        // Start from a catalog that is already serving something, so "the
-        // previous catalog keeps serving" is an observable claim rather than a
-        // statement about an empty bootstrap.
         let installed = install(&snapshot_with(2, "")).unwrap();
 
-        // Five entries, one of them never verified. Not one of the four good
-        // ones loads: a partially applied catalog is one nobody can reason about.
         let mut entries: Vec<String> = (0..4)
             .map(|index| entry(&format!("fresh{index}"), ""))
             .collect();
@@ -1193,7 +923,6 @@ mod tests {
             let error = install(&document).unwrap_err();
             assert_eq!(error.code(), "entry_invalid", "{status} must not load");
         }
-        // And a verified entry with no evidence behind it is not verified.
         let document = snapshot_with(2, "")
             .replace(r#""evidenceRef": "evidence-0001""#, r#""evidenceRef": """#);
         assert_eq!(install(&document).unwrap_err().code(), "entry_invalid");
@@ -1205,14 +934,12 @@ mod tests {
         let installed = install(&second).unwrap();
         assert_eq!(installed.generation(), 2);
 
-        // Replaying the same document, correctly signed, is refused.
         let signature = sign(&second);
         let error = installed
             .install_snapshot(offered(&second, &signature), &trust(), BRIDGE)
             .unwrap_err();
         assert_eq!(error.code(), "snapshot_not_newer");
 
-        // As is an older one — which is how a withdrawn entry stays withdrawn.
         let first = snapshot_with(1, "");
         let signature = sign(&first);
         assert_eq!(
@@ -1247,8 +974,6 @@ mod tests {
 
     #[test]
     fn an_entry_requiring_a_newer_bridge_is_refused_as_an_entry() {
-        // Separate from the document-level floor: this one says "this agent
-        // needs a newer Bridge", not "do not read this document".
         let document = snapshot_with(2, "").replace(
             r#""minimumBridgeVersion": "0.1.0",
     "verification""#,
@@ -1286,7 +1011,6 @@ mod tests {
         assert_eq!(entry.backend.as_str(), "example.acp");
         assert_eq!(BackendKind::from(entry.backend_kind), BackendKind::Acp);
 
-        // Provenance records what admitted it.
         assert_eq!(catalog.provenance().key_id, "test-key");
         assert_eq!(catalog.provenance().document_sha256, sha256_hex(&document));
         assert!(!catalog.provenance().bundled);
@@ -1294,8 +1018,6 @@ mod tests {
 
     #[test]
     fn an_unpinned_or_insecure_recipe_is_refused_by_the_engines_own_rules() {
-        // A floating npm range, refused for catalog data exactly as it is for a
-        // built-in — the validation lives in one place.
         let ranged = snapshot_with(2, "").replace(
             r#""package": "example-agent",
       "version": "1.2.3","#,
@@ -1304,7 +1026,6 @@ mod tests {
         );
         assert_eq!(install(&ranged).unwrap_err().code(), "entry_invalid");
 
-        // And a release artifact over plain http.
         let insecure = snapshot_with(2, "").replace(
             r#""kind": "npmClosure",
       "package": "example-agent",
@@ -1409,11 +1130,6 @@ mod tests {
         assert_eq!(error.code(), "snapshot_too_large");
     }
 
-    /// This module's own source, with the test module cut off.
-    ///
-    /// The structural claims below are about the catalog's API, and the tests
-    /// are not part of it — a test that names a forbidden identifier in order
-    /// to forbid it would otherwise fail on itself.
     fn module_source() -> &'static str {
         include_str!("verified_catalog.rs")
             .split("#[cfg(test)]")
@@ -1423,8 +1139,6 @@ mod tests {
 
     #[test]
     fn upstream_registry_entries_cannot_become_verified_entries() {
-        // The structural claim: no conversion exists in either direction. If
-        // one is ever added, this stops compiling or stops being true.
         let source = module_source();
         for forbidden in [
             "RegistryAgent",
@@ -1438,13 +1152,9 @@ mod tests {
                  be able to produce a Bridge Verified entry"
             );
         }
-        // PlatformTarget is the one thing borrowed from that module, and it is
-        // a platform vocabulary rather than an upstream entry.
         assert!(source.contains("acp_registry::PlatformTarget"));
     }
 
-    /// A store over a fresh temporary directory, and the guard that keeps it
-    /// alive for the test.
     fn catalog_store() -> (CatalogStore, tempfile::TempDir) {
         let directory = tempfile::tempdir().unwrap();
         (
@@ -1457,7 +1167,6 @@ mod tests {
     fn a_cached_snapshot_survives_a_restart_and_is_verified_again_on_the_way_back() {
         let (store, _guard) = catalog_store();
 
-        // Nothing cached: the bootstrap serves, and that is not a refusal.
         let first = store.load(&trust(), BRIDGE).unwrap();
         assert!(first.catalog.provenance().bundled);
         assert!(
@@ -1477,8 +1186,6 @@ mod tests {
             .unwrap();
         assert_eq!(installed.generation(), 2);
 
-        // Reloading returns the cached snapshot, not the bootstrap — and the
-        // provenance is the install's, not a fresh one minted by the read.
         let reloaded = store.load(&trust(), BRIDGE).unwrap();
         assert!(reloaded.cache_rejected.is_none());
         assert_eq!(reloaded.catalog.generation(), 2);
@@ -1493,7 +1200,6 @@ mod tests {
             sha256_hex(&document)
         );
 
-        // The cache holds the exact bytes that verified, byte for byte.
         assert_eq!(
             std::fs::read(store.root().join(SNAPSHOT_FILE)).unwrap(),
             document.as_bytes(),
@@ -1511,9 +1217,6 @@ mod tests {
             .install(&bootstrap, offered(&document, &signature), &trust(), BRIDGE)
             .unwrap();
 
-        // One byte of the cached document changed after it was admitted. This
-        // is the whole reason a reload re-verifies instead of trusting the
-        // parse that let it in the first time.
         let tampered = document.replace("evidence-0001", "evidence-0002");
         assert_ne!(tampered, document);
         std::fs::write(store.root().join(SNAPSHOT_FILE), &tampered).unwrap();
@@ -1532,7 +1235,6 @@ mod tests {
 
     #[test]
     fn a_torn_or_unreadable_cache_still_leaves_bridge_with_a_catalog() {
-        // A signature file that is not JSON — what a crash mid-write leaves.
         let (store, _guard) = catalog_store();
         let document = snapshot_with(2, "");
         let signature = sign(&document);
@@ -1549,7 +1251,6 @@ mod tests {
             "snapshot_unreadable"
         );
 
-        // A document with no signature beside it at all is the same story.
         let (store, _guard) = catalog_store();
         std::fs::create_dir_all(store.root()).unwrap();
         std::fs::write(store.root().join(SNAPSHOT_FILE), &document).unwrap();
@@ -1562,8 +1263,6 @@ mod tests {
 
     #[test]
     fn a_cache_this_build_no_longer_accepts_is_dropped_rather_than_served() {
-        // Installed under a trust root that carried the key; loaded under one
-        // that does not — a withdrawn key, from the catalog's point of view.
         let (store, _guard) = catalog_store();
         let document = snapshot_with(2, "");
         let signature = sign(&document);
@@ -1576,9 +1275,6 @@ mod tests {
         assert!(outcome.catalog.provenance().bundled);
         assert_eq!(outcome.cache_rejected.unwrap().code(), "unknown_key");
 
-        // And a downgrade: an entry cached by a newer Bridge, re-read by an
-        // older one. The entry's own floor is checked on every load, not only
-        // at the install that admitted it.
         let (store, _guard) = catalog_store();
         let document = snapshot_with(2, "").replace(
             r#""minimumBridgeVersion": "0.1.0",
@@ -1616,7 +1312,6 @@ mod tests {
             .install(&bootstrap, offered(&good, &signature), &trust(), BRIDGE)
             .unwrap();
 
-        // A newer generation, correctly signed, but carrying an invalid entry.
         let bad = document(
             3,
             &[entry("later", "").replace(r#""status": "verified""#, r#""status": "failed""#)],
@@ -1627,7 +1322,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), "entry_invalid");
 
-        // The cache still holds generation 2, so a restart keeps serving it.
         let reloaded = store.load(&trust(), BRIDGE).unwrap();
         assert_eq!(reloaded.catalog.generation(), 2);
         assert_eq!(
@@ -1638,9 +1332,6 @@ mod tests {
 
     #[test]
     fn no_catalog_type_can_carry_an_executable_or_a_credential() {
-        // Every field name in the module's public types, enumerated from the
-        // source. A catalog that could deliver a command would be a
-        // code-delivery channel wearing a catalog's clothes.
         let source = module_source();
         let fields: Vec<&str> = source
             .lines()

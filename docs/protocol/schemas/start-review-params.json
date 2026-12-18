@@ -4,28 +4,16 @@
   "additionalProperties": false,
   "definitions": {
     "ReviewTrigger": {
-      "description": "What started a review.",
-      "oneOf": [
-        {
-          "enum": [
-            "manual"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A new head commit on a watched PR (opt-in auto-review).",
-          "enum": [
-            "push"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "manual",
+        "push"
+      ],
+      "type": "string"
     }
   },
   "properties": {
     "harnesses": {
       "default": null,
-      "description": "Defaults to the reviewer settings' default harnesses. Two entries ask for a second opinion.",
       "items": {
         "type": "string"
       },

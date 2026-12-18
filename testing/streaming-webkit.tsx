@@ -1,4 +1,3 @@
-/** Synthetic desktop WKWebView replay. No provider, credentials or application database. */
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";

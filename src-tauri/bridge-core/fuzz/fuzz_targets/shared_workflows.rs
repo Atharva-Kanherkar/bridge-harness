@@ -1,19 +1,3 @@
-//! Team and organization workflows on raw bytes: whatever Bridge Cloud mirrors
-//! into `sync_shared_records` (any payload, owner, owner kind, record id or
-//! scope key), reconciling never panics or fails, never creates a grant or an
-//! approval for a shared copy, never touches a personal workflow (even one
-//! whose id a mirrored record reuses), leaves every shared copy off,
-//! project-free and out of the personal change log, and keeps exactly the
-//! copies whose records are still mirrored. Forgetting an owner removes every
-//! copy it owned.
-//!
-//! The first byte holds flags: bit 0 forget an owner afterwards (the owner of
-//! the first record), bit 1 reconcile twice. The rest is split on 0xFF into up
-//! to six records. A record's first four bytes pick its owner (a team, an
-//! organization, one named like the person's own owner, or empty), kind,
-//! record id and scope key; its fifth byte's bit 0 builds a valid payload
-//! (with the record's text as its name and its `always_allow`), otherwise the
-//! text is the payload as is.
 #![no_main]
 
 use std::collections::BTreeSet;
@@ -27,7 +11,6 @@ use rusqlite::{params, Connection};
 
 const PERSON: &str = "user_fuzz";
 const OWNERS: [&str; 4] = ["own_team_ops", "own_org_acme", "own_user_fuzz", ""];
-/// The only kinds `sync_shared_records` admits.
 const KINDS: [&str; 2] = ["team", "org"];
 const SCOPES: [&str; 4] = ["account", "project:abc", "", "account "];
 
@@ -72,8 +55,6 @@ fn definition(name: &str) -> wire::WorkflowDefinition {
     }
 }
 
-/// One store for the whole run, with two personal workflows of this person:
-/// one approved and granted, one neither.
 fn fixture() -> &'static Mutex<Fixture> {
     static FIXTURE: OnceLock<Mutex<Fixture>> = OnceLock::new();
     FIXTURE.get_or_init(|| {
@@ -166,7 +147,6 @@ fuzz_target!(|data: &[u8]| {
         mirrored.retain(|(mirrored_owner, _)| mirrored_owner != owner);
     }
 
-    // No grant and no approval ever comes with a shared copy.
     assert_eq!(
         count(db, "SELECT COUNT(*) FROM workflow_grants g JOIN workflows w ON w.id = g.workflow_id WHERE w.cloud_owner_id IS NOT NULL"),
         0,
@@ -181,7 +161,6 @@ fuzz_target!(|data: &[u8]| {
         0,
         "a shared copy arrived approved"
     );
-    // Off, project-free, and never in the personal change log.
     assert_eq!(count(db, "SELECT COUNT(*) FROM workflows WHERE cloud_owner_id IS NOT NULL AND (enabled != 0 OR project_id IS NOT NULL)"), 0);
     assert_eq!(
         count(
@@ -193,7 +172,6 @@ fuzz_target!(|data: &[u8]| {
         "a shared copy entered the personal change log"
     );
 
-    // Personal workflows are untouched, whatever reuses their ids.
     for mine in personal.iter() {
         let (owner, revision): (Option<String>, String) = db
             .query_row("SELECT cloud_owner_id, current_revision_id FROM workflows WHERE id = ?1", params![mine.id], |row| {
@@ -206,7 +184,6 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(workflows::approved_by(db, &mine.revision_id, PERSON).unwrap(), mine.approved);
     }
 
-    // Every shared copy is still mirrored by its owner; a forgotten owner has none.
     let mut statement = db.prepare("SELECT cloud_owner_id, id FROM workflows WHERE cloud_owner_id IS NOT NULL").unwrap();
     let copies: Vec<(String, String)> =
         statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();

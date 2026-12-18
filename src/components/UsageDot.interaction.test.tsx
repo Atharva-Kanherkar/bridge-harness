@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-// The live dot: subscribes to the shared provider overviews, opens and closes
-// its card, refreshes through the same interactive method the menu bar uses,
-// and portals onto the composer frame so the card hangs from the composer.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,8 +13,6 @@ let listener: ((value: ProviderUsageOverviews) => void) | undefined;
 const empty = { tokens: { status: "unavailable" as const }, costMicrousd: { status: "unavailable" as const }, models: [] };
 
 function overviews(weekly: number, generatedAt = Math.floor(Date.now() / 1000)): ProviderUsageOverviews {
-  // `generatedAt` orders pushes; the observation itself must never sit in the
-  // future or the dot rightly treats it as not yet live.
   const observedAt = Math.min(generatedAt, Math.floor(Date.now() / 1000));
   return {
     schemaVersion: 1, generatedAt,
@@ -84,7 +79,6 @@ describe("ChatUsageDot", () => {
     await act(async () => { trigger().click(); });
     expect(card.className).toContain("opacity-100");
     expect(card.style.bottom).not.toBe("");
-    // A click inside the portalled card does not dismiss it.
     await act(async () => { card.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
     expect(trigger().getAttribute("aria-expanded")).toBe("true");
   });
@@ -98,7 +92,6 @@ describe("ChatUsageDot", () => {
     await act(async () => { refresh.click(); });
     await act(async () => { await Promise.resolve(); });
     expect(bridgeApi.refreshProviderUsageOverviews).toHaveBeenCalledTimes(1);
-    // The refresh result is the newest snapshot, so it replaces the push.
     expect(trigger().getAttribute("aria-label")).toContain("71%");
   });
 

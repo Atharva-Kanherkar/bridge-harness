@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "AdapterDescriptor": {
-      "description": "Mirrors `bridge_core::model::AdapterDescriptor`.",
       "properties": {
         "authState": {
           "$ref": "#/definitions/AuthState"
@@ -64,8 +63,7 @@
             {
               "type": "null"
             }
-          ],
-          "description": "Which kind of problem `unavailable_reason` names, set exactly when it is. Absent only from daemons older than this field."
+          ]
         },
         "unavailableReason": {
           "type": [
@@ -91,7 +89,6 @@
       "type": "object"
     },
     "AuthState": {
-      "description": "Mirrors `bridge_core::model::AuthState`.",
       "enum": [
         "signed_in",
         "signed_out",
@@ -100,7 +97,6 @@
       "type": "string"
     },
     "CapabilityTier": {
-      "description": "Mirrors `bridge_core::model::CapabilityTier`.",
       "enum": [
         "fast",
         "standard",
@@ -109,33 +105,14 @@
       "type": "string"
     },
     "CredentialPolicy": {
-      "description": "Which credentials a deployment lets harnesses run on. Independent of [`ExecutionTopology`]: any topology can carry any policy.",
-      "oneOf": [
-        {
-          "description": "Whatever the user signed the harness in with, subscription included.",
-          "enum": [
-            "user-managed"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Metered credentials only: an API key or a cloud-provider account. A consumer-subscription login is refused before the session starts.",
-          "enum": [
-            "api-key-only"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Only credentials the deployment's operator provisions through a cloud provider account. Gateway-issued credentials are not yet recognised.",
-          "enum": [
-            "enterprise-managed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "user-managed",
+        "api-key-only",
+        "enterprise-managed"
+      ],
+      "type": "string"
     },
     "DeploymentInfo": {
-      "description": "The deployment a daemon is running as, reported on `health/health`.",
       "properties": {
         "credentialPolicy": {
           "$ref": "#/definitions/CredentialPolicy"
@@ -151,44 +128,22 @@
       "type": "object"
     },
     "ExecutionTopology": {
-      "description": "Where the runtime that owns a data directory runs. Informational: it says nothing about billing, which is [`CredentialPolicy`]'s job — location must not decide who pays.",
-      "oneOf": [
-        {
-          "description": "Inside the desktop app's own process.",
-          "enum": [
-            "embedded"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The `bridged` daemon on the user's machine.",
-          "enum": [
-            "local-daemon"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A runner executing on someone else's machine or a sandbox.",
-          "enum": [
-            "remote-runner"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "embedded",
+        "local-daemon",
+        "remote-runner"
+      ],
+      "type": "string"
     },
     "HealthWarning": {
-      "description": "One actionable environment warning on the health response. Mirrors `bridge_core::health::HealthWarning`.",
       "properties": {
         "detail": {
-          "description": "Actionable guidance: the symptom, the cause, and where the fix is.",
           "type": "string"
         },
         "id": {
-          "description": "Stable kebab-case id, e.g. `macos-tcc-protected-path`.",
           "type": "string"
         },
         "paths": {
-          "description": "The offending registered paths; empty when the warning is not about paths.",
           "items": {
             "type": "string"
           },
@@ -257,7 +212,6 @@
       "type": "string"
     },
     "ModelOption": {
-      "description": "Mirrors `bridge_core::model::ModelOption`.",
       "properties": {
         "available": {
           "default": true,
@@ -293,7 +247,6 @@
           "default": "curated_fallback"
         },
         "speedTiers": {
-          "description": "Faster service tiers beyond standard speed, as the provider listed them.",
           "items": {
             "$ref": "#/definitions/SpeedTier"
           },
@@ -319,7 +272,6 @@
       "type": "object"
     },
     "SandboxMode": {
-      "description": "Mirrors `bridge_core::model::SandboxMode`.",
       "enum": [
         "read_only",
         "workspace_write",
@@ -328,7 +280,6 @@
       "type": "string"
     },
     "SpeedTier": {
-      "description": "Mirrors `bridge_core::model::SpeedTier`: one faster service tier. `id` is what the provider takes back on launch (Claude `fast`, Codex `priority`).",
       "properties": {
         "description": {
           "type": [
@@ -350,26 +301,13 @@
       "type": "object"
     },
     "UnavailableKind": {
-      "description": "Mirrors `bridge_core::model::UnavailableKind`.",
-      "oneOf": [
-        {
-          "description": "The agent cannot start whatever the person signs in to: no executable, an unusable version or runtime, a failed probe, or disabled in Settings.",
-          "enum": [
-            "cannot_start"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The agent starts but is not ready to chat yet (signed out, no connected or usable models, still starting); signing in may be the repair.",
-          "enum": [
-            "not_ready"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "cannot_start",
+        "not_ready"
+      ],
+      "type": "string"
     }
   },
-  "description": "`health/health`'s result. Mirrors `bridge_core::api::Health`.",
   "properties": {
     "adapters": {
       "items": {
@@ -389,14 +327,12 @@
       "default": {
         "credentialPolicy": "user-managed",
         "topology": "embedded"
-      },
-      "description": "The active execution topology and credential policy. Defaulted so a document from an older daemon still parses."
+      }
     },
     "harnesses": {
       "additionalProperties": {
         "type": "boolean"
       },
-      "description": "Harness id → binary availability.",
       "type": "object"
     },
     "ok": {
@@ -423,7 +359,6 @@
     },
     "warnings": {
       "default": [],
-      "description": "Actionable environment warnings (today: macOS TCC-protected project paths and ad-hoc code signing). Defaulted so a document from an older daemon still parses.",
       "items": {
         "$ref": "#/definitions/HealthWarning"
       },

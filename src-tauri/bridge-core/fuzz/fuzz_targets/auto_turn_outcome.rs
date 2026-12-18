@@ -1,10 +1,3 @@
-//! The Auto run turn-end decision on raw bytes: a chat starts in an arbitrary
-//! Auto state (or is a normal chat) and its live turn handler reports an
-//! arbitrary sequence of frame batches. Whatever arrives, a normal chat, a
-//! worker, a steer's redirect, a compaction turn, a prompt-control pause, a
-//! late end of an earlier turn and any chat not `running` never settle; a Stop never yields a failure; a
-//! failed turn never yields a completion; and once a run settles, nothing
-//! after it settles it again.
 #![no_main]
 
 use bridge_core::auto_run::{turn_outcome, AutoRunState, TurnEnd, TurnOutcome};
@@ -28,7 +21,6 @@ fn state(byte: u8) -> Option<AutoRunState> {
 fn turn(flags: u8, depth: u8) -> TurnEnd {
     let bit = |n: u8| flags & (1 << n) != 0;
     TurnEnd {
-        // Mostly the chat itself, sometimes a worker or a corrupt row.
         depth: match depth % 4 {
             0 | 1 => 0,
             2 => i64::from(depth),

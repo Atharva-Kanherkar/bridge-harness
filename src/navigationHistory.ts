@@ -1,4 +1,3 @@
-/** Every top-level screen, as a value so a test can walk them. */
 export const APP_VIEWS = ["workspace", "agent-fleet", "mission-control", "work", "projects", "memory", "notes", "trails", "marketplace", "usage", "pulls", "reviews", "settings", "workflows", "archives", "saved-setups", "briefing-settings", "personal-app"] as const;
 
 export type AppView = typeof APP_VIEWS[number];
@@ -7,7 +6,6 @@ export type AppPlace = {
   view: AppView;
   sessionId: string | null;
   paradigm: "single" | "grid";
-  /** The personal app on screen, for the `personal-app` view. */
   appId?: string | null;
 };
 

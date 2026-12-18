@@ -15,12 +15,10 @@ const ANY = "";
 interface Chosen {
   actor: string;
   action: string;
-  /** `YYYY-MM-DD`, UTC. */
   from: string;
   to: string;
 }
 
-/** The API's filters for what the screen has chosen. */
 export function filtersFor(chosen: Chosen): AuditFilters {
   const filters: AuditFilters = {};
   if (chosen.actor) filters.actor = chosen.actor;
@@ -43,7 +41,6 @@ export function AuditScreen({ api, org }: ScreenProps) {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<"more" | "csv" | "jsonl" | null>(null);
   const filters = useMemo(() => filtersFor(chosen), [chosen]);
-  // Each first-page load gets a number; an answer for an older one is dropped.
   const generation = useRef(0);
 
   useEffect(() => {
@@ -72,7 +69,6 @@ export function AuditScreen({ api, org }: ScreenProps) {
   }, [loadFirst]);
 
   const nameOf = (personId: string | null, action?: string) => {
-    // No person: the nightly plan rules, retention/erase jobs, or the identity provider's directory.
     if (!personId) {
       return action === "decision.run" || action === "telemetry.retention_run" || action === "telemetry.erased" ? "Bridge" : "Directory";
     }
@@ -80,7 +76,6 @@ export function AuditScreen({ api, org }: ScreenProps) {
     return person?.name || person?.email || personId;
   };
 
-  /** What an event acted on, by name where the console knows it. */
   const targetOf = (event: AuditEvent) => {
     const { target_kind: kind, target_id: id } = event;
     if (!kind) return "";

@@ -9,13 +9,9 @@ import Sidebar from "./app/Sidebar";
 import TranscriptEntry, { entryTicks } from "./app/Transcript";
 import { scenes, type Scene } from "../content/appScenes";
 
-/** One tick of the player. Every scene is a pure function of how many ticks have passed. */
 const TICK_MS = 60;
-/** Ticks the finished scene holds before the strip moves on. */
 const HOLD = 55;
-/** Prompt characters typed per tick. */
 const TYPE_RATE = 2;
-/** A tick count past any scene's end, so a paused or server-rendered scene draws finished. */
 const FINISHED = Number.MAX_SAFE_INTEGER;
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 const REDUCED = "(prefers-reduced-motion: reduce)";
@@ -32,7 +28,6 @@ function useReducedMotion() {
   );
 }
 
-/** One glyph per scene, so the strip reads as a place rather than a row of words. */
 const sceneIcon: Record<string, typeof GitBranch> = {
   worktrees: GitBranch,
   mission: PanelsTopLeft,
@@ -43,7 +38,6 @@ const sceneIcon: Record<string, typeof GitBranch> = {
 
 type Timeline = { sent: number; starts: number[]; ticks: number[]; end: number; total: number };
 
-/** When the prompt sends and when each entry starts; entries play one after another. */
 function timeline(scene: Scene): Timeline {
   if (scene.view === "mission") {
     const end = missionTicks(scene.tiles ?? []);
@@ -69,9 +63,6 @@ function usePlayback(scene: Scene, replay: number, paused: boolean, onDone: () =
   const done = useRef(onDone);
   useEffect(() => { done.current = onDone; }, [onDone]);
 
-  // Server-rendered markup holds the finished scene, so the demo is complete without
-  // JavaScript; playback only arms itself once mounted and the visitor has not paused it.
-  // While paused the finished scene is shown, so a selected tab is readable at once.
   useIsomorphicLayoutEffect(() => {
     if (paused) {
       setPlaying(false);
@@ -96,12 +87,9 @@ function usePlayback(scene: Scene, replay: number, paused: boolean, onDone: () =
 }
 
 function ChatView({ scene, t, plan }: { scene: Scene; t: number; plan: Timeline }) {
-  // The sent prompt is the first thing that lands in the transcript, the way it does in the
-  // app, so the pane is never a blank rectangle while the composer is still typing.
   const entries = scene.entries ?? [];
   const typed = scene.prompt && t < plan.sent ? scene.prompt.slice(0, Math.min(scene.prompt.length, t * TYPE_RATE)) : "";
   const first = plan.starts[0] ?? 0;
-  // The same floor the dock uses, so the toolbar count and the dock always agree.
   const progress = Math.max(0.34, Math.min(1, Math.max(0, (t - first) / Math.max(1, plan.end - first))));
   const files = scene.dock ? Math.max(1, Math.ceil(scene.dock.files.length * progress)) : 0;
   const played = entries.map((entry, i) => ({ entry, p: Math.min(1, (t - plan.starts[i]) / plan.ticks[i]), start: plan.starts[i] })).filter(item => t >= item.start);
@@ -189,10 +177,6 @@ function ChatView({ scene, t, plan }: { scene: Scene; t: number; plan: Timeline 
 export default function AppDemo() {
   const [active, setActive] = useState(0);
   const [replay, setReplay] = useState(0);
-  // Auto-advance stops the moment a visitor takes over by clicking or focusing a tab, and stays
-  // stopped: the strip then only moves when they pick another tab (WCAG 2.2.2: moving content
-  // that runs longer than five seconds needs a stop the user controls, and a hover hold is not
-  // one). Reduced-motion visitors start paused; server markup is the finished scene either way.
   const [choice, setChoice] = useState<boolean | null>(null);
   const reducedMotion = useReducedMotion();
   const paused = choice ?? reducedMotion;
@@ -203,16 +187,11 @@ export default function AppDemo() {
   const [slider, setSlider] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const scene = scenes[active];
 
-  // The indicator is measured rather than fractioned, so it fits each label instead of
-  // forcing four columns to the width of the longest one. Measuring top too means the
-  // indicator still tracks correctly when the tab list wraps onto a second row on mobile.
   useIsomorphicLayoutEffect(() => {
     const measure = () => {
       const tab = tabRefs.current[active];
       const list = listRef.current;
       if (!tab || !list) return;
-      // Layout offsets, not bounding rects: the tabs mount mid entrance animation, and a
-      // rect would measure them where the transform has them, not where they land.
       setSlider({ left: tab.offsetLeft, top: tab.offsetTop, width: tab.offsetWidth, height: tab.offsetHeight });
     };
     measure();
@@ -258,13 +237,11 @@ export default function AppDemo() {
           aria-label="What Bridge does"
           className="relative flex w-full max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-border-card bg-card/50 p-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl motion-safe:animate-[entry-in_600ms_ease-out] sm:h-10 sm:w-max sm:shrink-0 sm:flex-nowrap sm:justify-start sm:gap-0 sm:rounded-full sm:p-1"
         >
-          {/* The slider the labels ride on. */}
           <span
             aria-hidden="true"
             className="absolute left-0 top-0 rounded-full bg-foreground/12 ring-1 ring-inset ring-foreground/20 transition-[transform,width,height] duration-[400ms] ease-[cubic-bezier(0.68,-0.55,0.265,1.55)] motion-reduce:transition-none"
             style={slider ? { width: slider.width, height: slider.height, transform: `translate(${slider.left}px, ${slider.top}px)` } : { opacity: 0 }}
           >
-            {/* How far the current scene has played, so the strip reads as a timeline. */}
             <span className="absolute inset-0 overflow-hidden rounded-full">
               <span className="absolute inset-y-0 left-0 bg-foreground/12" style={{ width: `${progress * 100}%` }} />
             </span>

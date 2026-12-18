@@ -1,7 +1,3 @@
-//! The world of the early compaction tests: warm Claude, Codex and OpenCode
-//! chats on the trace harness, levers on the adapter calls, and turn frames
-//! with a window reading of a known size.
-
 use super::off_trace::{
     claude_assistant, claude_compaction, claude_frame, claude_init, claude_result,
     claude_status, claude_usage, codex, codex_compaction_end, codex_compaction_start, codex_item, codex_tokens,
@@ -26,25 +22,15 @@ type Hook = Box<dyn FnOnce() + Send>;
 
 pub(super) const OPENCODE_CHAT: &str = "opencode-chat";
 const OPENCODE_THREAD: &str = "opencode-thread-1";
-/// The chats that the rule can fire on.
 pub(super) const FIRING_CHATS: [&str; 2] = [CLAUDE_CHAT, CODEX_CHAT];
-/// Above `THRESHOLD_TOKENS`, so a bound reading fires.
 pub(super) const LARGE: u64 = 350_000;
-/// The window that a compaction leaves, below the threshold.
 pub(super) const SMALL: u64 = 35_752;
-/// The figures of the Claude boundary in these frames.
 pub(super) const PRE_TOKENS: i64 = 45_586;
 pub(super) const POST_TOKENS: i64 = 13_654;
-/// A sweep this long after a turn end finds the mark past the idle delay
-/// and still warm.
 pub(super) const WARM_SECONDS: i64 = 30;
-/// A thread that is still blocked after this time waits for a lock.
 const WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 const ANSWER: &str = "The file has 400 numbered lines.";
-/// The text of a send while a compaction can run.
 pub(super) const FOLLOW_UP: &str = "And list the line numbers.";
-/// A prompt change fence with a body that does not parse. The frame path
-/// records the control turn and creates no proposal.
 const CONTROL_REPLY: &str = "```bridge-prompt-change\nnot json\n```";
 const CHATS: [(&str, &str, &str); 3] = [
     (CLAUDE_CHAT, "claude", CLAUDE_THREAD),
@@ -60,7 +46,6 @@ pub(super) fn lock_db(db: &crate::runtime::DbLock) -> crate::runtime::DbGuard<'_
     db.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Levers on the adapter calls, shared by each runtime of one world.
 #[derive(Clone, Default)]
 pub(super) struct Levers {
     compact_hook: Slot<Hook>,
@@ -68,45 +53,32 @@ pub(super) struct Levers {
     support_hook: Slot<Hook>,
     support_answers: Arc<Mutex<VecDeque<Option<NativeCompaction>>>>,
     error: Slot<String>,
-    /// One value for each send that reached a runtime: whether a holder of
-    /// the input lease kept the sweep out while it ran.
     pub(super) leased_sends: Arc<Mutex<Vec<bool>>>,
-    /// One entry for each call to a harness to start or resume a process.
     pub(super) launches: Arc<Mutex<Vec<String>>>,
 }
 
 impl Levers {
-    /// Run `hook` inside the next adapter call of a compaction, before the
-    /// call writes anything.
     pub(super) fn on_compact(&self, hook: impl FnOnce() + Send + 'static) {
         *lock(&self.compact_hook) = Some(Box::new(hook));
     }
 
-    /// Run `hook` inside the next adapter call of a send.
     pub(super) fn on_send(&self, hook: impl FnOnce() + Send + 'static) {
         *lock(&self.send_hook) = Some(Box::new(hook));
     }
 
-    /// Run `hook` inside the next question to a runtime about its native
-    /// compaction. The sweep asks it after its memory check and before its
-    /// decision.
     pub(super) fn on_support(&self, hook: impl FnOnce() + Send + 'static) {
         *lock(&self.support_hook) = Some(Box::new(hook));
     }
 
-    /// Give these answers to the next questions about native compaction, in
-    /// order. `None` gives the answer of the trace runtime.
     pub(super) fn answer_support(&self, answers: impl IntoIterator<Item = Option<NativeCompaction>>) {
         lock(&self.support_answers).extend(answers);
     }
 
-    /// Each later adapter call of a compaction returns this error.
     pub(super) fn fail_compact(&self, error: &str) {
         *lock(&self.error) = Some(error.to_owned());
     }
 }
 
-/// The trace runtime with the levers in front of it.
 struct EarlyRuntime {
     inner: TraceRuntime,
     levers: Levers,
@@ -200,7 +172,6 @@ impl AdapterRuntime for EarlyRuntime {
     }
 }
 
-/// The trace harness with a record of each start and each resume.
 struct EarlyHarness {
     id: &'static str,
     inner: TraceHarness,
@@ -236,7 +207,6 @@ impl HarnessAdapter for EarlyHarness {
     }
 }
 
-/// One row of `early_compaction_attempts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Attempt {
     pub(super) id: String,
@@ -256,10 +226,8 @@ pub(super) struct Attempt {
     pub(super) launch_started_at: String,
 }
 
-/// One row of `context_readings`: the id, the turn id and the used tokens.
 pub(super) type ReadingRow = (i64, Option<String>, i64);
 
-/// The attempt rows of `chat`, oldest first.
 pub(super) fn attempts_in(core: &BridgeCore, chat: &str) -> rusqlite::Result<Vec<Attempt>> {
     let db = lock_db(&core.db);
     let mut statement = db.prepare(
@@ -294,7 +262,6 @@ pub(super) fn status_in(core: &BridgeCore, chat: &str) -> rusqlite::Result<Strin
     lock_db(&core.db).query_row("SELECT status FROM sessions WHERE id=?1", params![chat], |row| row.get(0))
 }
 
-/// What a hook needs to feed frames from inside an adapter call.
 pub(super) struct Feeder {
     core: Weak<BridgeCore>,
     chat: String,
@@ -316,8 +283,6 @@ fn feed_frames(core: &Arc<BridgeCore>, chat: &str, turn: &Arc<Mutex<Option<Strin
     }
 }
 
-/// Work that runs on another thread from inside an adapter call of a
-/// compaction, so it starts while the sweep holds its reservation.
 #[derive(Default)]
 pub(super) struct Race {
     waited: Slot<bool>,
@@ -325,7 +290,6 @@ pub(super) struct Race {
 }
 
 impl Race {
-    /// Start `work` in the next adapter call of a compaction of `world`.
     pub(super) fn arm(world: &World, work: impl FnOnce(Arc<BridgeCore>) -> bool + Send + 'static) -> Self {
         let race = Self::default();
         let (waited, thread, core) = (race.waited.clone(), race.thread.clone(), Arc::downgrade(&world.core));
@@ -345,8 +309,6 @@ impl Race {
         race
     }
 
-    /// Wait for the work. Returns whether it waited for the adapter call
-    /// and whether it succeeded.
     pub(super) fn finish(&self) -> Outcome<(bool, bool)> {
         let handle = lock(&self.thread).take().ok_or("the adapter call of a compaction did not run")?;
         let ok = handle.join().map_err(|_| "the racing thread panicked")?;
@@ -355,21 +317,14 @@ impl Race {
     }
 }
 
-/// How a turn in [`turn_frames`] ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ending {
     Completed,
-    /// The turn itself fails: an error subtype from Claude, a failed turn
-    /// status from Codex.
     Failed,
-    /// The provider reports an error: a Claude result with `is_error`, a
-    /// Codex `error` that does not retry.
     ProviderError,
-    /// The reply holds a prompt change fence.
     PromptControl,
 }
 
-/// A send through each public send path of the composer and of the client.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Variant {
     Legacy,
@@ -381,8 +336,6 @@ pub(super) enum Variant {
 
 pub(super) const VARIANTS: [Variant; 5] = [Variant::Legacy, Variant::Composer, Variant::Queue, Variant::Steer, Variant::Image];
 
-/// A core with three warm direct chats that started an hour ago. The switch
-/// is absent.
 pub(super) struct World {
     _scratch: tempfile::TempDir,
     pub(super) core: Arc<BridgeCore>,
@@ -423,9 +376,6 @@ impl World {
         Ok(Self { _scratch: scratch, core, calls, levers, turns, serial: AtomicUsize::new(1) })
     }
 
-    /// A new core on the store of this one, as after a restart of Bridge. It
-    /// reads the switch as the startup does and has a live runtime for each
-    /// chat.
     pub(super) fn restart(&self) -> Outcome<Self> {
         let restarted = Self::new()?;
         let store = std::mem::replace(&mut *lock_db(&self.core.db), rusqlite::Connection::open_in_memory()?);
@@ -440,7 +390,6 @@ impl World {
         crate::early_compaction_settings::save(&self.core, &params).map(|_| ())
     }
 
-    /// Save the opt-out of `chat`, or remove it.
     pub(super) fn opt_out(&self, chat: &str, out: bool) -> Result<(), BridgeError> {
         let params = SaveEarlyCompactionSettingsParams { session_id: Some(chat.to_owned()), enabled: out.then_some(false) };
         crate::early_compaction_settings::save(&self.core, &params).map(|_| ())
@@ -454,7 +403,6 @@ impl World {
         lock_db(&self.core.db).query_row(sql, values, |row| row.get(0))
     }
 
-    /// The current launch of `chat`: `started_at` and `provider_session_id`.
     pub(super) fn launch(&self, chat: &str) -> rusqlite::Result<(String, String)> {
         lock_db(&self.core.db).query_row(
             "SELECT started_at,provider_session_id FROM sessions WHERE id=?1",
@@ -463,7 +411,6 @@ impl World {
         )
     }
 
-    /// A new launch of `chat` on the same thread, as after a relaunch.
     pub(super) fn relaunch(&self, chat: &str) -> rusqlite::Result<usize> {
         let started_at = (Utc::now() - chrono::TimeDelta::minutes(30)).to_rfc3339();
         self.sql("UPDATE sessions SET started_at=?2,status='ready',active_turn_id=NULL WHERE id=?1", params![chat, started_at])
@@ -473,7 +420,6 @@ impl World {
         status_in(&self.core, chat)
     }
 
-    /// The harness went idle with no signal that Bridge saw.
     pub(super) fn idle(&self, chat: &str) -> rusqlite::Result<usize> {
         self.sql("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id=?1", params![chat])
     }
@@ -482,7 +428,6 @@ impl World {
         self.core.early_compaction.due_mark(chat)
     }
 
-    /// A due mark of the current launch, as a turn end of `chat` writes it.
     pub(super) fn inject_mark(&self, chat: &str, harness: &str) -> TestResult {
         let (started_at, provider_session_id) = self.launch(chat)?;
         self.core.early_compaction.accept(Receipt::Due(DueMark {
@@ -496,7 +441,6 @@ impl World {
         Ok(())
     }
 
-    /// Feed `frames` through the reader of the current launch of `chat`.
     pub(super) fn feed(&self, chat: &str, frames: &[Value]) -> TestResult {
         let (started_at, provider) = self.launch(chat)?;
         self.feed_as(chat, (&started_at, &provider), frames)
@@ -517,8 +461,6 @@ impl World {
         submit_input(&self.core, chat.to_owned(), text.to_owned())
     }
 
-    /// One send of `FOLLOW_UP` through `variant`, as JSON: the result or the
-    /// error text.
     pub(super) fn send_variant(&self, chat: &str, variant: Variant) -> Value {
         let (core, id, text) = (&self.core, chat.to_owned(), FOLLOW_UP.to_owned());
         let result = match variant {
@@ -535,8 +477,6 @@ impl World {
         self.serial.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// Send a message and feed its whole turn, with a window reading of
-    /// `used` tokens. Returns the turn id of the frames.
     pub(super) fn turn(&self, chat: &str, used: u64) -> Outcome<String> {
         self.turn_ending(chat, Ending::Completed, used)
     }
@@ -548,8 +488,6 @@ impl World {
         Ok(turn)
     }
 
-    /// The frames of a whole native compaction of `chat`. Returns the turn
-    /// id of the Codex compaction.
     pub(super) fn compaction(&self, chat: &str) -> Outcome<String> {
         let number = self.next_number();
         let turn = format!("codex-turn-{number}");
@@ -562,13 +500,11 @@ impl World {
         Ok(turn)
     }
 
-    /// A manual `/compact` and the frames of its compaction.
     pub(super) fn manual_compaction(&self, chat: &str) -> Outcome<String> {
         self.send(chat, "/compact")?;
         self.compaction(chat)
     }
 
-    /// The end of the compaction turn with no boundary.
     pub(super) fn turn_end_without_boundary(&self, chat: &str) -> TestResult {
         let turn = format!("codex-turn-{}", self.next_number());
         let frames = if chat == CLAUDE_CHAT {
@@ -582,8 +518,6 @@ impl World {
         self.feed(chat, &frames)
     }
 
-    /// The failed end of the compaction turn, with `error` as the text of
-    /// the provider.
     pub(super) fn failed_turn_end(&self, chat: &str, error: &str) -> TestResult {
         let turn = format!("codex-turn-{}", self.next_number());
         let frames = if chat == CLAUDE_CHAT {
@@ -606,12 +540,10 @@ impl World {
         crate::early_compaction::sweep(&self.core, Utc::now() + chrono::TimeDelta::seconds(seconds));
     }
 
-    /// A sweep at the time a warm mark fires.
     pub(super) fn fire(&self) {
         self.sweep_after(WARM_SECONDS);
     }
 
-    /// The focus of each compaction that reached the runtime of `chat`.
     pub(super) fn compacts(&self, chat: &str) -> Vec<Value> {
         lock(&self.calls)
             .iter()
@@ -624,8 +556,6 @@ impl World {
         std::mem::take(&mut *lock(&self.calls))
     }
 
-    /// Where `text` went: the name of each call in `calls` that carries it to
-    /// the runtime of `chat`, then the state of each queue row that holds it.
     pub(super) fn routes(&self, chat: &str, text: &str, calls: &[Value]) -> rusqlite::Result<Vec<String>> {
         let carries = |call: &&Value| {
             call["session"] == chat
@@ -647,7 +577,6 @@ impl World {
         attempts_in(&self.core, chat)
     }
 
-    /// The one attempt row of `chat`.
     pub(super) fn attempt(&self, chat: &str) -> Outcome<Attempt> {
         let mut rows = self.attempts(chat)?;
         if rows.len() != 1 {
@@ -685,8 +614,6 @@ fn seed(core: &BridgeCore, session: &str, harness: &str, provider: &str, started
     )
 }
 
-/// The switch on and one warm mark on `chat` from a turn of `LARGE` tokens.
-/// Returns the turn id too.
 pub(super) fn marked(chat: &str) -> Outcome<(World, String)> {
     let world = World::new()?;
     world.switch(true)?;
@@ -697,7 +624,6 @@ pub(super) fn marked(chat: &str) -> Outcome<(World, String)> {
     Ok((world, turn))
 }
 
-/// A world in which the sweep asked `chat` to compact once.
 pub(super) fn fired(chat: &str) -> Outcome<World> {
     let (world, _) = marked(chat)?;
     world.fire();
@@ -707,8 +633,6 @@ pub(super) fn fired(chat: &str) -> Outcome<World> {
     Ok(world)
 }
 
-/// Whether a world with the switch on marks `chat` after one turn that ends
-/// as `ending`.
 pub(super) fn marked_after(chat: &str, ending: Ending) -> Outcome<bool> {
     let world = World::new()?;
     world.switch(true)?;
@@ -716,7 +640,6 @@ pub(super) fn marked_after(chat: &str, ending: Ending) -> Outcome<bool> {
     Ok(world.mark(chat).is_some())
 }
 
-/// The frames of one turn of `chat` and its turn id.
 pub(super) fn turn_frames(chat: &str, number: usize, ending: Ending, used: u64) -> (String, Vec<Value>) {
     let text = if ending == Ending::PromptControl { CONTROL_REPLY } else { ANSWER };
     if chat == CLAUDE_CHAT {
@@ -728,8 +651,6 @@ pub(super) fn turn_frames(chat: &str, number: usize, ending: Ending, used: u64) 
     }
 }
 
-/// A Claude turn with one reply. The window reading comes after the result,
-/// as the sidecar reads it.
 fn claude_frames(number: usize, text: &str, ending: Ending, used: u64) -> Vec<Value> {
     let usage = claude_usage(2, 1_000, 1_000, 50);
     let scale = u64::try_from(number).unwrap_or(1);
@@ -755,7 +676,6 @@ fn claude_frames(number: usize, text: &str, ending: Ending, used: u64) -> Vec<Va
     frames.into_iter().map(claude_frame).collect()
 }
 
-/// A Codex turn with one reply and a window reading of `used` tokens.
 fn codex_frames(turn: &str, text: &str, ending: Ending, used: u64) -> Vec<Value> {
     let mut frames = vec![
         json!({"id": crate::codex_adapter::TURN_START_REQUEST_ID_BASE, "result": {"turn": codex_turn(turn, "inProgress")}}),
@@ -777,8 +697,6 @@ fn codex_frames(turn: &str, text: &str, ending: Ending, used: u64) -> Vec<Value>
     frames
 }
 
-/// The boundary of a Claude `/compact`. `post` is absent when Claude Code
-/// reports no figure after the compaction.
 pub(super) fn claude_boundary(post: Option<i64>) -> Value {
     let mut metadata = json!({"trigger": "manual", "pre_tokens": PRE_TOKENS, "duration_ms": 5_705});
     if let Some(post) = post {
@@ -787,8 +705,6 @@ pub(super) fn claude_boundary(post: Option<i64>) -> Value {
     claude_frame(json!({"type": "system", "subtype": "compact_boundary", "uuid": "claude-boundary", "compact_metadata": metadata}))
 }
 
-/// What Claude Code sends after a boundary: a `result` with a usage of zero
-/// and the window reading.
 pub(super) fn claude_compaction_end(used: u64) -> Vec<Value> {
     vec![
         claude_result("", 0, claude_usage(0, 0, 0, 0), (15_619, 1_765, 76_248, 33_818, 0.009)),
@@ -799,7 +715,6 @@ pub(super) fn claude_compaction_end(used: u64) -> Vec<Value> {
     .collect()
 }
 
-/// The frames of a Claude compaction up to the boundary.
 pub(super) fn claude_compaction_start() -> Vec<Value> {
     vec![
         claude_status(json!("compacting"), "claude-compacting"),
@@ -811,7 +726,6 @@ pub(super) fn claude_compaction_start() -> Vec<Value> {
     .collect()
 }
 
-/// A whole Claude compaction with the boundary figures and the window after.
 pub(super) fn claude_compaction_with(post: Option<i64>, used: u64) -> Vec<Value> {
     let mut frames = claude_compaction_start();
     frames.push(claude_boundary(post));
@@ -819,35 +733,28 @@ pub(super) fn claude_compaction_with(post: Option<i64>, used: u64) -> Vec<Value>
     frames
 }
 
-/// A Claude window reading of `used` tokens in a 1,000,000 window, so a
-/// reading above the threshold stays inside its window.
 fn claude_window(used: u64) -> Value {
     json!({"type": "context_usage", "usedTokens": used, "windowTokens": 1_000_000, "categories": []})
 }
 
-/// A Claude window reading frame.
 pub(super) fn claude_reading(used: u64) -> Value {
     claude_frame(claude_window(used))
 }
 
-/// The frames of `thread/compact/start` from the reply to the turn end.
 pub(super) fn codex_compaction(turn: &str, item: &str) -> Vec<Value> {
     let mut frames = codex_compaction_start(3, turn, item);
     frames.extend(codex_compaction_end(turn, item));
     frames
 }
 
-/// The completed compaction item of a Codex turn: the Codex boundary.
 pub(super) fn codex_boundary(turn: &str, item: &str) -> Value {
     codex_item("item/completed", turn, json!({"type": "contextCompaction", "id": item}))
 }
 
-/// A Codex window reading of `used` tokens in `turn`.
 pub(super) fn codex_reading(turn: &str, used: u64) -> Value {
     codex_usage(turn, codex_tokens(used + 1_000, used + 1_000, 0, 0), codex_tokens(used, used, 0, 0))
 }
 
-/// A Codex turn in which Codex compacts on its own before it replies.
 pub(super) fn codex_turn_with_auto_compaction(turn: &str, used: u64) -> Vec<Value> {
     let item = json!({"type": "contextCompaction", "id": format!("{turn}-compaction")});
     let mut frames = codex_frames(turn, ANSWER, Ending::Completed, used);
@@ -856,16 +763,12 @@ pub(super) fn codex_turn_with_auto_compaction(turn: &str, used: u64) -> Vec<Valu
     frames
 }
 
-/// The statements of each traced connection, with the thread that ran each
-/// one. Each test keeps only the statements of its own thread.
 static TRACE: Mutex<Vec<(ThreadId, String)>> = Mutex::new(Vec::new());
 
 fn trace_into(statement: &str) {
     lock(&TRACE).push((std::thread::current().id(), statement.to_owned()));
 }
 
-/// The statements that `work` runs on the database of `core` from this
-/// thread.
 pub(super) fn statements<T>(core: &BridgeCore, work: impl FnOnce() -> T) -> (T, Vec<String>) {
     lock_db(&core.db).trace(Some(trace_into));
     let result = work();
@@ -877,13 +780,11 @@ pub(super) fn statements<T>(core: &BridgeCore, work: impl FnOnce() -> T) -> (T, 
     (result, mine.into_iter().map(|(_, statement)| statement).collect())
 }
 
-/// The statements with each literal replaced, so two runs compare by shape.
 pub(super) fn shapes(statements: &[String]) -> Result<Vec<String>, regex::Error> {
     let literal = Regex::new(r"'(?:[^']|'')*'|\b\d+(?:\.\d+)?\b")?;
     Ok(statements.iter().map(|statement| literal.replace_all(statement, "?").into_owned()).collect())
 }
 
-/// Replace each generated id, so two worlds compare by value.
 pub(super) fn without_ids(value: &Value) -> Result<String, regex::Error> {
     let uuid = Regex::new(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")?;
     Ok(uuid.replace_all(&value.to_string(), "<id>").into_owned())

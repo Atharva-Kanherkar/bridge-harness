@@ -1,7 +1,3 @@
-/**
- * A8: comments on a synced page and the agent requests they raise. Checks
- * from `testing/feat-artifacts.md` (A8 test plan, `page-comments.test.ts`).
- */
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,7 +99,6 @@ interface World {
   org: Org;
   pageId: string;
   artifactId: string;
-  /** Registered the team page: the agent's person. */
   owner: Person;
   viewer: Person;
   commenter: Person;
@@ -174,13 +169,11 @@ describe("roles", () => {
     expect(editorReply.status).toBe(201);
     expect(editorReply.body.comment.parent_id).toBe(threadId);
 
-    // The commenter edits and deletes only their own.
     const editPath = (id: string) => `/v1/pages/${w.pageId}/comments/${id}`;
     expect((await send(w.commenter, editPath(editorReply.body.comment.id), "PATCH", { body: "x" })).status).toBe(403);
     expect((await send(w.commenter, editPath(threadId), "PATCH", { body: "Is this right now?" })).status).toBe(200);
     expect((await send(w.commenter, editPath(editorReply.body.comment.id), "DELETE")).status).toBe(403);
 
-    // Resolve: the commenter their own thread; not someone else's; the editor any.
     const other = await add(w, w.editor, { body: "Another point" });
     const resolve = (who: SignedIn, id: string, resolved: boolean) => send(who, `/v1/pages/${w.pageId}/comments/${id}/resolve`, "POST", { resolved });
     expect((await resolve(w.commenter, other.body.comment.thread_id, true)).status).toBe(403);
@@ -188,7 +181,6 @@ describe("roles", () => {
     expect((await resolve(w.editor, threadId, false)).status).toBe(200);
     expect((await resolve(w.owner, other.body.comment.thread_id, true)).status).toBe(200);
 
-    // Asking the agent: editor and owner only.
     const dispatchPath = `/v1/pages/${w.pageId}/comments/${threadId}/dispatch`;
     expect((await send(w.commenter, dispatchPath, "POST", {})).status).toBe(403);
     expect((await add(w, w.commenter, { body: "agent?", send_to_agent: true })).status).toBe(403);
@@ -205,7 +197,6 @@ describe("roles", () => {
     const resolved = listed.body.threads.find((entry) => entry.thread_id === other.body.comment.thread_id);
     expect(resolved?.resolved).toBe(true);
 
-    // The commenter deletes their own root; the thread stays for its reply.
     expect((await send(w.commenter, editPath(threadId), "DELETE")).status).toBe(200);
     const after = await comments(w, w.viewer);
     const kept = after.body.threads.find((entry) => entry.thread_id === threadId);
@@ -241,7 +232,6 @@ describe("caps and input", () => {
     const sticky = await add(w, w.editor, { body: "x", anchor: ANCHOR, yjs_start: "AAE=", yjs_end: "AAI=" });
     expect(sticky.status).toBe(201);
 
-    // 200 replies a thread.
     const root = sticky.body.comment;
     await sql(w.pageId, (db) => {
       const at = new Date().toISOString();
@@ -260,7 +250,6 @@ describe("caps and input", () => {
     const full = await add(w, w.editor, { body: "one more", thread_id: root.thread_id });
     expect(full).toMatchObject({ status: 409, body: { error: "thread_full" } });
 
-    // 1,000 open threads a page.
     await sql(w.pageId, (db) => {
       const at = new Date().toISOString();
       for (let i = 0; i < COMMENT_LIMITS.maxOpenThreads; i += 1) {
@@ -393,7 +382,6 @@ describe("agent requests", () => {
     const winner = both.find((answer) => answer.status === 200);
     expect(winner?.body.claim_token).toMatch(/^[A-Za-z0-9_-]{32}$/);
     expect(winner?.body.dispatch).toMatchObject({ status: "claimed", attempts: 1 });
-    // The token is stored only hashed.
     const stored = await sql(w.pageId, (db) => db.exec<{ claim_token: string }>("SELECT claim_token FROM agent_dispatches WHERE id = ?", id).one().claim_token);
     expect(stored).not.toBe(winner?.body.claim_token);
 
@@ -401,7 +389,6 @@ describe("agent requests", () => {
     await expireLease();
     const second = await claim(w, w.owner, id);
     expect(second.body.dispatch).toMatchObject({ status: "claimed", attempts: 2 });
-    // The old holder's token no longer works.
     const stale = await send(w.owner, `/v1/pages/${w.pageId}/dispatches/${id}:heartbeat`, "POST", { claim_token: winner?.body.claim_token });
     expect(stale).toMatchObject({ status: 409, body: { error: "claim_lost" } });
     await expireLease();
@@ -423,7 +410,6 @@ describe("agent requests", () => {
     expect(beat.body.dispatch.status).toBe("running");
     expect(Date.parse(beat.body.dispatch.lease_expires_at)).toBeGreaterThan(Date.now() + 100_000);
 
-    // Only the agent's person replies under a claim.
     expect((await add(w, w.editor, { body: "x", dispatch_id: id, claim_token: token })).status).toBe(403);
     expect((await add(w, w.owner, { body: "x", dispatch_id: id, claim_token: "z".repeat(32) })).status).toBe(409);
     const reply = { body: "Here is the summary.", actor: "agent:claude", dispatch_id: id, claim_token: token };
@@ -437,7 +423,6 @@ describe("agent requests", () => {
     const thread = (await comments(w, w.owner)).body.threads.find((entry) => entry.thread_id === asked.body.comment.thread_id);
     expect(thread?.comments).toHaveLength(2);
 
-    // Finish with the token.
     const failing = await add(w, w.editor, { body: "another", send_to_agent: true });
     const failingId = failing.body.dispatch?.id ?? "";
     const failingClaim = await claim(w, w.owner, failingId);
@@ -448,7 +433,6 @@ describe("agent requests", () => {
     });
     expect(finished).toMatchObject({ status: 200, body: { dispatch: { status: "failed", error_code: "model_error" } } });
 
-    // Dismiss: the agent's person cancels a queued request with no token; no one else may.
     const dismissed = await add(w, w.editor, { body: "and another", send_to_agent: true });
     const dismissedId = dismissed.body.dispatch?.id ?? "";
     const finish = (who: SignedIn, body: Record<string, unknown>) => send(who, `/v1/pages/${w.pageId}/dispatches/${dismissedId}:finish`, "POST", body);
@@ -485,7 +469,6 @@ describe("agent requests", () => {
     expect((await send(w.editor, `/v1/pages/${w.pageId}/dispatches`)).status).toBe(403);
     const open = await send<{ dispatches: DispatchOut[]; agent_comments: string }>(w.owner, `/v1/pages/${w.pageId}/dispatches`);
     expect(open.body.dispatches.map((dispatch) => dispatch.id)).toEqual([asked.body.dispatch?.id]);
-    // The agent's turn is told who asked, at what role, and that it waits.
     expect(open.body.dispatches[0]).toMatchObject({ requested_by: w.editor.sub, requested_by_role: "editor", waiting_for_owner: true, waiting_for_you: true });
     expect(open.body.agent_comments).toBe("owner_approve");
 

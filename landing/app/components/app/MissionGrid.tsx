@@ -21,7 +21,6 @@ const ink: Record<Tone, string> = {
 
 const GAP = 5;
 
-/** When each line of a tile starts, staggered per tile so the grid never moves in lockstep. */
 function schedule(tile: Tile, index: number) {
   let at = index * 7;
   return tile.lines.map(line => {
@@ -31,7 +30,6 @@ function schedule(tile: Tile, index: number) {
   });
 }
 
-/** Ticks until every tile has finished streaming. */
 export function missionTicks(tiles: Tile[]) {
   return Math.max(0, ...tiles.map((tile, i) => {
     const last = schedule(tile, i).at(-1);
@@ -39,11 +37,6 @@ export function missionTicks(tiles: Tile[]) {
   }));
 }
 
-/*
- * Mission Control: every active chat at once, each tile the real conversation with its own
- * composer. All tiles stream together on their own schedules, so the grid reads as a fleet
- * working rather than a slideshow.
- */
 export default function MissionGrid({ tiles, t }: { tiles: Tile[]; t: number }) {
   const visible = tiles.length;
 

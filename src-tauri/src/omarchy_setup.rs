@@ -1,21 +1,3 @@
-//! `bridge-deck --omarchy setup|remove`: wire Bridge into an Omarchy desktop.
-//!
-//! Everything lands under `~/.config`, which Omarchy's own rules require, and
-//! all of it is undone by `remove`:
-//!
-//! - `omarchy/hooks/theme-set.d/bridge`: retints a running Bridge on a theme
-//!   switch (belt and braces next to the shell's own poll).
-//! - `omarchy/extensions/omarchy-menu.jsonc`: a `bridge` submenu, merged into
-//!   the user's file between marker comments.
-//! - `omarchy/plugins/app.bridge.status/`: the Quickshell bar widget.
-//! - with `--hyprland`, `hypr/bridge.lua` plus one `require` line in the
-//!   user's `hypr/hyprland.lua`: the quick-prompt window rules and binding.
-//!
-//! A user file is backed up before it is first modified, and the manifest
-//! records every path created. `remove` restores backups byte for byte and
-//! deletes what it created, so a setup/remove round trip leaves the user's
-//! files exactly as they were. Running setup twice changes nothing.
-
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -23,7 +5,6 @@ const PLUGIN_ID: &str = "app.bridge.status";
 const MENU_BEGIN: &str = "  // >>> bridge: added by bridge-deck --omarchy setup; undo with bridge-deck --omarchy remove";
 const MENU_END: &str = "  // <<< bridge";
 const HYPR_REQUIRE: &str = "require(\"hypr.bridge\") -- added by bridge-deck --omarchy setup";
-/// `SUPER + SHIFT + CTRL + B` mirrors Omarchy's agent picker on `... + A`.
 pub const QUICK_PROMPT_KEYS: &str = "SUPER + SHIFT + CTRL + B";
 
 const PLUGIN_FILES: &[(&str, &str)] = &[
@@ -35,9 +16,7 @@ const PLUGIN_FILES: &[(&str, &str)] = &[
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Manifest {
-    /// Files and directories setup created, deepest last.
     created: Vec<PathBuf>,
-    /// User files setup modified, each with the pristine copy it saved.
     modified: Vec<Modified>,
 }
 
@@ -48,7 +27,6 @@ struct Modified {
     backup: PathBuf,
 }
 
-/// What a setup or remove did, for the CLI to print.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub written: Vec<PathBuf>,
@@ -89,7 +67,6 @@ fn save_manifest(paths: &Paths, manifest: &Manifest) -> Result<(), String> {
     std::fs::write(&paths.manifest, json).map_err(|error| io(&paths.manifest, error))
 }
 
-/// Create `dir` and every missing parent, recording each one created.
 fn ensure_dir(dir: &Path, manifest: &mut Manifest) -> Result<(), String> {
     let mut missing = Vec::new();
     let mut cursor = Some(dir);
@@ -109,13 +86,10 @@ fn ensure_dir(dir: &Path, manifest: &mut Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// Write a file Bridge owns outright (created by setup, deleted by remove).
 fn write_owned(path: &Path, contents: &str, executable: bool, manifest: &mut Manifest, report: &mut Report) -> Result<(), String> {
     ensure_dir(path.parent().expect("owned file has a parent"), manifest)?;
     let existed_before = path.exists() && !manifest.created.contains(&path.to_path_buf());
     if existed_before {
-        // A file of ours from an older setup, or the user's: never clobber
-        // the user's. Back it up like any other modified file.
         back_up(path, manifest)?;
     }
     if std::fs::read_to_string(path).ok().as_deref() != Some(contents) {
@@ -135,7 +109,6 @@ fn write_owned(path: &Path, contents: &str, executable: bool, manifest: &mut Man
     Ok(())
 }
 
-/// Save the pristine copy of a user file, once.
 fn back_up(path: &Path, manifest: &mut Manifest) -> Result<(), String> {
     if manifest.modified.iter().any(|entry| entry.path == path) {
         return Ok(());
@@ -149,7 +122,6 @@ fn back_up(path: &Path, manifest: &mut Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// `~/.config/x/y` → `~`.
 fn home_of(path: &Path) -> &Path {
     path.ancestors().find(|ancestor| ancestor.ends_with(".config")).and_then(Path::parent).unwrap_or(Path::new("/"))
 }
@@ -174,7 +146,6 @@ fn menu_block(exe: &str) -> String {
     .join("\n")
 }
 
-/// Insert (or refresh) the marked block right after the file's opening brace.
 fn merge_menu(existing: Option<&str>, block: &str) -> String {
     let Some(text) = existing else {
         return format!("{{\n{block}\n}}\n");
@@ -182,16 +153,12 @@ fn merge_menu(existing: Option<&str>, block: &str) -> String {
     let without = strip_menu_block(text);
     match without.find('{') {
         Some(open) => format!("{}\n{block}{}", &without[..=open], &without[open + 1..]),
-        // Not an object at all; Omarchy would ignore it anyway. Leave theirs
-        // in place and start a valid file around our entries.
         None => format!("{{\n{block}\n}}\n"),
     }
 }
 
-/// The user's file without our block, byte for byte as it was.
 fn strip_menu_block(text: &str) -> String {
     let (Some(start), Some(end)) = (text.find(MENU_BEGIN), text.find(MENU_END)) else { return text.to_string() };
-    // The block was inserted as "\n<block>" after the brace.
     let start = if start > 0 && text.as_bytes()[start - 1] == b'\n' { start - 1 } else { start };
     format!("{}{}", &text[..start], &text[end + MENU_END.len()..])
 }
@@ -209,16 +176,12 @@ fn hypr_module(exe: &str) -> String {
     )
 }
 
-/// Wire Bridge into Omarchy under `home`. `exe` is how menus, hooks and
-/// bindings invoke Bridge (a bare name when it is on PATH).
 pub fn setup(home: &Path, exe: &str, hyprland: bool) -> Result<Report, String> {
     let paths = Paths::new(home);
     let mut manifest = load_manifest(&paths)?;
     let mut report = Report::default();
 
     let hook = paths.config.join("omarchy/hooks/theme-set.d/bridge");
-    // omarchy-hook runs each hook synchronously with bash; background the
-    // retint so a theme switch never waits on Bridge.
     let hook_body = format!(
         "#!/bin/bash\n# Retint Bridge on a theme switch. Added by bridge-deck --omarchy setup.\n{exe} --omarchy retint >/dev/null 2>&1 &\n"
     );
@@ -260,7 +223,6 @@ pub fn setup(home: &Path, exe: &str, hyprland: bool) -> Result<Report, String> {
     Ok(report)
 }
 
-/// Undo every setup under `home`.
 pub fn remove(home: &Path) -> Result<Report, String> {
     let paths = Paths::new(home);
     let manifest = load_manifest(&paths)?;
@@ -269,8 +231,6 @@ pub fn remove(home: &Path) -> Result<Report, String> {
         std::fs::copy(&entry.backup, &entry.path).map_err(|error| io(&entry.backup, error))?;
         report.restored.push(entry.path.clone());
     }
-    // Files first, then directories deepest first, skipping any directory
-    // the user has since put their own files into.
     let (dirs, files): (Vec<_>, Vec<_>) = manifest.created.iter().partition(|path| path.is_dir());
     for file in files {
         if std::fs::remove_file(file).is_ok() {
@@ -290,8 +250,6 @@ pub fn remove(home: &Path) -> Result<Report, String> {
     Ok(report)
 }
 
-/// How Omarchy files should invoke Bridge: the AppImage itself, the packaged
-/// command when it is on PATH, else this executable's absolute path.
 pub fn invocation() -> String {
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         return shell_quote(&appimage.to_string_lossy());
@@ -315,8 +273,6 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
-/// Best-effort: tell the running Omarchy shell about the plugin. Failure is
-/// fine; the plugin is picked up on the next shell start.
 fn run_quietly(program: &str, args: &[&str]) {
     let _ = std::process::Command::new(program)
         .args(args)
@@ -326,7 +282,6 @@ fn run_quietly(program: &str, args: &[&str]) {
         .status();
 }
 
-/// The `bridge-deck --omarchy setup|remove` entry point. Returns the exit code.
 pub fn run_cli(action: crate::launch::OmarchyAction, hyprland: bool) -> i32 {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         eprintln!("bridge-deck: HOME is not set");
@@ -387,7 +342,6 @@ mod tests {
         home
     }
 
-    /// Every file under `root`, relative path to bytes.
     fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
         fn walk(dir: &Path, root: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -431,7 +385,6 @@ mod tests {
         let report = setup(home.path(), "bridge-deck", true).unwrap();
         assert!(report.written.is_empty(), "nothing rewritten: {:?}", report.written);
         assert_eq!(snapshot(home.path()), first);
-        // And remove after a double setup still restores the originals.
         remove(home.path()).unwrap();
         let config = home.path().join(".config");
         assert_eq!(std::fs::read_to_string(config.join("omarchy/extensions/omarchy-menu.jsonc")).unwrap(), USER_MENU);
@@ -464,8 +417,6 @@ mod tests {
 
     #[test]
     fn the_menu_block_parses_the_way_omarchy_parses_jsonc() {
-        // Omarchy strips whole-line // comments and trailing commas, then
-        // parses JSON. Mirror that to prove the merged file stays valid.
         let merged = merge_menu(Some(USER_MENU), &menu_block("'/opt/Bridge App/bridge-deck'"));
         let stripped: String = merged.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
         let without_trailing = regex_lite_trailing_commas(&stripped);

@@ -8,7 +8,6 @@
       "type": "string"
     },
     "WorkspaceSessionKind": {
-      "description": "The session kind chosen when a workspace chat is created. Fixed for the session's lifetime: every later turn reads it from the stored row.",
       "enum": [
         "orchestrator",
         "direct"
@@ -18,14 +17,12 @@
   },
   "properties": {
     "autoMode": {
-      "description": "Start the session in Auto mode (plan-approval gate before execution).",
       "type": [
         "boolean",
         "null"
       ]
     },
     "createWorktree": {
-      "description": "Create the session in an isolated Git worktree (requires a connected repository).",
       "type": [
         "boolean",
         "null"
@@ -39,8 +36,7 @@
         {
           "type": "null"
         }
-      ],
-      "description": "Selected provider for a direct workspace chat. Ignored for orchestrators."
+      ]
     },
     "kind": {
       "anyOf": [
@@ -50,11 +46,9 @@
         {
           "type": "null"
         }
-      ],
-      "description": "Omitted keeps the existing orchestrator behavior."
+      ]
     },
     "model": {
-      "description": "Selected model for a direct workspace chat. Ignored for orchestrators.",
       "type": [
         "string",
         "null"

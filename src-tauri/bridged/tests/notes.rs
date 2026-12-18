@@ -1,6 +1,3 @@
-//! `notes/*` over the daemon socket: capture, read, a merged save, update,
-//! list and delete, with a `notes/page_changed` notification per write.
-
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -11,7 +8,6 @@ use std::time::Duration;
 
 fn seed(data_dir: &Path) {
     let db = bridge_core::store::open(&data_dir.join("bridge.db")).unwrap();
-    // OpenCode discovery must fail fast rather than spawn a server.
     let mut opencode = bridge_core::agent_config::state(&db)
         .unwrap()
         .harnesses
@@ -69,7 +65,6 @@ impl Client {
         }
     }
 
-    /// Page changes seen so far, waiting briefly for any still in flight.
     fn page_changes(&mut self, expected: usize) -> Vec<Value> {
         self.writer.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
         let changes = |notifications: &[Value]| notifications.iter().filter(|frame| frame["method"] == json!("notes/page_changed")).cloned().collect::<Vec<_>>();
@@ -111,7 +106,6 @@ fn notes_methods_round_trip_through_the_daemon() {
     assert_eq!(page["result"]["markdown"], json!(typed));
     let base_seq = page["result"]["seq"].as_i64().unwrap();
 
-    // An agent-style append lands first; the person's older save still merges.
     let appended = client.call(3, "notes/edit_page", json!({"id": id, "append": {"content": "- and a third thing"}}));
     assert!(appended.get("error").is_none(), "{appended}");
     let saved = client.call(4, "notes/edit_page", json!({"id": id, "baseSeq": base_seq, "text": typed.replace("helo", "hello")}));
@@ -131,7 +125,6 @@ fn notes_methods_round_trip_through_the_daemon() {
     assert_eq!(listed["result"]["notes"].as_array().unwrap().len(), 1);
     assert!(listed["result"]["root"].as_str().unwrap().ends_with("notes"));
 
-    // History lists the four changes so far; the capture's words come back.
     let history = client.call(20, "notes/page_history", json!({"id": id}));
     let versions = history["result"]["versions"].as_array().unwrap_or_else(|| panic!("{history}")).clone();
     assert_eq!(versions.len(), 4, "{history}");
@@ -145,7 +138,6 @@ fn notes_methods_round_trip_through_the_daemon() {
     let strict = client.call(24, "notes/restore_version", json!({"id": id, "seq": first, "extra": 1}));
     assert!(strict.get("error").is_some(), "{strict}");
 
-    // An image in two parts ("PNG-" then "bytes"), stored and read back.
     let part = client.call(30, "notes/put_asset_part", json!({"data": "UE5HLQ=="}));
     let upload = part["result"]["uploadId"].as_str().unwrap_or_else(|| panic!("{part}")).to_owned();
     let part = client.call(31, "notes/put_asset_part", json!({"uploadId": upload, "data": "Ynl0ZXM="}));
@@ -159,8 +151,6 @@ fn notes_methods_round_trip_through_the_daemon() {
     let refused = client.call(34, "notes/read_asset", json!({"path": "assets/../notes.db"}));
     assert!(refused.get("error").is_some(), "{refused}");
 
-    // `cursor` cannot run note passes, so the daemon's live loop settles this
-    // job as failed without ever starting a model turn on the test machine.
     let queued = client.call(10, "notes/structure_note", json!({"id": id, "harness": "cursor"}));
     assert!(queued["result"]["jobId"].is_string(), "{queued}");
     let settings = client.call(11, "notes/get_notes_settings", json!(null));
@@ -173,7 +163,6 @@ fn notes_methods_round_trip_through_the_daemon() {
     let gone = client.call(14, "notes/read_page", json!({"id": id}));
     assert!(gone.get("error").is_some());
 
-    // capture, append, save, update, restore, delete: one change notification each.
     let changes = client.page_changes(6);
     let actors: Vec<&str> = changes.iter().map(|frame| frame["params"]["actor"].as_str().unwrap_or("")).collect();
     assert_eq!(actors, vec!["person"; 6], "{changes:?}");
@@ -279,7 +268,6 @@ fn databases_round_trip_over_the_socket() {
     assert_eq!(rest["result"]["rows"].as_array().unwrap().len(), 1);
     assert!(rest["result"].get("nextCursor").is_none());
 
-    // Rows as pages: the same rows, no cells, nothing read from a document.
     let bare = client.call(49, "notes/query_database", json!({"databaseId": id, "viewId": view_id, "notesOnly": true}));
     assert_eq!(bare["result"]["total"], 2, "{bare}");
     let bare_rows = bare["result"]["rows"].as_array().unwrap_or_else(|| panic!("{bare}"));

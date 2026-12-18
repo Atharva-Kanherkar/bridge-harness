@@ -8,7 +8,6 @@
       "type": "integer"
     },
     "SessionStatus": {
-      "description": "Mirrors `bridge_core::model::SessionStatus`.",
       "enum": [
         "idle",
         "starting",
@@ -27,7 +26,6 @@
       "type": "string"
     },
     "Workspace": {
-      "description": "Mirrors `bridge_core::model::Workspace`.",
       "properties": {
         "additions": {
           "$ref": "#/definitions/JsSafeI64"
@@ -87,7 +85,6 @@
       "type": "object"
     }
   },
-  "description": "The workspace as stored after the read; absent when it was archived while Git ran.",
   "properties": {
     "workspace": {
       "anyOf": [

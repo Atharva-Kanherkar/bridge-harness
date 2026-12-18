@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "properties": {
     "restoredChats": {
-      "description": "Chats returned to history. No worktree is restored and no model starts.",
       "format": "uint32",
       "minimum": 0.0,
       "type": "integer"

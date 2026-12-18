@@ -1,20 +1,3 @@
-//! Daemon-host mode: the desktop shell as a client of `bridged`.
-//!
-//! In this mode the shell owns **no runtime**. Every Tauri invoke is proxied
-//! to the daemon over its Unix socket as the JSON-RPC method the command maps
-//! to (the registry keeps that mapping 1:1), and every daemon notification is
-//! re-emitted to the webview with an unchanged name and payload — the
-//! frontend cannot tell which host it is talking to.
-//!
-//! Attachment follows the issue contract: connect to a running daemon if one
-//! serves the data directory, otherwise start the bundled `bridged` and wait
-//! for it to come up. A supervisor thread owns the connection for the life of
-//! the app: when the daemon restarts or the live channel drops frames it
-//! reconnects and emits the same reconciliation hints (`state-changed`,
-//! `adapters-changed`) the embedded host emits after a lagged event bus, so
-//! the frontend recovers durable history from the session forest exactly as
-//! it always has.
-
 use bridge_client::{ClientError, DaemonClient, Endpoint, NotificationSubscription};
 use bridge_protocol::{ErrorCode, MethodName, Params, RpcNotification, TypedMethod};
 use serde_json::Value;
@@ -28,72 +11,30 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-/// Parallel daemon connections for invokes. The daemon serves each connection
-/// sequentially, so one slow call (a Git scan, adapter teardown) must not
-/// stall every other panel of the UI; a small pool restores the concurrency
-/// the embedded host had. Bounded well below the daemon's connection cap.
-///
-/// The pool is partitioned: `github` domain methods shell out to `gh` and can
-/// take ten-plus seconds against large repositories, so they get their own
-/// lanes. Blind sharing let one slow GitHub read queue sessions, health, and
-/// work-board invokes behind it — the whole app appeared to hang.
-///
-/// Controls get lanes of their own for the same reason: a click on Stop or a
-/// steer must not wait behind a state snapshot or a Git scan. Stop has its own
-/// lane on top of that, since a submission can legitimately take a while to
-/// start a turn and the person pressing Stop is trying to end exactly that.
 const GENERAL_LANES: usize = 4;
 const GITHUB_LANES: usize = 2;
 const INPUT_LANES: usize = 2;
 const STOP_LANES: usize = 1;
 const POOL_SIZE: usize = GENERAL_LANES + GITHUB_LANES + INPUT_LANES + STOP_LANES;
 
-// A Claude marketplace action may spend 300 seconds in login, up to 50
-// discovering the auth target, and up to 40 finishing a pre-action probe
-// and refreshing its result after the action succeeds.
 const CLAUDE_MARKETPLACE_CALL_TIMEOUT: Duration = Duration::from_secs(400);
 
-// An org insight runs up to two hidden turns of 180 seconds each, plus the
-// Bridge Cloud calls around them.
 const ORG_INSIGHT_CALL_TIMEOUT: Duration = Duration::from_secs(420);
 
-/// One more connection than the pool, carrying only the notification stream.
-/// The daemon writes a connection's frames under one writer lock, a response
-/// as a single line, so a live stream sharing an invoke lane waited behind
-/// every multi-megabyte state or forest response on it. Its 1024-frame sink
-/// overflowed behind those writes and dropped the very replies being drawn.
 const CONNECTIONS: usize = POOL_SIZE + 1;
 
-/// Bound the blocking-runtime work retained by an invoke burst. A short queue
-/// absorbs normal UI fan-out; requests beyond it fail promptly instead of
-/// retaining arbitrary payloads and blocking threads for minutes.
-/// Each class has its own budget, so a saturated background burst still
-/// admits a control.
 const MAX_INVOKE_JOBS: usize = (GENERAL_LANES + GITHUB_LANES) * 4;
 const MAX_INPUT_JOBS: usize = INPUT_LANES * 4;
 const MAX_STOP_JOBS: usize = STOP_LANES * 4;
 
-/// How long an invoke waits for a live connection before failing. Covers the
-/// small window while the supervisor is reconnecting after a daemon restart.
 const CALL_LINK_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a freshly spawned daemon may take to accept its first handshake.
-/// Boot includes adapter discovery and store recovery, so this is generous.
 const START_DEADLINE: Duration = Duration::from_secs(30);
-/// When a start that recovers a damaged database is reported as slow. A
-/// restore copies and checks a whole store, so the recovery itself is not
-/// stopped at a deadline: past this the launcher says it is taking long and
-/// keeps waiting. Once bridged logs that its recovery finished, the normal
-/// [`START_DEADLINE`] applies to the boot that follows.
 const RECOVERY_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
-/// What the startup loop does once its deadline has passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtDeadline {
-    /// Stop the child and report that the daemon never became reachable.
     Terminate,
-    /// The child is recovering a damaged database: say it is slow, once,
-    /// and keep waiting for it.
     KeepWaiting,
 }
 
@@ -105,32 +46,19 @@ fn at_deadline(recovering: bool) -> AtDeadline {
     }
 }
 
-/// Handshake budget per connection attempt against a live socket.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Graceful process-group shutdown budget before a forced kill. This exceeds
-/// bridged's own drain deadline so adapter settlement and socket cleanup get
-/// time to finish after the accept loop observes SIGTERM.
 const CHILD_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Stable lifecycle evidence for the credential-free packaged-app smoke. The
-/// external harness also checks socket removal and lease release; this marker
-/// distinguishes a successful daemon/wrapper exit from cleanup after failure.
 const CHILD_CLEAN_EXIT_MARKER: &str = "bridge: bridged process exited cleanly";
 
-/// Where a spawned daemon's stdout/stderr goes, inside the data directory.
 pub(crate) const DAEMON_LOG_FILE: &str = "bridged.log";
 const MAX_DAEMON_LOG_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Which host the desktop runs, from `BRIDGE_DESKTOP_HOST`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostPreference {
-    /// Attach or start a daemon; fall back to embedded if that fails.
     Auto,
-    /// Daemon or nothing — startup fails loudly instead of falling back.
-    /// This is the acceptance configuration: the embedded path is disabled.
     DaemonOnly,
-    /// The pre-daemon in-process runtime, kept during the migration.
     EmbeddedOnly,
 }
 
@@ -162,9 +90,6 @@ pub fn host_preference() -> Result<HostPreference, HostPreferenceError> {
     parse_host_preference(std::env::var("BRIDGE_DESKTOP_HOST").ok().as_deref())
 }
 
-/// Resolve the desktop's data directory before selecting either host. An
-/// explicit directory lets development and release smoke tests use their own
-/// state; requiring an absolute path avoids differences in Finder/shell cwd.
 pub fn desktop_data_dir(
     default: PathBuf,
     override_path: Option<std::ffi::OsString>,
@@ -181,10 +106,6 @@ pub fn desktop_data_dir(
     }
 }
 
-/// Atomic desktop exclusion, independent of the backend's owner.lock. The
-/// single-instance plugin forwards focus requests, but its socket listener
-/// starts asynchronously and can fail open when two copies launch together.
-/// Keep this lease in application state before either desktop host starts.
 pub struct DesktopLease {
     _file: std::fs::File,
 }
@@ -229,8 +150,6 @@ impl DesktopLease {
                 ));
             }
         }
-        // Change permissions only after owning the lock, through the open
-        // handle. A losing copy must not mutate the live owner's lock file.
         file.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("Could not secure the Bridge desktop lock: {error}"))?;
         Ok(Self { _file: file })
@@ -239,35 +158,20 @@ impl DesktopLease {
 
 impl Drop for DesktopLease {
     fn drop(&mut self) {
-        // Release explicitly before close. A concurrent fork/exec can briefly
-        // inherit this descriptor despite CLOEXEC, retaining its flock after
-        // our close until the child's exec. Releasing the shared lock avoids
-        // a false conflict during an immediate desktop restart.
         let _ = self._file.unlock();
     }
 }
 
-/// The wire params for a proxied command payload. Parameterless methods send
-/// none — the daemon rejects stray payloads, and the JS `invoke` helper sends
-/// `{}` when the caller passes no arguments. Everything else forwards the
-/// payload object exactly as the webview built it: invoke argument names are
-/// the contract's camelCase wire names (the shell's signature-parity test
-/// pins that), so no translation happens here.
 pub fn wire_params(method: MethodName, payload: Value) -> Option<Value> {
     TypedMethod::for_method(method).params.map(|_| payload)
 }
 
-/// Proxy one Tauri invoke to the daemon. Runs the blocking socket call on the
-/// blocking pool — same rule as the embedded commands: native work never
-/// lands on the macOS UI thread.
 pub fn proxy_invoke<R: tauri::Runtime>(
     proxy: Arc<DaemonProxy>,
     invoke: tauri::ipc::Invoke<R>,
 ) -> bool {
     let command = invoke.message.command().to_owned();
     let Some(method) = MethodName::from_command(&command) else {
-        // The registry and generate_handler! are tested 1:1, so this is a
-        // frontend bug, not a routing gap.
         invoke
             .resolver
             .reject(format!("unknown command: {command}"));
@@ -302,12 +206,10 @@ pub fn proxy_invoke<R: tauri::Runtime>(
     true
 }
 
-/// A live set of daemon connections, replaced wholesale on reconnect.
 struct Link {
     clients: Vec<Arc<DaemonClient>>,
 }
 
-/// Which partition of the pool a method runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaneClass {
     General,
@@ -355,10 +257,6 @@ impl LaneClass {
     }
 }
 
-/// The connection indexes `method` may use. GitHub methods are confined to
-/// the reserved lanes and everything else stays off them, so a slow `gh`
-/// call can never occupy a connection a session or health invoke needs. A
-/// degraded pool (reconnect built fewer connections) falls back to sharing.
 fn lane_range(method: MethodName, total: usize) -> std::ops::Range<usize> {
     if total < POOL_SIZE {
         return 0..total;
@@ -366,8 +264,6 @@ fn lane_range(method: MethodName, total: usize) -> std::ops::Range<usize> {
     LaneClass::of(method).lanes()
 }
 
-/// Prefer an idle lane, scanning from the rotation point so load still
-/// spreads; only when every lane is mid-call does blind rotation apply.
 fn pick_lane(
     lanes: &std::ops::Range<usize>,
     rotation: usize,
@@ -380,9 +276,6 @@ fn pick_lane(
         .unwrap_or(lanes.start + rotation % width)
 }
 
-/// The shared handle invokes call through. The supervisor installs a [`Link`]
-/// when attached and clears it when the connection dies; calls that observe a
-/// dead connection clear it too, so the supervisor reconnects promptly.
 #[derive(Default)]
 pub struct DaemonProxy {
     link: RwLock<Option<Arc<Link>>>,
@@ -427,16 +320,10 @@ impl DaemonProxy {
         })
     }
 
-    /// Call a protocol method, waiting briefly for a connection if the
-    /// supervisor is mid-reconnect. Errors are the strings the webview
-    /// already understands: a daemon-side `BridgeError` arrives as its
-    /// Display text, exactly what the embedded host serializes.
     pub fn call(&self, method: MethodName, params: Option<Value>) -> Result<Value, String> {
         self.call_within(method, params, CALL_LINK_WAIT)
     }
 
-    /// [`DaemonProxy::call`] with an explicit link-wait budget, for callers
-    /// (and tests) that must not block through a reconnect window.
     pub fn call_within(
         &self,
         method: MethodName,
@@ -462,10 +349,6 @@ impl DaemonProxy {
         };
         match response {
             Ok(value) => Ok(value),
-            // The code is the whole point of the 3000-range contract, and this
-            // path used to drop it — leaving daemon-mode clients string-matching
-            // the very messages the codes exist to replace. Both hosts now hand
-            // the webview the same `{code,kind,message}` envelope.
             Err(ClientError::Rpc(error)) => Err(host_error_envelope(error)),
             Err(ClientError::Disconnected) => {
                 self.invalidate(&link);
@@ -501,8 +384,6 @@ impl DaemonProxy {
         *self.link.write().unwrap() = Some(Arc::new(Link { clients }));
     }
 
-    /// Clear the link a failed call went through — unless a reconnect already
-    /// replaced it, in which case the newer link stays.
     fn invalidate(&self, seen: &Arc<Link>) {
         let mut link = self.link.write().unwrap();
         if link
@@ -518,12 +399,6 @@ impl DaemonProxy {
     }
 }
 
-/// Whether an attached daemon is running different code than the binary this
-/// launcher would spawn.
-///
-/// Attach-only clients have no expected binary identity. A launcher with a
-/// bundled binary must not silently run against another build, but a mismatch
-/// does not grant it ownership of the running daemon or permission to stop it.
 fn daemon_is_stale(ours: Option<&str>, theirs: Option<&str>) -> bool {
     match (ours, theirs) {
         (None, _) => false,
@@ -532,14 +407,9 @@ fn daemon_is_stale(ours: Option<&str>, theirs: Option<&str>) -> bool {
     }
 }
 
-/// Why the launcher could not hand back a daemon connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchError {
-    /// The daemon exited during startup with
-    /// [`bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`]: its
-    /// `bridge.db` is damaged and it waits for a person's recovery choice.
     DatabaseDamaged(String),
-    /// Every other failure, worded as before.
     Other(String),
 }
 
@@ -561,24 +431,13 @@ impl From<String> for LaunchError {
     }
 }
 
-/// Attach-or-start: how the supervisor obtains connections.
 pub struct Launcher {
     data_dir: PathBuf,
     browser_extension: PathBuf,
-    /// The `bridged` binary to start when attaching fails; `None` means
-    /// attach-only (a daemon must be managed externally).
     binary: Option<PathBuf>,
     child: Option<Child>,
-    /// A person's recovery choice for a damaged database, passed to the next
-    /// spawn only as `--recover-database` and then forgotten: a later
-    /// restart of the daemon never recovers again.
     recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
-    /// When a recovering start is reported as slow ([`RECOVERY_DEADLINE`];
-    /// tests shorten it).
     recovery_patience: Duration,
-    /// The log's length when a recovering daemon was spawned: its
-    /// [`bridge_core::database_recovery::RECOVERY_FINISHED_LINE`] is looked
-    /// for from here.
     recovery_log_start: Option<u64>,
 }
 
@@ -595,8 +454,6 @@ impl Launcher {
         }
     }
 
-    /// Whether the recovering daemon has said its recovery is over. Its log
-    /// is read from where that spawn began writing.
     fn recovery_finished(&self) -> bool {
         let Some(start) = self.recovery_log_start else {
             return false;
@@ -613,16 +470,11 @@ impl Launcher {
         bridge_core::database_recovery::recovery_finished_in_log(&String::from_utf8_lossy(&contents))
     }
 
-    /// Recover a damaged database on the next daemon start (one start only).
     pub fn with_recovery(mut self, choice: bridge_core::database_recovery::RecoveryChoice) -> Launcher {
         self.recovery = Some(choice);
         self
     }
 
-    /// A connection pool to a daemon serving the data directory, attaching to
-    /// a running one or starting the bundled binary. Fails with an
-    /// actionable message — including the daemon's own words when it refused
-    /// us or exited during startup.
     pub fn ensure(&mut self) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
         self.ensure_with_deadline(START_DEADLINE)
     }
@@ -643,9 +495,6 @@ impl Launcher {
             .map_err(|error| error.to_string())?;
         let initial: Result<Vec<Arc<DaemonClient>>, ClientError> = match self.attach() {
             Ok(clients) => {
-                // A daemon is already serving: a pending recovery choice was
-                // made for a start that is not happening, so it is dropped
-                // rather than applied by some later restart.
                 self.recovery = None;
                 self.validate_build(&clients)?;
                 return Ok(clients);
@@ -654,9 +503,6 @@ impl Launcher {
         };
         match &initial {
             Ok(_) => unreachable!("the Ok case returned above"),
-            // A live daemon answered and said no (bad token, incompatible
-            // protocol). Starting a second one cannot help — the socket is
-            // owned. Surface its refusal verbatim.
             Err(ClientError::Handshake(error)) if !retryable_handshake(error) => {
                 return Err(LaunchError::Other(format!(
                     "a running bridged daemon refused this app ({}): {}",
@@ -680,10 +526,6 @@ impl Launcher {
             }
         };
         let already_running = matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)));
-        // A spawn that carries a recovery choice is never stopped at a
-        // deadline while it recovers: see RECOVERY_DEADLINE. Once bridged
-        // says the recovery is over, the normal deadline applies to the
-        // boot that follows.
         let normal_deadline = start_deadline;
         let mut recovering = self.recovery.is_some();
         let mut start_deadline = if recovering { self.recovery_patience } else { start_deadline };
@@ -707,9 +549,6 @@ impl Launcher {
             match self.attach() {
                 Ok(clients) => {
                     self.recovery = None;
-                    // Another desktop may have won the startup race, or a
-                    // daemon may have restarted during the handshake retry.
-                    // Apply the same identity check on every successful attach.
                     self.validate_build(&clients)?;
                     return Ok(clients);
                 }
@@ -728,9 +567,6 @@ impl Launcher {
                 }
                 Err(_) => {}
             }
-            // A startup failure (say, another owner holds the data-dir
-            // lease) exits the child; report its last words instead of
-            // timing out in silence.
             if let Some(Ok(Some(status))) = self.child.as_mut().map(Child::try_wait) {
                 if retrying_live_daemon && binary.is_some() {
                     self.reap_child();
@@ -753,8 +589,6 @@ impl Launcher {
         }
     }
 
-    /// The startup deadline has passed. A recovering child is left to
-    /// finish (said once); any other child is stopped and reported.
     fn past_deadline(
         &mut self,
         recovering: bool,
@@ -783,11 +617,6 @@ impl Launcher {
         }
     }
 
-    /// The identity of the binary this launcher would spawn. Recomputed per
-    /// call on purpose: the whole point is noticing that the file changed
-    /// under a long-running app, so memoizing it would rebuild the bug this
-    /// check exists to kill. `None` for attach-only launchers and for a
-    /// binary that cannot be read.
     fn binary_identity(&self) -> Option<String> {
         bridge_core::binary::file_identity(self.binary.as_deref()?).ok()
     }
@@ -815,8 +644,6 @@ impl Launcher {
         let endpoint = Endpoint::for_data_dir(&self.data_dir)?;
         let first = DaemonClient::connect_with_timeout(&endpoint, CONNECT_TIMEOUT)?;
         let mut clients = vec![Arc::new(first)];
-        // Extra pool connections are an optimization, never a requirement:
-        // a daemon near its connection cap still serves us on one.
         while clients.len() < CONNECTIONS {
             match DaemonClient::connect_with_timeout(&endpoint, CONNECT_TIMEOUT) {
                 Ok(client) => clients.push(Arc::new(client)),
@@ -868,8 +695,6 @@ impl Launcher {
             child.id(),
             self.data_dir.display()
         );
-        // Reap the previous child, if any, now that it has provably exited
-        // (already_running was false) — never leave zombies behind.
         if let Some(mut old) = self.child.replace(child) {
             let _ = old.wait();
         }
@@ -878,9 +703,6 @@ impl Launcher {
 
     fn terminate_child(&mut self) {
         if let Some(mut child) = self.child.take() {
-            // try_wait caches an exited child's status and releases its PID.
-            // Never signal that PID/group again: the group can still contain
-            // surviving processes, and the numeric PID may have been reused.
             match child.try_wait() {
                 Ok(Some(status)) => {
                     report_child_exit(status, false, false);
@@ -983,8 +805,6 @@ fn report_child_exit(
 
 impl Drop for Launcher {
     fn drop(&mut self) {
-        // A desktop-owned daemon is intentionally process-scoped. Do not
-        // leave it behind when setup falls back or the app exits.
         self.terminate_child();
     }
 }
@@ -1017,9 +837,6 @@ fn daemon_command(
     bridge_core::adapters::supervised_command(binary, args)
 }
 
-/// The bundled `bridged` binary. In a bundle Tauri places external binaries
-/// next to the app executable under their plain name; a source checkout falls
-/// back to the target-triple binary `prepare-daemon.sh` stages.
 pub fn find_bridged_binary() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("BRIDGE_DAEMON_BIN") {
         let path = PathBuf::from(explicit);
@@ -1044,12 +861,6 @@ fn staged_binary(directory: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-/// Own the daemon connection for the life of the app: keep the proxy linked,
-/// pump notifications to `emit`, reconnect on any failure. After every
-/// reconnect — and on a `stream-lagged` marker — emit the refetch hints the
-/// embedded host emits after bus lag: the frontend re-reads the state
-/// snapshot and durable session history, so nothing is silently missing.
-/// `stop` exists for tests; in the app the loop runs until process exit.
 pub fn supervise<E: Fn(&str, Value)>(
     proxy: &Arc<DaemonProxy>,
     mut launcher: Launcher,
@@ -1089,9 +900,6 @@ pub fn supervise<E: Fn(&str, Value)>(
     }
 }
 
-/// The connection that carries notifications, and the ones that serve invokes.
-/// A pool that came up short still subscribes; with a single connection it
-/// shares it, exactly as before the stream had its own.
 fn split_event_connection<T: Clone>(mut clients: Vec<T>) -> (T, Vec<T>) {
     if clients.len() > 1 {
         let events = clients.remove(0);
@@ -1101,8 +909,6 @@ fn split_event_connection<T: Clone>(mut clients: Vec<T>) -> (T, Vec<T>) {
     }
 }
 
-/// Forward notifications until the connection dies (subscription closed), a
-/// call observes the loss first (link cleared), or `stop` is set.
 fn pump<E: Fn(&str, Value)>(
     proxy: &Arc<DaemonProxy>,
     subscription: &NotificationSubscription,
@@ -1121,9 +927,6 @@ fn pump<E: Fn(&str, Value)>(
     }
 }
 
-/// Emit one daemon notification to the webview. Lag markers — daemon-side or
-/// synthesized by the client's own bounded queue — become refetch hints
-/// instead of surfacing a transport detail the frontend does not know.
 fn deliver<E: Fn(&str, Value)>(notification: RpcNotification, emit: &E) {
     if notification.method
         == bridge_protocol::notifications::NotificationName::StreamLagged.as_str()
@@ -1142,21 +945,13 @@ fn emit_reconciliation<E: Fn(&str, Value)>(emit: &E) {
     use bridge_protocol::notifications::NotificationName;
     emit(NotificationName::StateChanged.as_str(), Value::Null);
     emit(NotificationName::AdaptersChanged.as_str(), Value::Null);
-    // The attention ledger is read from a cursor, so a gap costs one reread.
     emit(NotificationName::AttentionChanged.as_str(), Value::Null);
-    // The app list is one small read; a gap costs one reread.
     emit(NotificationName::AppsChanged.as_str(), Value::Null);
-    // The chat layout is one small read; a gap costs one reread.
     emit(NotificationName::ChatLayoutChanged.as_str(), Value::Null);
-    // So is the project layout.
     emit(NotificationName::ProjectLayoutChanged.as_str(), Value::Null);
-    // App preferences are one small record; a gap costs one reread.
     emit(NotificationName::AppPreferencesChanged.as_str(), Value::Null);
-    // Who is signed in is one small read; a gap costs one reread.
     emit(NotificationName::AccountChanged.as_str(), Value::Null);
-    // Sync's status is one small read too.
     emit(NotificationName::SyncChanged.as_str(), Value::Null);
-    // Terminals reconcile their sequenced VT checkpoints after lag or reconnect.
     emit(NotificationName::StreamLagged.as_str(), Value::Null);
 }
 
@@ -1206,8 +1001,6 @@ mod tests {
                 std::thread::spawn(move || {
                     barrier.wait();
                     let lease = DesktopLease::acquire(&directory);
-                    // Hold the winner until every contender has tried, so
-                    // sequential reacquisition cannot mask an exclusion bug.
                     barrier.wait();
                     lease
                 })
@@ -1231,7 +1024,6 @@ mod tests {
         let path = fixture.path().join("desktop.lock");
         std::fs::write(&path, "existing lock contents").unwrap();
         let lease = DesktopLease::acquire(fixture.path()).unwrap();
-        // Detect any chmod by the losing attempt as well as truncation.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert!(DesktopLease::acquire(fixture.path()).is_err());
         assert_eq!(
@@ -1254,7 +1046,6 @@ mod tests {
     fn desktop_release_unlocks_a_descriptor_temporarily_inherited_by_a_child() {
         let fixture = tempfile::tempdir().unwrap();
         let lease = DesktopLease::acquire(fixture.path()).unwrap();
-        // dup shares the open-file description just as fork does before exec.
         let inherited = lease._file.try_clone().unwrap();
         drop(lease);
         assert!(DesktopLease::acquire(fixture.path()).is_ok());
@@ -1353,8 +1144,6 @@ mod tests {
 
     #[test]
     fn parameterless_methods_send_no_params() {
-        // The JS invoke helper sends `{}` for argument-free calls; the daemon
-        // contract requires their absence.
         assert_eq!(
             wire_params(MethodName::GetState, serde_json::json!({})),
             None
@@ -1369,8 +1158,6 @@ mod tests {
             wire_params(MethodName::GetSessionForest, payload.clone()),
             Some(payload)
         );
-        // All-optional params keep their empty object: the daemon decodes it,
-        // whereas absence would be an invalid_params refusal.
         assert_eq!(
             wire_params(MethodName::RefreshOpencodeCatalog, serde_json::json!({})),
             Some(serde_json::json!({}))
@@ -1379,8 +1166,6 @@ mod tests {
 
     #[test]
     fn every_registered_command_is_proxyable() {
-        // from_command is the proxy's routing table; a method whose command
-        // name did not resolve would dead-end invokes in daemon mode.
         for method in MethodName::ALL.iter().copied() {
             assert_eq!(
                 MethodName::from_command(method.command_name()),
@@ -1428,8 +1213,6 @@ mod tests {
         let emit = |kind: &str, payload: Value| {
             seen.lock().unwrap().push((kind.to_owned(), payload));
         };
-        // state-changed carries no params on the wire; the webview contract
-        // is a null payload, exactly what the embedded forwarder emits.
         deliver(RpcNotification::new("state-changed", None), &emit);
         let seen = seen.into_inner().unwrap();
         assert_eq!(seen, vec![("state-changed".to_owned(), Value::Null)]);
@@ -1513,13 +1296,11 @@ mod tests {
 
     #[test]
     fn github_methods_are_confined_to_their_reserved_lanes() {
-        // Full pool: github stays on the reserved lanes, the rest stays off.
         assert_eq!(
             lane_range(MethodName::GithubPullRequests, POOL_SIZE),
             GENERAL_LANES..GENERAL_LANES + GITHUB_LANES
         );
         assert_eq!(lane_range(MethodName::Health, POOL_SIZE), 0..GENERAL_LANES);
-        // A degraded pool (reconnect built fewer connections) shares.
         assert_eq!(lane_range(MethodName::GithubPullRequests, 2), 0..2);
         assert_eq!(lane_range(MethodName::Health, 2), 0..2);
     }
@@ -1531,20 +1312,15 @@ mod tests {
         assert_eq!(invokes.len(), POOL_SIZE);
         assert!(!invokes.contains(&events), "no invoke lane shares the stream");
 
-        // A daemon near its connection cap granted one: share it.
         let (events, invokes) = split_event_connection(vec![7]);
         assert_eq!((events, invokes), (7, vec![7]));
     }
 
     #[test]
     fn an_idle_lane_is_preferred_over_a_busy_rotation_target() {
-        // Rotation points at lane 1, which is busy; lane 2 is idle.
         assert_eq!(pick_lane(&(0..4), 1, |index| index == 1), 2);
-        // Nothing busy: pure rotation.
         assert_eq!(pick_lane(&(0..4), 5, |_| false), 1);
-        // Everything busy: fall back to rotation instead of stalling.
         assert_eq!(pick_lane(&(0..4), 6, |_| true), 2);
-        // Offsets apply within the partition, not the whole pool.
         assert_eq!(pick_lane(&(4..6), 0, |index| index == 4), 5);
     }
 
@@ -1575,7 +1351,6 @@ mod tests {
         for method in [MethodName::PrepareTurn, MethodName::SendTurn, MethodName::ResolveApproval, MethodName::ResolveQuestion] {
             assert_eq!(lane_range(method, POOL_SIZE), input);
         }
-        // Stop never waits behind a submission that is still starting a turn.
         assert!(input.clone().all(|lane| !stop.contains(&lane)));
         for method in [MethodName::GetState, MethodName::GithubPullRequests] {
             let lanes = lane_range(method, POOL_SIZE);
@@ -1585,23 +1360,15 @@ mod tests {
         assert_eq!(pick_lane(&input, 0, |lane| lane < input.start), input.start);
     }
 
-    /// The decision table. `ours` is the launcher's binary identity, `theirs`
-    /// the daemon's handshake report.
     #[test]
     fn staleness_is_a_mismatch_and_attach_only_launchers_never_see_one() {
-        // Attach-only: nothing better to offer, so nothing is stale.
         assert!(!daemon_is_stale(None, None));
         assert!(!daemon_is_stale(None, Some("aaaa")));
-        // A daemon that reports no identity predates the check: stale.
         assert!(daemon_is_stale(Some("aaaa"), None));
-        // The actual comparison.
         assert!(!daemon_is_stale(Some("aaaa"), Some("aaaa")));
         assert!(daemon_is_stale(Some("aaaa"), Some("bbbb")));
     }
 
-    /// Runs a real second process that owns a data-directory lease and serves
-    /// handshakes. Keeping it outside the test process catches accidental
-    /// SIGTERM/SIGKILL of a foreign owner without endangering the test runner.
     struct ForeignDaemon {
         fixture: tempfile::TempDir,
         child: Child,
@@ -1614,8 +1381,6 @@ mod tests {
             Self::start_with(build_id, if refuse_first { "1" } else { "0" })
         }
 
-        /// `refuse`: "1" refuses the first handshake as retryable, "always"
-        /// refuses every handshake as unauthorized, "0" refuses none.
         fn start_with(build_id: Option<&str>, refuse: &str) -> Self {
             let fixture = tempfile::tempdir().unwrap();
             let data_dir = fixture.path().join("data");
@@ -1692,8 +1457,6 @@ mod tests {
 
     #[test]
     fn mismatched_foreign_daemons_are_refused_without_interrupting_the_owner() {
-        // Missing identities are mismatches too. Neither case permits this
-        // app to signal another desktop's backend or start a replacement.
         for build_id in [Some("0000000000000000"), None] {
             let mut daemon = ForeignDaemon::start(build_id, false);
             let mut launcher = daemon.launcher(false);
@@ -1721,8 +1484,6 @@ mod tests {
         daemon.assert_untouched();
     }
 
-    /// A running daemon that refuses this app for good is reported as it is:
-    /// no second daemon is started, and the owner keeps running.
     #[test]
     fn a_running_daemon_that_refuses_this_app_is_reported_and_left_running() {
         let mut daemon = ForeignDaemon::start_with(Some("0000000000000000"), "always");
@@ -1731,8 +1492,6 @@ mod tests {
             Ok(_) => panic!("a refusing daemon was attached to"),
             Err(error) => error,
         };
-        // Refused at the first attach, before any spawn: a second daemon
-        // would be refused too, with "the bridged daemon refused".
         assert!(error.to_string().starts_with("a running bridged daemon refused this app"), "{error}");
         assert!(matches!(error, LaunchError::Other(_)), "{error:?}");
         drop(launcher);
@@ -1755,8 +1514,6 @@ mod tests {
         daemon.assert_untouched();
     }
 
-    /// Tests whose fake daemon must start within a short deadline take this,
-    /// so another such test's spawns do not delay theirs past it.
     static TIGHT_SPAWN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn tight_spawn_guard() -> std::sync::MutexGuard<'static, ()> {
@@ -1774,8 +1531,6 @@ mod tests {
         );
     }
 
-    /// Past its deadline, a recovering start is reported as slow and left
-    /// running; the report is made once, and any other start is stopped.
     #[test]
     fn a_recovering_start_past_its_deadline_is_reported_slow_and_kept() {
         let mut launcher = Launcher::new(PathBuf::from("/data"), PathBuf::from("/extension"), None);
@@ -1787,9 +1542,6 @@ mod tests {
         assert!(launcher.past_deadline(false, Duration::from_secs(1), &mut false).is_err());
     }
 
-    /// A recovering daemon that outlives the deadline many times over is
-    /// left to finish: it exits on its own, with its own status, and the
-    /// launcher reports that rather than a timeout.
     #[test]
     fn a_recovering_daemon_past_the_deadline_is_left_to_finish() {
         let fixture = tempfile::tempdir().unwrap();
@@ -1818,13 +1570,9 @@ mod tests {
         assert!(finished.exists(), "the daemon was stopped before it finished");
     }
 
-    /// The long allowance covers the recovery only. Once bridged writes that
-    /// its recovery finished, a boot that then hangs meets the normal
-    /// deadline and is stopped.
     #[test]
     fn the_normal_deadline_applies_once_the_recovery_has_finished() {
         let _serial = tight_spawn_guard();
-        // The finished line sets the shared recovery status back to idle.
         let _status = crate::recovery_prompt::STATUS_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1841,7 +1589,6 @@ mod tests {
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let data = fixture.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
-        // A finished line from an earlier start must not count.
         std::fs::write(
             data.join(DAEMON_LOG_FILE),
             format!("{}\n", bridge_core::database_recovery::RECOVERY_FINISHED_LINE),
@@ -1895,7 +1642,6 @@ mod tests {
         daemon.assert_untouched();
     }
 
-    /// Re-exec target for ForeignDaemon. Without the marker it is a no-op.
     #[test]
     fn helper_foreign_daemon() {
         let Some(data_dir) = std::env::var_os("BRIDGE_FOREIGN_DAEMON_TEST_DIR") else {
@@ -2080,8 +1826,6 @@ mod tests {
     }
 }
 
-/// Render an `RpcError` as the same envelope an embedded command produces, so a
-/// client branches on `code` in either host mode instead of parsing prose.
 fn host_error_envelope(error: bridge_protocol::RpcError) -> String {
     let code = bridge_protocol::ErrorCode::from_code(error.code);
     serde_json::to_string(&serde_json::json!({

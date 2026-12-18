@@ -3,34 +3,16 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "EverywhereNamedBy": {
-      "description": "Who named a work session.",
-      "oneOf": [
-        {
-          "enum": [
-            "model"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Named from its window titles because no model was available.",
-          "enum": [
-            "heuristic"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Not named yet; the name shown is a working title.",
-          "enum": [
-            "pending"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "model",
+        "heuristic",
+        "pending"
+      ],
+      "type": "string"
     },
     "EverywhereWorkSession": {
       "properties": {
         "apps": {
-          "description": "App names, most used first.",
           "items": {
             "type": "string"
           },
@@ -54,7 +36,6 @@
           "$ref": "#/definitions/EverywhereNamedBy"
         },
         "open": {
-          "description": "Still receiving activity.",
           "type": "boolean"
         },
         "startedAt": {

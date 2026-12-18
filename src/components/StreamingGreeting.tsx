@@ -7,8 +7,6 @@ const START_MS = 280;
 const HOLD_MS = 3400;
 const FADE_MS = 320;
 
-/** Character offsets where each LLM-sized token ends: short words land whole,
- *  long ones arrive in three-to-four character pieces, as a model streams them. */
 export function tokenBoundaries(text: string): number[] {
   const ends: number[] = [];
   for (const match of text.matchAll(/\s*\S+/g)) {
@@ -25,7 +23,6 @@ export function tokenBoundaries(text: string): number[] {
   return ends;
 }
 
-/** Uneven per-token delay, slower after punctuation, the way streamed text stutters. */
 export function tokenDelay(text: string, end: number, index: number): number {
   const base = 42 + ((index * 37) % 5) * 13;
   return /[,.?!]$/.test(text.slice(0, end)) ? base + 90 : base;
@@ -33,13 +30,6 @@ export function tokenDelay(text: string, end: number, index: number): number {
 
 type Phase = "streaming" | "fading";
 
-/**
- * A headline that streams in token by token like a model reply, holds, fades,
- * and streams the next line. Every character is laid out from the start and
- * only revealed, so wrapping never shifts as tokens land; a hidden copy of the
- * longest line keeps the height still between lines. Reduced motion shows the
- * first line whole and never rotates.
- */
 export function StreamingGreeting({ lines, projectClassName }: { lines: GreetingPart[][]; projectClassName?: string }) {
   const reduced = useReducedMotion() ?? false;
   const [index, setIndex] = useState(0);
@@ -73,8 +63,6 @@ export function StreamingGreeting({ lines, projectClassName }: { lines: Greeting
   const shown = reduced ? text.length : token === 0 ? 0 : ends[Math.min(token, ends.length) - 1] ?? text.length;
   const streaming = !reduced && shown < text.length;
 
-  // The caret sits where the reveal has reached, at the end of a part when the
-  // reveal stops exactly on a boundary.
   const rendered: ReactNode[] = [];
   let offset = 0;
   let caretPart = -1;
@@ -102,7 +90,6 @@ export function StreamingGreeting({ lines, projectClassName }: { lines: Greeting
   </span>;
 }
 
-/** Zero-width so it never nudges the wrap; the bar hangs off its left edge. */
 function Caret() {
   return <span className="relative inline-block w-0 align-baseline">
     <span className="animate-caret-blink absolute bottom-[-0.08em] left-[0.06em] h-[0.9em] w-[0.07em] rounded-full bg-current opacity-70" />

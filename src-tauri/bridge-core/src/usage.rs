@@ -1,30 +1,14 @@
-//! Per-request usage records, normalized from each provider's `usage.updated`
-//! event.
-//!
-//! Every harness describes a request differently — Codex reports a cumulative
-//! thread counter beside the last request, Claude folds a multi-model turn into
-//! one `result`, OpenCode puts tokens and cost on a `step-finish` part, ACP
-//! agents send a context gauge during the turn and the turn's tokens in the
-//! prompt response — and the ledger wants one row per request per
-//! model with mutually exclusive token buckets. This module is that mapping.
-//! It never invents a figure: a bucket a provider did not report stays `None`,
-//! and the documented cache-inclusion formula is applied per provider through
-//! [`ExactTotalFormula`], never a generic one.
-
 use crate::analytics::{ExactTotalFormula, TokenUsage};
 use crate::policy::UsageReport;
 use crate::usage_pricing::usd_to_microusd;
 use serde_json::Value;
 
-/// Which normalizer wrote the event, read off the ledger `source`
-/// (`provider.<adapter id>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageProvider {
     Codex,
     Claude,
     OpenCode,
     Pi,
-    /// Cursor, Grok, and any other Agent Client Protocol agent.
     Acp,
     Other,
 }
@@ -42,28 +26,19 @@ impl UsageProvider {
     }
 }
 
-/// One request's usage for one model. Tokens follow the provider's own
-/// semantics, recorded in `tokens.exact_total_formula`; `uncached_input` is
-/// always the exclusive figure.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UsageRecord {
-    /// The model this record is for when the provider names one. When neither
-    /// this nor `serving_model` is set, the requested model applies.
     pub model: Option<String>,
-    /// The model that actually served the request when it differed.
     pub serving_model: Option<String>,
     pub tokens: TokenUsage,
     pub context_window_tokens: Option<i64>,
     pub context_used_tokens: Option<i64>,
     pub context_percent: Option<i64>,
     pub runtime_ms: Option<i64>,
-    /// A cost the provider itself reported, in micro-USD.
     pub reported_cost_microusd: Option<i64>,
     pub provider_record_id: Option<String>,
 }
 
-/// Normalize a `usage.updated` payload into ledger-ready records. An empty
-/// vector means the event carried nothing worth a row.
 pub fn normalize(source: &str, data: &Value) -> Vec<UsageRecord> {
     match UsageProvider::from_source(source) {
         UsageProvider::Codex => normalize_codex(data).into_iter().collect(),
@@ -71,8 +46,6 @@ pub fn normalize(source: &str, data: &Value) -> Vec<UsageRecord> {
         UsageProvider::OpenCode => normalize_opencode(data).into_iter().collect(),
         UsageProvider::Acp => normalize_acp(data).into_iter().collect(),
         UsageProvider::Pi => normalize_pi(data).into_iter().collect(),
-        // A registry agent's id is whatever the registry named it, so an ACP
-        // agent is known by the payload Bridge's ACP client wrote instead.
         UsageProvider::Other if is_acp_payload(data) => normalize_acp(data).into_iter().collect(),
         UsageProvider::Other => normalize_generic(data).into_iter().collect(),
     }
@@ -94,9 +67,6 @@ fn string(value: &Value, keys: &[&str]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Input that already includes the cached portion (Codex, OpenAI-style,
-/// OpenCode): the exclusive figure is what is left after both cache buckets,
-/// never negative. Reasoning is a subset of output and is clamped to it.
 fn cache_inclusive_tokens(
     input: Option<i64>,
     cache_read: Option<i64>,
@@ -122,8 +92,6 @@ fn cache_inclusive_tokens(
     }
 }
 
-/// Anthropic input excludes both cache buckets, so it *is* the exclusive
-/// figure and the total is the sum of all three.
 fn anthropic_tokens(
     input: Option<i64>,
     cache_read: Option<i64>,
@@ -162,9 +130,6 @@ fn has_token_figures(tokens: &TokenUsage) -> bool {
         || tokens.output_tokens.is_some()
 }
 
-/// Codex `thread/tokenUsage/updated`, already reduced by the normalizer to the
-/// `last` slice under `usage`. A frame with only the cumulative `total` has an
-/// empty `usage` and yields nothing.
 fn normalize_codex(data: &Value) -> Option<UsageRecord> {
     let usage = data.get("usage")?.as_object()?;
     let usage = Value::Object(usage.clone());
@@ -185,7 +150,6 @@ fn normalize_codex(data: &Value) -> Option<UsageRecord> {
         context_window_tokens: data
             .pointer("/tokenUsage/modelContextWindow")
             .and_then(Value::as_i64),
-        // The last request's own size is what occupies the window.
         context_used_tokens: integer(&usage, &["total_tokens"]),
         context_percent: None,
         runtime_ms: None,
@@ -194,12 +158,6 @@ fn normalize_codex(data: &Value) -> Option<UsageRecord> {
     })
 }
 
-/// Claude `result`: one record per `modelUsage` entry, or one from the
-/// aggregate `usage` when the per-model split is absent. The turn cost is
-/// attributed exactly once — through each entry's own `costUSD` when every
-/// entry carries one, otherwise on the first entry with the others marked as
-/// covered by that figure (a reported zero rather than an unpriced gap, so
-/// the table never prices what the provider already billed).
 fn normalize_claude(data: &Value) -> Vec<UsageRecord> {
     let turn_cost = decimal(data, &["totalCostUsd", "total_cost_usd"]).and_then(usd_to_microusd);
     let runtime_ms = integer(data, &["durationMs", "duration_ms", "runtime_ms", "runtimeMs"]);
@@ -211,8 +169,6 @@ fn normalize_claude(data: &Value) -> Vec<UsageRecord> {
         _ => None,
     };
 
-    // The turn's last main-thread request, which `result` totals cannot
-    // recover: the window used is that request's size, not the turn's sum.
     let last_request = data.get("lastRequest").filter(|value| value.is_object());
     let last_used = last_request
         .and_then(|request| integer(request, &["contextUsedTokens"]))
@@ -257,9 +213,6 @@ fn normalize_claude(data: &Value) -> Vec<UsageRecord> {
         }];
     }
 
-    // The request belongs to one model. With a single entry there is no
-    // doubt; with several, only the entry named by the request gets it, and
-    // a helper model's row stays unknown rather than borrowing the figure.
     let only_entry = per_model.len() == 1;
 
     let every_entry_priced = per_model
@@ -298,12 +251,6 @@ fn normalize_claude(data: &Value) -> Vec<UsageRecord> {
         .collect()
 }
 
-/// OpenCode `step-finish`: `tokens` plus the step's `cost`, with the model the
-/// owning message named. Input is cache-inclusive.
-///
-/// A step is one request, so its own input and output are the window it
-/// used, the same meaning as Codex's `last.total_tokens`. Without an input
-/// figure there is no window to report and the column stays `None`.
 fn normalize_opencode(data: &Value) -> Option<UsageRecord> {
     let usage = data.get("usage").filter(|usage| usage.is_object())?;
     let input = integer(usage, &["input_tokens", "input"]);
@@ -339,30 +286,16 @@ fn normalize_opencode(data: &Value) -> Option<UsageRecord> {
     })
 }
 
-/// ACP `usage_update`: a context gauge, never an input/output split. The
-/// normalizer has already kept `total_cost_usd` only when the agent priced in
-/// USD, so any other currency arrives as `null` here and is ignored.
-/// The two shapes `acp_events` writes: a turn's tokens, or the context gauge.
 fn is_acp_payload(data: &Value) -> bool {
     data.get("turn_usage").is_some()
         || data.pointer("/usage/used_tokens").is_some()
         || data.pointer("/usage/context_window").is_some()
 }
 
-/// A count ACP sent as an unsigned integer; anything else is not reported.
 fn acp_count(usage: &Value, key: &str) -> Option<i64> {
     usage.get(key)?.as_u64().and_then(|count| i64::try_from(count).ok())
 }
 
-/// One turn's tokens from a `session/prompt` response.
-///
-/// ACP leaves two things to the agent: whether `inputTokens` includes the
-/// cached tokens, and whether `outputTokens` includes `thoughtTokens`. agy,
-/// for one, reports input net of cache with thoughts inside output, "to match
-/// ModelUsageStats and other ACP agents". `totalTokens` is the sum of every
-/// bucket, so the reading it balances is the one the agent used; when it
-/// balances none, input net of cache with thoughts inside output, the
-/// separate-fields reading of the schema, is kept.
 fn acp_turn_tokens(usage: &Value) -> Option<TokenUsage> {
     let total = acp_count(usage, "totalTokens")?;
     let input = acp_count(usage, "inputTokens")?;
@@ -373,7 +306,6 @@ fn acp_turn_tokens(usage: &Value) -> Option<TokenUsage> {
     let cache = cache_read.unwrap_or(0).checked_add(cache_write.unwrap_or(0))?;
     let thoughts = thought.unwrap_or(0);
     let sum = |values: &[i64]| values.iter().try_fold(0_i64, |total, value| total.checked_add(*value));
-    // (input includes cache, output excludes thoughts), most common first.
     let readings = [
         (false, false, sum(&[input, cache, output])),
         (false, true, sum(&[input, cache, output, thoughts])),
@@ -426,8 +358,6 @@ fn normalize_acp(data: &Value) -> Option<UsageRecord> {
     })
 }
 
-/// Pi reports exclusive input and separate cache buckets, regardless of the
-/// upstream provider. Preserve the provider's total and request identity.
 fn normalize_pi(data: &Value) -> Option<UsageRecord> {
     let input=integer(data,&["input_tokens"]);
     let output=integer(data,&["output_tokens"]);
@@ -440,9 +370,6 @@ fn normalize_pi(data: &Value) -> Option<UsageRecord> {
     Some(UsageRecord { model: match (string(data,&["provider"]),string(data,&["model"])) { (Some(provider),Some(model)) => Some(format!("{provider}/{model}")), (_,model)=>model }, tokens, reported_cost_microusd:decimal(data,&["totalCostUsd"]).and_then(usd_to_microusd), provider_record_id:string(data,&["messageId"]), ..UsageRecord::default() })
 }
 
-/// A harness this module does not know: the alias search the ledger has
-/// always used, with the cache-inclusive formula only when a provider gave
-/// an explicit uncached figure or none of the cache buckets.
 fn normalize_generic(data: &Value) -> Option<UsageRecord> {
     let report = UsageReport::from_normalized(data)?;
     let tokens = match report.uncached_input_tokens {
@@ -514,7 +441,6 @@ mod tests {
         assert_eq!(used("claude-opus-5-5"), Some(32_345));
         assert_eq!(used("claude-haiku-5-5"), None, "a helper model never borrows the figure");
 
-        // One model: no doubt whose request it was, even if names differ.
         let single = normalize("provider.claude", &json!({
             "usage": {"input_tokens": 1},
             "modelUsage": {"claude-opus-5-5[1m]": {"inputTokens": 1, "outputTokens": 1}},
@@ -522,7 +448,6 @@ mod tests {
         }));
         assert_eq!(single[0].context_used_tokens, Some(500));
 
-        // No per-model split: the aggregate record carries it.
         let aggregate = normalize("provider.claude", &json!({
             "usage": {"input_tokens": 3, "output_tokens": 2},
             "lastRequest": {"model": "claude-opus-5-5", "contextUsedTokens": 77}
@@ -551,7 +476,6 @@ mod tests {
             "provider": "opencode-go"
         }))
         .unwrap();
-        // Input already holds both cache buckets and output holds reasoning.
         assert_eq!(record.context_used_tokens, Some(41_300));
         assert_eq!(normalize("provider.opencode", &json!({"usage": {"input_tokens": 10}}))[0].context_used_tokens, Some(10));
     }
@@ -591,7 +515,6 @@ mod tests {
         assert_eq!(record.context_used_tokens, Some(90), "the last request, not the running total");
         assert_eq!(record.reported_cost_microusd, None);
 
-        // Cached figures larger than the input never go negative.
         let over = normalize(
             "provider.codex",
             &json!({"usage":{"input_tokens":3,"cache_read_tokens":4,"cache_write_tokens":2,"output_tokens":1}}),
@@ -666,8 +589,6 @@ mod tests {
         let total: i64 = records.iter().filter_map(|record| record.reported_cost_microusd).sum();
         assert_eq!(total, 60_000, "per-model costs sum to the turn cost, not twice it");
 
-        // Without per-model cost the turn total lands on one record and the
-        // rest carry a reported zero — covered, not unpriced.
         let fallback = normalize(
             "provider.claude",
             &json!({"usage":{"input_tokens":30,"output_tokens":15},"totalCostUsd":0.06,
@@ -702,8 +623,6 @@ mod tests {
 
     #[test]
     fn the_ledger_records_of_one_claude_process_sum_to_its_last_totals() {
-        // A real chat: turn 1, a `/compact` and turn 2 in one process, with an
-        // `init` before each result. Each result holds the session totals.
         let result = |usage: [i64; 4], model: [i64; 4], cost: f64| json!({
             "type":"result","subtype":"success","session_id":"s",
             "usage":{"input_tokens":usage[0],"cache_read_input_tokens":usage[1],"cache_creation_input_tokens":usage[2],"output_tokens":usage[3]},
@@ -729,7 +648,6 @@ mod tests {
         assert_eq!(sum(|record| record.tokens.output_tokens), 1882);
         assert_eq!(sum(|record| record.tokens.cache_read_tokens), 116300);
         assert_eq!(sum(|record| record.tokens.cache_write_tokens), 69114);
-        // Each row rounds its own cost to micro-USD.
         let cost = sum(|record| record.reported_cost_microusd);
         assert!((cost - 17_560).abs() <= 1, "{cost}");
     }
@@ -773,7 +691,6 @@ mod tests {
         assert_eq!(usd[0].context_percent, Some(12));
         assert_eq!(usd[0].reported_cost_microusd, Some(500_000));
 
-        // The ACP normalizer nulls `total_cost_usd` for any other currency.
         let update: agent_client_protocol::schema::v1::SessionUpdate = serde_json::from_value(json!({
             "sessionUpdate":"usage_update","used":12,"size":100,"cost":{"amount":3.0,"currency":"EUR"}
         }))
@@ -793,7 +710,6 @@ mod tests {
 
     #[test]
     fn an_antigravity_turn_records_its_exact_buckets() {
-        // agy 1.5.2, live probe: input net of cache, thoughts inside output.
         let records = turn(json!({"totalTokens":13176,"inputTokens":2170,"outputTokens":29,"thoughtTokens":27,"cachedReadTokens":10977,"cachedWriteTokens":0}));
         assert_eq!(records.len(), 1);
         let tokens = &records[0].tokens;
@@ -814,17 +730,11 @@ mod tests {
             let t = turn(usage).remove(0).tokens;
             (t.uncached_input_tokens.unwrap(), t.output_tokens.unwrap(), t.reasoning_tokens)
         };
-        // Exclusive input, thoughts outside output: 100 + 50 + 10 + 5.
         assert_eq!(read(json!({"totalTokens":165,"inputTokens":100,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":50})), (100, 15, Some(5)));
-        // Inclusive input, thoughts inside output: 150 + 10.
         assert_eq!(read(json!({"totalTokens":160,"inputTokens":150,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":40,"cachedWriteTokens":10})), (100, 10, Some(5)));
-        // Inclusive input, thoughts outside output: 150 + 10 + 5.
         assert_eq!(read(json!({"totalTokens":165,"inputTokens":150,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":50})), (100, 15, Some(5)));
-        // A total that balances nothing keeps the schema's separate-fields reading.
         assert_eq!(read(json!({"totalTokens":9999,"inputTokens":100,"outputTokens":10,"thoughtTokens":5,"cachedReadTokens":50})), (100, 10, Some(5)));
-        // Input smaller than the cache cannot be cache-inclusive, even when it balances.
         assert_eq!(read(json!({"totalTokens":20,"inputTokens":10,"outputTokens":10,"cachedReadTokens":50})), (10, 10, None));
-        // No cache or thought figures at all: nothing to decide.
         let bare = turn(json!({"totalTokens":30,"inputTokens":20,"outputTokens":10})).remove(0).tokens;
         assert_eq!((bare.uncached_input_tokens, bare.cache_read_tokens, bare.cache_write_tokens, bare.reasoning_tokens), (Some(20), None, None, None));
         assert_eq!(bare.exact_total(), Some(30));
@@ -843,19 +753,15 @@ mod tests {
 
     #[test]
     fn registry_acp_agents_use_the_acp_normalizer() {
-        // The gauge: the generic alias search only ever found the percent.
         let gauge = normalize("provider.antigravity-acp", &json!({"usage":{"used_tokens":13176,"context_window":1048576},"context_percent":1,"total_cost_usd":null}));
         assert_eq!(gauge[0].context_used_tokens, Some(13176));
         assert_eq!(gauge[0].context_window_tokens, Some(1048576));
         assert_eq!(gauge[0].context_percent, Some(1));
         assert_eq!(gauge[0].tokens, TokenUsage::default());
-        // The same turn reaches built-in ACP agents the same way.
         let cursor = normalize("provider.cursor", &json!({"turn_usage":{"totalTokens":30,"inputTokens":20,"outputTokens":10}}));
         assert_eq!(cursor[0].tokens.uncached_input_tokens, Some(20));
-        // Any other provider still goes through the alias search.
         let other = normalize("provider.somebody", &json!({"input_tokens":5,"output_tokens":2}));
         assert_eq!(other[0].tokens.total_input_tokens, Some(5));
         assert_eq!(other[0].context_used_tokens, None);
     }
 }
-

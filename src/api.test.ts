@@ -79,11 +79,7 @@ describe("SQLite-shaped mock observability", () => {
     expect(created.snapshot.entries.every(entry => entry.sessionId === created.sessionId)).toBe(true);
     expect(created.snapshot.entries.every(entry => entry.providerEventId === null)).toBe(true);
     const fork = created.state.sessions.find(session => session.id === created.sessionId)!;
-    // Independent means top-level: the fork keeps the agent-tree fields the
-    // source had (so it can still delegate, be reclaimed, and be archived on
-    // its own) and records where it came from in the fork fields.
     expect(fork).toMatchObject({ parentSessionId: null, depth: 0, forkParentSessionId: "session-1", forkParentEntryId: "entry-5a", label: "Alternate path", restorationMode: "checkpoint_restored", continuationFidelity: "projected_at_boundary", status: "idle", providerSessionId: null, activeTurnId: null });
-    // The parent forest is untouched by the fork.
     const parent = await bridgeApi.sessionForest("session-1");
     expect(parent.entries).toEqual(before.entries);
     expect(parent.head).toEqual(before.head);
@@ -108,8 +104,6 @@ describe("SQLite-shaped mock observability", () => {
     expect(initial.head?.restorationMode).toBe("hot");
     expect(initial.workerQueue[0].request.reason).toBe("owned_path_conflict");
     expect(initial.workerRuntimes.some(worker => String(worker.lastResult?.summary ?? "").startsWith("All 42 auth tests pass"))).toBe(true);
-    // The demo's typed result carries the `{command, status}` test shape the
-    // real envelope uses, so the card's test band renders in mock mode too.
     expect(initial.workerRuntimes.some(worker => Array.isArray(worker.lastResult?.tests) && (worker.lastResult!.tests as unknown[]).every(test => typeof test === "object"))).toBe(true);
 
     const entryCount = initial.entries.length;
@@ -137,22 +131,18 @@ describe("SQLite-shaped mock observability", () => {
     expect(saved.revision.state).toEqual({ state: "overridden", text: "Research only, no edits." });
     expect(saved.stack.sections[0].effectiveText).toBe("Research only, no edits.");
 
-    // Byte accounting is UTF-8, not JS string length.
     const multibyte = await bridgeApi.savePromptSection(target, "worker_contract", "café ✓");
     expect(multibyte.stack.sections[0].bytes).toBe(new TextEncoder().encode("café ✓").length);
     await bridgeApi.restorePromptRevision(target, "worker_contract", saved.revision.id);
 
-    // Re-saving appends; history is never rewritten.
     const again = await bridgeApi.savePromptSection(target, "worker_contract", "Research only, no edits.");
     expect(again.revision.id).toBeGreaterThan(saved.revision.id);
 
-    // Invalid depth is rejected before any mutation lands.
     const beforeFailedDepth = (await bridgeApi.promptStack(target)).sections[0].revisions.length;
     await expect(bridgeApi.savePromptSection(target, "worker_contract", "must not land", 5)).rejects.toThrow("outside the supported range");
     await expect(bridgeApi.resetPromptSection(target, "worker_contract", -1)).rejects.toThrow("outside the supported range");
     expect((await bridgeApi.promptStack(target)).sections[0].revisions).toHaveLength(beforeFailedDepth);
 
-    // Restoring a foreign revision is refused without side effects.
     await expect(bridgeApi.restorePromptRevision(target, "bridge_role", saved.revision.id)).rejects.toThrow("does not belong");
 
     const restored = await bridgeApi.restorePromptRevision(target, "worker_contract", saved.revision.id);
@@ -169,7 +159,6 @@ describe("SQLite-shaped mock observability", () => {
     expect(preview.variableSuffix).toBe('<bridge-variable-context>\n{"sections":[]}\n</bridge-variable-context>');
     expect(preview.prefixBytes).toBe(new TextEncoder().encode(preview.stablePrefix).length);
     expect(preview.prefixTokenEstimate).toBe(Math.ceil(preview.prefixBytes / 4));
-    // The hash is a real SHA-256 digest of the exact envelope bytes.
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(preview.stablePrefix));
     const expectedHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
     expect(preview.prefixHash).toBe(expectedHash);
@@ -180,7 +169,6 @@ describe("SQLite-shaped mock observability", () => {
       expect(layer.bytes).toBeNull();
       expect(layer.detail!.length).toBeGreaterThan(0);
     }
-    // An edited section changes the exact envelope bytes and its hash.
     await bridgeApi.savePromptSection(target, "worker_contract", "Rewritten contract.");
     const edited = await bridgeApi.previewCompiledPrompt(target);
     expect(edited.stablePrefix).not.toBe(preview.stablePrefix);
@@ -201,14 +189,9 @@ describe("SQLite-shaped mock observability", () => {
 
 describe("mock adapter capability honesty", () => {
   it("advertises Claude file_changes in browser mode, matching the production descriptor", async () => {
-    // Claude's adapter normalizes Edit/Write/MultiEdit/NotebookEdit into
-    // file_change.* events, so production advertises file_changes. If the mock
-    // omits it, capability-driven UI and component tests keep reporting Claude
-    // dishonestly in browser mode — the exact drift this test guards.
     const health = await bridgeApi.health();
     const claude = health.adapters.find(adapter => adapter.id === "claude")!;
     expect(claude.capabilities).toContain("file_changes");
-    // Every built-in file-editing adapter advertises it; none should silently drop it.
     for (const id of ["claude", "codex", "cursor", "opencode"]) {
       const adapter = health.adapters.find(item => item.id === id);
       if (adapter) expect(adapter.capabilities, `${id} file_changes`).toContain("file_changes");
@@ -238,8 +221,6 @@ describe("suggested-task actions", () => {
   const taskId = "task-v1:slack-work-1";
 
   it("performs no connector write or provider turn", async () => {
-    // The claim step 4 deferred here, where it can actually be made: a spy over the whole
-    // api surface. Marking a task done must not close the thread it came from.
     const outward = ["sendTurn", "startChat", "startSession", "createWorkspaceSession", "resolveApproval", "interruptTurn", "refreshWorkspaceBase", "workspaceBaseDivergence"] as const;
     const spies = outward.map(name => vi.spyOn(bridgeApi, name));
     try {
@@ -255,8 +236,6 @@ describe("suggested-task actions", () => {
   });
 
   it("prepares a draft and returns no turn id", async () => {
-    // The absence is the contract: a field naming a dispatched turn would mean this call
-    // had already spoken to a model on the user's behalf.
     const prepared = await bridgeApi.workTaskPrepareSession(taskId, "codex", null);
     expect(prepared.sessionId).toBeTruthy();
     expect(prepared.draft).toContain("slack.message");
@@ -359,9 +338,6 @@ describe("browser-mode live agent-event fan-out", () => {
     await bridgeApi.startChat(chat.id);
     const outcome = await bridgeApi.submitInput(chat.id, "does the stream reach me?");
 
-    // The aside's whole render path hangs without these: the optimistic
-    // pending row reconciles against the live user turn, and the reply is
-    // only ever a live frame for a non-selected session.
     expect(outcome.disposition).toBe("startedNewTurn");
     expect(seen).toContain("session.started");
     expect(seen).toContain("message.completed");
@@ -385,8 +361,6 @@ describe("browser-mode live agent-event fan-out", () => {
 
     const event = first.find(item => item.sessionId === chat.id)!;
     expect(event.sequence).toBeGreaterThan(0);
-    // Mutating one subscriber's copy must not corrupt another's — the same
-    // isolation a wire round-trip gives.
     event.kind = asWireKind("tampered");
     const twin = second.find(item => item.sessionId === chat.id)!;
     expect(twin.kind).toBe("session.started");
@@ -412,7 +386,6 @@ describe("mock Auto run outcome", () => {
     const v2Id = revised.proposal!.planId;
 
     await bridgeApi.approveAutoPlan(chat.id, v2Id);
-    // A direct sendTurn after completion does not reopen the run: no second outcome.
     await bridgeApi.sendTurn(chat.id, "one more thing");
     off();
     expect(seen.filter(event => event.sessionId === chat.id && readWireKind(event.kind) === "auto.run_completed")).toHaveLength(1);
@@ -582,7 +555,6 @@ describe("mock open pull request", () => {
   });
 
   it("answers unconfirmed, openedDiffers, openedUnconfirmed and openedElsewhere when the mock URL asks", async () => {
-    // A fresh mock each time: session-1 has no pull request open yet.
     const answer = async (outcome: string) => {
       vi.resetModules();
       const { bridgeApi: fresh } = await import("./api");

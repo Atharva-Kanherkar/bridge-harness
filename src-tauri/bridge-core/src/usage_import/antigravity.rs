@@ -1,34 +1,3 @@
-//! Antigravity: `~/.gemini/antigravity*/conversations/<conversation>.db`.
-//!
-//! Every Antigravity surface keeps one SQLite file per conversation, named by
-//! the conversation id: the ACP server Bridge runs (`antigravity-acp`, where
-//! the id is the ACP session id Bridge stores as `provider_session_id`), the
-//! `agy` CLI (`antigravity-cli`) and the Antigravity app (`antigravity`,
-//! `antigravity-ide`). Each `gen_metadata` row is one model call, serialized
-//! as `exa.cortex_pb.CortexStepGeneratorMetadata`. The field numbers below come
-//! from the descriptor compiled into agy itself:
-//!
-//! ```text
-//! CortexStepGeneratorMetadata { chat_model = 1: ChatModelMetadata, step_indices = 2: repeated uint32 }
-//! ChatModelMetadata { usage = 4: ModelUsageStats, chat_start_metadata = 9, response_model = 19: string, response_model_full = 22: string }
-//! ChatStartMetadata { created_at = 4: Timestamp }
-//! ModelUsageStats { input_tokens = 2, output_tokens = 3, cache_write_tokens = 4, cache_read_tokens = 5, thinking_output_tokens = 9 }
-//! CortexStepMetadata (steps.metadata) { created_at = 1: Timestamp }
-//! ```
-//!
-//! `input_tokens` is net of both cache buckets and `output_tokens` already
-//! includes `thinking_output_tokens`: agy's ACP server documents exactly this
-//! when it turns a turn's metadata into ACP usage "to match ModelUsageStats",
-//! and the figures it reports over ACP equal these rows. Only these counters,
-//! the timestamp and the model name are decoded; the prompts the same rows
-//! carry are never read into Bridge.
-//!
-//! Scans are incremental per file. A file whose database and WAL sizes and
-//! mtimes are unchanged is skipped on the stat. A changed file resumes after
-//! the last row it imported, provided that row still hashes the same; when it
-//! does not (a rewrite or a revert), the file is read again from its first
-//! row and the upsert replaces what an earlier pass saved.
-
 use super::scan::{finish_source, fnv1a64, persist_records};
 use super::{location_fingerprint, ParsedUsage, SourceEnv};
 use crate::analytics::{
@@ -41,13 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// The harness id Bridge runs Antigravity under, so imported history and live
-/// chats share one row on the Usage screen.
 pub const AGENT: &str = "antigravity-acp";
 pub const PROVIDER: &str = "google";
 
-/// Directories under `~/.gemini` whose name starts with this hold
-/// conversations; every Antigravity surface so far has used the prefix.
 const ROOT_PREFIX: &str = "antigravity";
 
 pub fn discover(env: &SourceEnv) -> DiscoveredAnalyticsSource {
@@ -72,10 +37,6 @@ pub fn discover(env: &SourceEnv) -> DiscoveredAnalyticsSource {
     }
 }
 
-/// One conversation database: its path relative to `~/.gemini`, absolute
-/// path, the combined size of the database and its WAL, and the later of
-/// their mtimes. A write that has not been checkpointed lands in the WAL
-/// only, so the database file alone would look unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Conversation {
     pub relative: String,
@@ -127,10 +88,6 @@ pub(crate) fn list_conversations(gemini: &Path) -> Vec<Conversation> {
     conversations
 }
 
-// --- protobuf wire format --------------------------------------------------
-
-/// One field's value as the wire carries it. Fixed-width values are kept only
-/// so they can be skipped; nothing this importer reads uses them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wire<'a> {
     Varint(u64),
@@ -151,9 +108,6 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
     None
 }
 
-/// Every top-level field of a message, in order. `None` when the bytes are
-/// not a well-formed message: a truncated value, an overlong varint, or a
-/// deprecated group, which agy never writes.
 pub(crate) fn fields(buf: &[u8]) -> Option<Vec<(u64, Wire<'_>)>> {
     let mut pos = 0;
     let mut out = Vec::new();
@@ -185,7 +139,6 @@ pub(crate) fn fields(buf: &[u8]) -> Option<Vec<(u64, Wire<'_>)>> {
     Some(out)
 }
 
-/// The last value of a scalar field, as proto3 reads a repeated scalar.
 fn varint(fields: &[(u64, Wire<'_>)], number: u64) -> Option<u64> {
     fields.iter().rev().find_map(|(n, value)| match value {
         Wire::Varint(v) if *n == number => Some(*v),
@@ -200,7 +153,6 @@ fn bytes<'a>(fields: &[(u64, Wire<'a>)], number: u64) -> Option<&'a [u8]> {
     })
 }
 
-/// A repeated `uint32`, packed or not.
 fn repeated_varints(fields: &[(u64, Wire<'_>)], number: u64) -> Option<Vec<u64>> {
     let mut out = Vec::new();
     for (n, value) in fields {
@@ -221,8 +173,6 @@ fn repeated_varints(fields: &[(u64, Wire<'_>)], number: u64) -> Option<Vec<u64>>
     Some(out)
 }
 
-/// A `google.protobuf.Timestamp` as RFC 3339. Seconds are an `int64`, so a
-/// negative value arrives as its two's complement.
 fn timestamp(message: &[u8]) -> Option<String> {
     let fields = fields(message)?;
     let seconds = varint(&fields, 1).unwrap_or(0) as i64;
@@ -238,29 +188,19 @@ fn text(fields: &[(u64, Wire<'_>)], number: u64) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-// --- generation rows ---------------------------------------------------------
-
-/// The counters one model call reports, exactly as `ModelUsageStats` holds
-/// them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct CallTokens {
-    /// Net of both cache buckets.
     pub input: i64,
-    /// Includes `thinking`.
     pub output: i64,
     pub cache_read: i64,
     pub cache_write: i64,
     pub thinking: i64,
 }
 
-/// What one `gen_metadata` row says about its model call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Generation {
     pub tokens: CallTokens,
-    /// `chat_start_metadata.created_at`; the app's store leaves it unset.
     pub created_at: Option<String>,
-    /// The steps this call produced, whose own `created_at` dates the call
-    /// when the generation does not.
     pub step_indices: Vec<u64>,
     pub model: Option<String>,
 }
@@ -269,8 +209,6 @@ fn count(value: Option<u64>) -> Option<i64> {
     i64::try_from(value.unwrap_or(0)).ok()
 }
 
-/// `None` when the row is not a well-formed generation or carries no usage
-/// at all; a failed call (a 429, a dropped stream) has usage with no counts.
 pub(crate) fn parse_generation(blob: &[u8]) -> Option<Generation> {
     let top = fields(blob)?;
     let chat = fields(bytes(&top, 1)?)?;
@@ -293,22 +231,12 @@ pub(crate) fn parse_generation(blob: &[u8]) -> Option<Generation> {
     })
 }
 
-/// `steps.metadata.created_at`.
 pub(crate) fn step_created_at(blob: &[u8]) -> Option<String> {
     timestamp(bytes(&fields(blob)?, 1)?)
 }
 
 const THINKING_LEVELS: &[&str] = &["-low", "-medium", "-high", "-xhigh"];
 
-/// The published model an agy serving id bills as.
-///
-/// agy names what it served by appending a thinking level
-/// (`gemini-4-neon-high`), an experiment arm (`gemini-3.8-flash-control`) or a
-/// thinking tier (`gemini-4-hydrogen-tiered-high`) to the model id; its own
-/// display names for those rows are "Gemini 4 Neon (High)", "Gemini 3.8 Flash
-/// (High)" and "Gemini 4 Hydrogen (High)". None of the suffixed ids has a
-/// published rate, so the suffixes come off. An id with none of them is
-/// returned as it was.
 pub(crate) fn canonical_model(model: &str) -> String {
     let mut id = model.trim().to_ascii_lowercase();
     loop {
@@ -323,7 +251,6 @@ pub(crate) fn canonical_model(model: &str) -> String {
     }
 }
 
-/// `<conversation>.meta` beside an ACP conversation holds the session's cwd.
 fn conversation_cwd(database: &Path) -> Option<String> {
     let text = std::fs::read_to_string(database.with_extension("meta")).ok()?;
     let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -377,20 +304,13 @@ fn to_record(
     })
 }
 
-// --- scanning ------------------------------------------------------------------
-
-/// Where a pass over one conversation stopped.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationCursor {
-    /// The `gen_metadata.idx` to resume after, once `guard_hash` still
-    /// matches that row. `None` before any row was read.
     pub last_idx: Option<i64>,
-    /// FNV-1a 64 of the `last_idx` row's bytes, hex.
     pub guard_hash: String,
     pub size: u64,
     pub mtime_ms: i64,
-    /// Read to its last row at `size`/`mtime_ms`.
     pub complete: bool,
 }
 
@@ -404,11 +324,6 @@ struct FileScan {
     cursor: ConversationCursor,
 }
 
-/// Opens a conversation without writing anything beside it. With no WAL
-/// there is nothing outside the main file to read, and `immutable=1` reads
-/// it without creating the `-wal`/`-shm` pair a plain read-only open would
-/// leave behind for a closed conversation. A live conversation already has
-/// both, and is opened normally so its newest calls are seen.
 fn open_conversation(path: &Path) -> Result<Connection, BridgeError> {
     if path.with_extension("db-wal").exists() {
         return super::opencode::open_read_only(path);
@@ -425,8 +340,6 @@ fn has_table(db: &Connection, name: &str) -> Result<bool, BridgeError> {
         .exists(params![name])?)
 }
 
-/// Reads at most `budget` rows of one conversation, after `previous` when its
-/// guard still holds and from the first row otherwise.
 fn scan_conversation(
     file: &Conversation,
     previous: Option<&ConversationCursor>,
@@ -503,7 +416,6 @@ fn scan_conversation(
                         step_times.insert(*step, blob.as_deref().and_then(step_created_at));
                     }
                     if let Some(at) = step_times.get(step).cloned().flatten() {
-                        // RFC 3339 in UTC from one formatter sorts as time.
                         if earliest.as_ref().is_none_or(|held| at < *held) {
                             earliest = Some(at);
                         }
@@ -586,8 +498,6 @@ pub(crate) fn scan(
         }
         let scan = match scan_conversation(file, previous, budget) {
             Ok(scan) => scan,
-            // A conversation agy is rewriting or has just removed is left for
-            // the next pass, read fresh then.
             Err(_) => {
                 if previous.is_some() {
                     dropped.push(file.relative.clone());
@@ -605,7 +515,6 @@ pub(crate) fn scan(
             break;
         }
     }
-    // Records first: a cursor must never move past rows that were not saved.
     let persisted = persist_records(tx, source_id, AGENT, records, true)?;
     skipped += persisted.ignored;
     for relative in &dropped {
@@ -651,7 +560,6 @@ pub(crate) fn scan(
 
 #[cfg(test)]
 pub(crate) mod fixtures {
-    //! A minimal protobuf writer, enough to build the rows agy writes.
     use rusqlite::{params, Connection};
     use std::path::Path;
 
@@ -692,8 +600,6 @@ pub(crate) mod fixtures {
     }
 
     pub fn usage(u: Usage) -> Vec<u8> {
-        // Field 1 is the model enum and 10 the response share of output:
-        // present on real rows, ignored by the importer.
         let mut body = uint(1, 326);
         for (number, value) in [(2, u.input), (3, u.output), (4, u.cache_write), (5, u.cache_read), (9, u.thinking)] {
             if value > 0 {
@@ -704,8 +610,6 @@ pub(crate) mod fixtures {
         body
     }
 
-    /// One `gen_metadata.data` blob. `created` is `chat_start_metadata
-    /// .created_at` in seconds, absent when `None`, as in the app's store.
     pub fn generation(u: Usage, created: Option<(i64, u32)>, model: &str, steps: &[u64]) -> Vec<u8> {
         let mut chat = Vec::new();
         chat.extend(message(1, b"SECRET SYSTEM PROMPT"));
@@ -736,8 +640,6 @@ pub(crate) mod fixtures {
         message(1, &timestamp_message(created_seconds, 0))
     }
 
-    /// agy's conversation schema, trimmed to the tables the importer reads
-    /// plus one it must leave alone.
     pub fn create_db(path: &Path) -> Connection {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let db = Connection::open(path).unwrap();
@@ -772,8 +674,6 @@ mod tests {
     use super::fixtures::*;
     use super::*;
 
-    /// The first two rows of a live three-turn probe against agy 1.5.2, whose
-    /// ACP prompt responses reported exactly these numbers.
     const TURN_ONE: Usage = Usage { input: 13_034, output: 29, cache_write: 0, cache_read: 0, thinking: 27 };
     const TURN_TWO: Usage = Usage { input: 2_170, output: 29, cache_write: 0, cache_read: 10_977, thinking: 27 };
 
@@ -797,7 +697,6 @@ mod tests {
         assert_eq!(record.usage.output_tokens, Some(29), "output already holds the thinking tokens");
         assert_eq!(record.usage.reasoning_tokens, Some(27));
         assert_eq!(record.usage.total_input_tokens, Some(13_147));
-        // ACP's totalTokens for the turn: input + cached read + output.
         assert_eq!(record.usage.exact_total(), Some(13_176));
     }
 
@@ -806,7 +705,6 @@ mod tests {
         let blob = generation(Usage::default(), Some((1_796_284_941, 0)), "gemini-4-neon", &[]);
         let parsed = parse_generation(&blob).unwrap();
         assert!(to_record("c", 0, &parsed, "2026-12-03T00:00:00+00:00".into(), None).is_none());
-        // Thinking alone is part of output; a row cannot have one without the other.
         let thinking_only = Generation { tokens: CallTokens { thinking: 5, ..CallTokens::default() }, ..parsed };
         assert!(to_record("c", 0, &thinking_only, "2026-12-03T00:00:00+00:00".into(), None).is_none());
     }
@@ -868,8 +766,8 @@ mod tests {
     #[test]
     fn the_wire_reader_handles_every_wire_type_and_refuses_damage() {
         let mut blob = uint(1, 300);
-        blob.extend([0x11, 1, 2, 3, 4, 5, 6, 7, 8]); // field 2, fixed64
-        blob.extend([0x1d, 1, 2, 3, 4]); // field 3, fixed32
+        blob.extend([0x11, 1, 2, 3, 4, 5, 6, 7, 8]);
+        blob.extend([0x1d, 1, 2, 3, 4]);
         blob.extend(message(4, b"hi"));
         let parsed = fields(&blob).unwrap();
         assert_eq!(parsed, vec![(1, Wire::Varint(300)), (2, Wire::Fixed), (3, Wire::Fixed), (4, Wire::Bytes(b"hi"))]);
@@ -942,7 +840,6 @@ mod tests {
         assert_eq!(listed[0].size, plain + 100);
         assert!(list_conversations(&gemini.join("missing")).is_empty());
     }
-    // --- end to end ---------------------------------------------------------
 
     use crate::analytics::AnalyticsScanRequest;
 
@@ -970,7 +867,6 @@ mod tests {
         super::super::scan(&h.db, &AnalyticsScanRequest { source, cursor: None, max_records }, &h.env).unwrap()
     }
 
-    /// `(native_record_id, model, uncached, cache_read, output, reasoning, occurred_at)`
     fn observations(h: &Home) -> Vec<(String, Option<String>, i64, i64, i64, i64, String)> {
         let mut statement = h
             .db
@@ -988,8 +884,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Bumps a file's mtime past the stored one; a test runs faster than the
-    /// filesystem's clock tick.
     fn touch_later(path: &Path) {
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
         std::fs::File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
@@ -1006,9 +900,7 @@ mod tests {
         insert_step(&app, 3, &step(1_796_000_100));
         insert_step(&app, 4, &step(1_796_000_000));
         insert_generation(&app, 0, &generation(TURN_ONE, None, "gemini-3.8-flash-control", &[3, 4]));
-        // A 429: usage with no counts, no timestamp, no steps.
         insert_generation(&app, 1, &generation(Usage::default(), None, "", &[]));
-        // Counts but nothing to date them by.
         insert_generation(&app, 2, &generation(TURN_ONE, None, "gemini-3.8-flash", &[99]));
         drop((acp, app));
 
@@ -1058,7 +950,6 @@ mod tests {
         assert_eq!(appended.records_imported, 1, "only the new call, not the one before it");
         assert_eq!(observations(&h).len(), 2);
 
-        // agy reverted the conversation and wrote a different call at idx 1.
         let replaced = Usage { input: 500, output: 7, cache_read: 9, ..Usage::default() };
         insert_generation(&db, 1, &generation(replaced, Some((1_796_284_999, 0)), "gemini-4-carbon-high", &[]));
         touch_later(&path);
@@ -1117,7 +1008,6 @@ mod tests {
         let (path, db) = conversation(&h.env, "antigravity-acp", "live");
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;").unwrap();
         insert_generation(&db, 0, &generation(TURN_ONE, Some((1_796_284_936, 0)), "gemini-4-neon", &[]));
-        // agy still holds it open: the call is in the WAL, not the main file.
         assert!(path.with_extension("db-wal").exists());
         assert_eq!(run(&h, 500).records_imported, 1);
         insert_generation(&db, 1, &generation(TURN_TWO, Some((1_796_284_941, 0)), "gemini-4-neon", &[]));
@@ -1134,7 +1024,6 @@ mod tests {
         let (gone, db) = conversation(&h.env, "antigravity-acp", "gone");
         insert_generation(&db, 0, &generation(TURN_ONE, Some((1_796_284_936, 0)), "gemini-4-neon", &[]));
         drop(db);
-        // Not a database at all: unreadable files are left for the next pass.
         std::fs::write(h.env.gemini_dir().join("antigravity-acp/conversations/junk.db"), b"not sqlite").unwrap();
         let first = run(&h, 500);
         assert_eq!(first.coverage, CoverageState::Complete);
@@ -1186,7 +1075,6 @@ mod tests {
              INSERT INTO sessions(id,workspace_id,harness,label,status,model,provider_session_id) VALUES('chat','w','antigravity-acp','a','ready','gemini-4-neon','conv-1');",
         )
         .unwrap();
-        // What `acp_session` emits for one turn: the gauge, then the turn.
         let gauge = serde_json::json!({"usage":{"used_tokens":13176,"context_window":1048576},"context_percent":1});
         let usage: agent_client_protocol::schema::v1::Usage = serde_json::from_value(serde_json::json!({
             "totalTokens":13176,"inputTokens":2170,"outputTokens":29,"thoughtTokens":27,"cachedReadTokens":10977,"cachedWriteTokens":0
@@ -1196,7 +1084,6 @@ mod tests {
         for data in [&gauge, &turn] {
             assert!(crate::policy::record_provider_usage(&h.db, "w", "chat", Some("turn-1"), "provider.antigravity-acp", data).unwrap());
         }
-        // Pin the turn into the window the summary reads.
         h.db.execute("UPDATE usage_ledger SET created_at='2026-12-03T08:02:21+00:00'", []).unwrap();
         let row: (String, String, i64, i64, i64, i64, i64, String) = h
             .db
@@ -1207,7 +1094,6 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
             )
             .unwrap();
-        // 2,170 × $3 + 10,977 × $0.15 + 29 × $15 per million = $0.00859155.
         assert_eq!(row, ("antigravity-acp".into(), "gemini-4-neon".into(), 2170, 10977, 29, 27, 8592, "model_priced".into()));
 
         let live = summary(&h.db, true);
@@ -1216,7 +1102,6 @@ mod tests {
         assert_eq!(live.buckets[0].records, 1, "the gauge is not a request");
         assert_eq!(live.buckets[0].cost_microusd, 8592);
 
-        // agy's own record of the same conversation: this turn and the one before.
         let (_, conversation) = conversation(&h.env, "antigravity-acp", "conv-1");
         insert_generation(&conversation, 0, &generation(TURN_ONE, Some((1_796_284_936, 0)), "gemini-4-neon", &[]));
         insert_generation(&conversation, 1, &generation(TURN_TWO, Some((1_796_284_941, 0)), "gemini-4-neon-high", &[]));
@@ -1232,15 +1117,11 @@ mod tests {
         assert_eq!(bucket.totals.cache_read_tokens, 10_977);
         assert_eq!(bucket.totals.output_tokens, 58);
         assert_eq!(bucket.totals.reasoning_tokens, 54);
-        // 13,034 × $3 + 29 × $15 = $0.039537, plus the turn above.
         assert_eq!(bucket.cost_microusd, 39_537 + 8_592);
         assert_eq!(bucket.cost_source, crate::usage_pricing::CostSource::ModelPriced);
         assert_eq!(bucket.sessions, Some(1));
     }
 
-    /// Imports a real `~/.gemini` and prints the totals, for checking against
-    /// an independent decoder: `BRIDGE_ANTIGRAVITY_SMOKE_HOME=<home>` (a copy
-    /// of the conversations is enough). Skipped otherwise.
     #[test]
     fn smoke_real_antigravity_history() {
         let Some(home_dir) = std::env::var_os("BRIDGE_ANTIGRAVITY_SMOKE_HOME") else {
@@ -1301,4 +1182,3 @@ mod tests {
         }
     }
 }
-

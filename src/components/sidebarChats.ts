@@ -3,12 +3,6 @@ import { childrenOf, type StructureNode, type TreeNode } from "../projectTree";
 import type { Session, SessionStatus, Workspace } from "../types";
 import { harnessLabel } from "../utils";
 
-// How the rail's history list is filtered, grouped and ordered. The rail holds
-// dozens of same-named orchestrators, so finding one is a search-and-group
-// problem, not a scrolling problem — this module owns that logic so the
-// component stays presentation.
-
-// Canonical list generated from Rust (`bridge_protocol::HIDDEN_SESSION_KINDS`).
 export { HIDDEN_SESSION_KINDS, type HiddenSessionKind };
 
 export const BRIEFING_SESSION_KIND: HiddenSessionKind = "briefing";
@@ -23,29 +17,20 @@ export const WORKFLOW_DRAFT_SESSION_KIND: HiddenSessionKind = "workflow_draft";
 
 const HIDDEN_SESSION_KIND_SET: ReadonlySet<string> = new Set(HIDDEN_SESSION_KINDS);
 
-/** Is this a session Bridge runs for itself, that a human should never meet in a list?
- *
- * A predicate rather than an ordering rule: a run that merely sorted last would
- * still be one keystroke from being opened, resumed, or sent a turn. Its
- * transcript exists to be inspected after a run, not joined during one. */
 export function isHiddenSession(chat: Pick<Session, "kind">): boolean {
   return !!chat.kind && HIDDEN_SESSION_KIND_SET.has(chat.kind);
 }
 
-/** Everything a human may see, from everything Bridge is running. */
 export function visibleChats(chats: Session[]): Session[] {
   return chats.filter(chat => !isHiddenSession(chat));
 }
 
 export type ChatGroupBy = "date" | "project" | "agent" | "status" | "none";
-/** `manual` is the order the person dragged chats into: chats never arranged
- *  come first, newest first, then the arranged ones in their saved order. */
 export type ChatSortBy = "recency" | "name" | "manual";
 export type ChatStatusFilter = "all" | "active" | "waiting" | "failed";
 
 export type ChatView = {
   status: ChatStatusFilter;
-  /** A harness id, or "all". */
   agent: string;
   groupBy: ChatGroupBy;
   sortBy: ChatSortBy;
@@ -57,7 +42,6 @@ export const CHAT_VIEW_KEY = "bridge.sidebar.chatView";
 
 export const DEFAULT_CHAT_VIEW: ChatView = { status: "all", agent: "all", groupBy: "project", sortBy: "recency" };
 
-/** Rows shown per group before a "Show more" control takes over. */
 export const GROUP_ROW_CAP = 12;
 
 const GROUP_BY_VALUES: ChatGroupBy[] = ["date", "project", "agent", "status", "none"];
@@ -110,19 +94,10 @@ export function statusBucket(status: SessionStatus): StatusBucket {
   return "idle";
 }
 
-/** A child agent in one of these still has work in hand, or waits on you for it. */
 const LIVE_AGENT_STATUSES: readonly SessionStatus[] = [...STATUS_BUCKETS.active, ...STATUS_BUCKETS.waiting];
 
-/** Each chat's live descendant agents, keyed by the chat at the top of the tree. */
 export type LiveAgents = ReadonlyMap<string, readonly string[]>;
 
-/**
- * Which agents are still running under each chat.
- *
- * A chat whose own turn has ended is still busy while a worker it started is
- * running, and without this it reads as finished. Nested workers count toward
- * the chat at the top of their tree, because that is the row a person sees.
- */
 export function liveAgentSessions(sessions: readonly Session[]): LiveAgents {
   const byId = new Map(sessions.map(session => [session.id, session]));
   const live = new Map<string, string[]>();
@@ -140,26 +115,12 @@ export function liveAgentSessions(sessions: readonly Session[]): LiveAgents {
   return live;
 }
 
-/** A delegated worker Bridge runs, which the chat view steers. An imported
- *  subagent also has a parent, but it is history: it opens like any
- *  imported chat. */
 export function isWorkerSession(session: Pick<Session, "parentSessionId" | "kind"> | undefined): boolean {
   return !!session?.parentSessionId && session.kind !== "imported";
 }
 
-/** One imported subagent chat under the chat it belongs to: 1 for a direct
- *  child, 2 for a subagent's own subagent, and so on. */
 export type ImportedSubagent = { chat: Session; depth: number };
 
-/**
- * Imported subagent chats, keyed by the chat at the top of their tree.
- *
- * Imported subagents carry a parent like Bridge's own workers, so the rail's
- * top-level list never shows them. They are history to read, not workers to
- * watch, so the row they belong to lists them instead. Each is listed in
- * tree order: a subagent right after its parent, siblings by when they
- * started. One whose parent is not in the list belongs to nothing shown.
- */
 export function importedSubagents(sessions: readonly Session[]): ReadonlyMap<string, readonly ImportedSubagent[]> {
   const byId = new Map(sessions.map(session => [session.id, session]));
   const children = new Map<string, Session[]>();
@@ -188,16 +149,11 @@ export function importedSubagents(sessions: readonly Session[]): ReadonlyMap<str
   return out;
 }
 
-/** A chat's bucket: its own status, or active while its agents run under an idle turn. */
 export function chatBucket(chat: Session, liveAgents?: LiveAgents): StatusBucket {
   const own = statusBucket(chat.status);
   return own === "idle" && (liveAgents?.get(chat.id)?.length ?? 0) > 0 ? "active" : own;
 }
 
-/** Labels a session is born with (mirrors `session_titles::PLACEHOLDER_TITLES`).
- *  Until the backend titles a chat from its first message, these say nothing
- *  about it, and three rows reading "Orchestrator" tell the user less than one
- *  reading "New chat". */
 export const PLACEHOLDER_LABELS = new Set(["orchestrator", "bridge orchestrator", "new chat", "chat"]);
 
 export function chatName(chat: Pick<Session, "title" | "label">): string {
@@ -205,8 +161,6 @@ export function chatName(chat: Pick<Session, "title" | "label">): string {
   return PLACEHOLDER_LABELS.has(chat.label.trim().toLowerCase()) ? "New chat" : chat.label;
 }
 
-/** Session carries no last-activity field, so the day a chat sorts under is when
- * it started, or when it ended for a session that never recorded a start. */
 export function chatTimestamp(chat: Session): number | null {
   const raw = chat.startedAt ?? chat.endedAt;
   if (!raw) return null;
@@ -214,7 +168,6 @@ export function chatTimestamp(chat: Session): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-/** Compact age for a chat row. Null means the row should omit the time entirely. */
 export function chatListTime(at: number | null, now: number): string | null {
   if (at === null || !Number.isFinite(at)) return null;
   const seconds = Math.max(0, Math.floor((now - at) / 1000));
@@ -239,8 +192,6 @@ export function dayLabel(value: number, now: number): string {
   const day = startOfDay(value);
   const today = startOfDay(now);
   if (day === today) return "Today";
-  // Decrement the calendar date rather than subtracting 24h, so the day either
-  // side of a DST shift is still labelled "Yesterday".
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
   if (day === yesterday.getTime()) return "Yesterday";
@@ -271,9 +222,6 @@ export function filterChats(
     status?: ChatStatusFilter;
     agent?: string;
     liveAgents?: LiveAgents;
-    /** Resolves the names a chat's workspace sits under (its title, its
-     * project's name and every group above it) into the search haystack, so
-     * looking up a project or a group by name surfaces its chats. */
     workspaceTitle?: (workspaceId: string | null | undefined) => string | undefined;
   } = {},
 ): Session[] {
@@ -283,7 +231,6 @@ export function filterChats(
     if (agent !== "all" && chat.harness !== agent) return false;
     if (!needle) return true;
     const project = workspaceTitle?.(chat.workspaceId) ?? "";
-    // The ladder's longer rungs carry detail the title drops, so they are searched too.
     const ladder = chat.titleLadder?.join(" ") ?? "";
     const haystack = `${chatName(chat)} ${ladder} ${chat.label} ${harnessLabel(chat.harness)} ${chat.model ?? ""} ${project}`.toLowerCase();
     return haystack.includes(needle);
@@ -294,7 +241,6 @@ export function byRecency(a: Session, b: Session): number {
   const left = chatTimestamp(a);
   const right = chatTimestamp(b);
   if (left === null && right === null) return 0;
-  // An undated chat has no place in a newest-first order, so it sinks.
   if (left === null) return 1;
   if (right === null) return -1;
   return right - left;
@@ -304,7 +250,6 @@ function byName(a: Session, b: Session): number {
   return chatName(a).localeCompare(chatName(b));
 }
 
-/** Each arranged chat's place in the manual order. */
 export type ChatRanks = ReadonlyMap<string, number>;
 
 export function chatRanks(order: readonly string[]): ChatRanks {
@@ -316,7 +261,6 @@ function sortChatsBy(chats: Session[], sortBy: ChatSortBy, ranks?: ChatRanks): S
     return [...chats].sort((a, b) => {
       const left = ranks?.get(a.id);
       const right = ranks?.get(b.id);
-      // A chat never arranged is new to the list, so it leads, newest first.
       if (left === undefined && right === undefined) return byRecency(a, b);
       if (left === undefined) return -1;
       if (right === undefined) return 1;
@@ -345,7 +289,6 @@ export const NO_PROJECT_GROUP_KEY = "__no_project__";
 const UNDATED_KEY = "__earlier__";
 const ALL_KEY = "all";
 
-/** The key of the group `groupChats` files this chat under. */
 export function chatGroupKey(chat: Session, groupBy: ChatGroupBy, liveAgents?: LiveAgents): string {
   switch (groupBy) {
     case "none":
@@ -378,7 +321,6 @@ export function groupChats(
     workspaces?: Workspace[];
     now: number;
     liveAgents?: LiveAgents;
-    /** The manual order, read only when `sortBy` is `manual`. */
     ranks?: ChatRanks;
   },
 ): ChatGroup[] {
@@ -422,18 +364,10 @@ export function groupChats(
   }));
 }
 
-/** What a tree row is found by: its name, and a checkout's branch too. */
 function treeRowText(node: TreeNode): string {
   return (node.kind === "checkout" && node.branch ? `${node.name} ${node.branch}` : node.name).toLowerCase();
 }
 
-/**
- * The project tree's rows to show while a search or a filter is on, by node
- * key. A row whose name matches `needle` shows with everything under it; any
- * other row shows only when a row under it does, or when it is a workspace
- * with a chat still listed (`listed` counts them). Every other row is hidden,
- * so a filtered tree leads only to what matched.
- */
 export function visibleTreeKeys(nodes: readonly StructureNode[], listed: (workspaceId: string) => number, needle: string): Set<string> {
   const shown = new Set<string>();
   const showAll = (node: TreeNode) => {
@@ -454,9 +388,6 @@ export function visibleTreeKeys(nodes: readonly StructureNode[], listed: (worksp
   return shown;
 }
 
-/** The pinned chats, in pin order, and every other chat. An id `chats` does
- *  not hold (a chat archived, filtered out or gone) is skipped, and a pinned
- *  chat is never also in `rest`. */
 export function splitPinned(chats: readonly Session[], pinned: readonly string[]): { pinned: Session[]; rest: Session[] } {
   const byId = new Map(chats.map(chat => [chat.id, chat]));
   const pins = new Set<string>();
@@ -470,7 +401,6 @@ export function splitPinned(chats: readonly Session[], pinned: readonly string[]
   return { pinned: out, rest: chats.filter(chat => !pins.has(chat.id)) };
 }
 
-/** `ids` with `id` moved to `toIndex` (clamped), or unchanged when absent. */
 export function moveWithin(ids: readonly string[], id: string, toIndex: number): string[] {
   const from = ids.indexOf(id);
   if (from < 0) return [...ids];
@@ -483,8 +413,6 @@ function oneOf<T extends string>(value: unknown, allowed: T[], fallback: T): T {
   return typeof value === "string" && (allowed as string[]).includes(value) ? (value as T) : fallback;
 }
 
-/** Reads the persisted view, falling back per field so one bad value cannot cost
- * the others. */
 export function readChatView(): ChatView {
   if (typeof localStorage === "undefined") return DEFAULT_CHAT_VIEW;
   let stored: unknown;

@@ -1,35 +1,10 @@
-//! Cold-start limit sources for the menu-bar meter.
-//!
-//! `SessionStore::request_codex_usage` asks a *running* Codex adapter for its
-//! rate limits, so with no Codex chat open the meter had nothing to show and
-//! stayed blank until the user started one. Codex already writes the same
-//! numbers to disk: every `token_count` event in a rollout carries the
-//! account-wide `rate_limits` payload, so the limits are readable without any
-//! session at all. This module reads them.
-//!
-//! The payload is published unchanged, in the shape the live adapter uses, so
-//! the client parses one format regardless of which path produced it.
-//!
-//! The one transformation is the reset rule. `resets_at` is an absolute Unix
-//! second, and a rollout is a historical record: a file from last week reports
-//! a `used_percent` for a window that has since rolled over. Reporting that as
-//! current would be worse than reporting nothing — but dropping the window
-//! hides a limit the account really has. Any Codex use on this machine writes
-//! fresh limits to a rollout, so a window that reset with no newer line means
-//! nothing has been spent in it since: it is reported at zero, marked `fresh`,
-//! with its stale reset removed. A payload with no window at all is discarded.
-
 use serde_json::{Map, Value};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-/// Newest rollouts to try before giving up. A rollout only carries limits once
-/// its session has spent tokens, so the newest file can legitimately have none;
-/// the bound keeps a large history from turning this into a full scan.
 const MAX_ROLLOUTS_EXAMINED: usize = 25;
 
-/// Keys in a `rate_limits` payload that are not quota windows.
 const NON_WINDOW_KEYS: &[&str] = &[
     "limit_id",
     "limit_name",
@@ -40,11 +15,6 @@ const NON_WINDOW_KEYS: &[&str] = &[
     "individual_limit",
 ];
 
-/// Codex's account-wide rate limits, read from the newest rollout that reports
-/// them. `None` when nothing is on disk or nothing reports a quota window.
-///
-/// `now_unix` is the comparison instant for the reset rule, injected so it is
-/// testable rather than clock-dependent.
 pub fn codex_rate_limits(sessions_dir: &Path, now_unix: i64) -> Option<Value> {
     for rollout in newest_rollouts(sessions_dir, MAX_ROLLOUTS_EXAMINED) {
         if let Some(limits) = last_rate_limits_in(&rollout) {
@@ -56,11 +26,6 @@ pub fn codex_rate_limits(sessions_dir: &Path, now_unix: i64) -> Option<Value> {
     None
 }
 
-/// Rollout paths under `sessions_dir`, most recently written first.
-///
-/// Ordered by modification time rather than by the timestamp in the filename:
-/// a session opened yesterday and still being appended to holds fresher limits
-/// than one opened today and already finished.
 fn newest_rollouts(sessions_dir: &Path, limit: usize) -> Vec<PathBuf> {
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     collect_rollouts(sessions_dir, &mut found, 0);
@@ -68,8 +33,6 @@ fn newest_rollouts(sessions_dir: &Path, limit: usize) -> Vec<PathBuf> {
     found.into_iter().take(limit).map(|(_, path)| path).collect()
 }
 
-/// Codex partitions rollouts as `sessions/YYYY/MM/DD/rollout-*.jsonl`; the
-/// depth bound keeps an unexpected tree from becoming an unbounded walk.
 fn collect_rollouts(dir: &Path, out: &mut Vec<(std::time::SystemTime, PathBuf)>, depth: usize) {
     if depth > 4 {
         return;
@@ -93,18 +56,13 @@ fn collect_rollouts(dir: &Path, out: &mut Vec<(std::time::SystemTime, PathBuf)>,
     }
 }
 
-/// The last `rate_limits` payload in one rollout. Limits are cumulative
-/// account state rather than per-turn deltas, so the newest line wins.
 fn last_rate_limits_in(rollout: &Path) -> Option<Value> {
     let file = File::open(rollout).ok()?;
     let mut newest: Option<Value> = None;
     for line in BufReader::new(file).lines() {
         let Ok(line) = line else {
-            // A rollout being appended to can yield a partial read; earlier
-            // lines are still good, so stop rather than discard them.
             break;
         };
-        // Cheap reject before parsing: most lines are conversation turns.
         if !line.contains("\"rate_limits\"") {
             continue;
         }
@@ -122,11 +80,6 @@ fn last_rate_limits_in(rollout: &Path) -> Option<Value> {
     newest
 }
 
-/// Apply the reset rule: a window whose reset has passed is reported at zero
-/// and marked `fresh`, with the stale `resets_at` removed so no client counts
-/// down to an instant that is already behind it. Returns `None` when the
-/// payload holds no quota window at all. Non-window metadata (`plan_type`,
-/// `credits`) is preserved so the client can still label the provider.
 fn settle_reset_windows(limits: Value, now_unix: i64) -> Option<Value> {
     let Value::Object(fields) = limits else {
         return None;
@@ -138,7 +91,6 @@ fn settle_reset_windows(limits: Value, now_unix: i64) -> Option<Value> {
             kept.insert(key, value);
             continue;
         }
-        // A window with no reset carries no way to tell current from stale.
         let Some(resets_at) = value.get("resets_at").and_then(Value::as_i64) else {
             continue;
         };
@@ -182,7 +134,6 @@ mod tests {
         .to_string()
     }
 
-    /// Writes `sessions/2026/09/<day>/rollout-<name>.jsonl`, newest mtime last.
     fn write_rollout(root: &Path, day: &str, name: &str, body: &str) -> PathBuf {
         let dir = root.join("2026").join("09").join(day);
         std::fs::create_dir_all(&dir).unwrap();
@@ -233,8 +184,6 @@ mod tests {
     #[test]
     fn codex_rate_limits_reports_a_reset_window_as_fresh() {
         let temp = tempfile::tempdir().unwrap();
-        // The 5h window reset an hour ago; its 50% is history, not current —
-        // but the window itself is still a limit the account has.
         write_rollout(
             temp.path(),
             "09",
@@ -252,7 +201,6 @@ mod tests {
         assert_eq!(limits["primary"]["window_minutes"], json!(300));
         assert_eq!(limits["secondary"]["used_percent"], json!(8.0));
         assert!(limits["secondary"].get("fresh").is_none());
-        // Labelling metadata survives.
         assert_eq!(limits["plan_type"], json!("plus"));
     }
 
@@ -300,7 +248,6 @@ mod tests {
     fn codex_rate_limits_falls_back_to_an_older_rollout() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        // The newest session has not spent tokens yet, so it reports nothing.
         let empty = write_rollout(root, "09", "fresh", "{\"type\":\"session_meta\"}\n");
         let older = write_rollout(root, "08", "spent", &rollout_line(NOW + 900, NOW + 90_000, 27.0));
         touch(&older, 600);
@@ -316,4 +263,3 @@ mod tests {
         assert!(codex_rate_limits(&temp.path().join("absent"), NOW).is_none());
     }
 }
-

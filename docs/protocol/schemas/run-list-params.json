@@ -5,7 +5,6 @@
   "properties": {
     "includeFinished": {
       "default": false,
-      "description": "Include done, stopped and failed runs.",
       "type": "boolean"
     },
     "initiativeId": {

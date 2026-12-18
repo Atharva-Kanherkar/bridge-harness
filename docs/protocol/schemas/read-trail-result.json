@@ -3,34 +3,21 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "TrailAddedBy": {
-      "description": "Who put a member on its trail.",
-      "oneOf": [
-        {
-          "enum": [
-            "person"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Followed a hard link from another member (a PR attached in a member chat, a fork of one, ...). Announced once, with an Undo.",
-          "enum": [
-            "auto"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "person",
+        "auto"
+      ],
+      "type": "string"
     },
     "TrailDetail": {
       "properties": {
         "branch": {
-          "description": "The newest pull request's head branch, for the page's branch chip.",
           "type": [
             "string",
             "null"
           ]
         },
         "events": {
-          "description": "Oldest first.",
           "items": {
             "$ref": "#/definitions/TrailEvent"
           },
@@ -61,7 +48,6 @@
       "type": "object"
     },
     "TrailEvent": {
-      "description": "One row of a trail's timeline. Derived on read from the member's own record; nothing here is stored on the trail.",
       "properties": {
         "addedBy": {
           "$ref": "#/definitions/TrailAddedBy"
@@ -70,14 +56,12 @@
           "type": "string"
         },
         "detail": {
-          "description": "The secondary line: harness and model, check counts, a draft's state.",
           "type": [
             "string",
             "null"
           ]
         },
         "excerpt": {
-          "description": "A quoted excerpt, for a message.",
           "type": [
             "string",
             "null"
@@ -90,7 +74,6 @@
           ]
         },
         "id": {
-          "description": "Stable within a read: `<kind>:<ref>` plus a suffix for a second event of the same member.",
           "type": "string"
         },
         "kind": {
@@ -100,7 +83,6 @@
           "$ref": "#/definitions/TrailMemberRef"
         },
         "sessionId": {
-          "description": "The chat this row opens: the chat itself, the chat that drafted a message, or the newest chat holding a pull request.",
           "type": [
             "string",
             "null"
@@ -131,38 +113,16 @@
       "type": "object"
     },
     "TrailEventKind": {
-      "oneOf": [
-        {
-          "enum": [
-            "note",
-            "chat",
-            "pullRequest",
-            "message"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A GitHub issue, at the time it was opened.",
-          "enum": [
-            "issue"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A pull request's checks, as of the last read.",
-          "enum": [
-            "checks"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A member whose record no longer exists.",
-          "enum": [
-            "removed"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "issue",
+        "note",
+        "chat",
+        "pullRequest",
+        "checks",
+        "message",
+        "removed"
+      ],
+      "type": "string"
     },
     "TrailHarnessCount": {
       "properties": {
@@ -220,48 +180,17 @@
       "type": "object"
     },
     "TrailMemberKind": {
-      "description": "What kind of record a member points at.",
-      "oneOf": [
-        {
-          "description": "A GitHub issue, by its canonical URL.",
-          "enum": [
-            "issue"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A Bridge Notes page, by page id.",
-          "enum": [
-            "note"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A chat, by session id.",
-          "enum": [
-            "session"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A pull request attached to a chat, by its URL.",
-          "enum": [
-            "pullRequest"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "A message a chat drafted, by outgoing id.",
-          "enum": [
-            "outgoing"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "issue",
+        "note",
+        "session",
+        "pullRequest",
+        "outgoing"
+      ],
+      "type": "string"
     },
     "TrailMemberRef": {
       "additionalProperties": false,
-      "description": "A reference to one record: the session id, page id, pull request URL or outgoing id, by `kind`.",
       "properties": {
         "kind": {
           "$ref": "#/definitions/TrailMemberKind"
@@ -277,7 +206,6 @@
       "type": "object"
     },
     "TrailOpenItem": {
-      "description": "Something on the trail that waits on the person.",
       "properties": {
         "kind": {
           "$ref": "#/definitions/TrailOpenKind"
@@ -311,31 +239,14 @@
       "type": "string"
     },
     "TrailState": {
-      "oneOf": [
-        {
-          "enum": [
-            "inProgress"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Something waits on the person: a failing check, an unsent draft, a chat asking for input.",
-          "enum": [
-            "needsYou"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Every pull request on the trail merged or closed, at least one merged.",
-          "enum": [
-            "shipped"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "needsYou",
+        "inProgress",
+        "shipped"
+      ],
+      "type": "string"
     },
     "TrailSummary": {
-      "description": "One trail as a list row shows it.",
       "properties": {
         "archivedAt": {
           "type": [
@@ -371,14 +282,12 @@
           "type": "integer"
         },
         "needsYouReason": {
-          "description": "Why the trail needs the person, when it does.",
           "type": [
             "string",
             "null"
           ]
         },
         "sessionIds": {
-          "description": "Chats on the trail, for a chat's \"Trail\" chip.",
           "items": {
             "type": "string"
           },

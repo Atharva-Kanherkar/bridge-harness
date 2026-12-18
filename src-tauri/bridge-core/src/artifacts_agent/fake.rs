@@ -1,6 +1,3 @@
-//! An in-memory Bridge Cloud for the agent artifact tools: tests and the
-//! live evals read what reached it, not what an agent said it did.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -10,7 +7,6 @@ use serde_json::json;
 use super::{AgentCall, ArtifactsPort};
 use crate::artifacts::{ArtifactError, Result};
 
-/// One call that reached the fake cloud.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
     Publish { page_id: String, agent: AgentCall },
@@ -24,11 +20,9 @@ pub struct FakeArtifacts {
     pub links: Mutex<HashMap<String, wire::ArtifactReading>>,
     pub owners: Mutex<Vec<wire::CloudOwner>>,
     pub calls: Mutex<Vec<Call>>,
-    /// `artifact_agent_publish` as Cloud would apply it: `off`, `always_ask`, else allowed.
     pub policy: Mutex<String>,
 }
 
-/// An artifact for `page_id`, private to its owner, published once.
 pub fn artifact(page_id: &str, id: &str, title: &str) -> wire::Artifact {
     serde_json::from_value(json!({
         "id": id, "pageId": page_id, "ownerId": "own_person", "ownerKind": "person", "orgId": "org_acme",
@@ -59,7 +53,6 @@ impl FakeArtifacts {
         fake
     }
 
-    /// A link someone else shared, readable as `markdown`.
     pub fn readable(&self, link: &str, id: &str, title: &str, markdown: &str) {
         let mut artifact = artifact("other-page", id, title);
         artifact.viewer_role = wire::ArtifactRole::Viewer;

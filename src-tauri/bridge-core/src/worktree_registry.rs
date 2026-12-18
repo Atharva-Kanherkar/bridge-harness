@@ -1,25 +1,3 @@
-//! The worktree inventory and its retention policy.
-//!
-//! Bridge cuts a worktree for an isolated chat, for every isolated worker, and
-//! for a pull-request checkout. Each of those used to be tracked — if at all —
-//! by whichever table happened to need it, so nothing could answer the two
-//! questions that keep a laptop alive: *what exists*, and *what is safe to
-//! reclaim*. This module owns both.
-//!
-//! Three rules shape everything here:
-//!
-//! 1. **Only what Bridge created.** A row is claimed only for a path under the
-//!    namespace root Bridge cuts into. Every other checkout `git worktree list`
-//!    reports is inventoried as [`STATE_EXTERNAL`] and never touched, because a
-//!    developer's own worktree is not Bridge's to collect.
-//! 2. **Doubt retains.** Classification must *prove* a checkout is expendable.
-//!    Dirty trees, local-only commits, unadopted worker output, and checkouts
-//!    git can no longer read are retained with a recorded reason. Explicit
-//!    deletion may override uncertain contents, never ownership or live use.
-//! 3. **Git runs off the database lock.** Reconcile and sweep read rows under
-//!    the mutex, do their filesystem and subprocess work without it, then write
-//!    outcomes back — the shape [`crate::worktree_coordinator`] already uses.
-
 use crate::{diagnostics, git, store, BridgeError};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -28,40 +6,21 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// An orchestrator's isolated checkout.
 pub const KIND_ORCHESTRATOR: &str = "orchestrator";
-/// A direct workspace chat's isolated checkout.
 pub const KIND_DIRECT: &str = "direct";
-/// A delegated worker's child checkout.
 pub const KIND_WORKER: &str = "worker";
-/// A pull request checked out for review.
 pub const KIND_GITHUB: &str = "github";
-/// A review job's detached checkout of a pull request's head. Bridge's own
-/// reviewer reads it; nobody edits it. See `reviews::prepare`.
 pub const KIND_REVIEW: &str = "review";
-/// A review checkout nothing is reviewing in is worth nothing: the next review
-/// cuts a fresh one. An hour is enough to tell a stalled job from a finished one.
 const REVIEW_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
-/// Somebody else's worktree of a repository Bridge happens to know. Recorded so
-/// a storage view can show the whole picture; never Bridge's to reclaim.
 pub const KIND_EXTERNAL: &str = "external";
 
-/// Bridge created it and something is using it.
 pub const STATE_ACTIVE: &str = "active";
-/// Bridge created it and nothing is using it right now.
 pub const STATE_IDLE: &str = "idle";
-/// Found on disk under the namespace root with no row to explain it.
 pub const STATE_ORPHANED: &str = "orphaned";
-/// Present on disk but git cannot read it, so nothing about it can be proven.
 pub const STATE_UNVERIFIABLE: &str = "unverifiable";
-/// A checkout of a repository Bridge knows, outside Bridge's namespace. Recorded
-/// for reporting only; never a reclaim candidate.
 pub const STATE_EXTERNAL: &str = "external";
-/// The directory is gone. The row is kept as history, not as a candidate.
 pub const STATE_REMOVED: &str = "removed";
 
-/// The namespace subdirectory each kind is cut into, relative to the worktrees
-/// root. Reconcile walks these and only these.
 const KIND_DIRECTORIES: &[(&str, &str)] = &[
     ("orchestrators", KIND_ORCHESTRATOR),
     ("direct", KIND_DIRECT),
@@ -70,12 +29,6 @@ const KIND_DIRECTORIES: &[(&str, &str)] = &[
     ("reviews", KIND_REVIEW),
 ];
 
-/// How deep a kind's checkouts sit below the worktrees root.
-///
-/// `orchestrators/<workspace>/<session>`, `direct/<workspace>/<session>`, and `workers/<task>/<session>`
-/// nest twice; `github/pr-<n>-<branch>` sits directly under its directory.
-/// Walking the wrong depth finds the grouping directory instead of the checkout,
-/// which is neither a worktree nor recognisable as one.
 fn kind_depth(kind: &str) -> usize {
     match kind {
         KIND_GITHUB | KIND_REVIEW => 1,
@@ -83,29 +36,19 @@ fn kind_depth(kind: &str) -> usize {
     }
 }
 
-/// One inventoried checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeRecord {
     pub id: String,
-    /// [`KIND_ORCHESTRATOR`], [`KIND_DIRECT`], [`KIND_WORKER`], or [`KIND_GITHUB`].
     pub kind: String,
-    /// The main checkout this worktree is linked to — where `git worktree
-    /// remove` and `git worktree prune` have to run.
     pub repo_root: String,
     pub path: String,
     pub branch: Option<String>,
     pub owner_session_id: Option<String>,
     pub owner_workspace_id: Option<String>,
-    /// The commit the checkout was cut from, when the creator recorded one. The
-    /// precise base for "did anything land here", independent of remotes.
     pub base_commit: Option<String>,
     pub state: String,
-    /// What the last assessment concluded may be done with it — the label of a
-    /// [`Disposition`]. `None` until a sweep has looked at it.
     pub disposition: Option<String>,
     pub retained_reason: Option<String>,
-    /// When `disposition` was decided. A disposition is a snapshot, never an
-    /// authorization: the sweep re-classifies before it removes anything.
     pub assessed_at: Option<String>,
     pub size_bytes: Option<i64>,
     pub size_measured_at: Option<String>,
@@ -118,14 +61,6 @@ impl WorktreeRecord {
         Path::new(&self.path)
     }
 
-    /// Whether the sweep may consider this row at all. External and already
-    /// removed rows are inventory, not candidates.
-    ///
-    /// A row whose path *is* its repository is never a candidate either. An
-    /// in-place worker records the user's own checkout as its worktree, so a
-    /// record can name a main working tree — and a main working tree is not
-    /// something Bridge cut, however its row got written. Git would refuse to
-    /// remove it, but relying on that refusal is luck rather than a guarantee.
     fn is_candidate(&self) -> bool {
         self.kind != KIND_EXTERNAL
             && !matches!(self.state.as_str(), STATE_EXTERNAL | STATE_REMOVED)
@@ -143,7 +78,6 @@ impl WorktreeRecord {
     }
 }
 
-/// What a caller knows at creation time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewWorktree {
     pub kind: String,
@@ -159,16 +93,6 @@ const COLUMNS: &str = "id,kind,repo_root,path,branch,owner_session_id,owner_work
      base_commit,state,disposition,retained_reason,assessed_at,size_bytes,size_measured_at,\
      created_at,last_used_at";
 
-/// The comparison form of a path.
-///
-/// `git worktree list` reports resolved paths, so on any machine where a
-/// worktree sits under a symlink — `/var` and `/tmp` on macOS, a symlinked home
-/// or mount anywhere — git's answer and the path Bridge recorded are different
-/// strings for the same directory. Comparing them raw makes Bridge file its own
-/// worktrees as somebody else's and re-adopt them on every pass.
-///
-/// Resolving the parent and re-appending the name keeps this usable after the
-/// directory is gone, which is exactly when a removal has to find its row.
 pub fn canonical_key(path: &Path) -> String {
     if let Ok(resolved) = std::fs::canonicalize(path) {
         return resolved.to_string_lossy().into_owned();
@@ -202,8 +126,6 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorktreeRecord> {
     })
 }
 
-/// Record a checkout Bridge just created, or refresh the row for a path it is
-/// reusing. Keyed by path: a reused PR checkout must not stack duplicates.
 pub fn register(db: &Connection, new: &NewWorktree) -> Result<String, BridgeError> {
     let now = Utc::now().to_rfc3339();
     let path = canonical_key(Path::new(&new.path));
@@ -260,10 +182,6 @@ pub fn register(db: &Connection, new: &NewWorktree) -> Result<String, BridgeErro
     Ok(id)
 }
 
-/// Record a checkout owned by another tool (or found outside Bridge's
-/// namespace) as `external`. Unlike [`register`], this never marks a checkout
-/// `active` and always stamps `kind = 'external'`, `state = 'external'` so no
-/// reclaim or sweep path can ever delete it.
 pub fn register_external(
     db: &Connection,
     repo_root: &Path,
@@ -323,8 +241,6 @@ pub fn register_external(
     Ok(id)
 }
 
-/// Detach an external worktree row from a forgotten Bridge workspace while
-/// keeping its `external` ownership intact so Bridge still never reclaims it.
 pub(crate) fn detach_external_workspace(
     db: &Connection,
     workspace_id: &str,
@@ -343,7 +259,6 @@ pub(crate) fn detach_external_workspace(
     Ok(())
 }
 
-/// Record that a directory is gone, whoever removed it.
 pub fn mark_removed(db: &Connection, path: &Path, reason: &str) -> Result<(), BridgeError> {
     db.execute(
         "UPDATE worktrees SET state=?2,retained_reason=?3 WHERE path=?1",
@@ -385,18 +300,7 @@ fn record_size(db: &Connection, id: &str, bytes: u64) -> Result<(), BridgeError>
     Ok(())
 }
 
-/// Bring `last_used_at` up to date from the owning session's own activity.
-///
-/// A TTL has to measure idleness, not age. Nothing calls a `touch` on every
-/// turn — and a hook on the turn path would be one more thing to forget — so
-/// the sweep derives the answer instead: the newest recorded event for the
-/// session that owns a checkout is the last time anyone used it. Without this,
-/// an isolated chat someone works in daily would age out of its own TTL.
 pub fn refresh_last_used(db: &Connection) -> Result<(), BridgeError> {
-    // One aggregate pass, not a correlated subquery per row (twice per row, at
-    // that). `events` carries no index on `entity_id` and grows with all local
-    // history, so the correlated form scanned the whole ledger once per
-    // worktree per sweep — while holding the shared database lock.
     db.execute(
         "WITH latest AS (
              SELECT e.entity_id AS session_id, MAX(e.created_at) AS used
@@ -417,8 +321,6 @@ pub fn refresh_last_used(db: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Flip a checkout nothing is running in from `active` to `idle`. State is
-/// bookkeeping for reporting; only [`classify`] decides what may be removed.
 fn settle_idle_states(db: &Connection) -> Result<(), BridgeError> {
     db.execute(
         &format!(
@@ -439,7 +341,6 @@ fn settle_idle_states(db: &Connection) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Every inventoried checkout, newest first.
 pub fn records(db: &Connection) -> Result<Vec<WorktreeRecord>, BridgeError> {
     let mut statement =
         db.prepare(&format!("SELECT {COLUMNS} FROM worktrees ORDER BY created_at DESC, path"))?;
@@ -447,7 +348,6 @@ pub fn records(db: &Connection) -> Result<Vec<WorktreeRecord>, BridgeError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(BridgeError::from)
 }
 
-/// Candidate rows only — what a sweep may look at.
 fn candidates(db: &Connection) -> Result<Vec<WorktreeRecord>, BridgeError> {
     Ok(records(db)?
         .into_iter()
@@ -455,11 +355,6 @@ fn candidates(db: &Connection) -> Result<Vec<WorktreeRecord>, BridgeError> {
         .collect())
 }
 
-// --- retention policy ---------------------------------------------------------
-
-/// What to do with a checkout that is clean and unmerged but whose commits exist
-/// on a remote. The work is recoverable, so deleting it loses nothing but a
-/// local convenience — which is still the user's call, not Bridge's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushedUnmergedPolicy {
     Retain,
@@ -468,18 +363,10 @@ pub enum PushedUnmergedPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorktreeRetention {
-    /// Ceiling for all inventoried checkouts of one repository. A breach the
-    /// sweep cannot satisfy safely is reported, never forced.
     pub max_total_bytes: u64,
-    /// Ceiling on the number of checkouts per repository.
     pub max_per_repo: usize,
-    /// How long a settled worker's checkout may sit unused. Short: its output is
-    /// either adopted into the task worktree or deliberately discarded.
     pub worker_idle_ttl: Duration,
-    /// How long an isolated chat's checkout may sit unused. Long: a chat is a
-    /// place a person comes back to.
     pub orchestrator_idle_ttl: Duration,
-    /// How long a reviewed pull request's checkout may sit unused.
     pub github_idle_ttl: Duration,
     pub pushed_unmerged: PushedUnmergedPolicy,
 }
@@ -487,17 +374,11 @@ pub struct WorktreeRetention {
 impl Default for WorktreeRetention {
     fn default() -> Self {
         Self {
-            // A checkout with a populated build cache runs to gigabytes, and a
-            // developer machine holds several repositories. Ten gigabytes per
-            // repository is enough for a working set and small enough that the
-            // sweep engages long before a disk does.
             max_total_bytes: 10 * 1024 * 1024 * 1024,
             max_per_repo: 12,
             worker_idle_ttl: Duration::from_secs(24 * 60 * 60),
             orchestrator_idle_ttl: Duration::from_secs(7 * 24 * 60 * 60),
             github_idle_ttl: Duration::from_secs(7 * 24 * 60 * 60),
-            // Retain by default: "it is on the remote" is a good reason to be
-            // willing to delete, not a mandate to.
             pushed_unmerged: PushedUnmergedPolicy::Retain,
         }
     }
@@ -518,19 +399,12 @@ impl WorktreeRetention {
     }
 }
 
-/// What the sweep is allowed to do with one checkout, decided fresh at deletion
-/// time rather than carried from a scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Disposition {
-    /// Clean, and nothing landed here that is not already in the base.
     Reclaimable,
-    /// Clean, holds commits, and every one of them exists on a remote.
     PushedUnmerged,
-    /// Holds work that exists nowhere else. Never removed.
     AtRisk(String),
-    /// Something is using it, or someone still has to decide about it.
     Retained(String),
-    /// Nothing about it can be proven, so nothing may be done to it.
     Unverifiable(String),
 }
 
@@ -544,7 +418,6 @@ impl Disposition {
         }
     }
 
-    /// The label stored on the row and shown to a person.
     pub fn label(&self) -> &'static str {
         match self {
             Disposition::Reclaimable => "reclaimable",
@@ -556,21 +429,8 @@ impl Disposition {
     }
 }
 
-/// Lifecycle and session states that mean "in use". A checkout under any of
-/// these must survive whatever the caps say.
 const LIVE_STATES: &str = "'starting','working','resuming','checkpointing','waiting','warm','restored'";
 
-/// Whether any live session or worker is bound to this path. Covers the
-/// borrowed-verifier case: a verifier runs in the implementation worker's
-/// checkout under its own `worker_runtime` row.
-///
-/// Status alone is not enough. A chat whose provider is up but has no turn in
-/// flight sits at `ready` — `start_chat` sets exactly that, and says why — so a
-/// status-only test would call a live adapter's checkout idle and delete the
-/// directory out from under it. `adapter_pid` is the durable claim that a real
-/// process owns the session, and boot recovery clears it for every process that
-/// is actually gone, so a stale `ready` row from a crashed run does not pin a
-/// checkout forever.
 fn live_users(db: &Connection, path: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT session_id FROM (
@@ -590,8 +450,6 @@ fn live_users(db: &Connection, path: &str) -> Result<Vec<String>, BridgeError> {
         .map_err(BridgeError::from)
 }
 
-/// Whether a worker's output in this checkout is still awaiting the user's
-/// adopt-or-discard decision.
 fn unadopted_binding(db: &Connection, path: &str) -> Result<bool, BridgeError> {
     Ok(db
         .query_row(
@@ -604,8 +462,6 @@ fn unadopted_binding(db: &Connection, path: &str) -> Result<bool, BridgeError> {
         .unwrap_or(false))
 }
 
-/// Everything classification needs from the database, read once under the lock
-/// so the git work that follows holds nothing.
 #[derive(Debug, Clone)]
 struct ClassificationFacts {
     live_users: Vec<String>,
@@ -634,7 +490,6 @@ fn classification_facts(
 ) -> Result<ClassificationFacts, BridgeError> {
     let mut users = live_users(db, &record.path)?;
     if record.kind == KIND_REVIEW {
-        // A review job holds its checkout for as long as the job is live.
         if let Some(job) = crate::reviews::store::live_job_for_worktree(db, &record.path)? {
             users.push(format!("review {job}"));
         }
@@ -646,13 +501,8 @@ fn classification_facts(
     })
 }
 
-/// Decide what may be done with one checkout. Pure apart from git reads; takes
-/// its database facts as a value so it can run without the lock.
 fn classify_with(record: &WorktreeRecord, facts: &ClassificationFacts) -> Disposition {
     let disposition = classify_contents(record, facts);
-    // A pending adoption is only expendable when proven empty. Dirty or
-    // unreadable output must not become deletable merely because its Git
-    // checks returned before the ahead-of-base adoption guard.
     if facts.unadopted && matches!(disposition, Disposition::AtRisk(_) | Disposition::Unverifiable(_)) {
         return Disposition::Retained(
             "a worker's output here has not been adopted or discarded yet".into(),
@@ -678,9 +528,6 @@ fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Di
         ));
     }
 
-    // Ask git before trusting any local reasoning: a checkout whose
-    // administrative directory is gone answers every question with an error,
-    // and an error must not read as "clean".
     let divergence = git::base_branch_divergence(path, false);
     let Some(head) = divergence.head.clone().or_else(|| git::head_commit(path)) else {
         return Disposition::Unverifiable(
@@ -691,9 +538,6 @@ fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Di
         return Disposition::AtRisk("uncommitted changes".into());
     }
 
-    // How much landed here. The recorded base commit is exact and remote-free;
-    // fall back to the default-branch comparison, and refuse to guess when
-    // neither is available.
     let ahead = match record.base_commit.as_deref() {
         Some(base) => match git::commits_ahead_of(path, base) {
             Ok(count) => count,
@@ -726,15 +570,12 @@ fn classify_contents(record: &WorktreeRecord, facts: &ClassificationFacts) -> Di
         Ok(false) => Disposition::AtRisk(format!(
             "{ahead} commit(s) exist only in this checkout"
         )),
-        // An unanswerable question is not a yes.
         Err(_) => Disposition::AtRisk(format!(
             "{ahead} commit(s) here could not be found on any remote"
         )),
     }
 }
 
-/// Classify one recorded checkout: the facts are read under the database lock
-/// and Git runs after it is released, as the sweep's phased pair does.
 pub fn classify(db: &crate::runtime::DbLock, record: &WorktreeRecord) -> Result<Disposition, BridgeError> {
     let facts = {
         let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -743,14 +584,6 @@ pub fn classify(db: &crate::runtime::DbLock, record: &WorktreeRecord) -> Result<
     Ok(classify_with(record, &facts))
 }
 
-// --- reporting ----------------------------------------------------------------
-
-/// One inventoried checkout, as a client sees it.
-///
-/// `disposition` is the last assessment, not a live answer: deciding it costs
-/// several git invocations per checkout, so a read of the inventory reports what
-/// the last sweep concluded and `assessedAt` says how fresh that is. Nothing
-/// acts on this value — the sweep re-classifies at the moment of deletion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeInventoryEntry {
@@ -772,20 +605,16 @@ pub struct WorktreeInventoryEntry {
     pub idle_seconds: i64,
 }
 
-/// Per-repository rollup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeRepositoryUsage {
     pub repo_root: String,
     pub count: i64,
     pub size_bytes: i64,
-    /// Bytes the sweep could reclaim without a human decision.
     pub reclaimable_bytes: i64,
     pub over_budget: bool,
 }
 
-/// What the worktrees cost and what the caps are — the numbers a storage
-/// surface renders, and the ones that make a refusal explicable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeUsage {
@@ -793,7 +622,6 @@ pub struct WorktreeUsage {
     pub total_bytes: i64,
     pub reclaimable_count: i64,
     pub reclaimable_bytes: i64,
-    /// Checkouts nothing may remove without a person deciding.
     pub retained_count: i64,
     pub max_total_bytes: i64,
     pub max_per_repo: i64,
@@ -825,7 +653,6 @@ fn entry(record: WorktreeRecord) -> WorktreeInventoryEntry {
     }
 }
 
-/// The inventory, excluding rows kept only as history.
 pub fn inventory(db: &Connection) -> Result<Vec<WorktreeInventoryEntry>, BridgeError> {
     Ok(records(db)?
         .into_iter()
@@ -909,12 +736,7 @@ pub fn usage(
     Ok(total)
 }
 
-/// The inventory row for the checkout that holds `path`: the checkout at
-/// `path` itself, or the nearest one `path` sits inside. A start whose folder
-/// is gone reads its branch from here to name it in the refusal.
 pub fn record_containing(db: &Connection, path: &Path) -> Option<WorktreeRecord> {
-    // A row's path is the `canonical_key` from when it was registered; a gone
-    // folder's key depends on which of its parents still exist, so try both.
     let keys = [nearest_key(path), canonical_key(path)];
     records(db)
         .ok()?
@@ -931,8 +753,6 @@ pub fn record_containing(db: &Connection, path: &Path) -> Option<WorktreeRecord>
         .max_by_key(|row| row.path.len())
 }
 
-/// [`canonical_key`] for a path whose folders may be gone: the deepest folder
-/// that still exists is resolved, and the missing rest is joined back on.
 fn nearest_key(path: &Path) -> String {
     let mut existing = path;
     let mut missing = Vec::new();
@@ -954,18 +774,6 @@ fn nearest_key(path: &Path) -> String {
     }
 }
 
-/// Recreate a checkout the sweep reclaimed, from the branch the inventory
-/// recorded. Returns whether a worktree was restored.
-///
-/// Reclaiming a checkout must not cost the session that owns it. `start_chat`
-/// takes `sessions.cwd` verbatim and only `create_dir_all`s it, so a resumed
-/// chat whose worktree had been collected would start in an empty directory
-/// that is not a repository at all — its project silently gone. Branch refs are
-/// never deleted by the sweep, so the branch is always still there to check out
-/// again; this is the same restore [`crate::worktree_coordinator`] already does
-/// for a pull-request checkout whose tree was reclaimed.
-///
-/// Failure is not an error: the caller falls back to its previous behaviour.
 pub fn restore_if_reclaimed(db: &crate::runtime::DbLock, path: &Path) -> bool {
     if path.is_dir() {
         return false;
@@ -979,7 +787,6 @@ pub fn restore_if_reclaimed(db: &crate::runtime::DbLock, path: &Path) -> bool {
     }) else {
         return false;
     };
-    // Never restore something Bridge did not cut, and never guess a branch.
     if record.state == STATE_EXTERNAL || record.kind == KIND_EXTERNAL {
         return false;
     }
@@ -1015,19 +822,12 @@ pub fn restore_if_reclaimed(db: &crate::runtime::DbLock, path: &Path) -> bool {
     true
 }
 
-// --- reconcile ----------------------------------------------------------------
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ReconcileOutcome {
-    /// Registrations git was still holding for directories that are gone.
     pub pruned_registrations: usize,
-    /// Rows whose directory has disappeared.
     pub marked_removed: usize,
-    /// Directories under the namespace root that had no row.
     pub adopted_orphans: usize,
-    /// Adopted directories git could not read.
     pub unverifiable: usize,
-    /// Checkouts of a known repository outside Bridge's namespace.
     pub external: usize,
 }
 
@@ -1040,13 +840,6 @@ impl ReconcileOutcome {
     }
 }
 
-/// Bring the inventory, git's registrations, and the filesystem back into
-/// agreement. Runs at boot and on the maintenance tick.
-///
-/// Drift is not an error state: a crash between creating a worktree and writing
-/// its row, a user deleting a directory by hand, or an out-of-band
-/// `git worktree prune` are all ordinary. What matters is that afterwards
-/// nothing is invisible.
 pub fn reconcile(
     db: &crate::runtime::DbLock,
     namespace_root: &Path,
@@ -1057,12 +850,6 @@ pub fn reconcile(
         .filter(|record| record.state != STATE_REMOVED)
         .collect::<Vec<_>>();
 
-    // Every repository worth asking git about. Seeded from the repositories
-    // Bridge already knows — its projects and workspaces — not only from rows
-    // that happen to exist, or a fresh install with no Bridge worktrees yet
-    // would never notice a stale registration or report a developer's own
-    // checkout. Grows further as orphan adoption finds repositories nothing
-    // else names.
     let mut repos: Vec<PathBuf> = {
         let db = db.lock().unwrap();
         let mut statement = db.prepare(
@@ -1074,14 +861,11 @@ pub fn reconcile(
         rows.filter_map(Result::ok).map(PathBuf::from).collect()
     };
 
-    // Rows whose directory is gone: record that, and let git drop the
-    // registration it may still be holding.
     for record in &known {
         let repo = PathBuf::from(&record.repo_root);
         if !repos.contains(&repo) {
             repos.push(repo);
         }
-        // A permission or IO failure is not proof that the directory is gone.
         if !matches!(record.as_path().try_exists(), Ok(false)) {
             continue;
         }
@@ -1095,11 +879,6 @@ pub fn reconcile(
         outcome.marked_removed += 1;
     }
 
-    // Directories under Bridge's namespace with no row. Adopt them: an
-    // unrecorded checkout is worse than a stale one, because nothing can report
-    // it, let alone reclaim it.
-    // Keyed canonically so a row written before this normalization existed — a
-    // backfilled path, say — still matches the directory it names.
     let mut recorded: HashMap<String, ()> = known
         .iter()
         .map(|record| (canonical_key(record.as_path()), ()))
@@ -1112,10 +891,6 @@ pub fn reconcile(
                 continue;
             }
             let readable = git::main_worktree_root(&path);
-            // A checkout git refuses to read still names its repository in its
-            // own `.git` pointer file. Falling back to it keeps an unverifiable
-            // checkout attributable — and counted against the right budget —
-            // instead of belonging to nothing.
             let repo_root = readable
                 .clone()
                 .or_else(|| git::linked_worktree_repo_root(&path));
@@ -1153,8 +928,6 @@ pub fn reconcile(
             if let Some(root) = adopted_repo_root.filter(|_| readable) {
                 let root = PathBuf::from(root);
                 if root.is_dir() && !repos.contains(&root) {
-                    // Scan it in this pass rather than the next: an adopted
-                    // orphan is often the only thing naming its repository.
                     repos.push(root);
                 }
             }
@@ -1166,7 +939,6 @@ pub fn reconcile(
         }
     }
 
-    // Ask git, per repository, what it still believes.
     for repo in repos {
         if !repo.is_dir() {
             continue;
@@ -1194,12 +966,8 @@ pub fn reconcile(
                 continue;
             }
             if path_text.starts_with(&canonical_namespace) {
-                // Under Bridge's namespace but not at a layout depth reconcile
-                // walks. Record it so it is at least visible.
                 continue;
             }
-            // Somebody else's worktree of a repository Bridge happens to know.
-            // Inventory it; never claim it.
             let db = db.lock().unwrap();
             let _ = register_external(
                 &db,
@@ -1221,14 +989,6 @@ pub fn reconcile(
     Ok(outcome)
 }
 
-/// Immediate subdirectories exactly `depth` levels below `root`. Bounded by the
-/// layout rather than recursive: a checkout's own contents are never candidates.
-///
-/// Symlinks are skipped rather than followed. `is_dir` follows them, and a
-/// symlink dropped into a layout slot — which anything with write access to its
-/// own checkout can create as a sibling — would otherwise be inventoried as a
-/// Bridge checkout at its *resolved* path, outside the namespace entirely. That
-/// is how a sweeper ends up deleting a developer's own worktree.
 fn directories_at_depth(root: &Path, depth: usize) -> Vec<PathBuf> {
     let mut level = vec![root.to_path_buf()];
     for _ in 0..depth {
@@ -1251,37 +1011,18 @@ fn directories_at_depth(root: &Path, depth: usize) -> Vec<PathBuf> {
     level
 }
 
-/// Whether a path lies inside the namespace Bridge cuts its own worktrees into.
-///
-/// The invariant this whole module rests on is "only what Bridge created", and
-/// the namespace root is what makes that checkable. Every reclaim decision
-/// re-asks the question at the moment of deletion rather than trusting that
-/// whatever wrote the row got it right.
 fn inside_namespace(path: &Path, namespace_root: &Path) -> bool {
     Path::new(&canonical_key(path)).starts_with(canonical_key(namespace_root))
 }
 
-// --- size ---------------------------------------------------------------------
-
-/// Upper bound on entries one measurement will visit. A populated Rust target
-/// directory runs to a few hundred thousand files; beyond this the answer is
-/// "large" and walking further buys nothing.
 const SIZE_WALK_ENTRY_LIMIT: usize = 400_000;
 
-/// Bytes on disk under a path, and whether the walk saw all of it.
-///
-/// Best effort by design: an unreadable subdirectory lowers the estimate rather
-/// than failing the sweep, and hitting the entry bound returns what was counted
-/// so far. Both bias the number *downward*, which biases a cap decision toward
-/// keeping a checkout — the safe direction.
 pub fn directory_size(path: &Path) -> (u64, bool) {
     let path = path.to_path_buf();
     let timeout = Duration::from_secs(5);
     let deadline = std::time::Instant::now() + timeout;
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let _ = sender.send(directory_size_until(&path, deadline)); });
-    // A blocked filesystem syscall cannot be cancelled portably. The observer
-    // checks the same deadline when it returns; the maintenance caller never joins it.
     receiver.recv_timeout(timeout).unwrap_or((0, false))
 }
 
@@ -1317,18 +1058,10 @@ fn directory_size_until(path: &Path, deadline: std::time::Instant) -> (u64, bool
     (total, complete)
 }
 
-// --- capacity -----------------------------------------------------------------
-
-/// Bytes and count currently inventoried for one repository. Reads recorded
-/// sizes only — cheap enough for the creation path, where a filesystem walk
-/// would put a directory scan in front of every delegation.
 pub fn repo_usage(db: &Connection, repo_root: &str) -> Result<(u64, usize), BridgeError> {
     let mut statement = db.prepare(&format!(
         "SELECT {COLUMNS} FROM worktrees WHERE repo_root=?1 AND state NOT IN (?2,?3)"
     ))?;
-    // Canonical, like every path this module stores: the workspace path a
-    // caller hands us comes straight from its own row and may name the same
-    // directory by a different route.
     let rows = statement.query_map(
         params![
             canonical_key(Path::new(repo_root)),
@@ -1347,8 +1080,6 @@ pub fn repo_usage(db: &Connection, repo_root: &str) -> Result<(u64, usize), Brid
     Ok((bytes, count))
 }
 
-/// Why a new checkout cannot be cut right now, if it cannot. Consulted by the
-/// creation gate; a `Some` here is a queue-or-refuse signal, never a deletion.
 pub fn over_capacity(
     db: &Connection,
     repo_root: &str,
@@ -1371,8 +1102,6 @@ pub fn over_capacity(
     Ok(None)
 }
 
-/// Whether a child worktree may be cut for this repository. Replaces a check
-/// that only asked whether the namespace root had a parent directory.
 pub fn has_capacity(
     db: &Connection,
     repo_root: &str,
@@ -1396,8 +1125,6 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
-// --- sweep --------------------------------------------------------------------
-
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SweepOutcome {
@@ -1405,17 +1132,8 @@ pub struct SweepOutcome {
     pub removed_bytes: u64,
     pub retained: usize,
     pub retained_bytes: u64,
-    /// How far a repository's retained set still sits above its byte cap after
-    /// the sweep did everything it could safely do. Non-zero means the breach
-    /// can only be cleared by a human decision.
     pub over_budget_bytes: u64,
-    /// Removals that were decided but failed. One stuck directory must not
-    /// stall the rest of the pass.
     pub skipped: usize,
-    /// Size measurements that hit their entry bound. Those sizes are
-    /// underestimates, so a cap decision made from them is conservative — it
-    /// under-sweeps rather than over-sweeps — but a byte budget quietly
-    /// computed from partial numbers is worth saying out loud.
     pub measurements_truncated: usize,
 }
 
@@ -1428,24 +1146,13 @@ impl SweepOutcome {
     }
 }
 
-/// One candidate, classified and measured.
 struct Assessed {
     record: WorktreeRecord,
     disposition: Disposition,
     bytes: u64,
-    /// Whether a measurement actually ran. A missing directory is not zero
-    /// bytes; it is unknown, and must not overwrite a recorded size.
     measured: bool,
 }
 
-/// Whether a disposition authorizes removal under this policy. The single place
-/// that answers it, so the plan and the re-check at deletion time cannot drift.
-/// `force` overrides only a caller's judgment about their *own* checkout:
-/// uncommitted changes (`AtRisk`) or a checkout git cannot vouch for
-/// (`Unverifiable`). It never overrides `Retained` — that disposition already
-/// covers everything Bridge did not create, everything outside its namespace,
-/// a live session, and a worker's output still awaiting an adopt-or-discard
-/// decision, and none of those are this caller's alone to decide.
 fn is_removable(disposition: &Disposition, retention: &WorktreeRetention, force: bool) -> bool {
     match disposition {
         Disposition::Reclaimable => true,
@@ -1457,11 +1164,6 @@ fn is_removable(disposition: &Disposition, retention: &WorktreeRetention, force:
     }
 }
 
-/// Reclaim what can be proven expendable, under the retention policy.
-///
-/// Phased so no git or filesystem work happens under the database lock: rows and
-/// their database facts are read first, classification and measurement run
-/// unlocked, and only the outcome is written back.
 pub fn sweep(
     db: &crate::runtime::DbLock,
     namespace_root: &Path,
@@ -1475,9 +1177,6 @@ pub fn sweep(
         settle_idle_states(&db)?;
         let mut facts = Vec::new();
         for record in candidates(&db)? {
-            // Containment is checked here *and* again immediately before
-            // deletion: a row can name a path outside the namespace however it
-            // was written, and such a path is not Bridge's to remove.
             if !inside_namespace(record.as_path(), namespace_root) || is_adopted_external(&db, &record)? {
                 continue;
             }
@@ -1510,9 +1209,6 @@ pub fn sweep(
     {
         let db = db.lock().unwrap();
         for item in &assessed {
-            // Zero is a real answer. Skipping it left the old, larger size in
-            // place after a checkout's build output was deleted, so the byte cap
-            // went on refusing new workers for space that had been freed.
             if item.measured {
                 record_size(&db, &item.record.id, item.bytes)?;
             }
@@ -1520,8 +1216,6 @@ pub fn sweep(
         }
     }
 
-    // Decide per repository: the caps are per repository, and a busy repo must
-    // not spend another's budget.
     let mut by_repo: HashMap<String, Vec<Assessed>> = HashMap::new();
     for item in assessed {
         by_repo
@@ -1531,18 +1225,13 @@ pub fn sweep(
     }
 
     for (_repo, mut items) in by_repo {
-        // Oldest-idle first: when a cap forces a choice, the least recently
-        // useful checkout goes first.
         items.sort_by_key(|item| std::cmp::Reverse(item.record.idle_seconds()));
 
         let removable = |item: &Assessed| is_removable(&item.disposition, retention, false);
 
-        // The running plan's view of what would remain. Only used to decide
-        // what to attempt; the outcome is measured afterwards.
         let mut live_bytes: u64 = items.iter().map(|item| item.bytes).sum();
         let mut live_count = items.len();
         let mut planned: Vec<usize> = Vec::new();
-        // Past its TTL and expendable: collect it.
         for (index, item) in items.iter().enumerate() {
             if removable(item) && retention.is_past_ttl(&item.record) {
                 planned.push(index);
@@ -1550,14 +1239,7 @@ pub fn sweep(
                 live_count -= 1;
             }
         }
-        // Still over a cap: keep taking expendable checkouts, oldest first,
-        // even inside their TTL. A cap is a promise about the machine.
         for (index, item) in items.iter().enumerate() {
-            // Strictly below the caps, not merely at them. The creation gate
-            // refuses at `>= max_per_repo`, so stopping at equality left the
-            // repository permanently full: the tick reclaimed nothing and every
-            // queued delegation waited for a TTL that had no reason to expire.
-            // Clearing a cap has to leave room for the work it is blocking.
             if live_bytes < retention.max_total_bytes && live_count < retention.max_per_repo {
                 break;
             }
@@ -1569,10 +1251,6 @@ pub fn sweep(
             live_count -= 1;
         }
 
-        // Account for what actually happened, not what was planned. A removal
-        // that git refused leaves the checkout on disk, so it still owes its
-        // bytes to the budget — planning alone must not be able to hide a
-        // breach.
         let mut removed: Vec<usize> = Vec::new();
         for index in &planned {
             let item = &items[*index];
@@ -1595,30 +1273,12 @@ pub fn sweep(
             outcome.retained_bytes += item.bytes;
             surviving_bytes += item.bytes;
         }
-        // What safety cost the budget. Reported rather than acted on: whatever
-        // is left is exactly what nothing may delete.
         outcome.over_budget_bytes += surviving_bytes.saturating_sub(retention.max_total_bytes);
     }
 
     Ok(outcome)
 }
 
-/// Remove one recorded checkout and write the audit trail. Returns whether the
-/// directory is actually gone afterwards.
-///
-/// Every guarantee this module makes is re-established here, at the moment of
-/// deletion, because the plan that selected this checkout ran without the
-/// database lock and against a filesystem that has since moved on:
-///
-/// - the path must still be inside Bridge's namespace,
-/// - nothing may have started running in it,
-/// - and the **full** classification must still authorize removal.
-///
-/// The last of those is not covered by `safe_remove_worker_worktree`. That only
-/// re-runs `git status`, and `git worktree remove` needs `--force` for a dirty
-/// or locked tree — not for a clean one carrying a commit that exists nowhere
-/// else. A commit made between the scan and this call would have been deleted
-/// with the directory.
 fn remove_recorded_worktree(
     db: &crate::runtime::DbLock,
     namespace_root: &Path,
@@ -1641,7 +1301,6 @@ fn remove_recorded_worktree(
         return Ok(false);
     }
 
-    // Re-decide from scratch, against facts read now.
     let (fresh, facts) = {
         let db = db.lock().unwrap();
         let fresh = records(&db)?
@@ -1687,11 +1346,6 @@ fn remove_recorded_worktree(
     }
     let settled_bindings = {
         let db = db.lock().unwrap();
-        // An unsettled binding that outlives its checkout is worse than a stale
-        // directory: `pending_for_parent` keeps offering the user an adopt-or-discard
-        // decision about a path that no longer exists, and the worker-side collector
-        // skips it precisely because the path is missing. Only an *empty* checkout
-        // ever reaches this line, so `empty` is the truthful terminal state.
         let settled = settle_empty_binding(&db, &record.path)?;
         mark_removed(&db, path, disposition.label())?;
         let _ = store::event(
@@ -1711,7 +1365,6 @@ fn remove_recorded_worktree(
         );
         settled
     };
-    // Release scratch branches outside the database lock, then record outcomes.
     for row in settled_bindings {
         let outcome = crate::worker_adoption::delete_worker_branch(&row);
         if !matches!(outcome, crate::worker_adoption::BranchReleaseOutcome::Skipped) {
@@ -1724,9 +1377,6 @@ fn remove_recorded_worktree(
     Ok(true)
 }
 
-/// Explicit deletion can also remove an orphan whose Git registration was
-/// lost. Keep this fallback here, behind inventory ownership and fresh-use
-/// checks, rather than in the general Git removal helper.
 fn remove_selected_checkout(namespace_root: &Path, record: &WorktreeRecord) -> Result<(), BridgeError> {
     let path = record.as_path();
     let repo = Path::new(&record.repo_root);
@@ -1738,8 +1388,6 @@ fn remove_selected_checkout(namespace_root: &Path, record: &WorktreeRecord) -> R
     }
     let registered = git::list_worktrees(repo)?;
     if registered.iter().any(|entry| canonical_key(&entry.path) == canonical_key(path)) {
-        // Preserve Git's errors (locks, permissions, etc.); they are never an
-        // excuse to fall back to deleting files behind Git's back.
         return git::force_remove_worker_worktree(repo, path, false);
     }
 
@@ -1753,8 +1401,6 @@ fn remove_selected_checkout(namespace_root: &Path, record: &WorktreeRecord) -> R
         || components.first().map(|part| part.as_os_str()) != Some(std::ffi::OsStr::new(directory)) {
         return Err(refuse());
     }
-    // Validate every slot component, not just the final directory: a replaced
-    // parent must not redirect deletion into another checkout's contents.
     let mut current = namespace;
     for component in components {
         if !matches!(component, std::path::Component::Normal(_)) {
@@ -1770,7 +1416,6 @@ fn remove_selected_checkout(namespace_root: &Path, record: &WorktreeRecord) -> R
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    // A readable repository (including a bare one) is not an orphan.
     if git::list_worktrees(path).is_ok() {
         return Err(refuse());
     }
@@ -1778,11 +1423,6 @@ fn remove_selected_checkout(namespace_root: &Path, record: &WorktreeRecord) -> R
     Ok(())
 }
 
-/// Settle any unadopted worker binding on this path as `empty`.
-///
-/// Matched by canonical path in Rust rather than SQL: a binding records
-/// whatever path its creator held, which need not be the normalized form the
-/// inventory stores.
 fn settle_empty_binding(
     db: &Connection,
     canonical_path: &str,
@@ -1815,49 +1455,23 @@ fn settle_empty_binding(
     Ok(settled)
 }
 
-/// What an explicit reclaim did, or why it did not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeReclaimResult {
     pub reclaimed: bool,
     pub bytes_freed: i64,
-    /// The disposition the reclaim decided against, fresh.
     pub disposition: String,
-    /// Why it was refused, in words meant for a person. `None` on success.
     pub detail: Option<String>,
 }
 
-/// What archiving a chat did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveChatResult {
     pub archived: bool,
     pub bytes_freed: i64,
-    /// Why the chat's checkout was kept, when it was. `None` means there was
-    /// nothing to keep or it was reclaimed.
     pub worktree_detail: Option<String>,
 }
 
-/// Reclaim one inventoried checkout because a person asked for it.
-///
-/// The classification is the sweep's, and the refusals are the sweep's: at-risk,
-/// retained and unverifiable checkouts come back refused with their reason
-/// rather than as an error, because "no, and here is why" is the useful answer
-/// for a button.
-///
-/// One deliberate difference. A checkout whose every commit is already on a
-/// remote — `pushed_unmerged` — is retained by the unattended sweep and
-/// reclaimed here, because the difference is who is asking: a person clicking
-/// Reclaim on a row that says so has been told what they are discarding. The
-/// sweep has nobody to tell. Nothing unique to this disk is removed on either
-/// path.
-///
-/// `force` extends that same idea one step further, to a row a person can
-/// *see* but the sweep would never touch: uncommitted changes or a checkout
-/// git cannot vouch for. It still cannot make Bridge remove a checkout it did
-/// not create, one outside its namespace, or one a live session still owns —
-/// those two checks above run before disposition is even considered, and
-/// `is_removable` refuses `Retained` regardless of `force`.
 pub fn reclaim(
     db: &crate::runtime::DbLock,
     namespace_root: &Path,
@@ -1921,8 +1535,6 @@ pub fn reclaim(
     } else {
         0
     };
-    // `remove_recorded_worktree` re-decides for itself, so a race between the
-    // classification above and this call still cannot destroy work.
     let reclaimed = remove_recorded_worktree(db, namespace_root, &record, bytes, &explicit, force)?;
     let detail = if reclaimed {
         None
@@ -1941,8 +1553,6 @@ pub fn reclaim(
     })
 }
 
-/// The checkout a session owns, if it has one. Archiving a chat reclaims *its*
-/// worktree — never the workspace's, which belongs to every other chat in it.
 pub fn owned_by_session(db: &Connection, session_id: &str) -> Result<Option<WorktreeRecord>, BridgeError> {
     for row in records(db)? {
         if row.owner_session_id.as_deref() == Some(session_id)
@@ -1955,7 +1565,6 @@ pub fn owned_by_session(db: &Connection, session_id: &str) -> Result<Option<Work
     Ok(None)
 }
 
-/// A full maintenance pass, run because a person asked. Same work the tick does.
 pub fn run_requested_pass(
     db: &crate::runtime::DbLock,
     namespace_root: &Path,
@@ -1965,9 +1574,6 @@ pub fn run_requested_pass(
     sweep(db, namespace_root, retention)
 }
 
-/// Run a reconcile and a sweep, reporting anything a person would want to know.
-/// Both producers — boot and the maintenance tick — go through here so neither
-/// can discard the outcome.
 pub fn run_maintenance_pass(
     db: &crate::runtime::DbLock,
     namespace_root: &Path,
@@ -2110,7 +1716,6 @@ mod tests {
         }
     }
 
-    /// A worker checkout at the layout's own path, plus the row that owns it.
     fn worker_worktree(fixture: &Fixture, name: &str, branch: &str) -> PathBuf {
         let path = fixture
             .namespace
@@ -2238,8 +1843,6 @@ mod tests {
         classify(&fixture.db, &record).unwrap()
     }
 
-    // --- inventory ------------------------------------------------------------
-
     #[test]
     fn registering_a_worker_worktree_records_its_owner_and_repo() {
         let fixture = fixture();
@@ -2281,9 +1884,6 @@ mod tests {
         );
     }
 
-    /// An in-place worker records the *user's own checkout* as its worktree, so
-    /// a row can name a main working tree. Nothing may put that in front of a
-    /// reclaim decision.
     #[test]
     fn a_row_naming_its_own_repository_is_never_a_candidate() {
         let fixture = fixture();
@@ -2321,8 +1921,6 @@ mod tests {
         );
     }
 
-    // --- reconcile ------------------------------------------------------------
-
     #[test]
     fn reconcile_marks_a_row_removed_and_prunes_the_registration_when_the_directory_is_gone() {
         let fixture = fixture();
@@ -2345,7 +1943,6 @@ mod tests {
     fn reconcile_adopts_an_untracked_directory_under_the_namespace_root() {
         let fixture = fixture();
         let path = worker_worktree(&fixture, "child", "bridge/task-worker-child");
-        // Drop the row, keeping the checkout: the crash-between-two-steps shape.
         fixture
             .db
             .lock()
@@ -2362,9 +1959,6 @@ mod tests {
         assert_eq!(adopted.branch.as_deref(), Some("bridge/task-worker-child"));
     }
 
-    /// An orchestrator checkout nests per workspace *and* per session, so it
-    /// sits at the same depth as a worker's. Walking one level finds the
-    /// workspace grouping directory, which is not a worktree at all.
     #[test]
     fn reconcile_adopts_an_orchestrator_checkout_at_its_own_depth() {
         let fixture = fixture();
@@ -2402,9 +1996,6 @@ mod tests {
         );
     }
 
-    /// The shape observed live: the checkout survives but the administrative
-    /// directory backing it is gone, so git answers every question with an
-    /// error. Nothing about it can be proven, so nothing may be done to it.
     #[test]
     fn reconcile_records_a_directory_git_cannot_read_as_unverifiable() {
         let fixture = fixture();
@@ -2446,8 +2037,6 @@ mod tests {
     fn reconcile_leaves_external_worktrees_alone() {
         let fixture = fixture();
         worker_worktree(&fixture, "child", "bridge/task-worker-child");
-        // A developer's own worktree of the same repository, outside Bridge's
-        // namespace entirely.
         let outside = fixture._dir.path().join("hand-made");
         git_cmd(
             &fixture.repo,
@@ -2482,8 +2071,6 @@ mod tests {
         assert!(second.is_quiet(), "a settled inventory reports nothing: {second:?}");
         assert_eq!(before, records(&fixture.db.lock().unwrap()).unwrap());
     }
-
-    // --- classification -------------------------------------------------------
 
     #[test]
     fn a_clean_worktree_with_no_commits_past_base_is_reclaimable() {
@@ -2547,8 +2134,6 @@ mod tests {
         );
     }
 
-    /// The borrowed-verifier case: a different session runs in the worker's
-    /// checkout under its own runtime row.
     #[test]
     fn a_worktree_a_live_worker_is_bound_to_is_retained() {
         let fixture = fixture();
@@ -2607,10 +2192,6 @@ mod tests {
         );
     }
 
-    /// Mirrors what `record_binding` writes in production, `base_branch`
-    /// included — the branch-release guard reconstructs the expected worker
-    /// branch name from it, so a fixture that omitted it made the guard look
-    /// broken rather than strict.
     fn record_pending_adoption(fixture: &Fixture, path: &Path, branch: &str) {
         let db = fixture.db.lock().unwrap();
         db.execute(
@@ -2629,12 +2210,6 @@ mod tests {
         .unwrap();
     }
 
-    // --- sweep ----------------------------------------------------------------
-
-    /// A TTL has to measure idleness. Nothing calls a touch on every turn, so
-    /// the sweep derives last use from the owning session's own activity —
-    /// without which a chat someone works in daily would age out of its TTL and
-    /// have its checkout collected under them.
     #[test]
     fn recent_activity_on_the_owning_session_keeps_its_checkout_alive() {
         let fixture = fixture();
@@ -2654,7 +2229,6 @@ mod tests {
             .unwrap();
             store::event(&db, "supervisor", "session.turn", "child", "worked just now").unwrap();
         }
-        // Old enough to collect on its recorded timestamp alone.
         age(&fixture, &path, 30 * 24 * 60 * 60);
 
         let outcome = sweep(&fixture.db, &fixture.namespace, &WorktreeRetention::default()).unwrap();
@@ -2707,16 +2281,11 @@ mod tests {
     }
 
     #[test]
-    /// A cap has to leave room for the work it is blocking. The creation gate
-    /// refuses at `>= max_per_repo`, so a sweep that stopped at equality left
-    /// the repository permanently full: nothing was reclaimed and every queued
-    /// delegation waited on a TTL that had no reason to expire.
     fn a_repository_exactly_at_its_count_cap_frees_one_slot_oldest_first() {
         let fixture = fixture();
         let oldest = worker_worktree(&fixture, "oldest", "bridge/task-worker-oldest");
         let middle = worker_worktree(&fixture, "middle", "bridge/task-worker-middle");
         let newest = worker_worktree(&fixture, "newest", "bridge/task-worker-newest");
-        // All well inside the worker TTL: only the cap can justify a removal.
         age(&fixture, &oldest, 900);
         age(&fixture, &middle, 600);
         age(&fixture, &newest, 60);
@@ -2745,7 +2314,6 @@ mod tests {
     fn exceeding_the_byte_cap_evicts_reclaimable_worktrees_inside_their_ttl() {
         let fixture = fixture();
         let path = worker_worktree(&fixture, "child", "bridge/task-worker-child");
-        // Well inside the TTL, so only the byte cap can justify this.
         age(&fixture, &path, 30);
         let retention = WorktreeRetention {
             max_total_bytes: 1,
@@ -2804,9 +2372,6 @@ mod tests {
         );
     }
 
-    /// Deletion is best effort per checkout. One that git refuses — here because
-    /// its recorded repository root no longer resolves — is counted and skipped,
-    /// and the rest of the pass still runs.
     #[test]
     fn a_removal_that_fails_does_not_stall_the_rest_of_the_sweep() {
         let fixture = fixture();
@@ -2836,8 +2401,6 @@ mod tests {
             "a checkout that survived a refused removal is retained, not written off",
         );
 
-        // The bytes it still occupies stay on the books: planning a removal
-        // must not be able to make a breach disappear.
         let breached = sweep(
             &fixture.db,
             &fixture.namespace,
@@ -2874,11 +2437,6 @@ mod tests {
         assert!(body.contains("freed"), "{body}");
     }
 
-    // --- review regressions ---------------------------------------------------
-
-    /// A chat whose provider is up but has no turn in flight sits at `ready`,
-    /// not `working`. A status-only liveness test called that idle and deleted
-    /// the directory out from under a live adapter.
     #[test]
     fn a_ready_chat_holding_a_live_adapter_keeps_its_checkout() {
         let fixture = fixture();
@@ -2904,8 +2462,6 @@ mod tests {
         assert!(path.is_dir(), "the live adapter keeps its working directory");
     }
 
-    /// Boot recovery clears `adapter_pid` for every process that is really
-    /// gone, so a `ready` row left by a crashed run must not pin a checkout.
     #[test]
     fn a_ready_session_with_no_process_claim_does_not_pin_its_checkout() {
         let fixture = fixture();
@@ -2923,8 +2479,6 @@ mod tests {
         assert_eq!(classify_path(&fixture, &path), Disposition::Reclaimable);
     }
 
-    /// Reclaiming a checkout must not cost the session that owns it: the branch
-    /// survives, so the checkout can be cut again on resume.
     #[test]
     fn a_reclaimed_checkout_is_restored_from_its_recorded_branch() {
         let fixture = fixture();
@@ -2966,10 +2520,6 @@ mod tests {
         assert!(!outside.exists());
     }
 
-    /// `safe_remove_worker_worktree` only re-runs `git status`, and
-    /// `git worktree remove` does not need force for a clean tree carrying a
-    /// commit that exists nowhere else. The removal path therefore has to
-    /// re-decide the whole classification for itself.
     #[test]
     fn the_removal_path_re_decides_before_deleting() {
         let fixture = fixture();
@@ -2977,7 +2527,6 @@ mod tests {
         let planned = record(&fixture, &path);
         assert_eq!(classify_path(&fixture, &path), Disposition::Reclaimable);
 
-        // The world moves between the scan and the deletion.
         commit_in(&path, "arrived-after-the-scan.txt");
 
         let removed = remove_recorded_worktree(
@@ -3039,14 +2588,9 @@ mod tests {
         );
     }
 
-    /// An unsettled binding that outlives its checkout keeps offering the user
-    /// an adopt-or-discard decision about a directory that no longer exists,
-    /// and the worker-side collector skips it because the path is missing.
     #[test]
     fn reclaiming_an_empty_unadopted_checkout_settles_its_binding() {
         let fixture = fixture();
-        // Named the way `prepare_isolated_worker` names it, so the branch guard
-        // recognises it as Bridge's own.
         let path = worker_worktree(&fixture, "child", "main-worker-child");
         record_pending_adoption(&fixture, &path, "main-worker-child");
         age(&fixture, &path, 2 * 24 * 60 * 60);
@@ -3074,9 +2618,6 @@ mod tests {
         );
     }
 
-    /// A symlink dropped into a layout slot — which anything with write access
-    /// to its own checkout can create as a sibling — must not become an
-    /// inventoried Bridge checkout at its resolved path.
     #[test]
     fn a_symlink_in_a_layout_slot_is_never_adopted_or_reclaimed() {
         let fixture = fixture();
@@ -3106,8 +2647,6 @@ mod tests {
         assert!(outside.is_dir(), "somebody else's worktree survives");
         assert!(outside.join("base.txt").is_file());
     }
-
-    // --- explicit reclaim -----------------------------------------------------
 
     #[test]
     fn reclaim_refuses_a_checkout_bridge_did_not_create() {
@@ -3162,9 +2701,6 @@ mod tests {
         assert!(path.is_dir());
     }
 
-    /// The difference between the sweep and a person: the sweep retains a
-    /// checkout whose commits are all on a remote, and a person who has been
-    /// shown that may discard it.
     #[test]
     fn an_explicit_reclaim_may_take_pushed_work_the_sweep_retains() {
         let fixture = fixture();
@@ -3212,7 +2748,6 @@ mod tests {
     fn a_requested_pass_reconciles_before_it_sweeps() {
         let fixture = fixture();
         let path = worker_worktree(&fixture, "child", "bridge/task-worker-child");
-        // No row at all: only the reconcile half can find this.
         fixture
             .db
             .lock()
@@ -3379,8 +2914,6 @@ mod tests {
         assert!(result.detail.unwrap().contains("locked"));
         assert!(path.join("base.txt").exists());
     }
-
-    // --- capacity -------------------------------------------------------------
 
     #[test]
     fn capacity_refuses_once_the_count_cap_is_reached() {

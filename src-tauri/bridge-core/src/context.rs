@@ -1,9 +1,3 @@
-//! Pure context projection and checkpoint schema primitives.
-//!
-//! This module deliberately does not know about SQLite, adapters, or Tauri. Callers
-//! supply the already-selected active branch, which keeps projection deterministic
-//! and makes compaction policy independently testable.
-
 use crate::model::{
     SessionEntry, MIN_SUPPORTED_SEMANTIC_EVENT_SCHEMA_VERSION, SEMANTIC_EVENT_SCHEMA_VERSION,
 };
@@ -27,22 +21,12 @@ pub struct Checkpoint {
     pub first_retained_entry_id: String,
     pub tokens_before: i64,
     pub reason: String,
-    /// What was still unfinished at the boundary. Additive: a checkpoint
-    /// stored before this field existed reads back as an empty list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_work: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
 }
 
-/// What a session is actually asked for: meaning only.
-///
-/// Separate from [`Checkpoint`] on purpose. A checkpoint carries bookkeeping
-/// that identifies the boundary, and asking a model to echo any of it made a
-/// mistyped UUID indistinguishable from a bad summary. Unknown keys are
-/// tolerated rather than rejected: a model volunteering an extra field, or
-/// echoing metadata an older prompt asked for, is not a reason to discard a
-/// good summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointDraft {
@@ -57,11 +41,6 @@ pub struct CheckpointDraft {
 }
 
 impl CheckpointDraft {
-    /// Read a session's reply, tolerating a fence or a sentence around it.
-    ///
-    /// Rejecting fenced JSON and prose preambles was the largest single
-    /// failure kind in the local ledger, and not one of those replies had
-    /// anything wrong with the summary inside it.
     pub fn parse(text: &str) -> Result<Self, ContextError> {
         let object = first_json_object(text).ok_or_else(|| {
             ContextError::InvalidCheckpoint("no JSON object in the reply".into())
@@ -77,10 +56,6 @@ impl CheckpointDraft {
     }
 }
 
-/// Trimmed, non-empty, first occurrence wins.
-///
-/// A model listing the same file twice used to fail the whole checkpoint. The
-/// order is the model's, because it reflects what it thought mattered most.
 fn deduplicate(values: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     values
@@ -90,12 +65,6 @@ fn deduplicate(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// The first balanced JSON object in a reply, brace-counted with strings and
-/// escapes honoured.
-///
-/// Deliberately not a regex and not "everything between the first `{` and the
-/// last `}`": a summary that mentions a brace, or a fence followed by prose
-/// that also contains one, would make either of those read past the object.
 fn first_json_object(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     let start = bytes.iter().position(|byte| *byte == b'{')?;
@@ -158,8 +127,6 @@ impl Checkpoint {
     }
 
     pub(crate) fn from_value(value: &Value) -> Result<Self, ContextError> {
-        // SessionForest adds this envelope marker after validating producer output.
-        // It is storage metadata, not part of the strict checkpoint schema.
         let mut stored = value.clone();
         if let Some(object) = stored.as_object_mut() {
             object.remove(FOREST_TYPED_SCHEMA_MARKER);
@@ -194,19 +161,12 @@ pub struct ContextProjection {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub token_estimate: i64,
-    /// Integer percentage, clamped to 0..=100 for a stable persistence/UI value.
     pub context_pressure: i64,
 }
 
 pub struct ContextProjector;
 
 impl ContextProjector {
-    /// Project an active branch into provider context.
-    ///
-    /// Entries are canonicalized by `(sequence, id)`. The newest *valid*
-    /// compaction supplies the restoration summary and first retained entry. Raw
-    /// worker streams are excluded, while typed `worker.result` entries are reduced
-    /// to routing fields plus their canonical evidence IDs.
     pub fn project(
         entries: &[SessionEntry],
         context_window_tokens: i64,
@@ -421,8 +381,6 @@ fn append_unique(target: &mut Vec<String>, values: impl IntoIterator<Item = Stri
     }
 }
 
-/// Whether an entry's visibility lets it reach a model at all. Imported
-/// history is `visible` (shown, never sent) and control records are `hidden`.
 pub(crate) fn admits_visibility(entry: &SessionEntry) -> bool {
     entry.kind == "worker.result" || entry.context_visibility == "eligible"
 }
@@ -517,10 +475,6 @@ mod tests {
 
     #[test]
     fn a_native_compaction_stays_in_the_projection() {
-        // The harness compacting its own window is conversation history, not a
-        // Bridge projection boundary: Bridge's own `compaction` entry is the
-        // only thing that moves where a projection starts. A native boundary
-        // that hid itself here would vanish from a restored transcript.
         let native = entry(
             3,
             "context.compacted",
@@ -530,7 +484,6 @@ mod tests {
         assert_eq!(projected.kind, "context.compacted");
         assert_eq!(projected.payload["data"]["harness"], "claude");
 
-        // Bridge's own boundary is still excluded from the render stream.
         for bridge_kind in ["checkpoint", "compaction", "compaction.requested", "compaction.failed"] {
             assert!(
                 project_render_entry(&entry(4, bridge_kind, json!({"summary":"s","reason":"manual"}))).is_none(),
@@ -554,8 +507,6 @@ mod tests {
 
     #[test]
     fn a_reply_is_read_through_a_fence_a_preamble_and_a_trailer() {
-        // Rejecting these was the largest single checkpoint failure kind in a
-        // month of real use, and none of those replies had a bad summary.
         let bare = r#"{"summary":"state","decisions":["keep it"],"filesTouched":["src/a.rs"]}"#;
         for reply in [
             bare.to_owned(),
@@ -575,14 +526,11 @@ mod tests {
 
     #[test]
     fn the_object_read_is_the_first_balanced_one_not_the_widest_span() {
-        // A summary that mentions a brace, or prose after the object that
-        // contains one, would make "first `{` to last `}`" read past the end.
         let draft = CheckpointDraft::parse(
             "{\"summary\":\"the handler uses { and } literally\",\"decisions\":[],\"filesTouched\":[]}\nAnything else? {maybe}",
         )
         .unwrap();
         assert_eq!(draft.summary, "the handler uses { and } literally");
-        // Nested objects inside the checkpoint are still one object.
         assert!(CheckpointDraft::parse(
             r#"{"summary":"nested","decisions":[],"filesTouched":[],"extra":{"a":{"b":1}}}"#
         )
@@ -591,24 +539,18 @@ mod tests {
 
     #[test]
     fn a_reply_with_nothing_to_read_still_fails() {
-        // What remains a failure after the rewrite.
         assert!(matches!(
             CheckpointDraft::parse("I have summarised the session above."),
             Err(ContextError::InvalidCheckpoint(_))
         ));
         assert!(CheckpointDraft::parse("").is_err());
-        // An object with no summary is not a checkpoint.
         assert!(CheckpointDraft::parse(r#"{"decisions":[],"filesTouched":[]}"#).is_err());
         assert!(CheckpointDraft::parse(r#"{"summary":"   "}"#).is_err());
-        // An unterminated object is not one either.
         assert!(CheckpointDraft::parse(r#"{"summary":"cut off"#).is_err());
     }
 
     #[test]
     fn a_draft_deduplicates_instead_of_failing_and_tolerates_extra_keys() {
-        // A model listing the same file twice used to fail the whole
-        // checkpoint. An extra key it volunteers, or metadata an older prompt
-        // asked it to echo, is not a reason to discard a good summary either.
         let draft = CheckpointDraft::parse(
             r#"{"summary":"state","decisions":["same"," same ","other"],
                 "filesTouched":["src/a.rs","src/a.rs",""],"openWork":["finish the test"],
@@ -622,8 +564,6 @@ mod tests {
 
     #[test]
     fn a_stored_boundary_keeps_its_own_invariants() {
-        // The boundary is Bridge's to build, so these are checks on Bridge's
-        // own output rather than on a model's.
         let mut boundary = Checkpoint {
             schema_version: CHECKPOINT_SCHEMA_VERSION,
             summary: "state".into(),
@@ -663,9 +603,6 @@ mod tests {
 
     #[test]
     fn a_stored_boundary_still_refuses_an_unknown_field() {
-        // `deny_unknown_fields` guards what Bridge reads back out of the
-        // forest, which is the one place an unexpected key would mean the
-        // stored shape and this build disagree.
         let mut stored = json!({
             "schemaVersion": CHECKPOINT_SCHEMA_VERSION,
             "summary": "state",
@@ -790,8 +727,6 @@ mod tests {
         stored.token_estimate = Some(7);
         assert_eq!(ContextProjector::project(&[stored], 128_000).unwrap().token_estimate, 7);
 
-        // A row written before estimates existed: the payload is sized,
-        // `_bridgeRepoState` aside, exactly as before.
         let mut legacy = entry(1, "user.message", json!({"text": "a".repeat(400)}));
         legacy.payload["_bridgeRepoState"] = json!({"status": "clean", "branch": "b".repeat(4_000)});
         let fallback = ContextProjector::project(&[legacy], 128_000).unwrap().token_estimate;
@@ -799,8 +734,6 @@ mod tests {
             + serde_json::to_vec(&json!({"text": "a".repeat(400)})).unwrap().len();
         assert_eq!(fallback, expected_bytes.div_ceil(4) as i64);
 
-        // A worker result is re-projected to its summary fields, so a stored
-        // estimate of the raw payload no longer describes it.
         let mut worker = entry(1, "worker.result", json!({"summary": "done", "status": "completed"}));
         worker.token_estimate = Some(9_999);
         assert_ne!(ContextProjector::project(&[worker], 128_000).unwrap().token_estimate, 9_999);

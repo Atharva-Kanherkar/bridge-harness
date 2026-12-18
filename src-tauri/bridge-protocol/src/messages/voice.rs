@@ -1,9 +1,6 @@
-//! Composer dictation belongs to a draft, independently of a coding session.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Encoding Bridge currently accepts from the webview capture pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceAudioEncoding {
@@ -118,7 +115,6 @@ pub struct VoiceStartResult {
 pub struct VoiceAppendParams {
     pub voice_session_id: String,
     pub sequence: u32,
-    /// Base64-encoded bytes in the encoding negotiated by `voice/start`.
     pub data: String,
     pub samples_per_channel: u32,
 }
@@ -164,9 +160,7 @@ pub struct VoiceLocalStatusResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VoiceLocalSetupParams {
-    /// Setup is a large explicit download; callers must affirm the user action.
     pub confirm_download: bool,
-    /// Optional local model id from the catalog; defaults to the active/default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
 }
@@ -174,9 +168,7 @@ pub struct VoiceLocalSetupParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VoiceLocalRemoveParams {
-    /// Removal deletes the installed runtime and/or model from Bridge's data dir.
     pub confirm_removal: bool,
-    /// Optional specific local model id to remove. Omit to remove all local models and runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
 }
@@ -257,7 +249,6 @@ pub struct VoiceCloudKeySetParams {
 #[serde(rename_all = "camelCase")]
 pub enum VoiceTranscriptKind {
     Started,
-    /// A complete, revisable hypothesis, not an append-only delta.
     Partial,
     Delta,
     Final,
@@ -265,8 +256,6 @@ pub enum VoiceTranscriptKind {
     Closed,
 }
 
-/// Live-only dictation state. The ids make stale frames harmless after a chat
-/// switch, retry, or cancellation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceTranscriptEvent {

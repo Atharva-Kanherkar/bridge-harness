@@ -1,8 +1,3 @@
-// Team and repository rollups (#1433), through the Worker: nested teams count
-// a person once, a person in two teams counts in each, a move keeps last
-// month with the team it was recorded for unless the caller asks for today's
-// teams, and every role sees only its own subtree.
-
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeMembership } from "../src/directory";
@@ -46,7 +41,6 @@ async function send(who: Person, events: Record<string, unknown>[]) {
   expect(sent.status, JSON.stringify(sent.body)).toBe(202);
 }
 
-/** A session with `turns` turns of 100 output tokens each, `daysAgo` days back. */
 function session(id: string, daysAgo: number, turns: number, extra: Record<string, unknown> = {}) {
   const at = ago(daysAgo);
   const base = { session_id: id, harness: "claude", billing_mode: "api_key", repo: "acme/api", ...extra };
@@ -77,12 +71,6 @@ interface World {
   guest: Person;
 }
 
-/**
- * Activity level. Both is in A and B. Nest is in Parent and in Sub (inside
- * Parent); SubOnly in Sub; ParentOnly in Parent with a 95% 7-day reading.
- * Mover worked 10 days ago in A, then moved to B and worked today. Never is
- * a managed member of Sub who sent nothing. ParentAdmin runs Parent.
- */
 async function world(): Promise<World> {
   const org = await organization();
   const both = await person("both");
@@ -191,14 +179,12 @@ describe("team usage", () => {
     const rows = byName(list);
     expect(rows.Sub?.parent_id).toBe(w.org.parent);
     expect(rows.Parent?.parent_id).toBeNull();
-    // Parent is the union of Sub and its direct members: nest counts once.
     expect(rows.Parent).toMatchObject({ people: 3, active_people: 3, sessions: 3, turns: 3 + 1 + 4, tokens: 800 });
     expect(rows.Sub).toMatchObject({ people: 2, sessions: 2, turns: 3 + 1, tokens: 400 });
     expect(rows.Sub?.harnesses).toEqual([
       { harness: "claude", sessions: 1, turns: 3, tokens: 300 },
       { harness: "codex", sessions: 1, turns: 1, tokens: 100 },
     ]);
-    // Today's members of the subtree: Parent holds nest, parentOnly, parentAdmin, subOnly and never.
     expect(rows.Parent?.members_now).toBe(5);
     expect(rows.Sub?.members_now).toBe(3);
   });
@@ -209,7 +195,6 @@ describe("team usage", () => {
     expect(rows.A).toMatchObject({ people: 2, turns: 2 + 5, api_equivalent_microusd: 6000, billed_microusd: 5000 });
     expect(rows.B).toMatchObject({ people: 2, turns: 2 + 6, api_equivalent_microusd: 6000, billed_microusd: 6000 });
     const list = await teams(w, w.org.admin);
-    // Everyone once: both 2, nest 3, subOnly 1, parentOnly 4, mover 5 + 6.
     expect(list.organization).toMatchObject({ people: 5, turns: 21, sessions: 6, api_equivalent_microusd: 6000, billed_microusd: 19_000 });
   });
 
@@ -223,7 +208,6 @@ describe("team usage", () => {
     const rows = byName(current);
     expect(rows.A).toMatchObject({ people: 1, turns: 2 });
     expect(rows.B).toMatchObject({ people: 2, turns: 2 + 5 + 6 });
-    // The same rules nest: under today's teams Parent still counts nest once.
     expect(rows.Parent).toMatchObject({ people: 3, turns: 8 });
   });
 
@@ -242,10 +226,8 @@ describe("team usage", () => {
     const rows = byName(await teams(w, w.org.owner));
     expect(rows.Parent?.pressure).toBe(1);
     expect(rows.Sub?.pressure).toBe(0);
-    // Never is managed and sent nothing; parentAdmin is managed and sent nothing too.
     expect(rows.Sub?.not_reporting).toBe(1);
     expect(rows.Parent?.not_reporting).toBe(2);
-    // A's team admin is managed and sent nothing; both reported today.
     expect(rows.A?.not_reporting).toBe(1);
     expect(rows.B?.not_reporting).toBe(0);
   });
@@ -279,7 +261,6 @@ describe("team usage", () => {
     expect(rows.B?.seats_microusd).toBe(seat);
     expect(rows.Parent?.seats_microusd).toBe(0);
     expect(list.organization?.seats_microusd).toBe(cost.body.total_microusd);
-    // Billed spend stays the API-key usage: seats are never added into it.
     expect(rows.A?.billed_microusd).toBe(5000);
   });
 
@@ -335,7 +316,6 @@ describe("a team's page", () => {
       ["acme/web", 100],
     ]);
     expect(page.trend.reduce((sum, row) => sum + (row.tokens ?? 0), 0)).toBe(800);
-    // Most tokens first; today's members with no usage after, with zeros.
     expect(page.members.map((row) => [row.person_id, row.tokens, row.member_now])).toEqual([
       [w.parentOnly.sub, 400, true],
       [w.nest.sub, 300, true],
@@ -360,7 +340,6 @@ describe("a team's page", () => {
     const teamAdmin = await team(w, w.org.teamAdmin, w.org.teamA);
     expect(teamAdmin.members.some((row) => row.person_id === w.mover.sub)).toBe(false);
     expect(teamAdmin.unlisted).toBe(1);
-    // The figures still count the work recorded for the team.
     expect(teamAdmin.figures.turns).toBe(2 + 5);
 
     const current = await team(w, w.org.teamAdmin, w.org.teamA, "?attribution=current");
@@ -397,7 +376,6 @@ describe("a team's page", () => {
       const answer = await call(`/v1/organizations/${w.org.id}/telemetry/team-usage/${teamId}`, as(who));
       expect(answer.status, `${teamId} for ${who.sub}`).toBe(404);
     }
-    // A deleted team leaves the table too.
     expect((await teams(w, w.org.owner)).teams.map((row) => row.name)).toEqual(["A", "Parent", "Sub"]);
   });
 
@@ -444,7 +422,6 @@ interface RepoPage {
   next_cursor: string | null;
 }
 
-/** The world, plus tool calls and pull requests in acme/api: two failures of three calls, PRs 7 (twice) and 8. */
 async function repoWorld(): Promise<World> {
   const w = await world();
   const tool = (success: boolean) => ({

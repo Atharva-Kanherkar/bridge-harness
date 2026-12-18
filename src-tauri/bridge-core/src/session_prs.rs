@@ -1,13 +1,3 @@
-//! Durable chat-to-pull-request links with live status reads.
-//!
-//! A PR opened from a Bridge chat (`gh pr create` in a completed command tool
-//! call) becomes a durable artifact of that chat: it survives restarts, keeps
-//! updating after the agent's turn ends, and still shows merged or closed
-//! states that the open-only PR list drops. Rows are keyed by canonical
-//! repository identity, so two sessions in one workspace never share a card,
-//! and a URL quoted in prose never attaches — only a verified tool completion
-//! or an explicit user attach writes a row.
-
 use chrono::Utc;
 use regex::Regex;
 use rusqlite::{params, Connection, Transaction};
@@ -24,7 +14,6 @@ use crate::{BridgeCore, BridgeError};
 
 pub const ATTRIBUTION_TOOL_COMPLETION: &str = "toolCompletion";
 pub const ATTRIBUTION_MANUAL: &str = "manual";
-/// Bridge opened the pull request at a person's request (`github/github_open_pull_request`).
 pub const ATTRIBUTION_BRIDGE_OPENED: &str = "bridgeOpened";
 
 pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -69,9 +58,6 @@ pub struct SessionPullRequestRow {
     pub created_at: String,
 }
 
-/// Everything the in-chat card renders. Persisted as the per-row snapshot so a
-/// transient `gh` failure can show the last known state labelled stale rather
-/// than a false green.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPrView {
@@ -80,7 +66,6 @@ pub struct SessionPrView {
     pub url: String,
     pub state: PullRequestState,
     pub is_draft: bool,
-    /// Snapshots written before this field existed read back as `unknown`.
     #[serde(default = "unknown_mergeability")]
     pub mergeability: Mergeability,
     pub head_branch: String,
@@ -98,20 +83,11 @@ fn unknown_mergeability() -> Mergeability {
     Mergeability::Unknown
 }
 
-// --- detection: `gh pr create` in a completed command tool call -------------
-
-/// `gh pr create` at a command position: start, or after a shell separator,
-/// allowing `FOO=bar` environment prefixes. A mention inside prose, a quoted
-/// string, or an argument (`echo gh pr create`) is not a command position.
 static PR_CREATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:command\s+|env\s+\S+\s+)*gh(?:\.exe)?\s+pr\s+create(?:\s|$)")
         .expect("pr-create detector compiles")
 });
 
-/// The URL `gh` prints on success. Identity segments stop at `/` and never
-/// contain whitespace or quotes, which keeps a look-alike string inside a
-/// larger blob from over-matching: the regex still only *candidates* — the
-/// repository identity check in `attach` is the proof.
 static PR_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"https?://([A-Za-z0-9._:-]+)/([^/\s"'<>]+)/([^/\s"'<>]+)/pull/([1-9][0-9]*)"#)
         .expect("pr-url detector compiles")
@@ -136,7 +112,6 @@ impl PullRequestUrl {
     }
 }
 
-/// Parse a PR URL into its identity, or `None` when the shape is not a PR URL.
 pub fn parse_pull_request_url(raw: &str) -> Option<PullRequestUrl> {
     let captures = PR_URL.captures(raw.trim())?;
     let number = captures.get(4)?.as_str().parse::<u64>().ok()?;
@@ -148,11 +123,7 @@ pub fn parse_pull_request_url(raw: &str) -> Option<PullRequestUrl> {
     })
 }
 
-/// Whether the command line invokes `gh pr create` in a command position.
 pub fn detect_pr_create(command: &str) -> bool {
-    // Codex reports the process invocation, including the login-shell wrapper.
-    // Decode only a known shell's -c argument; never execute it or treat an
-    // arbitrary quoted argument (e.g. echo "gh pr create") as a command.
     if let Ok(words) = shell_words::split(command) {
         if words.len() == 3
             && matches!(std::path::Path::new(&words[0]).file_name().and_then(|name| name.to_str()), Some("sh" | "bash" | "zsh"))
@@ -164,9 +135,6 @@ pub fn detect_pr_create(command: &str) -> bool {
     PR_CREATE.is_match(command)
 }
 
-/// Command completion proves creation; Git's own linked-checkout inventory
-/// proves the head belongs to this repository even when the agent used a
-/// worktree rather than the workspace root.
 fn checkout_matches_head(path: &std::path::Path, branch: &str, sha: &str) -> bool {
     crate::git::list_worktrees(path).is_ok_and(|entries| entries.into_iter().any(|entry| {
         !entry.bare && !entry.detached && !entry.prunable && entry.path.is_dir()
@@ -175,13 +143,10 @@ fn checkout_matches_head(path: &std::path::Path, branch: &str, sha: &str) -> boo
     }))
 }
 
-/// The first PR URL in a command's output, when one is present.
 pub fn extract_pull_request_url(output: &str) -> Option<PullRequestUrl> {
     parse_pull_request_url(output)
 }
 
-/// The card's headline numbers, computed from the detailed check set so the
-/// card and the checks flyout never disagree.
 pub fn rollup_for(checks: &[PullRequestCheck]) -> CheckRollup {
     let mut rollup = CheckRollup {
         total: checks.len() as u32,
@@ -210,10 +175,6 @@ pub fn rollup_for(checks: &[PullRequestCheck]) -> CheckRollup {
     rollup
 }
 
-// --- attach ------------------------------------------------------------------
-
-/// What the user (or the detector) pointed at: a full URL, or a bare number
-/// interpreted against the repository the workspace resolves to.
 pub enum AttachReference {
     Url(PullRequestUrl),
     Number(u64),
@@ -238,11 +199,6 @@ pub fn parse_attach_reference(raw: &str) -> Result<AttachReference, BridgeError>
     ))
 }
 
-/// Attach a chat to a verified pull request. Verification is the whole point:
-/// the workspace's own Git configuration names the repository, a URL must
-/// agree with it, and a tool-completion attach additionally requires the PR
-/// head to match a checkout in this workspace's Git worktree inventory. The
-/// session that ran `gh pr create` proves ownership; prose never does.
 pub fn attach(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -316,11 +272,6 @@ pub fn attach(
     Ok(read_view(core, &path, &row, &brief))
 }
 
-/// Link a pull request for the chat's own branch that Bridge just opened
-/// (`created`) or found already open. The caller has verified the repository
-/// and the head, so no `gh` read is needed: the view is built from `brief`. A
-/// created pull request is `bridgeOpened`; a found one keeps the attribution of
-/// a row the chat already had, else `manual`.
 pub fn link_opened(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -357,8 +308,6 @@ pub fn link_opened(
     Ok(build_view(brief, Vec::new(), &row.attribution, &row.created_at))
 }
 
-/// The view of a pull request Bridge opened but could not record on the chat:
-/// built from `brief` alone, attributed `bridgeOpened`, attached now.
 pub fn unrecorded_opened_view(brief: &PullRequestBrief) -> SessionPrView {
     build_view(brief, Vec::new(), ATTRIBUTION_BRIDGE_OPENED, &Utc::now().to_rfc3339())
 }
@@ -428,7 +377,6 @@ fn brief_repository(brief: &PullRequestBrief) -> (String, String, String) {
     )
 }
 
-/// Every attached row across all sessions, newest first within each session.
 fn list_all(db: &Connection) -> Result<Vec<SessionPullRequestRow>, BridgeError> {
     query_rows(db, "SELECT session_id,workspace_id,repo_host,repo_owner,repo_name,number,url,title,head_branch,head_sha,attribution,snapshot,fetched_at,created_at
          FROM session_pull_requests ORDER BY session_id, created_at DESC, rowid DESC", params![])
@@ -491,12 +439,6 @@ fn record_snapshot(
     Ok(())
 }
 
-/// What the poller just read for one pull request, written to every chat row
-/// holding it, so screens that read stored snapshots (the Trails list, the
-/// chat list) see the poll without a live read of their own. Returns whether
-/// any row's stored snapshot said something different (state, draft, head or
-/// checks) or there was none: a first poll after a restart has no baselines
-/// of its own, so the store is what tells it this read is news.
 pub(crate) fn record_polled(db: &Connection, brief: &PullRequestBrief, checks: &[PullRequestCheck]) -> Result<bool, BridgeError> {
     let (host, owner, name) = brief_repository(brief);
     let rows = query_rows(
@@ -525,11 +467,6 @@ fn read_checks(
     core.github_surface.pr_checks(path, number)
 }
 
-/// The read behind `github/github_session_prs`: every attached row with its
-/// freshest status, newest first. A row whose live read fails keeps its last
-/// good snapshot, labelled stale with a retry affordance — never a false
-/// green. Reading also (re)arms the poller, so reopening a settled chat
-/// resumes background watching without a second loop.
 pub fn session_pull_requests(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -550,11 +487,6 @@ pub fn session_pull_requests(
     Ok(views)
 }
 
-/// Every chat's attached pull requests at once, for the sidebar. Without
-/// `refresh` this is a pure database read: the stored snapshots, no `gh` call,
-/// so painting hundreds of rows stays instant. With `refresh` only open pull
-/// requests are re-read live; merged and closed are terminal and never cost a
-/// `gh` call again. Rows come back grouped by session, newest first.
 pub fn sidebar_pull_requests(
     core: &Arc<BridgeCore>,
     refresh: bool,
@@ -576,8 +508,6 @@ pub fn sidebar_pull_requests(
     Ok(chats)
 }
 
-/// One row read live, falling back to its last snapshot labelled stale. Also
-/// (re)arms the poller, exactly like the per-chat read.
 fn live_view(core: &Arc<BridgeCore>, row: &SessionPullRequestRow) -> SessionPrView {
     let path = match core.workspace_path(&row.workspace_id) {
         Ok(path) => PathBuf::from(path),
@@ -592,8 +522,6 @@ fn live_view(core: &Arc<BridgeCore>, row: &SessionPullRequestRow) -> SessionPrVi
     }
 }
 
-/// The stored snapshot as last read, not labelled stale: it is what the chat's
-/// own card last showed. A row never read successfully is the honest minimum.
 fn snapshot_view(row: &SessionPullRequestRow) -> SessionPrView {
     if let Some(snapshot) = &row.snapshot {
         if let Ok(mut view) = serde_json::from_str::<SessionPrView>(snapshot) {
@@ -606,9 +534,6 @@ fn snapshot_view(row: &SessionPullRequestRow) -> SessionPrView {
     view
 }
 
-/// Both attachment and refresh preserve the last successful full snapshot.
-/// On the first read there is no check history, but the verified brief still
-/// supplies the real PR state and draft flag instead of guessing "open".
 fn read_view(core: &Arc<BridgeCore>, path: &std::path::Path, row: &SessionPullRequestRow, brief: &PullRequestBrief) -> SessionPrView {
     match read_checks(core, path, row.number) {
         Ok(checks) => {
@@ -638,7 +563,6 @@ fn stale_view(row: &SessionPullRequestRow, error: &str) -> SessionPrView {
             return view;
         }
     }
-    // No successful read yet: the row's own columns are the honest minimum.
     SessionPrView {
         number: row.number,
         title: row.title.clone(),
@@ -658,11 +582,6 @@ fn stale_view(row: &SessionPullRequestRow, error: &str) -> SessionPrView {
     }
 }
 
-// --- the live-turn hook --------------------------------------------------------
-
-/// Called for every completed command tool event. Extraction is cheap and
-/// synchronous; the GitHub verification is detached so a slow or offline `gh`
-/// never stalls the turn loop (which holds the database mutex).
 pub fn detect_pull_request_creation(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -672,9 +591,6 @@ pub fn detect_pull_request_creation(
     let core = Arc::clone(core);
     let session_id = session_id.to_owned();
     std::thread::spawn(move || {
-        // A rejection here is silent by design: detection is a heuristic
-        // sitting on untrusted output, and the explicit Attach PR action is
-        // the user's path when capture misses.
         let _ = attach(
             &core,
             &session_id,
@@ -728,8 +644,6 @@ pub(crate) mod tests {
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }
 
-    // A real Git checkout plus a deterministic gh process. The marker lets a
-    // successful brief read coexist with a transient checks-only outage.
     pub(crate) fn fixture() -> (tempfile::TempDir, Arc<BridgeCore>, PathBuf) {
         let scratch = tempfile::tempdir().unwrap();
         let repo = scratch.path().join("repo");
@@ -804,14 +718,11 @@ esac
         assert_eq!(created.attribution, ATTRIBUTION_BRIDGE_OPENED);
         assert!(created.is_draft);
         assert!(!created.stale);
-        // Found open again later (a retry): the row keeps what it was.
         let again = link_opened(&core, "s", "w", &repo, &opened_brief(40), false).unwrap();
         assert_eq!(again.attribution, ATTRIBUTION_BRIDGE_OPENED);
-        // A pull request the chat already had from a tool call stays the agent's.
         attach(&core, "s", &AttachReference::Number(12), ATTRIBUTION_TOOL_COMPLETION).unwrap();
         let found = link_opened(&core, "s", "w", &repo, &opened_brief(12), false).unwrap();
         assert_eq!(found.attribution, ATTRIBUTION_TOOL_COMPLETION);
-        // One the chat never had is `manual`: Bridge did not open it.
         let unseen = link_opened(&core, "s", "w", &repo, &opened_brief(41), false).unwrap();
         assert_eq!(unseen.attribution, ATTRIBUTION_MANUAL);
         let rows = list(&core.db.lock().unwrap(), "s").unwrap();
@@ -863,7 +774,6 @@ esac
         set_brief(&scratch, "mergeable", "CONFLICTING");
         let view = attach(&core, "s", &AttachReference::Number(12), ATTRIBUTION_TOOL_COMPLETION).unwrap();
         assert_eq!(view.mergeability, Mergeability::Conflicting);
-        // Unknown values and snapshots older than the field are never a conflict.
         set_brief(&scratch, "mergeable", "SOMETHING_NEW");
         forget_gh_caches(&core, &repo);
         assert_eq!(session_pull_requests(&core, "s", true).unwrap()[0].mergeability, Mergeability::Unknown);
@@ -893,7 +803,6 @@ esac
     fn sidebar_refresh_rereads_open_prs_and_skips_terminal_ones() {
         let (scratch, core, repo) = fixture();
         attach(&core, "s", &AttachReference::Number(12), ATTRIBUTION_TOOL_COMPLETION).unwrap();
-        // Open: a refresh picks up the new state and records it.
         set_brief(&scratch, "mergeable", "CONFLICTING");
         forget_gh_caches(&core, &repo);
         let refreshed = sidebar_pull_requests(&core, true).unwrap();
@@ -901,7 +810,6 @@ esac
         set_brief(&scratch, "state", "MERGED");
         forget_gh_caches(&core, &repo);
         assert_eq!(sidebar_pull_requests(&core, true).unwrap()[0].1[0].state, PullRequestState::Merged);
-        // Terminal: with gh gone, a refresh still answers from the snapshot.
         std::fs::remove_file(scratch.path().join("gh")).unwrap();
         forget_gh_caches(&core, &repo);
         let merged = &sidebar_pull_requests(&core, true).unwrap()[0].1[0];
@@ -1019,7 +927,6 @@ esac
             )
             .unwrap();
         }
-        // Same workspace, same PR, two sessions: each keeps its own card.
         assert_eq!(list(&db, "a").unwrap().len(), 1);
         assert_eq!(list(&db, "b").unwrap().len(), 1);
         db.execute(
@@ -1064,7 +971,6 @@ esac
         let output = "some log line\nhttps://github.com/bridge/harness/pull/124\ntrailing";
         assert_eq!(extract_pull_request_url(output).unwrap().number, 124);
         assert!(extract_pull_request_url("no link here").is_none());
-        // A URL in quoted prose still only *candidates*; verification decides.
         let quoted = "he said \"https://github.com/o/r/pull/9\" loudly";
         assert_eq!(extract_pull_request_url(quoted).unwrap().number, 9);
     }

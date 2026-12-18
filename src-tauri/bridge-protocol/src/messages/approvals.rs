@@ -1,12 +1,6 @@
-//! The approvals domain: the human decision on a paused agent turn.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// What the operator decided about a pending approval. The command rejects
-/// anything outside this set, so the contract names it: a host validating
-/// params from the registry turns a typo into `invalid_params` instead of an
-/// application error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ApprovalDecision {
@@ -31,7 +25,6 @@ pub enum InteractionResolutionDisposition {
     AlreadyResolved,
 }
 
-/// Durable result shared by permission decisions and question replies.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InteractionResolutionResult {
@@ -48,10 +41,8 @@ pub struct InteractionResolutionResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolveApprovalParams {
     pub session_id: String,
-    /// The durable sequence of the `approval.requested` event being answered.
     pub event_id: i64,
     pub decision: ApprovalDecision,
-    /// Exact provider option id when the permission protocol advertises one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
 }
@@ -60,11 +51,8 @@ pub struct ResolveApprovalParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolveQuestionParams {
     pub session_id: String,
-    /// The durable sequence of the `question.requested` event.
     pub event_id: i64,
     pub action: QuestionAction,
-    /// Question id to one or more exact selected/free-form values. Form
-    /// elicitations use property names as ids.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub answers: std::collections::BTreeMap<String, Vec<String>>,
 }

@@ -1,4 +1,3 @@
-//! Read-only account collectors. Authentication and transport stay out of both UIs.
 mod antigravity;
 mod claude;
 mod claude_cli;
@@ -20,8 +19,6 @@ use bridge_protocol::messages::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// A failed read may authorize stale Cursor data only after the current local
-/// session has identified the same account. Credentials never enter the cache.
 #[derive(Debug)]
 pub(crate) struct AccountReadError {
     pub message: String,
@@ -60,10 +57,8 @@ pub(crate) struct AccountUsage {
     pub metrics: Vec<UsageAccountMetric>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// Internal fingerprint of a freshly verified account; never an auth token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_scope: Option<String>,
-    /// Remote account history stays separate from the device-local usage ledger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<AccountHistory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,8 +75,6 @@ pub(crate) struct AccountHistory {
     pub month: UsagePeriodOverview,
     pub daily: Vec<UsageDailyOverview>,
     pub coverage: String,
-    /// Exact daily dashboard buckets, never synthetic transcript records.
-    /// Older caches stay usable by the menu, but need a refresh for the main report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<AccountHistoryBreakdown>,
 }
@@ -113,8 +106,6 @@ pub(crate) fn claim_claude_reset(
     claude::claim(account, org, credit, key)
 }
 
-/// Limits for an extra account, read the way a chat on it would run: the
-/// account's own folder, and none of the user's own credentials.
 pub(crate) fn read_account(
     core: &crate::BridgeCore,
     provider: MenuBarProvider,

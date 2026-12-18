@@ -2,22 +2,10 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// "Graphite & Paper" guard rails.
-//
-// The chrome is achromatic and every colour resolves through a semantic token,
-// so both light and dark are renderings of the same names. That property is
-// easy to break one className at a time, so it is asserted here rather than
-// left to review.
-
 const SRC = join(__dirname);
 
-/** Files allowed to name a raw colour, each for a stated reason. */
 const COLOR_LITERAL_ALLOWLIST = new Set([
-  // Mirrors --background per mode for the <meta name="theme-color"> tag, which
-  // cannot read a CSS custom property.
   "theme.ts",
-  // An Excalidraw scene's own background, stored in the drawing file the way
-  // Excalidraw writes it; data, not a UI colour.
   "components/notes/editor/drawingScene.ts",
 ]);
 
@@ -35,12 +23,8 @@ const paletteClassPattern = new RegExp(
 const whiteAlphaPattern = /\b(?:text|bg|border|ring|divide|from|via|to)-(?:white|black)\/(?:\[[\d.]+\]|\d{1,3})/g;
 const hexLiteralPattern = /#[0-9a-fA-F]{6}\b/g;
 
-/** Class strings that put a blur on a surface which is supposed to sit at rest. */
 const RESTING_SURFACE = /\b(?:bg-card|bg-sidebar|u-surface|u-glass-soft)\b/;
 function blurredRestingSurfaces(text: string): string[] {
-  // Blur is reserved for genuinely floating layers (scrims, dialogs, popovers),
-  // so the checkable rule is that no single class string both names a resting
-  // surface and blurs what is behind it.
   const classStrings = text.match(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g) ?? [];
   return classStrings.filter(value => value.includes("backdrop-blur") && RESTING_SURFACE.test(value));
 }
@@ -59,8 +43,6 @@ function sourceFiles(dir: string, acc: string[] = []): string[] {
   return acc;
 }
 
-// The admin console (cloud/admin) is built from these tokens and this kit, so
-// its source answers to the same rules. It is read as text here, never imported.
 const CONSOLE_SRC = join(SRC, "..", "cloud", "admin", "src");
 
 const files = [...sourceFiles(SRC), ...(existsSync(CONSOLE_SRC) ? sourceFiles(CONSOLE_SRC) : [])].map(path => ({
@@ -84,20 +66,14 @@ describe("design system", () => {
   });
 
   it("routes every colour through a semantic token, never a palette class", () => {
-    // Use text-foreground / text-muted-foreground / bg-card / border-border and
-    // the status tokens text-success | warning | info | destructive instead.
     expect(offenders(paletteClassPattern)).toEqual([]);
   });
 
   it("uses border and surface tokens instead of white/black alpha washes", () => {
-    // bg-white/[0.05] only exists in a dark-only world; bg-accent and
-    // border-border resolve correctly in both modes.
     expect(offenders(whiteAlphaPattern)).toEqual([]);
   });
 
   it("sizes UI text from the type scale, never an arbitrary pixel size", () => {
-    // micro · caption · meta · ui · body · message · heading · title. Arbitrary
-    // sizes from 16px up are left for one-off display type.
     expect(offenders(/\btext-\[(?:[0-9]|1[0-5])(?:\.\d+)?px\]/g)).toEqual([]);
   });
 
@@ -110,11 +86,6 @@ describe("design system", () => {
   });
 
   it("rounds cards, panels and tiles from their roles, not the bubble and composer steps", () => {
-    // rounded-xl and rounded-2xl are 18px and 24px; a card written with them
-    // comes out far rounder than the cards around it. Mission Control keeps
-    // its own classes (the classic scope restores them), project cards are the
-    // xl step on purpose, and the New chat screen is frozen.
-    // Dialogs take xl; other floating layers use the float roles.
     const allowed = new Set([
       "components/MissionControl.tsx", "components/ProjectsScreen.tsx",
       "components/ui/dialog.tsx",
@@ -135,9 +106,6 @@ describe("design system", () => {
   });
 
   it("only uses on-solid status ink on a solid status fill", () => {
-    // --success-foreground and friends are the ink for a full-strength
-    // bg-success; on a wash or a neutral surface they are near-black in dark
-    // mode. The hue itself (text-success) is the ink everywhere else.
     const statuses = ["success", "warning", "info", "destructive"];
     const flagged = files.flatMap(file => {
       const classStrings = file.text.match(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g) ?? [];
@@ -155,9 +123,6 @@ describe("design system", () => {
   });
 
   it("draws every loading placeholder through the skeleton kit", () => {
-    // One shimmer, one fade-in delay, one accessibility contract. A page that
-    // reaches for `.skeleton-shimmer` itself, or pulses a muted bar, forks the
-    // look the kit exists to keep.
     const kit = join("components", "ui", "skeleton.tsx");
     expect(offenders(/\b(?:skeleton-shimmer|skeleton-pending|animate-skeleton-in)\b/g, name => name === kit)).toEqual([]);
     const pulsingBars = files.flatMap(file => {
@@ -170,23 +135,15 @@ describe("design system", () => {
   });
 
   it("has one loading state: no spinner and no loading copy", () => {
-    // A wait is drawn by the skeleton kit and nothing else: placeholders for a
-    // first load, `pendingClass` on a busy control, `SkeletonDot` on a live
-    // row. A rotating glyph or a "Loading reviews…" line is a second look.
     expect(offenders(/\banimate-spin\b|\b(?:LoaderCircle|Loader2(?:Icon)?|LoaderIcon|CircleNotch|Spinner)\b/g)).toEqual([]);
-    // Any "Loading…", "Saving…" or "Reading your integrations…" string: a busy
-    // control keeps its idle label, and a wait is drawn, not narrated.
     expect(offenders(/(?<![\w$])(?!Something\b)[A-Z][a-z]+ing\b[^"'`<>{}\n]*?(?:…|\.\.\.)(?=["'`<}])/g, name => name === "mockConversation.ts")).toEqual([]);
   });
 
   it("names the properties a transition animates, never all of them", () => {
-    // `transition-all` animates whatever changes next, layout included. Reach
-    // for transition-colors, transition-opacity or transition-[a,b].
     expect(offenders(/\btransition-all\b/g)).toEqual([]);
   });
 
   it("keeps blur off resting surfaces", () => {
-    // Elevation is a lightness ladder; only genuinely floating layers may blur.
     const flagged = files.flatMap(file => {
       const hits = blurredRestingSurfaces(file.text);
       return hits.length ? [`${file.name}: ${hits.join(" | ")}`] : [];
@@ -204,8 +161,6 @@ describe("theme tokens", () => {
     return match?.[1].trim();
   };
 
-  /** Every custom property declared directly in the block that opens with
-   *  `head`, comments stripped. */
   const declarations = (head: string): Record<string, string> => {
     const start = css.indexOf(head);
     expect(start, head).toBeGreaterThan(-1);
@@ -223,7 +178,6 @@ describe("theme tokens", () => {
   it("locks the graphite and paper grounds", () => {
     expect(tokenValue(":root {", "background")).toBe("#fbfbfa");
     expect(tokenValue(".dark {", "background")).toBe("#0b0b0c");
-    // Soft graphite: the sidebar shares the canvas's ground.
     expect(tokenValue(".dark {", "sidebar")).toBe("#0b0b0c");
   });
 
@@ -247,19 +201,13 @@ describe("theme tokens", () => {
     const steps = declarations("@theme {");
     expect([steps["--radius-sm"], steps["--radius-md"], steps["--radius-lg"], steps["--radius-xl"], steps["--radius-2xl"]])
       .toEqual(["4px", "4px", "5px", "8px", "8px"]);
-    // Controls, chips and badges take the same 4px as the rows they sit in.
     for (const role of ["control", "chip", "badge", "app"]) expect(steps[`--radius-${role}`], role).toBe("4px");
     expect(steps["--radius-composer"]).toBe(steps["--radius-2xl"]);
     expect(steps["--radius-code-block"]).toBe(steps["--radius-lg"]);
     expect(steps["--radius-bubble"]).toBe(steps["--radius-xl"]);
-    // Cards and panels take the lg step, icon tiles md.
     expect([steps["--radius-card"], steps["--radius-panel"], steps["--radius-tile"]]).toEqual([steps["--radius-lg"], steps["--radius-lg"], steps["--radius-md"]]);
-    // Menus and popovers sit between a panel and a dialog.
     expect([steps["--radius-float"], steps["--radius-float-card"]]).toEqual(["6px", "6px"]);
-    // `inline` would bake the values into each utility, and the classic
-    // scope could no longer re-declare them.
     expect(declarations("@theme inline {")["--radius-lg"]).toBeUndefined();
-    // The window's own arc is not part of the scale.
     expect(tokenValue("@theme inline {", "radius-window")).toBe("var(--window-radius)");
   });
 
@@ -293,10 +241,6 @@ describe("theme tokens", () => {
     expect(tokenValue(".dark {", "faint")).toBe("#6b6b71");
   });
 
-  // Mission Control and the New chat screen keep the pre-pass look: the
-  // canvas hosting them carries data-look="classic" and these blocks put back
-  // every value the pass changed. Adding a retuned token to `.dark` without
-  // pinning it here would quietly restyle both screens.
   const PRE_PASS_DARK: Record<string, string> = {
     "--sidebar": "#09090a",
     "--background": "#0c0c0d",
@@ -330,31 +274,23 @@ describe("theme tokens", () => {
     "--radius-2xl": "calc(var(--radius) * 1.8)",
     "--radius-3xl": "calc(var(--radius) * 2.2)",
     "--radius-4xl": "calc(var(--radius) * 2.6)",
-    // Each role at the step its wearers used before: buttons and fields lg,
-    // compact buttons and tabs md, badges sm, the composer xl, the user's
-    // bubble 2xl, code blocks md.
     "--radius-control": "var(--radius)",
     "--radius-chip": "calc(var(--radius) * 0.8)",
     "--radius-badge": "calc(var(--radius) * 0.6)",
     "--radius-composer": "calc(var(--radius) * 1.4)",
     "--radius-bubble": "calc(var(--radius) * 1.8)",
     "--radius-code-block": "calc(var(--radius) * 0.8)",
-    // Cards were rounded-2xl, panels rounded-xl, icon tiles rounded-xl.
     "--radius-card": "calc(var(--radius) * 1.8)",
     "--radius-panel": "calc(var(--radius) * 1.4)",
     "--radius-tile": "calc(var(--radius) * 1.4)",
-    // Floating layers were rounded-xl or rounded-2xl.
     "--radius-float": "calc(var(--radius) * 1.4)",
     "--radius-float-card": "calc(var(--radius) * 1.8)",
-    // The app chrome steps (4px, 5px and 8px) keep their ratio to the base.
     "--radius-app": "calc(var(--radius) * 0.5)",
     "--radius-app-field": "calc(var(--radius) * 0.625)",
     "--radius-launcher": "var(--radius)",
   };
 
   it("pins every retuned dark token back to its pre-pass value in the classic scope", () => {
-    // `--faint` is not retuned in `.dark`; the app look lifts it, so the stage
-    // inside Mission Control puts it back.
     expect(declarations('.dark:not([data-skin="omarchy"]) [data-look="classic"] {')).toEqual({ ...PRE_PASS_DARK, "--faint": "#6b6b71" });
     const dark = declarations(".dark {");
     for (const [name, before] of Object.entries(PRE_PASS_DARK)) expect(dark[name], `${name} is retuned`).not.toBe(before);
@@ -371,22 +307,17 @@ describe("theme tokens", () => {
 
   it("restores the multiplier radius scale in the classic scope and under Omarchy", () => {
     expect(declarations('html[data-skin="omarchy"] [data-look="chat"],\n[data-look="classic"] {')).toEqual(PRE_PASS_RADII);
-    // Every step the scale defines is covered.
     expect(Object.keys(declarations("@theme {")).sort()).toEqual(Object.keys(PRE_PASS_RADII).sort());
     expect(tokenValue(":root {", "radius")).toBe("0.5rem");
-    // Outside chat, Omarchy keeps the standard's ratio to its own base.
     const omarchy = declarations('html[data-skin="omarchy"] {');
     expect(Object.keys(omarchy).sort()).toEqual(Object.keys(PRE_PASS_RADII).sort());
     for (const [name, value] of Object.entries(omarchy)) expect(value, name).toMatch(/var\(--radius\)/);
   });
 
   it("re-resolves the colour aliases of every retuned token inside the classic scope", () => {
-    // Custom CSS reads `var(--color-x)`, which resolves on <html> unless the
-    // scope declares the alias again.
     const aliases = Object.entries(declarations("@theme inline {"))
       .filter(([, value]) => /^var\(--[a-z0-9-]+\)$/.test(value))
       .filter(([, value]) => value.slice(4, -1) in PRE_PASS_DARK);
-    // The alias block is the classic block that opens with an alias.
     const start = css.indexOf('[data-look="classic"] {\n    --color-');
     const classicAliases = Object.fromEntries([...css.slice(start, css.indexOf("\n}", start)).matchAll(/(--color-[a-z0-9-]+):\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]));
     expect(aliases.length).toBeGreaterThan(0);
@@ -394,7 +325,6 @@ describe("theme tokens", () => {
   });
 
   it("keeps the vibrancy skin's surfaces inside the classic scope", () => {
-    // Same specificity as the classic block, so it must come after it.
     const classic = css.indexOf('.dark:not([data-skin="omarchy"]) [data-look="classic"] {');
     const vibrancy = css.indexOf('.dark[data-skin="vibrancy"],\n.dark[data-skin="vibrancy"] [data-look="classic"] {');
     expect(classic).toBeGreaterThan(-1);
@@ -404,8 +334,6 @@ describe("theme tokens", () => {
   it("keeps the ladder rungs distinct within each mode", () => {
     for (const block of [":root {", ".dark {"]) {
       const rungs = ["sidebar", "background", "card", "popover"].map(token => tokenValue(block, token));
-      // popover may equal card in paper (both pure white), but the canvas and
-      // the raised tier must never collapse into each other.
       expect(new Set(rungs).size, `${block} ladder`).toBeGreaterThanOrEqual(3);
       expect(tokenValue(block, "background")).not.toBe(tokenValue(block, "card"));
       expect(tokenValue(block, "muted")).not.toBe(tokenValue(block, "card"));
@@ -413,17 +341,12 @@ describe("theme tokens", () => {
   });
 
   it("defines the merged verdict as GitHub's merged purple in both modes", () => {
-    // The one deliberate colour on the chrome: the purple everyone already
-    // reads as "merged". The raw hexes live in the token, never in a
-    // component, and the Tailwind colour maps through the same var.
     expect(tokenValue(":root {", "merged")).toBe("#8250df");
     expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
     expect(tokenValue("@theme inline {", "color-merged")).toBe("var(--merged)");
   });
 
   it("never retunes Tailwind's ease-out theme variable", () => {
-    // Every `ease-out` utility in the app reads Tailwind's curve; the merge
-    // flow's snappier curve registers under its own name instead.
     expect(css).not.toMatch(/--ease-out:\s*(?!cubic-bezier\(0, 0, 0\.2, 1\))/);
     expect(tokenValue("@theme inline {", "ease-out-bridge")).toBeTruthy();
     expect(tokenValue("@theme inline {", "ease-spring")).toBeTruthy();
@@ -431,13 +354,11 @@ describe("theme tokens", () => {
 
   it("keeps primary an inversion rather than a hue", () => {
     expect(tokenValue(":root {", "primary")).toBe(tokenValue(":root {", "foreground"));
-    // Graphite's primary is the white pill with the ground as its ink.
     expect(tokenValue(".dark {", "primary")).toBe("#ffffff");
     expect(tokenValue(".dark {", "primary-foreground")).toBe(tokenValue(".dark {", "background"));
   });
 
   it("does not hardcode a colour scheme on the document", () => {
-    // A pinned `color-scheme: dark` on html is what made light mode unreachable.
     expect(css).toMatch(/:root\s*\{[^}]*color-scheme:\s*light/);
     expect(css).toMatch(/\.dark\s*\{[^}]*color-scheme:\s*dark/);
   });
@@ -449,11 +370,8 @@ describe("theme tokens", () => {
   });
 
   it("defines the merged token as GitHub's purples in both modes", () => {
-    // The one deliberate colour the chrome borrows: the purple everyone
-    // already reads as "merged". Light and dark carry GitHub's own pair.
     expect(tokenValue(":root {", "merged")).toBe("#8250df");
     expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
-    // Exposed to Tailwind, so `text-merged` / `bg-merged/14` resolve.
     expect(css).toMatch(/--color-merged:\s*var\(--merged\)/);
   });
 
@@ -462,8 +380,6 @@ describe("theme tokens", () => {
   });
 
   it("turns ligatures off on every mono surface", () => {
-    // Geist Mono's contextual ligatures ate the space before `--`, so
-    // `gh pr view 70 --json` drew as `70--json`.
     expect(css).toMatch(/code, kbd, samp, pre, \.font-mono, \.cm-editor\s*\{[^}]*font-variant-ligatures:\s*none/);
   });
 
@@ -479,10 +395,6 @@ describe("theme tokens", () => {
   });
 
   it("keeps the default graphite shell fully opaque so no wallpaper tint bleeds through", () => {
-    // The default opaque shell must not let AppKit's material — and the
-    // desktop wallpaper's colour — wash the grounds. Both are solid tokens, not
-    // a color-mix against transparent. The tight `{ ... }` bounds prove the
-    // graphite rule itself carries no transparency.
     expect(css).toMatch(
       /html\[data-tauri\] \.u-vibrancy-canvas\s*\{\s*background-color:\s*var\(--color-background\)\s*;\s*\}/,
     );
@@ -492,8 +404,6 @@ describe("theme tokens", () => {
     expect(css).toMatch(
       /html\[data-tauri\] \.u-app-shell\s*\{\s*background:\s*var\(--color-background\)\s*;\s*\}/,
     );
-    // Any translucency must be gated behind the opt-in vibrancy skin, never the
-    // bare graphite rule.
     expect(css).not.toMatch(/html\[data-tauri\] \.u-vibrancy-canvas\s*\{[^}]*transparent/);
   });
 
@@ -512,8 +422,6 @@ describe("theme tokens", () => {
     );
   });
 
-  // The shell is select-none; whatever a person types into must stay
-  // selectable no matter what an ancestor says.
   it("keeps every editing surface selectable under a non-selectable shell", () => {
     const base = css.slice(css.indexOf("@layer base {"), css.indexOf("@layer components {"));
     const rule = /input, textarea, \[contenteditable\]:not\(\[contenteditable="false"\]\), \.cm-editor, \.note-editor\s*\{([^}]*)\}/.exec(base);

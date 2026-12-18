@@ -1,6 +1,3 @@
-// Seat ROI (Team Dashboard 17) through the Worker: who reads it, the verdict each seeded seat gets, its reason,
-// impact from the latest price, and the value multiple at list API prices.
-
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -72,7 +69,6 @@ async function openSeat(org: Org, who: Person, plan: string, monthly: number, st
   return opened.body.seat.seat_id;
 }
 
-/** Usage days for a person on Claude: one session each, with the API-equivalent spread evenly. */
 async function used(org: Org, who: Person, daysAgo: number[], apiEquivalent = 0) {
   await runInDurableObject(storeOf(org.id), (_store: OrgTelemetry, state) => {
     for (const days of daysAgo) {
@@ -97,10 +93,6 @@ async function capHits(org: Org, who: Person, count: number) {
 
 const range = (from: number, to: number) => Array.from({ length: from - to + 1 }, (_, index) => from - index);
 
-/**
- * Acme with four Claude seats: Ada on Pro, capped often (needs more); Bo on Pro for a week (thin data);
- * Cy on Pro, barely used; Dee on Max 5x, used steadily (right sized, $640 of API-equivalent).
- */
 async function world() {
   const org = await organization();
   const people: Record<string, Person> = {};

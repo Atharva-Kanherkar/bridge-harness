@@ -35,7 +35,6 @@ const row = (id: string, name: string, overrides: Partial<PeopleRow> = {}): Peop
   ...overrides,
 });
 
-/** Ada on Claude (subscription, measured), Bo on Codex only (API key, no readings), Cy quiet, Di gone, Eve never. */
 const PEOPLE: PeopleRow[] = [
   row("p_ada", "Ada", {
     active_days: 9,
@@ -174,7 +173,6 @@ describe("people list", () => {
     expect(saved[0]).toMatch(/^bridge-people-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.csv$/);
     const exportReads = fake.sent.filter((sent) => sent.path.endsWith("/telemetry/people") && sent.url.includes("limit=200"));
     expect(exportReads).toHaveLength(2);
-    // jsdom's Blob has no arrayBuffer(); FileReader reads the raw bytes, BOM included.
     const bytes = await new Promise<Uint8Array>((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
@@ -187,7 +185,6 @@ describe("people list", () => {
     );
     expect(lines).toHaveLength(6);
     expect(lines[1]).toBe('Ada,ada@acme.test,Platform,Active,9,14,opus,"1,200",$2.40,93%,3,Not used,Not used,Not used,Not used');
-    // One column more than on screen: the email under each name gets its own.
     expect(lines[0]!.split(",")).toHaveLength(headers(host).length + 1);
   });
 

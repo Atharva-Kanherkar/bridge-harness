@@ -1,21 +1,3 @@
-//! Which sandbox provider and credential a Factory task may run on.
-//!
-//! Decided before a sandbox boots, from the run's scope, tier and effective
-//! policy and the deployment's credential policy:
-//!
-//! - A local worktree enforces neither egress nor branch scope, so it is
-//!   never used at L2 or above, and under an org only when the locked org
-//!   layer granted it.
-//! - The deployment's credential policy (`credential_policy`) applies to
-//!   every task.
-//! - An org task needs a metered credential (API key or cloud provider)
-//!   unless the locked org layer granted consumer subscriptions; one Bridge
-//!   cannot identify is refused.
-//!
-//! A refusal appends a `sandbox_admission_refused` audit event in its own
-//! transaction. An admitted task writes nothing: admission is asked again
-//! for every sandbox, and a log of yeses would only be noise.
-
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde_json::json;
@@ -28,7 +10,6 @@ use crate::credential_policy::{self, AuthSource, CredentialPolicy};
 
 pub const AUDIT_ADMISSION_REFUSED: &str = "sandbox_admission_refused";
 
-/// What a task asks to run on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmissionRequest<'a> {
     pub provider: SandboxProviderKind,
@@ -77,21 +58,14 @@ pub fn auth_source_name(source: AuthSource) -> &'static str {
     }
 }
 
-/// The decision alone, with no side effects.
 pub fn decide(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
     decide_provider(request.provider, request.tier, request.org_id.is_some(), policy)?;
     decide_credential(request, policy)
 }
 
-/// Whether a run at `tier`, in an org or not, may use `provider`. The part
-/// of [`decide`] a preflight can answer before any credential is chosen.
 pub fn decide_provider(provider: SandboxProviderKind, tier: AutonomyTier, in_org: bool, policy: &EffectivePolicy) -> Result<(), AdmissionRefusal> {
     match provider {
-        // Isolated by something other than the task's own goodwill: a
-        // container behind Bridge's egress proxy, or a microVM. Admitted at
-        // every tier, solo or org.
         SandboxProviderKind::Microsandbox | SandboxProviderKind::Container | SandboxProviderKind::E2b => Ok(()),
-        // On the host and confined by nothing Bridge controls.
         SandboxProviderKind::LocalWorktree => {
             if tier >= AutonomyTier::L2 {
                 return Err(AdmissionRefusal::LocalWorktreeTier(tier));
@@ -122,7 +96,6 @@ fn decide_credential(request: &AdmissionRequest<'_>, policy: &EffectivePolicy) -
     Ok(())
 }
 
-/// Why `admit` did not return `Ok`.
 #[derive(Debug, thiserror::Error)]
 pub enum AdmitError {
     #[error(transparent)]
@@ -131,7 +104,6 @@ pub enum AdmitError {
     Store(#[from] FactoryError),
 }
 
-/// Whose run a refusal is recorded against.
 pub struct AdmissionTarget<'a> {
     pub scope: &'a OwnerScope,
     pub run_id: &'a str,
@@ -139,7 +111,6 @@ pub struct AdmissionTarget<'a> {
     pub actor: &'a Actor,
 }
 
-/// Decide, and audit a refusal against the run (and task, if any).
 pub fn admit(
     db: &Connection,
     target: &AdmissionTarget<'_>,

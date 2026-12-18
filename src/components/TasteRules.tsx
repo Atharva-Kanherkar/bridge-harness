@@ -15,11 +15,6 @@ import { friendlyError } from "../errors";
 import { ProposeDialog, proposeTargets, TeamPlaybooks } from "./TeamPlaybooks";
 import type { CloudOwner, ExportTasteRulesResult, ImportTasteRulesResult, MemoryRecord, PermissionSuggestion, TasteEvidence } from "../protocol/generated/protocol";
 
-// The Memory app's Taste tab: rules learned from what you keep, edit and drop
-// in reviews, and the ones you write yourself. Learned rules wait here for
-// you; nothing is active until you approve it. Every rule opens onto the
-// decisions behind it.
-
 type Kind = "review_avoid" | "review_prefer" | "code_prefer";
 
 export const KIND_LABEL: Record<Kind, string> = {
@@ -30,7 +25,6 @@ export const KIND_LABEL: Record<Kind, string> = {
 
 const kindLabel = (kind: string) => KIND_LABEL[kind as Kind] ?? kind;
 
-/** `project:owner/repo` as `owner/repo`; the account scope as every repository. */
 export const repositoryLabel = (scopeKey: string) =>
   scopeKey.startsWith("project:") ? scopeKey.slice("project:".length) : scopeKey === "account:local" ? "Every repository" : scopeKey;
 
@@ -60,7 +54,6 @@ function Evidence({ recordId, onError }: { recordId: string; onError: (message: 
   </ul>;
 }
 
-/** A rule's trust, signed, one decimal. */
 const trust = (score: number) => `${score > 0 ? "+" : score < 0 ? "−" : ""}${Math.abs(score).toFixed(1)}`;
 
 function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, onDelete, onPause, onResume, onPin, onEdit, onShare, onPropose, onError }: {
@@ -72,9 +65,7 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
   onPin?: (pinned: boolean) => void;
   onEdit?: (body: string) => void;
   onShare?: () => void;
-  /** Propose it to a team or the organization, for an admin to decide (#1440). */
   onPropose?: () => void;
-  /** Name the repository on the row, where rules of several are mixed. */
   showRepository?: boolean;
   onApprove?: () => void;
   onReject?: () => void;
@@ -146,15 +137,12 @@ function RuleRow({ rule, busy, showRepository, neverUsed, onApprove, onReject, o
 const START = "<!-- bridge:taste:start v1 -->";
 const END = "<!-- bridge:taste:end -->";
 
-/** The managed section of a file's text, as export writes it. */
 const section = (text: string) => {
   const start = text.indexOf(START);
   const end = text.indexOf(END, start);
   return start < 0 || end < 0 ? "" : text.slice(start, end + END.length);
 };
 
-/** A repository's rules out to its instruction files and back. Nothing is
- *  written or applied without a click, and Bridge never commits. */
 function TasteFiles({ scopeKey, onChanged, onError }: { scopeKey: string; onChanged: () => void; onError: (message: string) => void }) {
   const [preview, setPreview] = useState<ExportTasteRulesResult>();
   const [plan, setPlan] = useState<ImportTasteRulesResult>();
@@ -215,8 +203,6 @@ function TasteFiles({ scopeKey, onChanged, onError }: { scopeKey: string; onChan
   </div>;
 }
 
-/** Requests you keep answering the same way. Bridge grants nothing from
- *  them: an allow points at chat access, a decline can become a code rule. */
 function Suggestions({ items, busy, onDismiss, onRule }: {
   items: PermissionSuggestion[];
   busy: boolean;
@@ -261,11 +247,9 @@ export function TasteRules({ onError, onCount }: { onError: (message: string) =>
   const [paused, setPaused] = useState<MemoryRecord[]>([]);
   const [neverUsed, setNeverUsed] = useState<ReadonlySet<string>>(new Set());
   const [owners, setOwners] = useState<CloudOwner[]>([]);
-  // Sharing copies through Taste rules sync; proposing does not need it.
   const [tasteSync, setTasteSync] = useState(false);
   const [proposingRule, setProposingRule] = useState<MemoryRecord>();
   const [proposed, setProposed] = useState(0);
-  // The repository whose files panel is open.
   const [files, setFiles] = useState<string>();
   const [suggested, setSuggested] = useState<PermissionSuggestion[]>([]);
   const [busy, setBusy] = useState(false);

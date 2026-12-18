@@ -1,6 +1,3 @@
-//! The real collections, `settings` and `taste_rule`, between two Macs
-//! through the fake Cloud API.
-
 use super::*;
 use crate::cloud_sync::collection::valid_record_id;
 use crate::cloud_sync::settings::{Owner, Settings, STAYS_LOCAL, SYNCED};
@@ -15,7 +12,6 @@ use rusqlite::{params, Connection};
 
 const SCOPE: &str = "project:octo/repo";
 
-/// One Mac with the real collections, signed in as `person` with both on.
 struct Mac {
     _dir: tempfile::TempDir,
     core: Arc<BridgeCore>,
@@ -116,8 +112,6 @@ fn top(db: &Connection) -> i64 {
     store::latest_change(db, "taste_rule").unwrap().max(store::latest_change(db, "settings").unwrap())
 }
 
-// ---------------------------------------------------------------- the store
-
 #[test]
 fn migration_116_adds_the_change_log_and_the_synced_evidence_count() {
     let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
@@ -194,9 +188,7 @@ fn every_settings_key_is_synced_or_kept_local_on_purpose() {
         }
     }
     assert!(undecided.is_empty(), "decide whether these sync, in cloud_sync/settings.rs: {undecided:?}");
-    // Settings kept as configuration entries rather than a table of their own.
     assert!(local("configuration_entries/phone_link", "enabled"), "the phone listener stays on this Mac");
-    // And the registry names only real fields, each once, with ids the cloud takes.
     let app = fields::<AppPreferenceValues>();
     let chat = fields::<ChatDefaults>();
     let mut ids = BTreeMap::new();
@@ -247,22 +239,17 @@ fn the_change_log_catches_every_write_path() {
     mac.save_chat_defaults(ChatDefaults { create_worktree: Some(true), ..Default::default() });
     moved(&mac, "a chat default", "settings", "chat_defaults_v1");
 
-    // Score recompute rewrites every rule's score; that stays local.
     let before = top(&mac.db());
     score::recompute(&mac.db(), chrono::Utc::now()).unwrap();
     assert_eq!(top(&mac.db()), before, "a score alone is not a change");
-    // A memory is not a taste rule.
     memory_ledger::save(&mac.db(), "I live in Pune", None, None).unwrap();
     assert_eq!(top(&mac.db()), before, "a memory logs nothing");
-    // A project's own chat defaults stay local.
     let rows = changes(&mac.db()).len();
     mac.db()
         .execute("INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('chat_defaults_v1','project:p1','{}','now','now')", [])
         .unwrap();
     assert_eq!(changes(&mac.db()).len(), rows, "a project's defaults log nothing");
 }
-
-// ---------------------------------------------------------------- settings
 
 #[test]
 fn settings_converge_between_two_installs() {
@@ -276,7 +263,6 @@ fn settings_converge_between_two_installs() {
     assert_eq!(b.chat_defaults().1.create_worktree, Some(true));
     assert_eq!(b.chat_defaults().1.active_turn_input, Some(ActiveTurnInput::Queue));
 
-    // B changes one and resets another to the default; A follows.
     b.save_prefs(AppPreferenceValues { theme: Some(ThemePreference::Light), ..Default::default() });
     let mut values = b.prefs();
     values.show_thinking = None;
@@ -344,8 +330,6 @@ fn a_setting_this_build_does_not_know_is_ignored() {
     assert_eq!(b.error("ana", "settings"), None);
     assert_eq!(b.prefs(), AppPreferenceValues::default());
 }
-
-// ---------------------------------------------------------------- taste rules
 
 #[test]
 fn taste_rules_converge_add_pause_pin_edit_and_forget() {
@@ -438,9 +422,6 @@ fn a_taste_payload_carries_no_evidence_rationale_session_or_score() {
     for never in ["sig_1", "sess_secret", "src/gen/client.rs"] {
         assert!(!text.contains(never), "{never} left the Mac: {text}");
     }
-    // The score and confidence are numbers, so they are looked for as values:
-    // as text, "3.5" also matched a timestamp such as `…T09:31:23.505…` in
-    // `valid_from`, and the test failed whenever the clock read that way.
     let mut values = Vec::new();
     leaf_values(&rule, &mut values);
     leaf_values(&trust, &mut values);
@@ -449,7 +430,6 @@ fn a_taste_payload_carries_no_evidence_rationale_session_or_score() {
     }
 }
 
-/// Every scalar in a JSON document, at any depth.
 fn leaf_values(value: &Value, out: &mut Vec<Value>) {
     match value {
         Value::Object(fields) => fields.values().for_each(|field| leaf_values(field, out)),
@@ -574,7 +554,6 @@ fn a_pinned_rule_with_a_queued_edit_is_not_overwritten_by_a_pull() {
     let rule = a.rule(SCOPE, "Prefer early returns");
     a.sync(&cloud);
     b.sync(&cloud);
-    // A pauses it; meanwhile B pins it, before B hears about the pause.
     score::set_state(&a.db(), &rule.id, Some("paused"), None).unwrap();
     a.sync(&cloud);
     score::set_state(&b.db(), &rule.id, None, Some(true)).unwrap();
@@ -627,7 +606,6 @@ fn a_pull_never_moves_a_rules_last_confirmation_back() {
     let rule = a.rule(SCOPE, "Prefer early returns");
     a.sync(&cloud);
     b.sync(&cloud);
-    // B's own reviews confirmed it later than A knows.
     b.db().execute("UPDATE memory_records SET last_confirmed_at='2099-01-01T00:00:00.000Z' WHERE id=?1", params![rule.id]).unwrap();
     score::set_state(&a.db(), &rule.id, Some("paused"), None).unwrap();
     a.sync(&cloud);
@@ -650,7 +628,6 @@ fn the_worker_wakes_when_a_synced_setting_or_rule_is_saved() {
     worker::start_with(a.core.clone(), Arc::new(move || Some(config.clone())), Arc::new(FakeAuth::with("tok_a")));
     wait_until("the first pass", || a.core.sync.passes() >= 1);
 
-    // The next timed pass is minutes away: only the save can wake it.
     crate::api::save_app_preferences(&a.core, &SaveAppPreferencesParams { values: AppPreferenceValues { theme: Some(ThemePreference::Dark), ..Default::default() } }).unwrap();
     wait_until("the setting reaches the cloud", || cloud.records(&owner_of("ana")).contains_key("app.theme"));
     let rule = crate::api::add_taste_rule(
@@ -661,7 +638,6 @@ fn the_worker_wakes_when_a_synced_setting_or_rule_is_saved() {
     wait_until("the rule reaches the cloud", || cloud.records(&owner_of("ana")).contains_key(&rule.id));
 }
 
-/// Every row of a table as text, sorted.
 fn dump(db: &Connection, table: &str) -> Vec<Vec<String>> {
     let mut statement = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
     let width = statement.column_count();
@@ -722,10 +698,7 @@ fn both_hosts_sync_settings_and_taste_rules_and_start_with_them_off() {
     );
 }
 
-// ---------------------------------------------------------------- live, against staging
-
 impl Mac {
-    /// A Mac signed in as a real person, with both collections on.
     fn live(user: &bridge_protocol::messages::AccountUser, token: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let core = Arc::new(BridgeCore::for_tests(dir.path()));
@@ -749,13 +722,6 @@ impl Mac {
     }
 }
 
-/// Two installs and the real staging API, with one real sign-in:
-/// `BRIDGE_WORKOS_CLIENT_ID=<the app's public client id> cargo test -p bridge-core --lib
-/// cloud_sync::tests::collections::live -- --ignored --nocapture`
-/// It opens the sign-in page in the browser and waits up to ten minutes. The
-/// access token stays in this process, the refresh token is dropped, and the
-/// session is ended at the end. Its records stay in that person's staging
-/// owner, under a project scope of their own.
 #[test]
 #[ignore = "talks to Bridge Cloud staging and needs a person to sign in"]
 fn live_staging_two_installs_sync_settings_and_taste_rules() {
@@ -767,7 +733,6 @@ fn live_staging_two_installs_sync_settings_and_taste_rules() {
     let a = Mac::live(&user, &token);
     let b = Mac::live(&user, &token);
 
-    // A's first sync takes what the cloud already has (earlier runs).
     a.sync_live(&config);
     let theme = if a.prefs().theme == Some(ThemePreference::Dark) { ThemePreference::Light } else { ThemePreference::Dark };
     a.save_prefs(AppPreferenceValues { theme: Some(theme), ..Default::default() });
@@ -792,7 +757,6 @@ fn live_staging_two_installs_sync_settings_and_taste_rules() {
     assert_eq!(a.prefs().show_thinking, Some(thinking));
     eprintln!("live test: B -> A ok");
 
-    // What staging holds for the rule: decisions and trust, nothing else.
     let owner: String = a.db().query_row("SELECT owner_id FROM sync_state WHERE owner_kind='person' LIMIT 1", [], |row| row.get(0)).unwrap();
     let device = store::device(&a.db(), &user.id).unwrap();
     let client = client::Client::new(&config).unwrap();
@@ -827,7 +791,6 @@ fn live_staging_two_installs_sync_settings_and_taste_rules() {
     assert!(!format!("{}{}", rule_record.payload, trust.payload).contains("live_s1"), "no evidence ids on staging");
     eprintln!("live test: staging holds only the synced fields");
 
-    // Forgetting takes an active rule: resume it, then forget it.
     score::set_state(&a.db(), &rule.id, Some("active"), None).unwrap();
     memory_ledger::forget(&a.db(), &rule.id).unwrap();
     a.sync_live(&config);

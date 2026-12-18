@@ -1,25 +1,7 @@
-//! Native window chrome that the web layer cannot reach.
-//!
-//! AppKit owns the titlebar and traffic lights. Do not walk or resize its
-//! private titlebar container: those views change during fullscreen/layout.
-//!
-//! Wallpaper tint is the same story: CSS cannot sample the desktop. The
-//! Sidebar material (`NSVisualEffectView`) sits behind a transparent webview
-//! and AppKit mixes in the wallpaper when System Settings → Appearance →
-//! "Allow wallpaper tinting in windows" is on.
-//!
-//! Install one Sidebar material using public AppKit APIs and round its layer.
-//! window-vibrancy uses the private NSVisualEffectView.setCornerRadius selector,
-//! including during Tauri window creation, before our exception boundary exists.
-
-/// Windowed chrome stays
-/// a 16pt rounded overlay; fullscreen and zoom must be a flush rectangle.
 pub const WINDOWED_CORNER_RADIUS: f64 = 16.0;
 
 #[cfg(target_os = "macos")]
 thread_local! {
-    // This is our material, not Wry's content view. AppKit objects stay on the
-    // main thread, and Destroyed releases our ownership before a later launch.
     static MATERIALS: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Material>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -35,15 +17,10 @@ pub fn parse_layout_fullscreen_payload(payload: &str) -> bool {
     serde_json::from_str::<bool>(payload).unwrap_or(false)
 }
 
-/// In-window ⌥⌘F is not OS fullscreen, but it still has to be a rectangle.
 pub fn set_layout_fullscreen(on: bool) {
     LAYOUT_FULLSCREEN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Square the window when it fills the display or the in-app layout is
-/// fullscreen; restore the 16pt radius when it does not. Also stamps
-/// `data-flush-window` on the document so CSS can drop nested squircles
-/// without a frontend window API.
 pub fn sync_fullscreen_chrome<R: tauri::Runtime>(window: &tauri::Window<R>) {
     #[cfg(target_os = "macos")]
     on_next_main_loop(window, "fullscreen chrome", |window, _mtm| {
@@ -77,9 +54,6 @@ fn set_document_flush_window<R: tauri::Runtime>(
     }
 }
 
-/// A real asynchronous dispatch avoids mutating AppKit during its current
-/// layout/fullscreen callback. Tauri's run_on_main_thread executes inline when
-/// called on the main thread, so it does not provide that guarantee.
 #[cfg(target_os = "macos")]
 fn on_next_main_loop<R: tauri::Runtime>(
     window: &tauri::Window<R>,
@@ -110,8 +84,6 @@ fn on_next_main_loop<R: tauri::Runtime>(
     });
 }
 
-/// Keep one Sidebar material behind the transparent webview. Its public
-/// CALayer API handles rounding; no private NSVisualEffectView selectors.
 #[cfg(target_os = "macos")]
 pub fn apply_wallpaper_tint<R: tauri::Runtime>(window: &tauri::Window<R>) {
     on_next_main_loop(window, "wallpaper tint", apply_wallpaper_tint_inner);
@@ -136,9 +108,6 @@ fn apply_wallpaper_tint_inner<R: tauri::Runtime>(
     if handle.is_null() {
         return;
     }
-    // Only startup borrows Wry's content view. Keep an explicit balanced
-    // retain instead of depending on optimized autoreleased return handling.
-    // The live Window and main-thread dispatch bound the raw-pointer borrow.
     let ns_window: &NSWindow = unsafe { &*handle.cast::<NSWindow>() };
     let raw: *mut objc2_app_kit::NSView = unsafe { objc2::msg_send![ns_window, contentView] };
     let Some(content) = (unsafe { objc2::rc::Retained::retain(raw) }) else {
@@ -164,10 +133,6 @@ fn apply_wallpaper_tint_inner<R: tauri::Runtime>(
     sync_fullscreen_chrome_inner(window);
 }
 
-/// Destroyed callbacks run on the event-loop thread. Release only the material
-/// we own; AppKit handles removal of the closing window's native hierarchy.
-/// Do not use on_next_main_loop here: its live-window guard skips destroyed
-/// windows, retaining the cached effect after close.
 pub fn release_window_material(label: &str) {
     #[cfg(target_os = "macos")]
     {
@@ -189,14 +154,8 @@ pub fn release_window_material(label: &str) {
 #[cfg(not(target_os = "macos"))]
 pub fn apply_wallpaper_tint<R: tauri::Runtime>(_window: &tauri::Window<R>) {}
 
-/// Mutate the existing material using the public CALayer API.
 #[cfg(target_os = "macos")]
 fn apply_window_corner_radius<R: tauri::Runtime>(window: &tauri::Window<R>, radius: f64) {
-    // Never retrieve or traverse Wry's content view during resize/fullscreen.
-    // A retained temporary from that path reached NSView::dealloc in our
-    // release-build zoom reproduction. Update only Bridge's explicitly owned
-    // effect view. The layer setter itself avoids redundant mutations and
-    // also handles AppKit replacing the material's backing layer.
     let material = MATERIALS.with(|materials| materials.borrow().get(window.label()).cloned());
     if let Some(material) = material {
         set_layer_radius(&material.view, radius);

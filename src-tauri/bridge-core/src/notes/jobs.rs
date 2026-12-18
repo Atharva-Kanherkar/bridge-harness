@@ -1,11 +1,3 @@
-//! The model jobs queue: Structure and Turn into tasks, run only on request.
-//!
-//! A leased queue like the title job's. A person's click (or the opt-in
-//! auto-structure setting) enqueues one row; a maintenance loop claims it,
-//! runs one tool-less hidden turn on the chosen harness with no database lock
-//! held, and settles the row with its outcome, detail and spend. A row left
-//! `running` by a crash goes back to `pending` when the store opens.
-
 use bridge_protocol::messages::{NoteJob, NotePassProgress};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -20,25 +12,19 @@ pub const MAX_ATTEMPTS: i64 = 3;
 pub const STRUCTURE: &str = "structure";
 pub const TASKS: &str = "tasks";
 
-/// A project the model may suggest, keyed `p1..` in prompts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectChoice {
     pub id: String,
     pub label: String,
 }
 
-/// Where model passes run. The live implementation drives the adapter
-/// registry; tests inject their own. Never called with the database locked.
 pub trait ModelBackend {
     fn can_generate(&self, harness: &str) -> bool;
-    /// The application's default chat harness and model, if one is set.
     fn default_choice(&self) -> Option<(String, Option<String>)>;
     fn projects(&self) -> Vec<ProjectChoice>;
-    /// Run one turn; `on_text` hears the reply so far as it streams.
     fn generate(&self, harness: &str, model: Option<&str>, instructions: &str, prompt: &str, on_text: &dyn Fn(&str)) -> Result<Generation, String>;
 }
 
-/// At most one progress event per this long while a reply streams.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(150);
 
 fn stamp(at: DateTime<Utc>) -> String {
@@ -60,7 +46,6 @@ pub fn enqueue(db: &Connection, space: &str, page_id: &str, kind: &str, harness:
     Ok(id)
 }
 
-/// Return jobs a crash left running to the queue.
 pub fn recover(db: &Connection) -> Result<usize, BridgeError> {
     Ok(db.execute(
         "UPDATE model_jobs SET status='pending', lease_owner=NULL, updated_at=?1 WHERE status='running'",
@@ -138,8 +123,6 @@ fn settle(db: &Connection, id: &str, settle: Settle<'_>) -> Result<(), BridgeErr
     Ok(())
 }
 
-/// Jobs a client should show: pending or running, plus anything that ended in
-/// the last day.
 pub fn recent(db: &Connection) -> Result<Vec<NoteJob>, BridgeError> {
     let since = stamp(Utc::now() - Duration::days(1));
     let mut statement = db.prepare(
@@ -164,9 +147,6 @@ pub fn recent(db: &Connection) -> Result<Vec<NoteJob>, BridgeError> {
     Ok(jobs)
 }
 
-/// The harness a job runs on: the one asked for, else the default chat
-/// harness, else the first available. The second value is the default chat
-/// model when it belongs to the chosen harness.
 pub fn resolve_harness(backend: &dyn ModelBackend, requested: Option<&str>) -> Result<(String, Option<String>), String> {
     let default = backend.default_choice();
     let default_model = |harness: &str| default.as_ref().filter(|(name, _)| name == harness).and_then(|(_, model)| model.clone());
@@ -191,7 +171,6 @@ pub fn resolve_harness(backend: &dyn ModelBackend, requested: Option<&str>) -> R
         .ok_or_else(|| "No harness can run this: sign in to Claude, Codex or OpenCode.".to_owned())
 }
 
-/// The most used tags in the space, for the model to reuse.
 fn top_tags(db: &Connection, space: &str) -> Result<Vec<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT value, COUNT(*) AS uses FROM pages, json_each(pages.tags)
@@ -201,8 +180,6 @@ fn top_tags(db: &Connection, space: &str) -> Result<Vec<String>, BridgeError> {
     Ok(tags)
 }
 
-/// Claim one job and see it through. Returns the job id, or `None` when the
-/// queue was empty.
 pub fn drain_once(notes: &NotesService, backend: &dyn ModelBackend, owner: &str) -> Result<Option<String>, BridgeError> {
     let Some(job) = notes.with_db(|db| claim(db, owner, Utc::now()))? else {
         return Ok(None);
@@ -234,8 +211,6 @@ pub fn drain_once(notes: &NotesService, backend: &dyn ModelBackend, owner: &str)
         STRUCTURE => (structure::INSTRUCTIONS, structure::prompt(&page.markdown, &projects, &tags)),
         _ => (tasks::INSTRUCTIONS, tasks::prompt(&page.markdown, &projects, &page.tasks)),
     };
-    // The reply streams to open pages as `notes/pass_progress`, throttled,
-    // and once more in full; only the settled job is stored.
     let progress = |text: &str| notes.report_progress(&NotePassProgress { job_id: job.id.clone(), page_id: job.page_id.clone(), kind: job.kind.clone(), text: text.to_owned() });
     let last = std::cell::Cell::new(None::<std::time::Instant>);
     let sent = std::cell::RefCell::new(String::new());
@@ -280,7 +255,6 @@ pub(crate) mod tests {
     use crate::notes::service::PERSON;
     use std::sync::{Arc, Mutex};
 
-    /// A backend with canned replies, recording what it was asked.
     #[derive(Default)]
     pub(crate) struct FakeBackend {
         pub available: Vec<&'static str>,
@@ -309,7 +283,6 @@ pub(crate) mod tests {
         fn generate(&self, harness: &str, model: Option<&str>, _instructions: &str, prompt: &str, on_text: &dyn Fn(&str)) -> Result<Generation, String> {
             self.calls.lock().unwrap().push((harness.to_owned(), model.map(str::to_owned), prompt.to_owned()));
             let reply = self.replies.lock().unwrap().remove(0)?;
-            // Stream it in thirds, the way a model would.
             for end in [reply.len() / 3, reply.len() * 2 / 3] {
                 if reply.is_char_boundary(end) && end > 0 {
                     on_text(&reply[..end]);
@@ -415,8 +388,6 @@ pub(crate) mod tests {
         drain_once(&notes, &FakeBackend::replying(vec![Ok(reply.into())]), "owner").unwrap();
 
         let seen = seen.lock().unwrap();
-        // The first third goes out at once, the rest inside the throttle
-        // window is dropped, and the full reply always closes the stream.
         assert_eq!(seen.first().map(|progress| progress.text.as_str()), Some(&reply[..reply.len() / 3]));
         assert_eq!(seen.last().map(|progress| progress.text.as_str()), Some(reply));
         assert!(seen.windows(2).all(|pair| pair[1].text.starts_with(&pair[0].text)));

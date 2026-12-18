@@ -1,14 +1,5 @@
-//! Bridge Markdown files: YAML frontmatter, then Your words.
-//!
-//! Phase 1 needs only the frontmatter: the body is stored and mirrored as the
-//! exact text a person or agent wrote. Values are written as JSON scalars and
-//! arrays, which are valid YAML, so any editor or YAML parser reads them and
-//! this module needs no YAML dependency. Keys Bridge does not know are kept,
-//! in order, and written back unchanged.
-
 use serde_json::Value;
 
-/// Keys Bridge writes and reads, in the order it writes them.
 pub const KNOWN: [&str; 10] = ["id", "title", "kind", "tags", "project", "state", "parent", "created", "updated", "database"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -22,11 +13,8 @@ pub struct Frontmatter {
     pub parent: Option<String>,
     pub created: Option<String>,
     pub updated: Option<String>,
-    /// A database page's `{scope, schema, views}` as one JSON line.
     pub database: Option<String>,
-    /// A row's values, by property name, in schema order.
     pub properties: Vec<(String, String)>,
-    /// Lines for keys Bridge does not know, verbatim.
     pub unknown: Vec<String>,
 }
 
@@ -53,7 +41,6 @@ pub(crate) fn read_list(raw: &str) -> Vec<String> {
     if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(raw) {
         return items.into_iter().filter_map(|item| item.as_str().map(str::to_owned)).collect();
     }
-    // `[a, b]` without quotes, as people type it.
     raw.trim_start_matches('[')
         .trim_end_matches(']')
         .split(',')
@@ -61,8 +48,6 @@ pub(crate) fn read_list(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Group header lines into top-level entries: a key line plus every indented
-/// or list line under it, so nested YAML never reads as a page field.
 fn top_level_blocks(header: &str) -> Vec<Vec<&str>> {
     let mut blocks: Vec<Vec<&str>> = Vec::new();
     for line in header.lines() {
@@ -81,13 +66,9 @@ fn top_level_blocks(header: &str) -> Vec<Vec<&str>> {
     blocks
 }
 
-/// Split a file into its frontmatter and body. A file with no frontmatter is
-/// all body.
 pub fn parse(text: &str) -> (Frontmatter, String) {
     let mut front = Frontmatter::default();
-    // The verbatim `database:` block and where it sat, kept until `kind` is known.
     let mut database_block: Option<(usize, String)> = None;
-    // Either line ending: editors on Windows, and some sync tools, save CRLF.
     let opening = if text.starts_with("---\r\n") {
         5
     } else if text.starts_with("---\n") {
@@ -133,13 +114,9 @@ pub fn parse(text: &str) -> (Frontmatter, String) {
                 front.database = read_scalar(value);
                 database_block = Some((front.unknown.len(), block.join("\n")));
             }
-            // Anything else, including a known key written in a form this
-            // reader does not interpret, is kept verbatim rather than guessed at.
             _ => front.unknown.push(block.join("\n")),
         }
     }
-    // `database:` is Bridge's own record only on a database page. On any other
-    // page it is a foreign key, kept byte for byte.
     if front.kind.as_deref() != Some("database") {
         front.database = None;
         if let Some((at, block)) = database_block {
@@ -149,7 +126,6 @@ pub fn parse(text: &str) -> (Frontmatter, String) {
     (front, text[body_start..].to_owned())
 }
 
-/// Render frontmatter and body back into a file.
 pub fn render(front: &Frontmatter, body: &str) -> String {
     let mut out = String::from("---\n");
     let mut line = |key: &str, value: String| {
@@ -207,7 +183,6 @@ mod tests {
         let file = render(&front, body);
         assert_eq!(parse(&file), (front.clone(), body.to_owned()));
 
-        // An editor added its own keys and typed tags by hand.
         let edited = file
             .replace("tags: [\"launch\",\"q4\"]\n", "tags: [launch, ops]\naliases: [\"lp\"]\n")
             .replace("---\nYour words", "obsidian-cssclass: wide\n---\nYour words");
@@ -229,7 +204,6 @@ mod tests {
         assert_eq!(parsed.tags, vec!["a"]);
         assert!(parsed.unknown.is_empty(), "{:?}", parsed.unknown);
         assert_eq!(body, "line one\r\nline two\r\n");
-        // No body at all, closing delimiter at the very end.
         let (parsed, body) = parse("---\r\ntitle: \"T\"\r\n---");
         assert_eq!((parsed.title.as_deref(), body.as_str()), (Some("T"), ""));
     }

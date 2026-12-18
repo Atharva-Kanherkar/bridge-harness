@@ -1,6 +1,3 @@
-// The Bridge account: who is signed in to Bridge itself. Not a provider
-// account; those live under Coding agents. Sign-in happens in the person's own
-// browser, and this page only ever learns who is signed in, never a token.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridgeApi } from "../../api";
 import { Button } from "@/components/ui/button";
@@ -23,12 +20,9 @@ export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: 
   const [status, setStatus] = useState<AccountStatus>();
   const [failure, setFailure] = useState<string>();
   const [busy, setBusy] = useState(false);
-  // The page to reopen while a sign-in waits. It is a URL, not a credential:
-  // it carries the PKCE challenge and never the verifier.
   const [authorizationUrl, setAuthorizationUrl] = useState<string>();
   const alive = useRef(true);
 
-  // The latest read wins: a hint can arrive while an older read is in flight.
   const ticket = useRef(0);
   const read = useCallback(() => {
     const mine = ++ticket.current;
@@ -41,7 +35,6 @@ export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: 
   useEffect(() => {
     alive.current = true;
     let off: (() => void) | undefined;
-    // Read once the hint is wired, so a change between the two is not missed.
     void api.onAccountChanged(read).then(
       unlisten => { if (alive.current) off = unlisten; else unlisten(); },
       () => undefined,

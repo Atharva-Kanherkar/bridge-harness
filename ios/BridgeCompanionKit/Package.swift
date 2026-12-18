@@ -1,6 +1,4 @@
 // swift-tools-version: 6.0
-// What the iPhone app and its Live Activity share. Only the ActivityKit
-// conformance is iOS-only, so it builds and tests on a Mac with `swift test`.
 import PackageDescription
 
 let package = Package(

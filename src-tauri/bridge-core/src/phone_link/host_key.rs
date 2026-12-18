@@ -1,8 +1,3 @@
-//! The Mac's static X25519 key for the phone link. Phones pin its public half
-//! from the QR code, so it must survive restarts and must never be replaced
-//! behind the person's back: a file that looks wrong is refused, not
-//! regenerated. Only `phone/reset_phone_link` makes a new one.
-
 use crate::BridgeError;
 use bridge_phone_link::HostKey;
 use rand_core::OsRng;
@@ -18,7 +13,6 @@ pub(crate) fn path(data_dir: &Path) -> PathBuf {
     data_dir.join(FILE_NAME)
 }
 
-/// The key on disk, made on first use.
 pub(crate) fn load_or_create(data_dir: &Path) -> Result<HostKey, BridgeError> {
     match read(data_dir)? {
         Some(key) => Ok(key),
@@ -26,7 +20,6 @@ pub(crate) fn load_or_create(data_dir: &Path) -> Result<HostKey, BridgeError> {
     }
 }
 
-/// `None` when there is no file yet.
 pub(crate) fn read(data_dir: &Path) -> Result<Option<HostKey>, BridgeError> {
     let path = path(data_dir);
     let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path) {
@@ -49,7 +42,6 @@ pub(crate) fn read(data_dir: &Path) -> Result<Option<HostKey>, BridgeError> {
     Ok(Some(HostKey::from_bytes(*secret)))
 }
 
-/// A new key, written whole or not at all, readable by this account only.
 pub(crate) fn replace(data_dir: &Path) -> Result<HostKey, BridgeError> {
     fs::create_dir_all(data_dir)?;
     let key = HostKey::generate(&mut OsRng);

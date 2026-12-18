@@ -1,7 +1,3 @@
-// The pairing QR code and its countdown, shared by both ways an iPhone pairs
-// with this Mac (through Bridge Cloud, and directly on the network).
-
-/** The QR code as the core drew it, black on white whatever the theme: a camera reads that best. */
 export function QrCode({ rows, label }: { rows: string[]; label: string }) {
   const margin = 4;
   const side = rows.length + margin * 2;

@@ -27,14 +27,6 @@ import {
 import { DeleteAgentData } from "./DeleteAgentData";
 import { TRACK, TrendChart } from "./OverviewScreen";
 
-/**
- * One person's agent work in an organization (#1430): key figures, a daily
- * trend, models, tools, plan pressure per harness and sessions. The People
- * list opens it for someone in the caller's scope, and My usage renders the
- * same view for the signed-in person. It names nobody but the person it is
- * about and links to no one else.
- */
-
 type PersonMetric = "sessions" | "turns" | "tokens" | "api_equivalent" | "billed" | "active_minutes";
 
 const METRICS: { value: PersonMetric; label: string }[] = [
@@ -58,7 +50,6 @@ function figure(row: PersonFigures, metric: PersonMetric): number {
 const formatFigure = (value: number, metric: PersonMetric) =>
   metric === "billed" || metric === "api_equivalent" ? formatCost(value) : formatCount(value);
 
-/** Adds what was sent; null only when nothing in the list was. */
 const addKnown = (left: number | null, right: number | null) => (right === null ? left : (left ?? 0) + right);
 
 function byHarness(trend: PersonUsage["trend"]) {
@@ -194,7 +185,6 @@ const TOOL_GROUPS: { kind: string | null; label: string }[] = [
   { kind: "subagent", label: "Subagents" },
 ];
 
-/** Built-in, then MCP by server, skills, subagents, and anything else. */
 export function toolGroups(tools: ToolUsage[]): { label: string; rows: ToolUsage[] }[] {
   const known = new Set(TOOL_GROUPS.map((group) => group.kind));
   const groups: { label: string; rows: ToolUsage[] }[] = [];
@@ -483,10 +473,6 @@ function Sessions({ api, orgId, personId, range }: { api: ScreenProps["api"]; or
 const hasUsage = (usage: PersonUsage) =>
   usage.kpis.turns > 0 || usage.kpis.sessions > 0 || usage.kpis.active_minutes > 0 || usage.pressure.length > 0 || usage.trend.length > 0;
 
-/**
- * The person view. `title` and `description` head it; `back` sits above the
- * heading. `nothingYet` is what an empty range says.
- */
 export function PersonUsageView({
   api,
   org,
@@ -510,11 +496,8 @@ export function PersonUsageView({
   description?: (usage: PersonUsage | null) => string;
   back?: ReactNode;
   nothingYet: string;
-  /** Changed to read the person again, after their data was deleted. */
   version?: number;
-  /** The signed-in person's own page: what needs attention is theirs to fix, not to acknowledge. */
   own?: boolean;
-  /** Below everything, whatever was read. */
   footer?: (usage: PersonUsage | null) => ReactNode;
 }) {
   const [ownDays, setOwnDays] = useState<Range>(30);
@@ -537,7 +520,6 @@ export function PersonUsageView({
     };
   }, [api, org.id, personId, range, subject, key]);
 
-  // Keep showing the last answer for this person while a new range loads.
   const usage = state?.subject === subject ? state.usage : null;
   const error = state?.key === key ? state.error : null;
   const label = METRICS.find((item) => item.value === metric)?.label ?? metric;
@@ -597,7 +579,6 @@ export function PersonUsageView({
   );
 }
 
-/** `/{org_id}/people/{person_id}`: someone in the caller's scope, opened from the People list. */
 export function PersonUsageScreen({ api, org, personId, selfId }: ScreenProps & { personId: string }) {
   const admin = org.role === "org_owner" || org.role === "org_admin";
   const [version, setVersion] = useState(0);

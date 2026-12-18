@@ -1,12 +1,3 @@
-// The rail search: one query over every page and every row.
-//
-// The index is built from the page registry (`sections.ts`) and the row list
-// below. Each row's `id` is the `anchor` a page renders on that row through
-// the kit, and a test mounts every page to prove each id is really there, so
-// the index cannot drift from what the pages draw. Rows that only exist
-// because of the user's data (a harness, an agent) are contributed at render
-// time and open that item's own detail page.
-
 import { ALL_PAGES, PAGES, type PageId } from "./sections";
 
 export type SearchTarget = { kind: "harness" | "agent"; id: string };
@@ -15,9 +6,7 @@ export type SearchableRow = {
   page: PageId;
   label: string;
   description?: string;
-  /** The `anchor` the page renders on this row. Absent: the hit opens the page. */
   id?: string;
-  /** Opens a harness or agent detail page instead of a row. */
   target?: SearchTarget;
 };
 
@@ -27,7 +16,6 @@ export type SearchGroup = {
   rows: SearchableRow[];
 };
 
-/** A row the page always renders, whatever the user has configured. */
 export type RegistryRow = SearchableRow & { id: string };
 
 export const SETTINGS_ROWS: RegistryRow[] = [
@@ -113,8 +101,6 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "updates", id: "check-updates", label: "Check for updates", description: "Check the selected channel now" },
 ];
 
-/** Rows the Account page draws only while signed in with sync available, so
- *  the page test that mounts every page signed out does not expect them. */
 export const SYNC_ROWS: RegistryRow[] = [
   { page: "account", id: "account-sync", label: "Sync", description: "Choose what Bridge Cloud keeps in sync across your Macs" },
   { page: "account", id: "account-organizations", label: "Organizations & teams", description: "Organizations and teams you belong to, your role, and leaving one" },
@@ -122,7 +108,6 @@ export const SYNC_ROWS: RegistryRow[] = [
   { page: "account", id: "account-delete-cloud-data", label: "Delete my cloud data", description: "Delete cloud data that Bridge Cloud holds about you. This Mac is not changed" },
 ];
 
-/** Each page itself is a hit, found by its name or what it is for. */
 export const PAGE_ROWS: SearchableRow[] = ALL_PAGES.map(page => ({ page, label: PAGES[page].label, description: PAGES[page].description }));
 
 function matches(row: SearchableRow, needle: string): boolean {
@@ -130,10 +115,6 @@ function matches(row: SearchableRow, needle: string): boolean {
     || (row.description?.toLowerCase().includes(needle) ?? false);
 }
 
-/**
- * Rows that match `query`, grouped by the page that owns them, in rail order.
- * An empty query returns every row.
- */
 export function filterSettingsRows(query: string, rows: SearchableRow[]): SearchGroup[] {
   const needle = query.trim().toLowerCase();
   const hits = needle ? rows.filter(row => matches(row, needle)) : rows;
@@ -149,19 +130,11 @@ export function filterSettingsRows(query: string, rows: SearchableRow[]): Search
   }));
 }
 
-/** A ranked search: rows named for the query first, then rows that only
- *  mention it in their description. */
 export type RankedSettings = {
   named: SearchableRow[];
   mentioned: SearchableRow[];
 };
 
-/**
- * Rows for a typed query, best match first: an exact name, then a name that
- * contains the query, then a description that does. Page order breaks ties
- * within a tier, and a page keeps its own row order. Dynamic rows (a harness,
- * an agent) rank like any other.
- */
 export function rankSettingsRows(query: string, rows: SearchableRow[]): RankedSettings {
   const needle = query.trim().toLowerCase();
   if (!needle) return { named: [], mentioned: [] };
@@ -178,8 +151,6 @@ export function rankSettingsRows(query: string, rows: SearchableRow[]): RankedSe
   };
 }
 
-/** Where a hit lands, said under its name: the page, and whether the hit is
- *  that page itself. */
 export function searchDestination(row: SearchableRow): string {
   const page = PAGES[row.page].label;
   return row.id || row.target ? page : `${page} · Page`;

@@ -1,5 +1,3 @@
-//! A fresh content measurement of the checkout used by completion.
-
 use super::RepositoryStamp;
 use crate::{git, BridgeError};
 use cap_std::fs::{Dir, Metadata, MetadataExt};
@@ -19,8 +17,6 @@ pub(crate) fn repository_stamp(path: &Path) -> Result<RepositoryStamp, BridgeErr
 
 pub(crate) struct RepositoryMeasurement {
     pub stamp: RepositoryStamp,
-    /// Materials visible to a verifier, independent of the worktree location
-    /// and the index changes made when adoption captures a commit.
     pub checkout_digest: [u8; 32],
     revision_digest: [u8; 32],
 }
@@ -62,8 +58,6 @@ impl Inventory {
         Ok(Self {
             head: head.to_owned(),
             index: git_read(root, &["ls-files", "--stage", "-z"])?,
-            // An intent-to-add empty file and a staged empty file share an
-            // index blob ID. Only the staged file belongs in the cached diff.
             staged_paths: git_read(
                 root,
                 &[
@@ -117,7 +111,6 @@ impl Inventory {
 
 type Fingerprint = (u64, u64, u32, u64, i64, i64, i64, i64);
 
-/// One worktree's collected state, kept until the whole tree is validated.
 struct Worktree {
     root: PathBuf,
     identity: (u64, u64),
@@ -194,8 +187,6 @@ fn collect(
     })
 }
 
-/// Worktrees are collected child-first. Reread the parent inventories first,
-/// then recheck every tracked path after all Git commands have finished.
 fn validate_tree(worktrees: &[Worktree]) -> Result<(), BridgeError> {
     for worktree in worktrees.iter().rev() {
         if Inventory::read(&worktree.root)? != worktree.inventory {
@@ -211,7 +202,6 @@ fn validate_tree(worktrees: &[Worktree]) -> Result<(), BridgeError> {
                 return Err(changed());
             }
         }
-        // Reopen the path to catch replacement while the descriptor was in use.
         worktree.open_observed_root()?;
     }
     Ok(())
@@ -238,8 +228,6 @@ fn checkout_entry<'a>(root: &Dir, path: &'a Path) -> Result<Option<Entry<'a>>, B
                 Err(error) => Err(error.into()),
             };
         }
-        // A tracked descendant is absent when that parent was replaced with a
-        // file or link. Git lists the replacement separately if it is visible.
         dir = match open_at(&dir, name, libc::O_DIRECTORY) {
             Ok(child) => Dir::from_std_file(child),
             Err(error) if missing(&error) || error.raw_os_error() == Some(libc::ELOOP) => {
@@ -322,8 +310,6 @@ fn hash_submodule(
 
 fn open_at(dir: &Dir, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
     let name = CString::new(name.as_bytes())?;
-    // The name is one path component. The live directory descriptor scopes
-    // the lookup. NOFOLLOW and NONBLOCK also cover a link or FIFO swap.
     let fd = unsafe {
         libc::openat(
             dir.as_raw_fd(),
@@ -334,7 +320,6 @@ fn open_at(dir: &Dir, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    // The descriptor is new and owned by the returned file.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -381,7 +366,6 @@ fn git_read(path: &Path, args: &[&str]) -> Result<Vec<u8>, BridgeError> {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR");
     let output = git::command_output_deadline(&mut command, Duration::from_secs(30))?;
-    // ls-files can omit an unreadable directory and still exit successfully.
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     if !diagnostic.trim().is_empty() {
         return Err(invalid(diagnostic.trim()));

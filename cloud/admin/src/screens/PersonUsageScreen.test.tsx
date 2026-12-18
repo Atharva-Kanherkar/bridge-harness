@@ -8,7 +8,6 @@ import { PersonUsageScreen, toolGroups } from "./PersonUsageScreen";
 
 const BO = { id: "p_bo", name: "Bo", email: "bo@acme.test" };
 
-/** Bo: Claude on a subscription with plan readings, Codex on an API key with none, at Activity. */
 function bo(overrides: Partial<PersonUsage> = {}): PersonUsage {
   return personUsage({
     level: 2,

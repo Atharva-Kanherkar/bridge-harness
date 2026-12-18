@@ -1,4 +1,3 @@
-//! OpenCode Go is API-key based; macOS owns the browser sign-in session.
 const OPENCODE_AUTH_URL: &str = "https://opencode.ai/auth";
 
 pub(super) fn open_default_browser() -> Result<(), String> {

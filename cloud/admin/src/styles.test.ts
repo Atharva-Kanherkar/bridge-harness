@@ -6,8 +6,6 @@ const HERE = __dirname;
 const UI_KIT = join(HERE, "..", "..", "..", "src", "components", "ui");
 
 describe("console styles", () => {
-  // Tailwind scans from the console's own root, so the shared kit's classes
-  // (the switch's size, the dialog's layout) exist only if it is named here.
   it("scans every shared UI component the console renders", () => {
     const css = readFileSync(join(HERE, "console.css"), "utf8");
     expect(css).toContain('@source "../../../src/components/ui";');

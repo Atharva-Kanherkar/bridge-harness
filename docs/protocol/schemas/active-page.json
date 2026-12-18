@@ -3,37 +3,14 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "LivePageState": {
-      "description": "The state of a page's live lane.",
-      "oneOf": [
-        {
-          "enum": [
-            "connecting",
-            "live"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Not a page that goes live: not synced, read only, or signed out.",
-          "enum": [
-            "off"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Lost the connection; trying again.",
-          "enum": [
-            "offline"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Cloud refused the lane (access ended or lowered).",
-          "enum": [
-            "refused"
-          ],
-          "type": "string"
-        }
-      ]
+      "enum": [
+        "off",
+        "connecting",
+        "live",
+        "offline",
+        "refused"
+      ],
+      "type": "string"
     }
   },
   "properties": {

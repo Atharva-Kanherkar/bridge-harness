@@ -64,16 +64,6 @@ export function TooltipPopup({
   );
 }
 
-/**
- * The everyday tooltip: wrap one element, name the hint. Replaces the native
- * `title` attribute everywhere. An empty label shows nothing, so a
- * conditional hint needs no branch at the call site.
- *
- * The child must take a ref and spread props (any intrinsic element, or a
- * primitive from this folder). A tooltip is a hint, not a name: an icon-only
- * control still needs its own `aria-label`. A string label is mirrored to
- * `data-tip` on the child so tests can find a hint without hovering.
- */
 export function Tip({
   label,
   shortcut,
@@ -82,14 +72,11 @@ export function Tip({
   children,
 }: {
   label: React.ReactNode;
-  /** Shown after the label, e.g. "⌘T". */
   shortcut?: string;
   side?: TooltipPrimitive.Positioner.Props["side"];
   align?: TooltipPrimitive.Positioner.Props["align"];
   children: React.ReactElement;
 }): React.ReactElement {
-  // An empty hint disables the tooltip rather than unwrapping the child, so a
-  // hint that comes and goes never remounts what it wraps.
   const empty = label === undefined || label === null || label === false || label === "";
   return (
     <Tooltip disabled={empty}>

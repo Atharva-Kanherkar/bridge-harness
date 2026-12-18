@@ -2,20 +2,10 @@ import { parseAllowlist } from "./auth";
 import type { Env } from "./env";
 import { workosApiBase } from "./workos-base";
 
-/**
- * The admin console (`admin/`): static files this Worker serves on their own
- * hostname, `ADMIN_ORIGIN`. The console calls the API on `API_ORIGIN` like any
- * other client, so it adds no power of its own; this file only serves it,
- * locks its pages down, and lets its origin, and no other, call the API from a
- * browser.
- */
-
-/** The route template logged for every console request. */
 export const CONSOLE_ROUTE = "console";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-/** An origin from a var: https anywhere, or http on loopback for local runs. */
 function originOf(raw: string | undefined): string | null {
   const value = raw?.trim();
   if (!value) return null;
@@ -35,7 +25,6 @@ interface ConsoleOrigins {
   api: string;
 }
 
-/** Both origins, or null when either is missing or they are the same host. */
 function origins(env: Env): ConsoleOrigins | null {
   const consoleOrigin = originOf(env.ADMIN_ORIGIN);
   const api = originOf(env.API_ORIGIN);
@@ -43,7 +32,6 @@ function origins(env: Env): ConsoleOrigins | null {
   return { console: consoleOrigin, api };
 }
 
-/** Whether this request is for the console's hostname. */
 export function isConsoleRequest(url: URL, env: Env): boolean {
   return origins(env)?.console === url.origin;
 }
@@ -63,7 +51,6 @@ function contentSecurityPolicy(api: string, workos: string): string {
   ].join("; ");
 }
 
-/** What the console needs to know, written into each page by the Worker. */
 function consoleConfig(env: Env, api: string): string {
   const [clientId = ""] = parseAllowlist(env.WORKOS_CLIENT_IDS);
   return JSON.stringify({ api, client_id: clientId, workos: workosApiBase(env) });
@@ -88,12 +75,6 @@ function isHtml(response: Response): boolean {
 
 const CONDITIONAL = ["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range"];
 
-/**
- * The request to look the file up with. Only `/assets/` holds the built,
- * content-hashed files; anything else may be a page, whose bytes depend on the
- * vars as well as the file, so it is never revalidated against the file's own
- * ETag (a 304 would skip the rewrite and keep the old config).
- */
 function assetRequest(request: Request, url: URL): Request {
   if (url.pathname.startsWith("/assets/")) return request;
   const headers = new Headers(request.headers);
@@ -101,10 +82,6 @@ function assetRequest(request: Request, url: URL): Request {
   return new Request(request, { headers });
 }
 
-/**
- * A request on the console's hostname: its files for GET and HEAD, with the
- * single-page fallback, and never the API.
- */
 export async function serveConsole(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const found = origins(env);
@@ -134,7 +111,6 @@ export async function serveConsole(request: Request, env: Env): Promise<Response
   return secured(response, url, env, found);
 }
 
-/** The console's origin when this request comes from it, else null. */
 export function corsOrigin(request: Request, env: Env): string | null {
   const origin = request.headers.get("origin");
   const found = origins(env);
@@ -143,7 +119,6 @@ export function corsOrigin(request: Request, env: Env): string | null {
 
 const ALLOWED_HEADERS = "authorization, content-type, x-bridge-device, x-bridge-profile";
 
-/** The answer to the console's preflight for a path these methods serve. */
 export function preflight(origin: string, methods: string[]): Response {
   return new Response(null, {
     status: 204,
@@ -157,7 +132,6 @@ export function preflight(origin: string, methods: string[]): Response {
   });
 }
 
-/** An API response the console's page may read. */
 export function withCors(response: Response, origin: string): Response {
   const out = new Response(response.body, response);
   out.headers.set("access-control-allow-origin", origin);

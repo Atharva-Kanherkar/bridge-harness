@@ -70,12 +70,9 @@ struct UsageOverview: Decodable {
     var daily: [UsageDay]? = nil
     var coverage: String
     var error: String?
-    /// Set on an extra account from Bridge's Settings; absent on the user's
-    /// own login. A host that predates accounts sends neither.
     var accountId: String? = nil
     var accountLabel: String? = nil
 
-    /// The row's name: the provider, then the account's own name.
     var title: String {
         guard accountId != nil else { return providerName(provider) }
         return "\(providerName(provider)) · \(accountLabel ?? accountId ?? "")"
@@ -84,9 +81,6 @@ struct UsageOverview: Decodable {
     func menuWindow(_ preference: String, now: Int64) -> QuotaWindow? {
         if preference == "fiveHour" { return windows.first { $0.windowMinutes == 300 } }
         if preference != "auto" { return windows.first { $0.id == preference } }
-        // Headline the window closest to biting. A fresh 5-hour session at 0%
-        // next to a weekly at 63% must read 63%, not 0%: the status item is a
-        // warning, and the quietest window is never the one about to stop you.
         let live = windows.filter { $0.usedPercent.current != nil && ($0.resetsAt.map { $0 > now } ?? true) }
         return live.max { ($0.usedPercent.current ?? 0) < ($1.usedPercent.current ?? 0) } ?? windows.first
     }
@@ -99,7 +93,6 @@ struct MenuSettings: Decodable {
     var claudeEnabled: Bool
     var cursorEnabled: Bool
     var opencodeEnabled: Bool
-    // Optional: an older daemon does not send it.
     var antigravityEnabled: Bool? = nil
     var selectedProvider: String
     var pinnedProviders: [String]? = nil
@@ -119,12 +112,8 @@ struct MenuSettings: Decodable {
     var enabledFavoriteProviders: [String] {
         visibleProviders.filter { isProviderEnabled($0) }
     }
-    // Local detail selection for a separate icon; never changes saved favorites.
     var menuProviderOverride: String? = nil
     var activeProvider: String? { menuProviderOverride ?? (visibleProviders.contains(selectedProvider) ? selectedProvider : visibleProviders.first) }
-    // The status item belongs to the first favorite, independently of which
-    // detail tab is open. A disconnected favorite must not expose cached data
-    // or silently substitute another account; no favorites uses the first enabled.
     var statusProvider: String? { visibleProviders.first ?? enabledProviders.first }
     func isProviderEnabled(_ provider: String) -> Bool { enabledProviders.contains(provider) }
     var displayMode: String
@@ -156,12 +145,9 @@ struct Presentation: Decodable {
         guard let provider = settings.statusProvider, settings.isProviderEnabled(provider) else { return nil }
         return ownUsage(provider)
     }
-    /// The user's own login for `provider`. An extra account's row never
-    /// stands in for it, whatever order the host sends them in.
     func ownUsage(_ provider: String) -> UsageOverview? {
         usage?.providers.first { $0.provider == provider && $0.accountId == nil }
     }
-    /// Extra accounts for `provider`, in the order Settings lists them.
     func accountUsages(_ provider: String) -> [UsageOverview] {
         var seen = Set<String>()
         return (usage?.providers ?? []).filter { row in
@@ -194,8 +180,6 @@ final class MenuState: ObservableObject {
         guard previous != id else { return }
         showingOverview = id == "overview"
         if !showingOverview { selectProvider(id) }
-        // A different provider fades when its snapshot arrives. Only switching
-        // Overview to/from the already loaded provider needs an immediate fade.
         if showingOverview || presentation.settings.activeProvider == id { surfaceChanged() }
     }
 
@@ -220,8 +204,6 @@ final class MenuState: ObservableObject {
     }
 }
 
-// Keep legacy wire IDs for other Bridge consumers, while using the provider's
-// actual rolling-window duration in this independent menu presentation.
 func quotaLabel(_ window: QuotaWindow, provider: String) -> String {
     if window.id == "session" && window.windowMinutes == 300 { return "5-hour" }
     if provider == "codex" && window.label == "Session" { return "Rolling" }
@@ -231,8 +213,6 @@ func quotaLabel(_ window: QuotaWindow, provider: String) -> String {
     return window.label
 }
 
-// CodexBar's uniform-time pace model: reserve is the gap between elapsed
-// allowance and actual use, not extra credits or a separate token allowance.
 func quotaPace(_ window: QuotaWindow, used: Double?, now: Date) -> String? {
     guard let used = used, used < 100, let minutes = window.windowMinutes, minutes > 0,
           let reset = window.resetsAt else { return nil }
@@ -332,8 +312,6 @@ func moneyLabel(_ metric: Metric) -> String {
     return metric.status == "stale" ? "\(qualified) · stale" : qualified
 }
 
-/// The account line when a provider reports none. `agy usage` names no
-/// account: its limits are whoever is signed in to the Antigravity CLI.
 func accountFallback(_ provider: String) -> String {
     provider == "antigravity" ? "Your agy sign-in" : "Account unavailable"
 }

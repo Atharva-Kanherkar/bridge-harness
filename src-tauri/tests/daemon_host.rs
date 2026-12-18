@@ -1,8 +1,3 @@
-//! The desktop half of the #107 verification checklist, without a webview:
-//! the proxy + supervisor drive real in-process daemons, so daemon restarts,
-//! reconciliation emits, outage behavior, and error fidelity are all
-//! observable exactly as the frontend would observe them.
-
 use bridge_deck_lib::daemon_host::{supervise, DaemonProxy, Launcher};
 use bridge_protocol::MethodName;
 use serde_json::{json, Value};
@@ -43,8 +38,6 @@ impl RunningDaemon {
     }
 }
 
-/// Everything a running proxy host needs, plus the emitted-event recorder
-/// standing in for the webview.
 struct ProxyHost {
     proxy: Arc<DaemonProxy>,
     emitted: Arc<Mutex<Vec<(String, Value)>>>,
@@ -53,8 +46,6 @@ struct ProxyHost {
 }
 
 impl ProxyHost {
-    /// Attach-only supervision (no daemon binary): exactly the app's daemon
-    /// mode against an externally managed daemon.
     fn start(data_dir: &Path) -> ProxyHost {
         let launcher = Launcher::new(
             data_dir.to_path_buf(),
@@ -107,8 +98,6 @@ fn the_proxy_attaches_and_serves_calls_like_the_embedded_host() {
     let host = ProxyHost::start(fixture.path());
     host.wait_attached(true);
 
-    // A parameterless method and a parameterized one, both through the
-    // MethodName the invoke proxy would resolve.
     let state = host.proxy.call(MethodName::GetState, None).unwrap();
     assert!(state.get("sessions").is_some(), "{state}");
     let health = host.proxy.call(MethodName::Health, None).unwrap();
@@ -166,8 +155,6 @@ fn a_daemon_side_error_arrives_as_its_message_and_the_link_survives() {
         )
         .unwrap_err();
     assert!(!error.is_empty());
-    // An RPC error is an answer, not a connection failure: the same link
-    // keeps serving.
     assert!(host.proxy.attached());
     host.proxy.call(MethodName::GetState, None).unwrap();
 
@@ -198,12 +185,9 @@ fn daemon_notifications_reach_the_webview_with_unchanged_names_and_payloads() {
         let emitted = host.emitted.lock().unwrap().clone();
         let output = emitted.iter().find(|(kind, _)| kind == "session-output");
         let state_changed = emitted.iter().find(|(kind, _)| kind == "state-changed");
-        // These notifications are forwarded independently. The first can be
-        // visible while the supervisor has not emitted the second one yet.
         if let (Some((_, payload)), Some((_, state_payload))) = (output, state_changed) {
             assert_eq!(payload["sessionId"], "s1");
             assert_eq!(payload["data"], "hello");
-            // state-changed keeps its null payload, as the webview expects.
             assert_eq!(*state_payload, Value::Null);
             break;
         }
@@ -223,21 +207,16 @@ fn a_daemon_restart_reconnects_and_emits_reconciliation_hints() {
     host.wait_attached(true);
     host.proxy.call(MethodName::GetState, None).unwrap();
 
-    // Take the daemon down: the supervisor must notice and drop the link.
     first.stop();
     host.wait_attached(false);
     host.emitted.lock().unwrap().clear();
 
-    // While no daemon is up, calls fail with a clear message instead of
-    // hanging a UI thread's promise forever.
     let refused = host
         .proxy
         .call_within(MethodName::GetState, None, Duration::from_millis(300))
         .unwrap_err();
     assert!(refused.contains("not reachable"), "{refused}");
 
-    // A new daemon on the same data directory: the supervisor reattaches on
-    // its own and tells the webview to refetch what it may have missed.
     let second = RunningDaemon::start(fixture.path());
     host.wait_attached(true);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -267,7 +246,6 @@ fn a_pending_approval_is_recovered_after_a_daemon_restart() {
     let host = ProxyHost::start(fixture.path());
     host.wait_attached(true);
 
-    // Persist a durable approval request, as a live adapter turn would.
     let state = host.proxy.call(MethodName::GetState, None).unwrap();
     let before: std::collections::HashSet<String> = session_ids(&state);
     let state = host
@@ -301,9 +279,6 @@ fn a_pending_approval_is_recovered_after_a_daemon_restart() {
     let second = RunningDaemon::start(fixture.path());
     host.wait_attached(true);
 
-    // The approval is durable state, not a live-channel artifact: replaying
-    // the session after the restart surfaces it, so the webview's refetch
-    // (triggered by the reconciliation hints) recovers the pending card.
     let events = host
         .proxy
         .call(

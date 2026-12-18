@@ -20,8 +20,6 @@ afterEach(() => {
   container.remove();
 });
 
-// The dialog portals to the body, so assertions read the document rather than
-// the mount point.
 const rendered = () => document.body.textContent ?? "";
 
 describe("the shortcuts sheet", () => {

@@ -1,11 +1,3 @@
-// A stand-in for @anthropic-ai/claude-agent-sdk, for the usage-limit
-// recovery end-to-end tests in src-tauri/bridged/tests/limit_recovery.rs.
-//
-// A user message containing `E2E:limit` fails the way Claude fails when the
-// account is out: an error result whose text is the recorded banner. Every
-// other message succeeds. Each turn appends `<model>\t<prompt>` to
-// `limit-e2e.log` in the session's working directory, so the test can see
-// which model each turn ran on and what Bridge sent.
 import { appendFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";

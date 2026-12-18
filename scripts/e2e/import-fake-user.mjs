@@ -1,18 +1,6 @@
 #!/usr/bin/env node
-// A scripted fake user for "Move to Bridge". It drives the real app in a
-// browser tab attached to a real `bridged` (see docs/web-client.md), the way a
-// person would: open Settings, find their tools, press Import once, watch the
-// progress, leave the page while it works, get told when it is done, open the
-// imported chats, then import again to see that nothing lands twice. Every
-// step asserts what is on screen; any mismatch exits non-zero. It records the
-// run as screenshots, an MP4 and a GIF.
-//
 //   HOME=<fake home> bridged --data-dir <dir> --listen 127.0.0.1:4391 --allowed-origin http://127.0.0.1:1471
-//   bunx vite --port 1471 --strictPort
 //   LINK="$(node scripts/web-link.mjs --data-dir <dir> --daemon ws://127.0.0.1:4391 --app http://127.0.0.1:1471 | tail -1)" \
-//     OUT=/tmp/fake-user node scripts/e2e/import-fake-user.mjs
-//
-// The fake home is built by scripts/e2e/import-fake-home.py.
 
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,15 +11,8 @@ const LINK = process.env.LINK;
 const OUT = process.env.OUT ?? "/tmp/import-fake-user";
 const PORT = Number(process.env.CDP_PORT ?? 9377);
 const RECORD = process.env.RECORD !== "0";
-// How many generated chats the fake home holds (import-fake-home.py), plus 5
-// hand-made in ~/.claude, 1 that ran in a Conductor workspace, 1 that T3 Code
-// ran in its worktree, 1 in a subfolder of the storefront repository, 1 in
-// the work account's folder, and 1 /usage probe. The probe is counted when
-// found (nothing is read then) and left out when imported.
 const CHATS = Number(process.env.IMPORT_FAKE_CHATS ?? 600) + 10;
 const PROBES = 1;
-// The fake home, to check on disk that Bridge left Conductor's, T3 Code's,
-// Orca's and Superset's folders alone.
 const FAKE_HOME = process.env.FAKE_HOME;
 if (!LINK) throw new Error("Set LINK to a daemon link from scripts/web-link.mjs");
 
@@ -48,7 +29,6 @@ await new Promise(resolve => { socket.onopen = resolve; });
 let nextId = 0;
 const pending = new Map();
 const frames = [];
-// The first frame of the transfer clip: when the progress card showed.
 let transferFrom = 0;
 socket.onmessage = event => {
   const message = JSON.parse(event.data);
@@ -102,7 +82,6 @@ async function caption(line) {
   })()`);
   await sleep(900);
 }
-/** Click the first visible element of `selector` whose text includes `label`, like a person would. */
 async function click(label, selector = "button, a, [role=button], [role=switch]") {
   const found = await js(`(() => {
     const items = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(el => el.offsetParent !== null);
@@ -135,8 +114,6 @@ try {
   await send("Page.navigate", { url: LINK });
   await waitFor("the app to load", `document.body.innerText.length > 50`);
   await sleep(2500);
-  // The fake user already uses Bridge with Claude Code. A fake home has no
-  // signed-in agent, so finish setup the way the wizard does, then reload.
   if (await js(`document.body.innerText.includes("Choose agents")`)) {
     const done = await js(`(async () => {
       const { bridgeApi } = await import("/src/api.ts");
@@ -151,7 +128,6 @@ try {
     await sleep(1500);
   }
 
-  // A development build shows a code-signing banner; a person closes it.
   await js(`(() => {
     let node = [...document.querySelectorAll("*")].find(el => el.childElementCount === 0 && /ad-hoc signed/.test(el.textContent ?? ""));
     for (let i = 0; node && i < 5; i++, node = node.parentElement) {
@@ -160,8 +136,6 @@ try {
     }
     return false;
   })()`);
-  // The fake user also has a work Claude account, added in Settings with its
-  // own folder.
   const accountSaved = await js(`(async () => {
     const { bridgeApi } = await import("/src/api.ts");
     const state = await bridgeApi.configState();
@@ -190,16 +164,10 @@ try {
     && await js(`document.querySelectorAll('[data-import-tool] button').length`) === 7);
   await shot("01-found-dark");
 
-  // The generated chats plus 5 hand-made ones, the Explore subagent and
-  // CLAUDE.md: files read = chats + 1, items written = chats + 2 (the subagent
-  // comes out of its parent's file). Claude Code keeps its own memory, so the
-  // memory file stays where it is.
   const EXPECTED = CHATS + 2 - PROBES;
   await caption("One click: Import");
   await click("Import", '[data-import-tool="claude_code"] button');
   await waitFor("the progress card", `!!document.querySelector('section[aria-label="Import progress"]')`, 10000);
-  // Centre the card first so it stays put for the clip and the close-ups;
-  // the clip starts with the frame on screen once it is there.
   await js(`document.querySelector('section[aria-label="Import progress"]').scrollIntoView({ block: "center" })`);
   await sleep(300);
   transferFrom = frames.length;
@@ -208,8 +176,6 @@ try {
   await waitFor("the first batches", `/\\d+ of \\d+/.test(document.querySelector('section[aria-label="Import progress"]')?.innerText ?? "")`, 30000);
   await sleep(700);
   await shot("02-progress-dark");
-  // A close-up of the transfer card, sharp, twice: the cards are mid-flight.
-  // A few seconds in, so the time left has a pace to go on.
   await sleep(3500);
   await js(`(() => { const dot = document.getElementById("fake-user-cursor"); if (dot) dot.style.opacity = "0"; })()`);
   const rect = await js(`(() => { const r = document.querySelector('section[aria-label="Import progress"]').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
@@ -242,8 +208,6 @@ try {
   const summary = await text();
   check("Every chat, the subagent and CLAUDE.md came over", imported === EXPECTED, `imported=${imported}`);
   check("Nothing was already in Bridge on the first import", skippedFirst === 0, `skipped=${skippedFirst}`);
-  // The fixture's temp-folder run, plus the probes Bridge itself ran in the
-  // fake home while setting up: all background runs, all left out.
   check("Background runs are left out and counted", summary.includes("Background runs left out"));
   const placed = await js(`(async () => {
     const { bridgeApi } = await import("/src/api.ts");
@@ -399,7 +363,6 @@ try {
   await sleep(1000);
   const t3Badge = await js(`document.querySelector('[data-testid="import-source-badge"]')?.getAttribute("title")`);
   check("It is badged as imported from T3 Code", (t3Badge ?? "").startsWith("Imported · T3 Code"), String(t3Badge));
-  // The finished-import notice sits over the top of the chat; close it to see both sides.
   await js(`document.querySelectorAll('button[aria-label="Dismiss notification"]').forEach(button => button.click())`);
   await sleep(800);
   const t3Chat = await text();
@@ -534,7 +497,6 @@ try {
   writeFileSync(join(OUT, "chat.txt"), chat);
   check("Tool calls came over, grouped the way Bridge shows live work", chat.includes("Ran 1 command, searched code"));
   check("Thinking came over as a thinking row", chat.includes("Thought for a moment"));
-  // Drawn the way Bridge draws a live compaction, at the point it happened.
   check("The compaction point came over where it happened", /Context compacted/.test(chat) && chat.indexOf("Context compacted") < chat.indexOf("Add a snapshot test"));
   await caption("Open the tool group: the calls and their output are there");
   await click("Ran 1 command, searched code", "[aria-expanded]");
@@ -582,7 +544,7 @@ try {
 
   log("all checks passed");
 } finally {
-  if (RECORD) { try { await send("Page.stopScreencast"); } catch { /* closing */ } }
+  if (RECORD) { try { await send("Page.stopScreencast"); } catch { } }
   writeFileSync(join(OUT, "results.json"), JSON.stringify({ results, shots }, null, 2));
   socket.close();
   chrome.kill();
@@ -599,14 +561,11 @@ if (RECORD && frames.length > 1) {
   log("mp4", mp4.status === 0 ? "written" : mp4.stderr.toString());
   const gif = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-i", join(OUT, "fake-user.mp4"), "-vf", "fps=8,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse", join(OUT, "fake-user.gif")]);
   log("gif", gif.status === 0 ? "written" : gif.stderr.toString());
-  // The transfer card on its own, cut from the full-size frames.
   try {
     const rect = JSON.parse(readFileSync(join(OUT, "transfer-rect.json"), "utf8"));
     const even = value => Math.max(0, Math.floor(value / 2) * 2);
-    // Keep the box inside the 1440×900 frame whatever the card's position.
     const x = even(rect.x), y = even(rect.y);
     const crop = `crop=${even(Math.min(rect.width, 1440 - x))}:${even(Math.min(rect.height, 900 - y))}:${x}:${y}`;
-    // Eight seconds of the card from when it showed: a short loop of chats in flight.
     const start = frames[transferFrom]?.at ?? frames[0].at;
     const span = frames.slice(transferFrom).filter(frame => frame.at - start <= 8);
     const list = span.map((frame, index) => {

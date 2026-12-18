@@ -13,14 +13,8 @@ const STATE_LABEL = {
   "timed-out": "Timed out after 10 minutes",
 } as const;
 
-/**
- * A command the person ran with `!`. It sits on the person's side of the chat,
- * like their messages, and reads like a terminal: the command, then what it
- * printed. The agent sees the output with the next message, not before.
- */
 export const ShellRunCard = memo(function ShellRunCard({ item, onStop }: {
   item: ConversationItem;
-  /** Stop a running command; without it the card has no Stop. */
   onStop?: (itemId: string) => Promise<unknown> | void;
 }) {
   const run = shellRunView(item);

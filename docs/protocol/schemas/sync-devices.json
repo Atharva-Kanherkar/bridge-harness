@@ -5,7 +5,6 @@
     "SyncDevice": {
       "properties": {
         "current": {
-          "description": "This install's device for the signed-in person.",
           "type": "boolean"
         },
         "id": {
@@ -33,7 +32,6 @@
       "type": "object"
     }
   },
-  "description": "The signed-in person's devices that can still sync. The current device comes first, the rest by most recent `lastSeenAt`; a revoked one is left out.",
   "properties": {
     "devices": {
       "items": {

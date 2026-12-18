@@ -1,16 +1,11 @@
-//! Finding the Android SDK. Looked up per call, so an install or a changed
-//! setting works without a restart.
-
 use std::path::{Path, PathBuf};
 
 use crate::devices::{DeviceError, DeviceErrorCode, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AndroidSdk {
-    /// `None` when only a standalone adb was found.
     pub root: Option<PathBuf>,
     pub adb: PathBuf,
-    /// `None` without the SDK emulator package: phones work, AVDs do not.
     pub emulator: Option<PathBuf>,
 }
 
@@ -28,7 +23,6 @@ fn default_root(home: &Path, macos: bool) -> PathBuf {
     if macos { home.join("Library/Android/sdk") } else { home.join("Android/Sdk") }
 }
 
-/// A full SDK wins over an earlier adb-only root, so AVDs stay available.
 fn discover_in(roots: &[PathBuf], exists: &dyn Fn(&Path) -> bool, adb_on_path: impl FnOnce() -> Option<PathBuf>) -> Option<AndroidSdk> {
     let mut adb_only = None;
     for root in roots {

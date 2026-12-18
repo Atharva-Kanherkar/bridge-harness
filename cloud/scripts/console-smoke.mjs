@@ -1,22 +1,9 @@
 #!/usr/bin/env node
-// Checks a live admin console without credentials:
-//   GET  <console>/            -> 200 HTML with the strict CSP and the API in connect-src
-//   GET  <console>/v1/me       -> 404: the console hostname never serves the API
-//   OPTIONS <api>/v1/me from the console's origin -> 204 allowing that origin
-//   OPTIONS <api>/v1/me from another origin       -> no CORS header
-//   OPTIONS each telemetry data route (export, person delete, erase) the same way
-//   GET a telemetry export from the console's origin, no token -> 401 that
-//     allows that origin and exposes content-disposition, so the console can
-//     name the file
-// It writes nothing and retries, because a new custom domain's certificate can
-// take a minute to come up after the first deploy.
-//
 //   node cloud/scripts/console-smoke.mjs https://bridge-admin-staging.agentclash.dev https://bridge-cloud-staging.agentclash.dev
 import { pathToFileURL } from 'node:url';
 
 const OTHER_ORIGIN = 'https://smoke-check.invalid';
 const ORG = `org_${'0'.repeat(32)}`;
-/** The telemetry data routes (#1436), each with the method the console sends. */
 const DATA_ROUTES = [
   ['GET', `/v1/organizations/${ORG}/telemetry/export?data=events`],
   ['DELETE', `/v1/organizations/${ORG}/telemetry/people/user_smoke`],
@@ -27,7 +14,6 @@ async function call(fetchImpl, url, init = {}) {
   return fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000), ...init });
 }
 
-/** One pass of every check: null when the console looks right, else what failed. */
 export async function checkConsoleOnce(consoleOrigin, apiOrigin, fetchImpl = globalThis.fetch) {
   try {
     const page = await call(fetchImpl, `${consoleOrigin}/`);

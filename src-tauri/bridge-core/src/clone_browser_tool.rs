@@ -1,5 +1,3 @@
-//! Narrow agent command surface for one guarded browser clone.
-
 use crate::browser_clone::CloneSupervisor;
 use crate::browser_clone_guard::GuardState;
 use serde_json::{json, Value};
@@ -25,16 +23,11 @@ struct Capability {
     domain: String,
 }
 
-/// Kinds that act on the page. The person approves them with the clone, and
-/// takeover pauses all page access, reads included. Screenshots reach the agent
-/// unless the person turned vision off for the clone.
 const MUTATING_KINDS: [&str; 13] = [
     "click", "double_click", "triple_click", "right_click", "hover", "drag", "type", "key",
     "scroll", "navigate", "form_input", "focus", "evaluate",
 ];
 
-/// A session's request capability: the token and agent process allowed to ask
-/// for a clone, before any clone exists.
 #[derive(Clone)]
 struct RequestCapability {
     token: String,
@@ -56,21 +49,12 @@ pub struct CloneBrowserTool {
     directory: PathBuf,
     capabilities: Mutex<HashMap<String, Capability>>,
     results: Mutex<HashMap<String, (String, String, Value)>>,
-    /// The agent-facing "ask for a clone" capability, minted every turn so the
-    /// agent can request one before any exists.
     request_caps: Mutex<HashMap<String, RequestCapability>>,
-    /// A session's outstanding request (the domain the agent asked for), waiting
-    /// for the person to approve or deny.
     pending: Mutex<HashMap<String, PendingRequest>>,
     answers: Mutex<HashMap<String, (String, Value)>>,
     paused: Mutex<HashSet<String>>,
-    /// Sessions whose clone the person approved for page actions. A mutating
-    /// kind is refused until the session is in here.
     mutable: Mutex<HashSet<String>>,
-    /// Sessions whose person turned screenshots off. Vision is on otherwise.
     blind: Mutex<HashSet<String>>,
-    /// Where the agent's pointer last landed, per session, so the dock can
-    /// draw it on the live view.
     pointers: Mutex<HashMap<String, (f64, f64, &'static str, std::time::Instant)>>,
     operations: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
@@ -79,9 +63,6 @@ impl CloneBrowserTool {
     pub fn new(supervisor: Arc<CloneSupervisor>, directory: PathBuf) -> std::io::Result<Arc<Self>> {
         fs::create_dir_all(&directory)?;
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-        // A short socket name: the full path must clear SUN_LEN (~104 bytes on
-        // macOS), so the caller should pass a short directory and the file name
-        // stays small too.
         let socket = directory.join(format!("c{}.sock", &Uuid::new_v4().simple().to_string()[..10]));
         let listener = UnixListener::bind(&socket)?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
@@ -100,8 +81,6 @@ impl CloneBrowserTool {
             pointers: Mutex::new(HashMap::new()),
             operations: Mutex::new(HashMap::new()),
         });
-        // The accept loop must not own the tool: otherwise dropping the core
-        // leaves the listener, supervisor and every browser alive forever.
         let server = Arc::downgrade(&tool);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -112,7 +91,6 @@ impl CloneBrowserTool {
         Ok(tool)
     }
 
-    /// Mint an unguessable capability scoped to this session, clone, and agent process.
     pub fn capability_context(
         &self,
         session: &str,
@@ -151,16 +129,11 @@ Act: click/double_click/right_click/hover (ref, or x,y in screenshot pixels), dr
 Work in a loop: look (screenshot or read_page), act, look again. status stays available while the person controls the browser; other calls pause until they choose Hand back. Explain any waitingForUser/message to the person and poll status while paused. If Google rejects sign-in, ask the person to sign in in normal Chrome, then approve a fresh browser request explicitly including google.com. Sites allowed: {domain} and its approved dependencies. The browser is destroyed when your turn ends."#, tool = path.display()))
     }
 
-    /// The unix socket the tool script talks to. The orchestrator's end-to-end
-    /// test connects here directly to exercise the agent-facing path.
     #[cfg(test)]
     pub(crate) fn socket_path(&self) -> &std::path::Path {
         &self.socket
     }
 
-    /// Mint the session's "ask for a clone" capability, injected every turn so
-    /// the agent can request one before any exists. Returns the instruction the
-    /// agent reads.
     pub fn request_capability_context(&self, session: &str, runtime_pid: u32) -> Option<String> {
         self.session_operation(session);
         let token = Uuid::new_v4().to_string();
@@ -182,13 +155,10 @@ Work in a loop: look (screenshot or read_page), act, look again. status stays av
 Request a Bridge browser clone when the task needs the user's existing signed-in browser state or the user explicitly asks for a Bridge clone or cookie import. This also applies to a local app that explicitly needs that signed-in state. A clone is an optional capability, not a prerequisite for browser use. To request one, the person approves it: {tool} '{{"kind":"request","domain":"example.com"}}'. It copies cookies for the explicitly approved domains, and you can see and drive it. The result includes requestId. Poll the same tool with {{"kind":"request_status","requestId":...}} every two seconds until awaiting=false (approval can take minutes; do not end your turn); it returns the browser tool's instructions. Optional additionalDomains lists hosts the site needs: each entry permits connections and imports cookies for that host and its subdomains. Parent-domain cookies require explicitly listing their parent (for Google Docs sign-in, include google.com to copy Google's shared session cookies); the approval card shows this full scope. Nothing is widened automatically. Resolve a pending request before changing its scope. Approving a new request destroys the previous browser; use the fresh tool instructions returned by request_status. Optional extensionPath is an absolute directory of an extension under test. The browser is destroyed when your turn ends."#, tool = path.display()))
     }
 
-    /// The domain a session's agent has asked for, awaiting the person's answer.
     pub fn pending_request(&self, session: &str) -> Option<String> {
         self.pending.lock().ok()?.get(session).map(|request| request.domain.clone())
     }
 
-    /// Serialize state changes and in-flight page commands within one chat.
-    /// Different chats retain independent gates.
     pub(crate) fn session_operation(&self, session: &str) -> Arc<Mutex<()>> {
         Arc::clone(self.operations.lock().unwrap_or_else(|p| p.into_inner())
             .entry(session.to_owned()).or_insert_with(|| Arc::new(Mutex::new(()))))
@@ -233,8 +203,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         self.paused.lock().unwrap_or_else(|p| p.into_inner()).remove(session);
     }
 
-    // Replacing a browser preserves the authenticated request channel so its
-    // status operation can receive the approval result in the requesting turn.
     pub fn revoke_browser(&self, session: &str) {
         self.capabilities.lock().unwrap_or_else(|p| p.into_inner()).remove(session);
         self.mutable.lock().unwrap_or_else(|p| p.into_inner()).remove(session);
@@ -251,16 +219,12 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         }
     }
 
-    /// Approve page actions for a session's clone: mutating kinds are allowed
-    /// from now on.
     pub fn allow_mutations(&self, session: &str) {
         if let Ok(mut set) = self.mutable.lock() {
             set.insert(session.to_owned());
         }
     }
 
-    /// The person's vision choice for this clone: screenshots reach the agent
-    /// when `enabled`.
     pub fn set_vision(&self, session: &str, enabled: bool) {
         let mut blind = self.blind.lock().unwrap_or_else(|p| p.into_inner());
         if enabled { blind.remove(session); } else { blind.insert(session.to_owned()); }
@@ -270,7 +234,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         !self.blind.lock().unwrap_or_else(|p| p.into_inner()).contains(session)
     }
 
-    /// Pause the agent's page actions for a session (the person took over).
     pub fn revoke_mutations(&self, session: &str) {
         if let Ok(mut set) = self.mutable.lock() {
             set.remove(session);
@@ -278,15 +241,12 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         self.pointers.lock().unwrap_or_else(|p| p.into_inner()).remove(session);
     }
 
-    /// The agent's last pointer position as fractions of the viewport (0..1),
-    /// the action that put it there, and how long ago.
     pub fn pointer(&self, session: &str) -> Option<(f64, f64, &'static str, u64)> {
         let pointers = self.pointers.lock().unwrap_or_else(|p| p.into_inner());
         let (x, y, action, at) = pointers.get(session)?;
         Some((*x, *y, *action, u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)))
     }
 
-    /// Remember where a pointer action ended, as viewport fractions.
     fn record_pointer(&self, session: &str, clone_id: &str, kind: &'static str, point: Option<(f64, f64)>) {
         let Ok(view) = self.evaluate(clone_id, "({w:innerWidth,h:innerHeight})") else { return };
         let dim = |key: &str| view.get(key).and_then(Value::as_f64).filter(|n| *n > 0.0);
@@ -374,9 +334,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         let operation = self.operations.lock().map_err(|_| "capability unavailable")?
             .get(session).cloned().ok_or("capability unavailable")?;
         let _operation = operation.lock().unwrap_or_else(|p| p.into_inner());
-        // "request" is the one kind an agent can call before any clone exists:
-        // it asks the person for a clone. It rides the session's request
-        // capability, not a per-clone one.
         let kind = request.get("kind").and_then(Value::as_str).unwrap_or("");
         if matches!(kind, "request" | "request_status") {
             let cap = self.request_caps.lock().map_err(|_| "capability unavailable")?
@@ -437,7 +394,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         drop(caps);
         if kind == "status" {
             let paused = self.paused.lock().map_err(|_| "clone unavailable")?.contains(session);
-            // A paused status must not read the page or disclose user activity.
             if paused { return Ok(json!({"ok":true,"paused":true,"waitingForUser":true,"message":PAUSED_MESSAGE})); }
             let blocked = self.supervisor.clone_guard(&clone_id).map(|guard| {
                 let guard = guard.lock().unwrap_or_else(|p| p.into_inner());
@@ -545,9 +501,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         }
     }
 
-    /// Fixed recovery text only. The page's text, URL, and account details never
-    /// leave the renderer through this diagnostic. UI callers may use it while
-    /// the person holds the browser; agent callers must pass the pause gate first.
     pub(crate) fn sign_in_help(&self, clone_id: &str) -> Option<&'static str> {
         let expression = format!("/* bridge-google-signin */ location.hostname === 'accounts.google.com' && ({GOOGLE_SIGNIN_REJECTED_JS})(location.hostname, document.body?.innerText || '')");
         let reply = self.page(clone_id, "Runtime.evaluate", json!({
@@ -562,7 +515,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
             .map_err(|error| format!("browser command failed: {error}"))
     }
 
-    /// Run page JavaScript and return its JSON value, or the page's exception.
     fn evaluate(&self, clone_id: &str, expression: &str) -> Result<Value, String> {
         let reply = self.page(clone_id, "Runtime.evaluate", json!({
             "expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true,
@@ -576,13 +528,10 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         Ok(reply.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
-    /// Call one of the helper functions below with a JSON argument.
     fn call_js(&self, clone_id: &str, function: &str, argument: Value) -> Result<Value, String> {
         self.evaluate(clone_id, &format!("({function})({argument})"))
     }
 
-    /// The CSS-pixel point a pointer action targets: `ref` (from read_page),
-    /// scrolled into view, or explicit `x`/`y` (the screenshot's pixels).
     fn point(&self, clone_id: &str, request: &Value, x_key: &str, y_key: &str, ref_key: &str) -> Result<(f64, f64), String> {
         if let Some(reference) = request.get(ref_key).and_then(Value::as_str) {
             let point = self.call_js(clone_id, REF_POINT_JS, json!(reference))?;
@@ -611,8 +560,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         let view = self.evaluate(clone_id, "({w:innerWidth,h:innerHeight,dpr:devicePixelRatio||1,sx:scrollX,sy:scrollY,url:location.href,title:document.title})")?;
         let number = |key: &str| view.get(key).and_then(Value::as_f64).unwrap_or(0.0);
         let (width, height, dpr) = (number("w").max(1.0), number("h").max(1.0), number("dpr").max(0.1));
-        // Scale by 1/dpr so one screenshot pixel is one CSS pixel: the
-        // coordinates the agent reads off the image are the ones it clicks.
         let reply = self.page(clone_id, "Page.captureScreenshot", json!({
             "format": "png",
             "clip": {"x": number("sx"), "y": number("sy"), "width": width, "height": height, "scale": 1.0 / dpr},
@@ -623,7 +570,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
         fs::create_dir_all(&shots).map_err(|_| "screenshot directory unavailable")?;
         let _ = fs::set_permissions(&shots, fs::Permissions::from_mode(0o700));
         let safe = safe_session(session);
-        // Keep only the latest few frames per chat on disk.
         if let Ok(entries) = fs::read_dir(&shots) {
             let mut mine: Vec<_> = entries.flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(&format!("{safe}-"))).collect();
             mine.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
@@ -737,7 +683,6 @@ Request a Bridge browser clone when the task needs the user's existing signed-in
                         }
                     }
                 }
-                // Return once the new document has loaded (bounded).
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 for _ in 0..40 {
                     if self.evaluate(clone_id, "document.readyState").ok().as_ref().and_then(Value::as_str) == Some("complete") { break; }
@@ -763,7 +708,6 @@ impl Drop for CloneBrowserTool {
         for session in sessions {
             self.revoke_session(&session);
         }
-        // Wake the blocking accept loop; its Weak can no longer be upgraded.
         let _ = UnixStream::connect(&self.socket);
         let _ = fs::remove_file(&self.socket);
     }
@@ -777,7 +721,6 @@ fn normalized_domain(domain: &str) -> Option<String> {
     })).then_some(d)
 }
 
-/// Accept the names other browser tools use for the same action.
 fn canonical_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "screenshot" => "screenshot",
@@ -813,13 +756,8 @@ fn safe_session(session: &str) -> String {
     session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
 }
 
-/// Screenshot fields Bridge writes itself. A secret that happens to appear in
-/// the screenshot path must not turn it into a file that cannot be opened.
 const BRIDGE_SCREENSHOT_FIELDS: [&str; 2] = ["path", "hint"];
 
-/// Scrub a screenshot reply except the fields Bridge wrote. Everything else
-/// (`url`, `title`, and any field added later) is page-derived and scrubbed by
-/// default, so a new field cannot leak a session value unnoticed.
 fn scrub_screenshot_reply(guard: &GuardState, shot: &mut Value) {
     match shot.as_object_mut() {
         Some(fields) => fields
@@ -830,7 +768,6 @@ fn scrub_screenshot_reply(guard: &GuardState, shot: &mut Value) {
     }
 }
 
-/// CDP modifier bits for "shift+ctrl" style lists.
 fn modifier_bits(list: &str) -> Result<i64, String> {
     let mut bits = 0;
     for name in list.split(['+', ',', ' ']).filter(|name| !name.is_empty()) {
@@ -845,8 +782,6 @@ fn modifier_bits(list: &str) -> Result<i64, String> {
     Ok(bits)
 }
 
-/// One key or chord ("Enter", "a", "cmd+a", "shift+Tab") as a CDP key event,
-/// plus the editing commands macOS needs for shortcut chords.
 fn key_event(combo: &str) -> Result<(Value, Vec<&'static str>), String> {
     let (modifier_list, key) = match combo.rsplit_once('+') {
         Some((mods, key)) if !key.is_empty() => (mods, key),
@@ -896,9 +831,6 @@ fn key_event(combo: &str) -> Result<(Value, Vec<&'static str>), String> {
     Ok((event, commands))
 }
 
-/// A compact, ref-addressed outline of the page: every visible interactive
-/// element (and, unless filter=interactive, headings and text) with its
-/// centre point in CSS pixels. Refs stay stable across calls on one document.
 const READ_PAGE_JS: &str = r#"({filter}) => {
   const interactive = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=slider],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
   const textual = 'h1,h2,h3,h4,h5,h6,p,li,label,td,th,figcaption,blockquote,pre,img[alt]';
@@ -948,7 +880,6 @@ const PAUSED_MESSAGE: &str = "The person controls the browser; all agent page ac
 pub(crate) const GOOGLE_SIGNIN_MESSAGE: &str = "Google rejected this browser for sign-in. Use Take over to sign in, then choose Hand back. If Google still refuses, sign in in normal Chrome and approve a fresh browser request with google.com explicitly included.";
 pub(crate) const GOOGLE_SIGNIN_REJECTED_JS: &str = r#"(host, text) => host === 'accounts.google.com' && /this browser or app may not be secure/i.test(text.replace(/\s+/g, ' '))"#;
 
-/// Scroll a ref into view and return its centre, or null when it is gone.
 const REF_POINT_JS: &str = r#"(ref) => {
   const el = document.querySelector(`[data-bridge-ref="${CSS.escape(ref)}"]`);
   if (!el) return null;
@@ -964,7 +895,6 @@ const FOCUS_JS: &str = r#"(ref) => {
   return { focused: ref };
 }"#;
 
-/// Set a field's value the way a person would, so frameworks see the change.
 const FORM_INPUT_JS: &str = r#"({ref, value}) => {
   const el = document.querySelector(`[data-bridge-ref="${CSS.escape(ref)}"]`);
   if (!el) throw new Error(`unknown ref ${ref}; call read_page again`);

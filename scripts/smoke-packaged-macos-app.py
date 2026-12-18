@@ -19,7 +19,6 @@ import time
 from dataclasses import dataclass
 from typing import Mapping
 
-
 APP_STARTED = re.compile(r"bridge: started bridged \(pid (\d+)\)")
 DESKTOP_STARTED = re.compile(r"bridge: starting Bridge .* pid=(\d+) executable=")
 APP_ATTACHED = "bridge: attached to bridged (desktop runs as a daemon client)"
@@ -32,9 +31,6 @@ DAEMON_SERVING = "bridged: serving "
 DAEMON_SHUTDOWN_COMPLETE = "bridged: graceful shutdown complete"
 TOKEN = re.compile(r"^[0-9a-fA-F]{64}$")
 
-# Locale and the macOS user-encoding hint are the only host settings worth
-# retaining. Starting from an allowlist prevents future provider/config/agent
-# variables from silently turning this credential-free test into a live one.
 PASSTHROUGH_ENVIRONMENT = {
     "LANG",
     "LC_ALL",
@@ -44,10 +40,8 @@ PASSTHROUGH_ENVIRONMENT = {
     "__CF_USER_TEXT_ENCODING",
 }
 
-
 class SmokeFailure(RuntimeError):
     """A packaged-app acceptance condition was not met."""
-
 
 @dataclass(frozen=True)
 class Bundle:
@@ -57,12 +51,10 @@ class Bundle:
     identifier: str
     version: str
 
-
 def _executable(path: pathlib.Path, label: str) -> pathlib.Path:
     if not path.is_file() or not os.access(path, os.X_OK):
         raise SmokeFailure(f"{label} is missing or not executable: {path}")
     return path
-
 
 def load_bundle(app: pathlib.Path) -> Bundle:
     app = app.resolve()
@@ -93,7 +85,6 @@ def load_bundle(app: pathlib.Path) -> Bundle:
         version=version,
     )
 
-
 def smoke_environment(
     original: Mapping[str, str],
     home: pathlib.Path,
@@ -119,23 +110,19 @@ def smoke_environment(
     )
     return environment
 
-
 def read_text(path: pathlib.Path) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return ""
 
-
 def daemon_pid(app_log: str) -> int | None:
     match = APP_STARTED.search(app_log)
     return int(match.group(1)) if match else None
 
-
 def desktop_pid(app_log: str) -> int | None:
     match = DESKTOP_STARTED.search(app_log)
     return int(match.group(1)) if match else None
-
 
 def launch_services_command(
     bundle: Bundle,
@@ -156,13 +143,10 @@ def launch_services_command(
         "--stderr",
         str(stderr_path),
     ]
-    # `open` inherits this same allowlisted environment, and explicit --env
-    # entries make the launched application's environment deterministic too.
     for name, value in sorted(environment.items()):
         command.extend(("--env", f"{name}={value}"))
     command.extend(("-a", str(bundle.app)))
     return command
-
 
 def executable_process_ids(listing: str, executable: pathlib.Path) -> set[int]:
     """Select only processes whose command is the exact packaged executable."""
@@ -176,7 +160,6 @@ def executable_process_ids(listing: str, executable: pathlib.Path) -> set[int]:
         if command == target or command.startswith(f"{target} "):
             matches.add(int(fields[0]))
     return matches
-
 
 def running_executable_process_ids(executable: pathlib.Path) -> set[int] | None:
     """Best-effort exact-path inventory used only for failed-launch cleanup."""
@@ -196,7 +179,6 @@ def running_executable_process_ids(executable: pathlib.Path) -> set[int] | None:
         return None
     return executable_process_ids(result.stdout, executable)
 
-
 def process_exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -206,13 +188,11 @@ def process_exists(pid: int) -> bool:
     except PermissionError:
         return True
 
-
 def wait_for_process_exit(pid: int, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while process_exists(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     return not process_exists(pid)
-
 
 def terminate_processes(pids: set[int], timeout: float = 5) -> None:
     targets = {pid for pid in pids if pid > 1 and pid != os.getpid() and process_exists(pid)}
@@ -232,12 +212,9 @@ def terminate_processes(pids: set[int], timeout: float = 5) -> None:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-    # These LaunchServices-owned processes are not our children, so polling for
-    # disappearance is the available equivalent of reaping after SIGKILL.
     kill_deadline = time.monotonic() + min(timeout, 1)
     while any(process_exists(pid) for pid in targets) and time.monotonic() < kill_deadline:
         time.sleep(0.05)
-
 
 def owner_lease_is_free(path: pathlib.Path) -> bool:
     if not path.is_file():
@@ -253,7 +230,6 @@ def owner_lease_is_free(path: pathlib.Path) -> bool:
             except OSError:
                 pass
     return True
-
 
 def validate_runtime_evidence(
     bundle: Bundle,
@@ -306,7 +282,6 @@ def validate_runtime_evidence(
         raise SmokeFailure("daemon ownership lease was not released after app shutdown")
     return pid
 
-
 def print_logs(
     app_log_path: pathlib.Path,
     daemon_log_path: pathlib.Path,
@@ -323,15 +298,12 @@ def print_logs(
         print(f"--- {label} log ({path}) ---", file=sys.stderr)
         print(contents[-64 * 1024 :] if contents else "<missing or empty>", file=sys.stderr)
 
-
 def force_cleanup(
     launcher: subprocess.Popen[bytes] | None,
     bundle: Bundle,
     preexisting_app_pids: set[int] | None,
     app_log_path: pathlib.Path,
 ) -> None:
-    # Stop and reap `open -W` before taking the final process inventory. If it
-    # were still running, LaunchServices could create the app after our scan.
     if launcher is not None and launcher.poll() is None:
         launcher.terminate()
         try:
@@ -350,8 +322,6 @@ def force_cleanup(
         app_pids.update(current_app_pids - preexisting_app_pids)
     terminate_processes(app_pids)
 
-    # The app may have emitted its daemon PID while cleanup was terminating it,
-    # so refresh once more before targeting the daemon process group.
     app_log = read_text(app_log_path)
     pid = daemon_pid(app_log)
     if pid is None or not process_exists(pid):
@@ -367,7 +337,6 @@ def force_cleanup(
         except ProcessLookupError:
             pass
         wait_for_process_exit(pid, 5)
-
 
 def run(app: pathlib.Path, timeout: float) -> None:
     if sys.platform != "darwin":
@@ -428,7 +397,6 @@ def run(app: pathlib.Path, timeout: float) -> None:
             force_cleanup(launcher, bundle, preexisting_app_pids, app_log_path)
         shutil.rmtree(scratch, ignore_errors=True)
 
-
 def main(argv: list[str] | None = None) -> int:
     root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
@@ -447,7 +415,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"smoke-packaged-macos-app: {error}", file=sys.stderr)
         return 1
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

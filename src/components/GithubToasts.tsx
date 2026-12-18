@@ -7,11 +7,6 @@ import { ToastCard, ToastGroup, ToastOverflow, TOASTS_SHOWN } from "./ToastCard"
 import { useLook } from "@/components/ui/look";
 import { Button } from "@/components/ui/button";
 
-// The CI-finished notification stack. One card per terminal rollup, dedup'd
-// upstream by `ciToastKey`; the card body deep-links to the PR, the X only
-// dismisses. Auto-dismissal is slow on purpose — a CI verdict is worth a
-// glance, not a chase.
-
 export const CI_TOAST_TTL_MS = 15_000;
 
 export type CiToast = { key: string; payload: GithubCiFinishedPayload };
@@ -33,8 +28,6 @@ function CiCard({ toast, onOpen, onDismiss }: { toast: CiToast; onOpen: (toast: 
   />;
 }
 
-/** A review job that needs the person or is done. `firedAt` restarts the
- *  card's timer when the same notice comes again (a second failed post). */
 export type ReviewToast = ReviewNotice & { job: ReviewJob; firedAt?: number };
 
 function ReviewCard({ toast, onOpen, onDismiss }: { toast: ReviewToast; onOpen: (toast: ReviewToast) => void; onDismiss: (key: string) => void }) {
@@ -56,13 +49,10 @@ function ReviewCard({ toast, onOpen, onDismiss }: { toast: ReviewToast; onOpen: 
 
 export function GithubToasts({ toasts, reviewToasts = [], hint, onOpen, onOpenReview, onDismiss, onDismissHint }: {
   toasts: CiToast[];
-  /** Review jobs that drafted, posted or failed. */
   reviewToasts?: ReviewToast[];
-  /** The jump-to-diff fallback line ("branch isn’t checked out here"). */
   hint?: string;
   onOpen: (toast: CiToast) => void;
   onOpenReview?: (toast: ReviewToast) => void;
-  /** Dismisses a CI or a review card by key. */
   onDismiss: (key: string) => void;
   onDismissHint: () => void;
 }) {

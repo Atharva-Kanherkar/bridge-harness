@@ -16,12 +16,6 @@ import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { SessionTimelineScreen } from "./SessionTimelineScreen";
 
-/**
- * The sessions explorer (#1432): every session in the caller's scope, with
- * filters and sorts the server applies, and prompt search from Prompts up.
- * `/{org_id}/sessions/{session_id}?person={person_id}` opens one session's
- * timeline. A member sees only their own sessions.
- */
 export function SessionsScreen(props: ScreenProps) {
   const raw = usePath().split("/")[3];
   let sessionId: string | null = null;
@@ -106,7 +100,6 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
     };
   }, [api, org.id, query, key]);
 
-  // What the filters offer: people and teams in scope for those who see others, and repositories with work.
   useEffect(() => {
     let live = true;
     const quiet = () => undefined;
@@ -276,7 +269,6 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
   );
 }
 
-/** What the organization's level leaves out, said once above the list. */
 function LevelLine({ level, orgId, admin }: { level: TelemetryLevel; orgId: string; admin: boolean }) {
   if (level >= 3) return null;
   const words =
@@ -317,7 +309,6 @@ function SessionsTable({ rows, orgId, names, level }: { rows: SessionListRow[]; 
       <tbody className="divide-y divide-border">
         {rows.map((row) => (
           <tr key={`${row.person_id}:${row.session_id}`} data-session={row.session_id}>
-            {/* Second lines keep twelve figures inside the page: where the session ran, and the person's teams. */}
             <td className={TEXT_CELL}>
               <AppLink href={sessionHref(orgId, row.session_id, row.person_id)} className="font-medium tabular-nums">
                 {startedLabel(row.started_at)}
@@ -356,7 +347,6 @@ function SessionsTable({ rows, orgId, names, level }: { rows: SessionListRow[]; 
   );
 }
 
-/** Matched words marked as text, never as markup. */
 export function Snippet({ parts }: { parts: { text: string; match: boolean }[] }) {
   return (
     <span className="whitespace-pre-wrap">
@@ -373,10 +363,6 @@ export function Snippet({ parts }: { parts: { text: string; match: boolean }[] }
   );
 }
 
-/**
- * Search prompt text at Prompts and above. Every search, every page of it, is
- * a row in the audit log, so it runs only when someone presses Search.
- */
 function PromptSearchBox({
   api,
   orgId,

@@ -1,39 +1,11 @@
-//! Conductor's workspaces into Bridge (#1057), adopted in place through
-//! [`crate::import_worktrees`]. Conductor's chats are Claude Code and Codex
-//! sessions; they come over with those imports and land under the adopted
-//! workspace by its folder.
-//!
-//! Built from Conductor 0.97.0's installed bundle, the structure of its
-//! database and the rollback SQL it keeps for 98 of its 178 migrations
-//! (fixtures: `testing/fixtures/import/conductor/`), its bundled agent guide,
-//! and its public docs.
-//!
-//! - **Path A** always runs. The workspaces are the git worktrees under
-//!   `~/conductor/workspaces/<repo>/`, and under `<repo>/.conductor/` for the
-//!   repositories it knows. Each is named by its folder.
-//! - **Path B** runs when `conductor.db` is a version Bridge reads: from the
-//!   oldest to the newest checked, or newer with every column of
-//!   [`NEWEST_READS`]. It reads names, archived state and scripts from
-//!   Conductor's database, opened read-only. Only named columns of
-//!   [`ALLOWED_TABLES`] are queried, never `env_vars`, `settings` or a
-//!   message table. Any other version, or a database that cannot be read,
-//!   falls back to Path A with a note.
-
 use crate::import_worktrees::{self, Candidate, Scripts};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// The import id the Import page and the job use.
 pub const PROVIDER: &str = "conductor";
-/// The `_sqlx_migrations` versions Bridge reads. 80 is the oldest
-/// Conductor's rollbacks rebuild; 181 is Conductor 0.97.0, the newest Bridge
-/// was checked against. A newer database is read while it has all of
-/// [`NEWEST_READS`].
 pub const MIGRATIONS: Versions = Versions { oldest: 80, newest_checked: 181 };
 
-/// Every column Bridge reads at [`MIGRATIONS`]`.newest_checked` (the
-/// project era: workspaces name a project, not a repository).
 pub const NEWEST_READS: Reads = &[
     ("_sqlx_migrations", &["version", "success"]),
     ("repos", &["id", "name", "root_path", "storage_version", "setup_script", "run_script", "run_script_mode", "archive_script"]),
@@ -46,7 +18,6 @@ pub const NEWEST_READS: Reads = &[
     ("sessions", &["workspace_id", "agent_type"]),
 ];
 
-/// The only tables Bridge reads from Conductor's database.
 pub const ALLOWED_TABLES: &[&str] = &[
     "_sqlx_migrations",
     "repos",
@@ -57,7 +28,6 @@ pub const ALLOWED_TABLES: &[&str] = &[
     "sessions",
 ];
 
-/// Tables that hold secrets, settings or chat content. Never read.
 pub const DENIED_TABLES: &[&str] = &[
     "env_vars",
     "settings",
@@ -73,15 +43,11 @@ pub const DENIED_TABLES: &[&str] = &[
     "favorite_models",
 ];
 
-/// Where Conductor keeps things for a home folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     pub home: PathBuf,
-    /// `~/Library/Application Support/com.conductor.app/conductor.db`.
     pub store: PathBuf,
-    /// Where workspaces go by default (storage version 3).
     pub workspaces_root: PathBuf,
-    /// Clones Conductor made; main checkouts, not workspaces.
     pub repos_root: PathBuf,
 }
 
@@ -95,13 +61,11 @@ impl Paths {
         }
     }
 
-    /// Conductor has been used on this Mac.
     pub fn installed(&self) -> bool {
         self.store.is_file() || self.workspaces_root.is_dir()
     }
 }
 
-/// A repository Conductor knows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Repo {
     pub id: String,
@@ -111,7 +75,6 @@ pub struct Repo {
     pub scripts: Scripts,
 }
 
-/// One repository's checkout in a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkout {
     pub repo_id: String,
@@ -119,11 +82,8 @@ pub struct Checkout {
     pub position: i64,
 }
 
-/// A workspace row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Workspace {
-    /// `local_id`, else `id`; the other is kept too, since tables that point at
-    /// a workspace use one or the other.
     pub keys: Vec<String>,
     pub repo_id: Option<String>,
     pub project_id: Option<String>,
@@ -135,13 +95,11 @@ pub struct Workspace {
     pub checkouts: Vec<Checkout>,
 }
 
-/// What Bridge read from `conductor.db`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Store {
     pub version: i64,
     pub repos: BTreeMap<String, Repo>,
     pub workspaces: Vec<Workspace>,
-    /// Chats Conductor ran, by agent (`claude`, `codex`, ...).
     pub chats: BTreeMap<String, u64>,
 }
 
@@ -151,32 +109,22 @@ use crate::import_sqlite::{int, missing_reason, text, Allowed, Cell, Gate, Reads
 
 const ALLOWED: Allowed = Allowed { tool: "Conductor", tables: ALLOWED_TABLES };
 
-/// Open `conductor.db` without writing anything next to it (see
-/// [`crate::import_sqlite::open`]).
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     crate::import_sqlite::open(path)
 }
 
-/// A table's columns, for an allowed table only.
 fn columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     ALLOWED.columns(conn, table)
 }
 
-/// Rows of an allowed table, as the wanted columns that exist; a missing
-/// column reads as `None`.
 fn select(conn: &Connection, table: &str, wanted: &[&str]) -> rusqlite::Result<Vec<HashMap<String, Cell>>> {
     ALLOWED.select(conn, table, wanted)
 }
 
-/// Why Bridge did not read Conductor's database, for the person.
 fn closed(reason: impl Into<String>) -> String {
     reason.into()
 }
 
-/// Read `conductor.db`, or say why not. Fails closed: a version older than
-/// [`MIGRATIONS`], a missing column Bridge needs (for a version newer than
-/// the newest checked: any column of [`NEWEST_READS`]), or any read error
-/// returns the reason instead of a partial store.
 pub fn read(path: &Path) -> Result<Store, String> {
     let conn = open(path).map_err(|error| closed(format!("Bridge could not open Conductor's database: {error}")))?;
     read_from(&conn)
@@ -225,7 +173,6 @@ fn read_from(conn: &Connection) -> Result<Store, String> {
             },
         );
     }
-    // A project's repositories, first by position (migration 179 on).
     let mut project_repos: HashMap<String, Vec<(i64, String)>> = HashMap::new();
     if project_era {
         for row in select(conn, "project_repositories", &["project_id", "repository_id", "position"]).map_err(fail)? {
@@ -252,8 +199,6 @@ fn read_from(conn: &Connection) -> Result<Store, String> {
             continue;
         }
         let state = text(&row, "state").unwrap_or_default();
-        // `state` says it since the flag was retired; older rows set only the
-        // flag. Either one is enough.
         let archived = matches!(state.trim(), "archived" | "deleted")
             || int(&row, "DEPRECATED_archived").is_some_and(|flag| flag != 0);
         let project_id = text(&row, "project_id");
@@ -283,12 +228,6 @@ fn read_from(conn: &Connection) -> Result<Store, String> {
     Ok(store)
 }
 
-/// Where Conductor puts a workspace's folder, by its own rule:
-/// - storage 1: `<root>/<directory>`;
-/// - storage 2: `<root>/.conductor/<directory>`;
-/// - storage 3: `<workspaces root>/<repo name>/<directory>`.
-///
-/// A directory of `.` is the repository itself, not a workspace.
 pub fn workspace_folder(repo: &Repo, directory: &str, workspaces_root: &Path) -> Option<PathBuf> {
     let directory = directory.trim();
     if directory.is_empty() || directory == "." || directory.contains('/') || directory == ".." {
@@ -301,14 +240,10 @@ pub fn workspace_folder(repo: &Repo, directory: &str, workspaces_root: &Path) ->
     })
 }
 
-/// Everything found for Conductor: the workspaces to adopt, and what was
-/// read about them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Discovery {
     pub candidates: Vec<Candidate>,
-    /// Why Conductor's database was not used, when it was not.
     pub note: Option<String>,
-    /// Chats Conductor ran, by agent, when its database was read.
     pub chats: BTreeMap<String, u64>,
     pub repos: usize,
 }
@@ -318,7 +253,6 @@ fn candidate(path: PathBuf, title: Option<String>, archived: bool, source_ref: S
     Candidate { tool: PROVIDER, path, name, title, archived, source_ref, scripts }
 }
 
-/// The candidates from Conductor's database.
 pub fn from_store(store: &Store, paths: &Paths) -> Vec<Candidate> {
     let mut out = Vec::new();
     for workspace in &store.workspaces {
@@ -338,12 +272,7 @@ pub fn from_store(store: &Store, paths: &Paths) -> Vec<Candidate> {
                 .clone()
                 .or_else(|| (index == 0).then(|| workspace.path.clone()).flatten())
                 .or_else(|| workspace_folder(repo, &workspace.directory, &paths.workspaces_root));
-            // Conductor writes absolute paths; anything else would resolve
-            // against Bridge's own working folder. Tool-owned cloud/sync paths
-            // are skipped.
             let Some(path) = path.filter(|path| path.is_absolute() && !import_worktrees::is_skipped_tool_path(&paths.home, path)) else { continue };
-            // One Bridge workspace per folder: a multi-repo workspace's other
-            // checkouts are named for their repository.
             let title = match (&workspace.name, index > 0) {
                 (Some(name), true) => Some(format!("{name} ({})", repo.name)),
                 (None, true) => Some(format!("{} ({})", workspace.directory, repo.name)),
@@ -367,8 +296,6 @@ fn subdirs(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The workspace folders on disk (Path A): `<workspaces root>/<repo>/<dir>`,
-/// and `<root>/.conductor/<dir>` for each repository root Conductor knows.
 pub fn on_disk(paths: &Paths, repo_roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = subdirs(&paths.workspaces_root).iter().flat_map(|repo| subdirs(repo)).collect();
     let mut roots: Vec<PathBuf> = repo_roots.to_vec();
@@ -381,9 +308,6 @@ pub fn on_disk(paths: &Paths, repo_roots: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// Every Conductor workspace to adopt, from its database when Bridge can read
-/// it and from the folders on disk always. A folder in both is the
-/// database's (it has the name).
 pub fn discover(paths: &Paths) -> Discovery {
     let mut discovery = Discovery::default();
     let store = if paths.store.is_file() { Some(read(&paths.store)) } else { None };

@@ -10,12 +10,6 @@ import type { Seat, SeatCursor, SeatInput } from "./seat-cost";
 import { decodeCursor, encodeCursor, parseRange } from "./telemetry-read";
 import { queryInt, readBody, readJson, strictObject, strictQuery } from "./validate";
 
-/**
- * The seat ledger's routes (#1431): org owners and org admins only, everyone
- * else a 404, as for the audit log. Every write is an `audit_events` row.
- * The ledger lives in the organization's telemetry store.
- */
-
 const SEAT_ID = /^seat_[0-9a-f]{32}$/;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const STATUSES = ["open", "ended", "all"] as const;
@@ -54,7 +48,6 @@ interface Member {
   name: string | null;
 }
 
-/** The organization's members now. */
 async function membersOf(db: D1Database, orgOwnerId: string): Promise<Member[]> {
   const rows = await db
     .prepare(
@@ -66,7 +59,6 @@ async function membersOf(db: D1Database, orgOwnerId: string): Promise<Member[]> 
   return rows.results;
 }
 
-/** Whether `personId` is currently a member of the organization. */
 export async function isMember(db: D1Database, orgOwnerId: string, personId: string): Promise<boolean> {
   const row = await db
     .prepare("SELECT 1 AS ok FROM memberships WHERE owner_id = ?1 AND person_id = ?2 LIMIT 1")
@@ -75,7 +67,6 @@ export async function isMember(db: D1Database, orgOwnerId: string, personId: str
   return row !== null;
 }
 
-/** Names and emails for `ids`, members or not: a seat outlives its person's membership. */
 async function namesOf(db: D1Database, ids: string[]): Promise<Map<string, { name: string | null; email: string | null }>> {
   if (ids.length === 0) return new Map();
   const rows = await db
@@ -95,7 +86,6 @@ async function audit(ctx: Context, orgOwnerId: string, action: "seat.create" | "
   ).run();
 }
 
-/** What an audit row says about a seat. */
 const seatDetail = (seat: Seat) => ({
   seat_id: seat.seat_id,
   person_id: seat.person_id,
@@ -128,14 +118,12 @@ function seatPath(ctx: Context): string {
   return seatId;
 }
 
-/** A day from a body field, defaulting to today. */
 function dayField(value: unknown, field: string, day: string): string {
   if (value === undefined || value === null) return day;
   if (!isDay(value) || !dayInReach(value, day)) throw badRequest(`body.${field}: a day as YYYY-MM-DD, from 2000-01-01 to a year from today`);
   return value;
 }
 
-/** GET /v1/organizations/:org_id/seats?status&limit&cursor */
 export async function listSeatsHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await seatStore(ctx);
   const query = strictQuery(ctx.url, ["status", "limit", "cursor"]);
@@ -168,7 +156,6 @@ const CREATE_KEYS = [
   "note",
 ];
 
-/** POST /v1/organizations/:org_id/seats */
 export async function createSeatHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await seatStore(ctx);
   strictQuery(ctx.url, []);
@@ -186,7 +173,6 @@ export async function createSeatHandler(ctx: Context): Promise<Response> {
   return json(201, { seat });
 }
 
-/** POST /v1/organizations/:org_id/seats/:seat_id:end */
 export async function endSeatHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await seatStore(ctx);
   strictQuery(ctx.url, []);
@@ -201,7 +187,6 @@ export async function endSeatHandler(ctx: Context): Promise<Response> {
 
 const CHANGE_KEYS = ["on", "plan", "plan_label", "monthly_microusd", "billing_source", "payment_ref", "approved_by", "note"];
 
-/** POST /v1/organizations/:org_id/seats/:seat_id:change */
 export async function changeSeatHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await seatStore(ctx);
   strictQuery(ctx.url, []);
@@ -209,7 +194,6 @@ export async function changeSeatHandler(ctx: Context): Promise<Response> {
   const body = strictObject(await readJson(ctx.request, MAX_SEAT_JSON_BYTES), CHANGE_KEYS, "body");
   const day = today(ctx);
   const on = dayField(body.on, "on", day);
-  // The harness decides which plans fit, so read it from the seat being changed.
   const seat = answered(await store.seat(orgId, seatId));
   if (seat === null) throw notFound();
   const { harness: _harness, started_on: _started, ...change } = fieldsOrThrow({ ...body, harness: seat.harness, started_on: on }, day);
@@ -219,7 +203,6 @@ export async function changeSeatHandler(ctx: Context): Promise<Response> {
   return json(200, result);
 }
 
-/** One import row as the preview shows it. */
 interface ImportRow {
   row: number;
   email: string;
@@ -229,11 +212,6 @@ interface ImportRow {
   errors: string[];
 }
 
-/**
- * POST /v1/organizations/:org_id/seats:import[?dry_run=1], a `text/csv`
- * body. Every row is checked; one bad row stores nothing and the answer names
- * every bad row. A clean file opens every seat in one transaction.
- */
 export async function importSeatsHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await seatStore(ctx);
   const query = strictQuery(ctx.url, ["dry_run"]);
@@ -316,7 +294,6 @@ export async function importSeatsHandler(ctx: Context): Promise<Response> {
   return json(201, { imported: result.seats.length, seats: result.seats });
 }
 
-/** GET /v1/organizations/:org_id/seats/detected */
 export async function detectedSeatsHandler(ctx: Context): Promise<Response> {
   const { access, orgId, store } = await seatStore(ctx);
   strictQuery(ctx.url, []);
@@ -328,11 +305,6 @@ export async function detectedSeatsHandler(ctx: Context): Promise<Response> {
   });
 }
 
-/** GET /v1/organizations/:org_id/seats/cost?from&to */
-/**
- * Seat ROI (Team Dashboard 17): each open seat's verdict over the last 30 days, the monthly impact of acting on
- * it, and its value multiple at list API prices. Org owners and admins only, like the rest of the seat ledger.
- */
 export async function seatRoiHandler(ctx: Context): Promise<Response> {
   const { orgId, store } = await seatStore(ctx);
   strictQuery(ctx.url, []);

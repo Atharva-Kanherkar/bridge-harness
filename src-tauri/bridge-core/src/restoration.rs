@@ -8,37 +8,17 @@ use crate::{
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
-/// The smallest restoration context a cold start will inject, whatever the
-/// window: the old fixed cap, kept as the floor so a tiny or unknown window
-/// never carries less than before.
 pub const MIN_RESTORATION_BUDGET_BYTES: usize = 8_000;
-/// The largest restoration context, sized under
-/// [`crate::prompt_compiler::MAX_VARIABLE_SUFFIX_BYTES`] (128 KiB) with room for
-/// the other variable sections — the memory packet is capped at 4k chars and
-/// the session capabilities are a paragraph — so a full budget can never make
-/// the compiler reject the launch.
 pub const MAX_RESTORATION_BUDGET_BYTES: usize = 96 * 1024;
-/// The share of the incoming model's window the carried conversation may take.
 const RESTORATION_WINDOW_DIVISOR: i64 = 8;
 const BYTES_PER_TOKEN_ESTIMATE: i64 = 4;
-/// The share of the tail budget one entry may take before it is clipped: a
-/// pasted file or a log dump is one turn, and one turn must not be the whole
-/// carried conversation.
 const RESTORATION_ENTRY_DIVISOR: usize = 6;
-/// The smallest per-entry allowance, so a tiny budget still carries a whole
-/// ordinary turn rather than a fragment of one.
 pub const MIN_RESTORATION_ENTRY_BYTES: usize = 2_000;
 
-/// How many bytes of one entry's text a cold start keeps verbatim under a
-/// given tail budget. What is over the allowance is cut from the middle, so
-/// the entry's opening and its most recent words both survive.
 pub fn restoration_entry_bytes(budget: usize) -> usize {
     (budget / RESTORATION_ENTRY_DIVISOR).max(MIN_RESTORATION_ENTRY_BYTES)
 }
 
-/// How many bytes of stored conversation a cold start may inject for a model
-/// with this context window: one eighth of the window at four bytes per token,
-/// clamped to `[MIN_RESTORATION_BUDGET_BYTES, MAX_RESTORATION_BUDGET_BYTES]`.
 pub fn restoration_budget_bytes(context_window_tokens: i64) -> usize {
     let bytes = (context_window_tokens.max(0) / RESTORATION_WINDOW_DIVISOR)
         .saturating_mul(BYTES_PER_TOKEN_ESTIMATE);
@@ -47,9 +27,6 @@ pub fn restoration_budget_bytes(context_window_tokens: i64) -> usize {
         .clamp(MIN_RESTORATION_BUDGET_BYTES, MAX_RESTORATION_BUDGET_BYTES)
 }
 
-/// The context window of the model a session is (now) served by, read from
-/// its own row. After a switch commits, that is the incoming model — exactly
-/// the one whose window should size what the cold start injects.
 pub fn session_context_window_tokens(
     db: &Connection,
     session_id: &str,
@@ -69,12 +46,7 @@ pub fn session_context_window_tokens(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestorationPlan {
     Hot,
-    /// Resume the stored provider thread in place.
     Native,
-    /// Fork the stored provider thread into a NEW thread before the first
-    /// turn — a Codex-native side chat: the fork reads the source thread's
-    /// full history and every aside write lands on the fork, so the source
-    /// conversation is never appended to.
     NativeFork,
     CheckpointRestored,
     Fresh,
@@ -95,15 +67,6 @@ pub fn fallback_after_failure(
     }
 }
 
-/// Decide how a cold start restores context.
-///
-/// `head_says_fork` is the persisted aside instruction (`native_fork` head
-/// mode), independent of whether the adapter can actually fork — that gate is
-/// the ladder's job. The stored thread id of a fork-headed session belongs to
-/// the SOURCE conversation, so plain native resume is forbidden for it in
-/// every branch: resuming would continue the parent conversation, the one
-/// write a side chat must never make. The fork-honoring arm forks; every
-/// other arm projects the stored brief or starts fresh.
 pub fn select_plan(
     process_is_hot: bool,
     provider_session_id: Option<&str>,
@@ -121,9 +84,6 @@ pub fn select_plan(
     {
         RestorationPlan::NativeFork
     } else if head_says_fork {
-        // A fork instruction that cannot be honored (no thread yet — e.g. a
-        // model switch cleared it — or an adapter without the fork verb) must
-        // still never resume whatever id is stored: that id is the parent's.
         if has_stored_context {
             RestorationPlan::CheckpointRestored
         } else {
@@ -138,15 +98,8 @@ pub fn select_plan(
     }
 }
 
-/// What heads a cold start's handoff text: the newest valid compaction
-/// boundary, else the newest checkpoint on the branch.
-///
-/// A model switch's summary is a checkpoint, not a boundary, so it heads the
-/// text without cutting the tail: everything older stays eligible under the
-/// budget. Decisions and open work ride with either source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffHeader {
-    /// `compaction` or `checkpoint`: the line's label in the handoff text.
     pub label: &'static str,
     pub summary: String,
     pub decisions: Vec<String>,
@@ -199,9 +152,6 @@ pub fn handoff_header(
     })
 }
 
-/// The stored history a cold start injects when no native thread can be
-/// resumed, sized by the session's own (incoming) model. See
-/// [`checkpoint_context_with_window`].
 pub fn checkpoint_context(
     db: &Connection,
     session_id: &str,
@@ -210,20 +160,6 @@ pub fn checkpoint_context(
     checkpoint_context_with_window(db, session_id, window)
 }
 
-/// Project the active branch into labelled restoration text for a model with
-/// `context_window_tokens` of room.
-///
-/// The header ([`handoff_header`]: the newest valid compaction, else the newest
-/// checkpoint) is never dropped. Below it, the conversation
-/// tail is walked newest-first and kept verbatim, whole entries only, until
-/// [`restoration_budget_bytes`] is spent; if even the newest entry alone does
-/// not fit, its head is trimmed so the most recent words survive. The former
-/// fixed twelve-line stop and 8 000-byte cut were the "new model forgot
-/// everything" experience: a 40-turn conversation arrived as a paragraph.
-///
-/// One entry is allowed [`restoration_entry_bytes`] of that budget. Without
-/// the allowance a single pasted file spent the whole tail, and the model
-/// inherited the paste and none of the thirty turns that discussed it.
 pub fn checkpoint_context_with_window(
     db: &Connection,
     session_id: &str,
@@ -232,18 +168,12 @@ pub fn checkpoint_context_with_window(
     Ok(restoration_handoff(db, session_id, context_window_tokens)?.map(|handoff| handoff.text))
 }
 
-/// The handoff a cold start would inject, with what it is made of: the header
-/// and how many of the branch's conversation entries fit the budget. The
-/// switch notice reads this so it can say what the new model actually gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestorationHandoff {
     pub text: String,
     pub header: Option<HandoffHeader>,
-    /// Conversation entries carried in the tail.
     pub carried_entries: usize,
-    /// Conversation entries the projection held, carried or not.
     pub eligible_entries: usize,
-    /// What Bridge wrote itself from the branch, with no model.
     pub facts: crate::handoff_facts::HandoffFacts,
 }
 
@@ -265,27 +195,14 @@ pub fn restoration_handoff(
         for decision in &source.decisions {
             header.push(format!("decision: {decision}"));
         }
-        // What was unfinished at the boundary. Carried under the decisions so
-        // the budget trim, which cuts the header's end, drops it before it
-        // drops the summary or the earliest decisions.
         for open in &source.open_work {
             header.push(format!("still open: {open}"));
         }
     }
-    // Reserve the header's room first, and bound the header itself: checkpoint
-    // fields have no length limit, and the compiler's ceiling must hold even
-    // for a pathological summary. Cutting the header's *end* keeps the summary
-    // line and the earliest decisions — the front is what carries meaning.
     let header = bound_header(header, MAX_RESTORATION_BUDGET_BYTES);
     let header_bytes = header.iter().map(|line| line.len() + 1).sum::<usize>();
-    // Bare checkpoints never render as conversation, so the header's own
-    // checkpoint is not repeated below it.
     let entries = projection.render_entries.iter().collect::<Vec<_>>();
     let eligible_entries = entries.iter().filter(|entry| entry_text(entry).is_some()).count();
-    // Bridge's own facts follow the model's summary, and never wait on one.
-    // Their widest form (the first ask, and a pointer with the largest numbers
-    // it can hold) is reserved before the tail is cut, so whatever the tail
-    // turns out to carry, the final block fits the room it was given.
     let facts = crate::handoff_facts::collect(&branch);
     let reads_history = crate::history_tools::reads_own_history(db, session_id);
     let past_newest = branch.iter().map(|entry| entry.sequence).max().unwrap_or(0).saturating_add(1);
@@ -308,8 +225,6 @@ pub fn restoration_handoff(
         .as_ref()
         .is_some_and(|(sequence, _)| tail.oldest_sequence.is_some_and(|oldest| oldest <= *sequence));
     let older = eligible_entries.saturating_sub(tail.messages);
-    // Where the rest is: older messages when the tail left some out, else the
-    // tool output no handoff carries. The wider of the two was reserved.
     let earlier = if !reads_history {
         None
     } else if older > 0 {
@@ -325,8 +240,6 @@ pub fn restoration_handoff(
     let mut lines = header;
     lines.extend(facts_lines);
     lines.extend(tail.lines);
-    // By construction: header ≤ MAX, facts ≤ MAX − header, and
-    // tail ≤ budget − header − facts.
     let context = lines.join("\n");
     Ok(Some(RestorationHandoff {
         text: format!(
@@ -339,7 +252,6 @@ pub fn restoration_handoff(
     }))
 }
 
-/// The text a handoff carries for one forest entry, if it carries any.
 pub(crate) fn entry_text(entry: &crate::model::SessionEntry) -> Option<&str> {
     match entry.kind.as_str() {
         "checkpoint" | "compaction" | "branch.summary" | "handoff.brief" => entry
@@ -359,26 +271,18 @@ pub(crate) fn entry_text(entry: &crate::model::SessionEntry) -> Option<&str> {
     .filter(|value| !value.is_empty())
 }
 
-/// What [`render_tail`] carried.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Tail {
-    /// The lines, oldest first.
     pub lines: Vec<String>,
-    /// How many of the lines are conversation entries (not `tools:` lines).
     pub messages: usize,
-    /// The sequence of the oldest conversation entry carried.
     pub oldest_sequence: Option<i64>,
 }
 
-/// One thing a tail can carry: a conversation entry, or the facts of the tool
-/// calls that ran between two of them.
 enum TailItem<'a> {
     Message(&'a crate::model::SessionEntry, &'a str),
     Tools(Vec<crate::tool_facts::ToolFact>),
 }
 
-/// `entries` (oldest first) as tail items: each conversation entry on its own,
-/// and each run of completed tool calls between two of them as one item.
 fn tail_items<'a>(entries: &[&'a crate::model::SessionEntry]) -> Vec<TailItem<'a>> {
     let started = crate::tool_facts::StartedIndex::new(entries.iter().copied());
     let mut items = Vec::new();
@@ -399,14 +303,6 @@ fn tail_items<'a>(entries: &[&'a crate::model::SessionEntry]) -> Vec<TailItem<'a
     items
 }
 
-/// Labelled lines for `entries` (oldest first), kept newest-first until
-/// `budget` bytes are spent, each clipped to `entry_allowance`, and returned
-/// oldest first. If even the newest entry does not fit, its most recent bytes
-/// are kept rather than nothing.
-///
-/// The tool calls between two conversation entries ride as one `tools:` line
-/// ([`crate::tool_facts::line`]): what ran and what it touched, never its
-/// output. They spend the same budget, so a tool-heavy turn costs a line.
 pub(crate) fn render_tail(
     entries: &[&crate::model::SessionEntry],
     budget: usize,
@@ -454,9 +350,6 @@ pub(crate) fn render_tail(
     tail
 }
 
-/// Keep the header's lines in order until `max_bytes` is spent; the line that
-/// overflows is cut at its end (on a char boundary) and marked, and anything
-/// after it is dropped. The summary line always survives in some form.
 fn bound_header(lines: Vec<String>, max_bytes: usize) -> Vec<String> {
     let mut kept = Vec::new();
     let mut used = 0usize;
@@ -480,8 +373,6 @@ fn bound_header(lines: Vec<String>, max_bytes: usize) -> Vec<String> {
     kept
 }
 
-/// `text` when it fits in `max_bytes`, else its opening and closing halves
-/// around a marker naming what was cut. Both cuts land on char boundaries.
 fn clip_middle(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
@@ -496,7 +387,6 @@ fn clip_middle(text: &str, max_bytes: usize) -> String {
     format!("{}\n… {omitted} bytes omitted …\n{tail}", &text[..head_end])
 }
 
-/// The last `max_bytes` of `text`, cut forward to a char boundary.
 fn keep_tail(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
         return text;
@@ -550,16 +440,6 @@ pub fn record_checkpoint_restore_failed(
     )
 }
 
-/// Reset the head for a session that is about to be served by a *different*
-/// provider, clearing the native thread id instead of coalescing it.
-///
-/// [`set_head_state`] deliberately keeps an existing id when passed `None`, so
-/// a launch that does not know the thread id cannot wipe a good one. That is
-/// wrong for exactly one caller: a cross-harness switch, where the stored id
-/// belongs to an agent that will never serve this session again. Leaving it
-/// behind left `session_heads.native_provider_session_id` pointing at a dead
-/// thread while `sessions.provider_session_id` was already NULL, and the forest
-/// snapshot surfaced the stale id.
 pub fn clear_head_state_for_new_provider(
     db: &Connection,
     session_id: &str,
@@ -659,8 +539,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_fork_head_outranks_the_resume_ladder_and_falls_back_like_a_resume() {
-        // The aside's explicit instruction: fork the stored thread, never
-        // resume it in place.
         assert_eq!(
             select_plan(false, Some("parent-thread"), true, true, true, true),
             RestorationPlan::NativeFork
@@ -676,26 +554,16 @@ pub(crate) mod tests {
         );
     }
 
-    // The bug bugbot caught: a fork-headed aside stores the PARENT's thread id
-    // in provider_session_id. If the fork cannot be honored at start time, the
-    // ladder must not fall through to plain native resume — that resumes the
-    // parent conversation, the one write a side chat must never make.
     #[test]
     fn a_fork_head_never_degrades_to_resuming_the_parent_thread() {
-        // Fork support lost since creation (binary downgraded, backend swap):
-        // the stored id is still the parent's, so project the brief.
         assert_eq!(
             select_plan(false, Some("parent-thread"), true, false, true, true),
             RestorationPlan::CheckpointRestored
         );
-        // Nothing stored to project and no fork verb: fresh, still never a
-        // parent-thread resume.
         assert_eq!(
             select_plan(false, Some("parent-thread"), true, false, false, true),
             RestorationPlan::Fresh
         );
-        // A model switch cleared the thread but left the fork head: brief if
-        // there is one, fresh otherwise — never a resume of nothing.
         assert_eq!(
             select_plan(false, None, true, true, true, true),
             RestorationPlan::CheckpointRestored
@@ -704,7 +572,6 @@ pub(crate) mod tests {
             select_plan(false, None, true, true, false, true),
             RestorationPlan::Fresh
         );
-        // Resume support itself is gone: same veto.
         assert_eq!(
             select_plan(false, Some("parent-thread"), false, false, true, true),
             RestorationPlan::CheckpointRestored
@@ -782,8 +649,6 @@ pub(crate) mod tests {
         assert_eq!((handoff.carried_entries, handoff.eligible_entries), (2, 2));
     }
 
-    /// A tool entry as an adapter writes it: through the normalized-event
-    /// envelope, not `forest.append`.
     pub(crate) fn tool_event(db: &Connection, session: &str, kind: &str, item: &str, title: Option<&str>, text: Option<&str>, data: serde_json::Value) {
         let mut event = crate::agent::NormalizedEvent::new(kind);
         event.item_id = Some(item.into());
@@ -1110,7 +975,6 @@ pub(crate) mod tests {
                 serde_json::json!({"schemaVersion":1,"summary":"we chose the SQLite token store"}),
             )
             .unwrap();
-        // Multibyte payload so the head trim has boundaries to respect.
         let huge = "ünïcödé ".repeat(3_000);
         forest
             .append("s", EntryKind::AssistantMessage, serde_json::json!({"text": format!("{huge} FINAL WORDS")}))
@@ -1130,7 +994,6 @@ pub(crate) mod tests {
         forest
             .append("s", EntryKind::UserMessage, serde_json::json!({"text":"older words"}))
             .unwrap();
-        // A real compaction boundary whose summary is far over the cap.
         CompactionController::begin(&db, "s", CompactionReason::Manual, 7).unwrap().prompt().unwrap();
         let pending = CompactionController::pending(&db, "s").unwrap().unwrap();
         let huge = format!("THE POINT: we chose SQLite. {}", "filler ünïcödé ".repeat(20_000));
@@ -1234,8 +1097,6 @@ pub(crate) mod tests {
 
     #[test]
     fn a_retained_provider_id_resumes_natively_which_is_what_the_kept_id_buys() {
-        // The same-harness switch keeps `sessions.provider_session_id`; the
-        // next cold start must select Native on exactly that state.
         assert_eq!(
             select_plan(false, Some("thread-1"), true, false, true, false),
             RestorationPlan::Native
@@ -1253,8 +1114,6 @@ pub(crate) mod tests {
             Some("thread-1"),
         )
         .unwrap();
-        // The default: a launch that does not know the thread id must not wipe
-        // a good one.
         set_head_state(
             &db,
             "s",
@@ -1272,8 +1131,6 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(kept.as_deref(), Some("thread-1"));
 
-        // The opt-in clear: a cross-harness switch, whose stored id belongs to
-        // an agent that will never serve this session again.
         clear_head_state_for_new_provider(
             &db,
             "s",

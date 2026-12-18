@@ -1,8 +1,3 @@
-// Shared pages in Notes (docs/artifacts.md A5): the sidebar's Shared section,
-// the role chip, and the read-only reader for a page this Mac does not have.
-// The reader comes from Bridge Cloud on demand and stores nothing. An editor's
-// page is a copy on this Mac instead (A5b): the bar above it says so, and a
-// copy whose access ended is shown locked, to save or remove.
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, RotateCw, Trash2 } from "lucide-react";
 import { Pin, Pinned } from "../pinIcons";
@@ -33,17 +28,11 @@ import { Pill, PrimaryButton } from "./NotesUi";
 
 const DrawingPreview = lazy(() => import("./editor/drawingCanvas").then(module => ({ default: module.DrawingPreview })));
 
-/** How often the Shared list re-reads while Notes is open. */
 export const SHARED_REFRESH_MS = 60_000;
-/** A window focus re-reads it only when the last read is at least this old. */
 export const SHARED_FOCUS_MIN_MS = 30_000;
 
-/** List pages one refresh follows at most. A Cloud list page holds up to 50
- *  rows and can come back short with a cursor, and `mine` counts unpublished
- *  artifacts too, so stopping at the first page would drop published ones. */
 export const SHARED_LIST_PAGES = 4;
 
-/** Every row of one Shared list, following its cursor up to `SHARED_LIST_PAGES`. */
 async function listEvery(filter: "mine" | "shared_with_me"): Promise<Artifact[]> {
   const rows: Artifact[] = [];
   let cursor: string | null = null;
@@ -56,13 +45,10 @@ async function listEvery(filter: "mine" | "shared_with_me"): Promise<Artifact[]>
   return rows;
 }
 
-/** How often an open copy of a shared page syncs while the window is focused (A5b). */
 export const SHARED_SYNC_MS = 15_000;
 
-/** The core's words when access ended and the copy on this Mac went (`mirror::WIPED`). */
 export const isCopyWiped = (detail: string) => /its copy on this Mac was removed/i.test(detail);
 
-/** "just now", "5m ago", "Oct 3". */
 function sinceLabel(iso: string | null | undefined): string {
   if (!iso) return "never";
   const age = relativeTime(iso);
@@ -70,14 +56,11 @@ function sinceLabel(iso: string | null | undefined): string {
   return /^\d+[mhd]$/.test(age) ? `${age} ago` : age;
 }
 
-/** The core's words for a page that is gone or no longer shared with me
- *  (`shared::GONE`). */
 export const isAccessRemoved = (detail: string) => /can no longer open it/i.test(detail);
 
 const ROLE_LABEL: Record<Artifact["viewerRole"], string> = { viewer: "Viewer", commenter: "Commenter", editor: "Editor", owner: "Owner" };
 const OWNER_LABEL: Record<Artifact["ownerKind"], string> = { person: "A person's page", team: "A team's page", org: "An organization's page" };
 
-/** Pages of mine that are published right now: the list rows show them as Shared. */
 export const SharedPagesContext = createContext<ReadonlySet<string>>(new Set());
 
 export function SharedBadge({ pageId }: { pageId: string }) {
@@ -92,17 +75,10 @@ type SharedTab = "shared_with_me" | "mine";
 const OPEN_KEY = "bridge.notes.sharedOpen";
 const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) !== "0"; } catch { return true; } };
 
-/**
- * The sidebar's Shared section: **Shared with me** and **Published by me**.
- * It reads both lists on open, every minute while Notes is open, on a window
- * focus at most every 30 seconds, on every `artifacts/changed`, and on
- * Refresh. `onMine` hears which of my pages are published, for their badge.
- */
 export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, refreshMs = SHARED_REFRESH_MS, focusMinMs = SHARED_FOCUS_MIN_MS }: {
   activeArtifactId: string | null;
   onOpen: (artifact: Artifact) => void;
   onMine: (pageIds: ReadonlySet<string>) => void;
-  /** Called after a periodic, focus or manual list refresh lands. */
   onRefreshed?: () => void;
   refreshMs?: number;
   focusMinMs?: number;
@@ -123,8 +99,6 @@ export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, r
     try {
       const [shared, published] = await Promise.all([listEvery("shared_with_me"), listEvery("mine")]);
       if (mine !== ticket.current) return;
-      // Cloud's `mine` endpoint returns unpublished artifacts too; only live
-      // published ones belong under Published by me and carry the Shared badge.
       const livePublished = published.filter(artifact => Boolean(artifact.currentVersion));
       setLists({ shared_with_me: shared, mine: livePublished });
       setFailure(null);
@@ -152,7 +126,7 @@ export function SharedSection({ activeArtifactId, onOpen, onMine, onRefreshed, r
   }, [refresh, refreshMs, focusMinMs]);
 
   const toggle = () => setOpen(current => {
-    try { localStorage.setItem(OPEN_KEY, current ? "0" : "1"); } catch { /* storage off */ }
+    try { localStorage.setItem(OPEN_KEY, current ? "0" : "1"); } catch { }
     return !current;
   });
   const rows = lists?.[tab] ?? null;
@@ -200,10 +174,6 @@ function SharedRow({ artifact, mine, active, onOpen }: { artifact: Artifact; min
   </RowButton>;
 }
 
-// ---------------------------------------------------------------- reader
-
-/** The reading split into Markdown runs and the Notes blocks between them.
- *  `interactive` runs HTML blocks (A9); otherwise they stay static Markdown. */
 export function readingParts(markdown: string, interactive = false): BundlePiece[] {
   return splitBundlePieces(markdown, { notices: false, interactive });
 }
@@ -214,18 +184,10 @@ type ReaderState =
   | { kind: "removed" }
   | { kind: "failed"; detail: string };
 
-/**
- * A shared page this Mac does not have, read-only: its current version from
- * Bridge Cloud, with **Duplicate to my space** and **Open in browser**. When
- * the owner stops sharing it, it says so in place.
- */
 export function SharedReader({ artifactId, publicLink = false, webUrl, revalidateToken, refreshMs = SHARED_REFRESH_MS, focusMinMs = SHARED_FOCUS_MIN_MS, onOpenArtifact, onDuplicated, onBack, onError }: {
   artifactId: string;
-  /** Opened through a public link rather than a grant. */
   publicLink?: boolean;
-  /** The link it was opened from, when that was a web link. */
   webUrl?: string;
-  /** Bumped when the sidebar list refreshes, so an open reader rechecks access. */
   revalidateToken?: number;
   refreshMs?: number;
   focusMinMs?: number;
@@ -260,8 +222,6 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
     }
   }, [artifactId, stateKind]);
 
-  // A new page remounts the reader (its key), so it starts out loading.
-  // Periodic and focus revalidation catches remote revocations and republishes.
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- load sets the reading only from Bridge Cloud's answer
     void load(false);
@@ -313,9 +273,6 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   };
 
   if (state.kind === "removed") {
-    // Cloud answers "never shared with me" and "no longer shared" alike, so the
-    // page's web address stays one click away: there a colleague can ask the
-    // owner for access, as the browser does for the same link.
     const origin = pagesOrigin();
     const pageUrl = origin ? `${origin}/a/${artifactId}` : webUrl;
     return <ReaderNotice title="Access removed" detail="The owner stopped sharing this page with you, or deleted it." onOpenInBrowser={pageUrl ? () => void openInSystemBrowser(pageUrl) : undefined} onBack={onBack} />;
@@ -329,8 +286,6 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const { reading } = state;
   const artifact = reading.artifact;
   const browserUrl = webUrl ?? artifact.links.webUrl;
-  // A public link reaches no room, so its blocks stay static here.
-  // Asked before a shared write: whoever may make one, except the owner.
   const asks = artifact.viewerRole === "commenter" || artifact.viewerRole === "editor" || (artifact.viewerRole === "viewer" && artifact.allowViewerSharedStorage);
   const blocks = isolated && !publicLink ? { pageId: artifact.pageId, asks } : null;
   const parts = readingParts(reading.markdown, blocks !== null);
@@ -372,8 +327,6 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
 
 type ReadingBlocks = { pageId: string; asks: boolean } | null;
 
-/** An HTML block of a shared page, its state in the page's room. Readers who
- *  may not write `shared` get the room's refusal, not a prompt. */
 function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks> }) {
   const dark = useDarkTheme();
   return <div className="font-sans">
@@ -381,7 +334,6 @@ function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string;
   </div>;
 }
 
-/** Someone else's app block: the published copy, run only through this reader's own approved connection. */
 function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: ArtifactReading; blocks: NonNullable<ReadingBlocks> }) {
   const dark = useDarkTheme();
   return <div className="font-sans">
@@ -465,10 +417,6 @@ function ReaderNotice({ title, detail, onRetry, onOpenInBrowser, onBack }: { tit
   </>}>{detail}</PaneState>;
 }
 
-/**
- * Above a shared page's copy (A5b): whose page it is, my role, whether it is
- * offline, and **Pin offline** to keep it in step in the background.
- */
 export function SharedCopyBar({ shared, ownerKind, pinning = false, notice, onPin }: {
   shared: SharedPage;
   ownerKind?: Artifact["ownerKind"];
@@ -491,10 +439,6 @@ export function SharedCopyBar({ shared, ownerKind, pinning = false, notice, onPi
   </div>;
 }
 
-/**
- * A shared page's copy whose owner ended my access (A5b): read only, with its
- * edits kept so they can be saved as a personal page, or removed.
- */
 export function SharedCopyLocked({ page, ownerKind, busy, onCopy, onRemove, onBack }: {
   page: NotePage;
   ownerKind?: Artifact["ownerKind"];
@@ -504,7 +448,6 @@ export function SharedCopyLocked({ page, ownerKind, busy, onCopy, onRemove, onBa
   onBack: () => void;
 }) {
   const parts = useMemo(() => readingParts(page.markdown), [page.markdown]);
-  // Images on a copy live on this Mac, under the names its Markdown uses.
   const paths = useMemo(() => {
     const found = new Map<string, string>();
     for (const match of page.markdown.matchAll(/assets\/([0-9a-f]{16})\.(png|jpg|gif|webp|svg)/g)) found.set(match[1] ?? "", match[0]);

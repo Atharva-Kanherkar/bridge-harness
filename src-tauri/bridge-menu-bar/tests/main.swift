@@ -45,7 +45,6 @@ check(Metric(value: 42, source: "reported", status: "stale").current == nil, "St
 check(countdown(3_700, now: Date(timeIntervalSince1970: 100)) == "1h 0m", "Reset countdown uses seconds")
 check(moneyLabel(Metric(value: 0, source: "reported", status: "stale")) == "$0.00 · stale", "Historical costs retain freshness")
 
-// Rust round-trips this same fixture against its generated wire contract.
 let fixture = try JSONDecoder().decode(Presentation.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
 check(fixture.settings.schemaVersion == 1 && fixture.settings.displayMode == "remaining", "Settings wire names must agree")
 check(fixture.selectedUsage?.windows[0].usedPercent.current == 0, "Reported zero survives Rust to Swift")
@@ -53,7 +52,6 @@ check(fixture.selectedUsage?.windows[1].usedPercent.current == nil, "Stale usage
 check(moneyLabel(fixture.selectedUsage!.today.costMicrousd) == "≈ $1.20", "Estimated cost survives Rust to Swift")
 check(moneyLabel(fixture.selectedUsage!.month.costMicrousd) == "Unavailable", "Unpriced totals stay unavailable")
 check(fixture.selectedUsage?.today.models[0].totalTokens.current == 60, "Model token fields must agree")
-// Unread chats ride the same snapshot. A host that predates them sends none.
 check(fixture.attention == AttentionCounts(total: 4, needsYou: 1), "Unread counts survive Rust to Swift")
 var withoutAttention = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))) as! [String: Any]
 withoutAttention.removeValue(forKey: "attention")
@@ -76,7 +74,6 @@ check(dottedIcon.tiffRepresentation != plainIcon.tiffRepresentation, "The dot is
 let colored = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in NSColor.systemBlue.setFill(); rect.fill(); return true }
 check(!iconWithUnreadDot(colored).isTemplate, "A colored provider icon keeps its colors")
 
-// Notification banners: what each request becomes, and what a click says.
 let categories = Dictionary(uniqueKeysWithValues: notificationCategories().map { ($0.identifier, $0) })
 check(categories["bridge.approval"]?.actions.map(\.identifier) == ["allow-once", "decline", "open"], "An approval offers Allow once, Decline and Open")
 check(categories["bridge.approval"]?.actions[0].options.contains(.authenticationRequired) == true, "Allowing from a locked Mac needs it unlocked")
@@ -106,7 +103,6 @@ check(notificationStatusName(.authorized, .none) == "off", "Allowed with the sty
 check(notificationStatusName(.provisional, .banner) == "allowed", "Provisional delivery still delivers")
 check(!notificationStatus(true, { _ in }), "No status before the center is installed")
 
-// The dev helper's lines (NotifierProtocol.swift), as src-tauri/src/notifications.rs writes and reads them.
 let posted = notifierCommand(Data(#"{"type":"post","request":{"title":"Bridge needs you","body":"Run tests?","sessionId":"s1","approvalEventId":42}}"#.utf8))
 if case .post(let data)? = posted, let request = notificationRequest(data) {
     check(request.content.title == "Bridge needs you" && request.content.categoryIdentifier == BridgeNotification.approvalCategory,
@@ -152,8 +148,6 @@ switched.settings.pinnedProviders = ["opencode"]
 switched.settings.selectedProvider = "opencode"
 check(switched.selectedUsage?.provider == "opencode", "OpenCode can be the only enabled provider")
 
-// The spoken status must describe the same provider/value as the visible text,
-// including real zero, missing quota, stale observations and estimated prices.
 var statusPresentation = fixture
 statusPresentation.usage!.providers[0].observedAt = 100
 statusPresentation.usage!.providers[0].windows[0].resetsAt = 3_700
@@ -191,7 +185,6 @@ statusPresentation.settings.cursorEnabled = false
 check(MenuStatus(statusPresentation, now: 100).title == "" && MenuStatus(statusPresentation, now: 100).accessibilityTitle.contains("disconnected"),
       "A disabled pinned provider must not leave old status data or connectivity text")
 
-// Every status renderer uses the first favorite, even while another tab is open.
 var pinnedStatus = fixture
 pinnedStatus.settings.cursorEnabled = true
 pinnedStatus.settings.displayMode = "used"
@@ -237,8 +230,6 @@ meterStatus.settings.pinnedProviders = ["cursor", "codex"]
 check(MenuController.meterIcon(meterStatus).tiffRepresentation! != pinnedMeter,
       "Template meter pixels update when the first favorite changes")
 
-// A short loading card must expand with its data while the same menu row stays
-// attached. Clamp real scroll origins when content shrinks or the screen changes.
 final class MeasuredMenuDocument: NSView {
     var measuredHeight: CGFloat = 80
     var usesFlippedCoordinates = true
@@ -281,8 +272,6 @@ unflipped.measuredHeight = 900
 unflippedScroll.updateSize(maximumHeight: 300)
 check(unflippedScroll.contentView.bounds.minY == 450, "Unflipped documents must preserve distance from the visual top")
 
-// Exercise the production SwiftUI document too: a same-width observed update
-// must be measured in this delivery, not after closing and reopening the menu.
 let hostedState = MenuState()
 hostedState.showingOverview = false
 let hostedDocument = NSHostingView(rootView: MenuCard(state: hostedState))
@@ -303,8 +292,6 @@ MenuRunLoop.schedule {
 CFRunLoopRunInMode(CFRunLoopMode(RunLoop.Mode.eventTracking.rawValue as CFString), 0.1, true)
 check(trackedCardMeasured, "The same snapshot delivery must resize real SwiftUI content in menu tracking mode")
 
-// History interaction belongs to the provider surface and survives replacement
-// snapshots and hosted-card reconstruction without affecting another provider.
 hostedState.setHistoryMetric("cost", for: "codex")
 hostedState.setHistoryDay("2026-09-08", for: "codex")
 hostedState.presentation = fixture
@@ -342,9 +329,6 @@ for name in [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, 
           "Root and child menus must preserve the exact appearance, including accessibility attributes")
 }
 
-// A provider snapshot arriving while the breakdown is open must preserve the
-// tracked menu and its model children. Exercise native menu objects without
-// creating a status item, displaying a menu, or reading a live provider.
 var breakdownPresentation = fixture
 breakdownPresentation.settings.cursorEnabled = true
 breakdownPresentation.settings.opencodeEnabled = true
@@ -381,8 +365,6 @@ check(parentMenu.items[0] === breakdown.item && breakdown.item.submenu === track
 check(trackedMenu.items[1].title == "opencode-model", "Reopening must read the latest provider, skipping superseded snapshots")
 check(trackedMenu.items[1].submenu!.items.count == 4, "Reopening must apply the latest cost visibility preference")
 
-// An open NSMenu must receive Rust snapshots without waiting for dismissal.
-// The fallback block must not run the operation twice or release its context twice.
 var deliveries = 0
 MenuRunLoop.schedule { deliveries += 1 }
 CFRunLoopRunInMode(CFRunLoopMode(RunLoop.Mode.eventTracking.rawValue as CFString), 0.1, true)
@@ -412,8 +394,6 @@ check(callbackCount.pointee == 1, "The C ABI context must be delivered once from
 callbackCount.deinitialize(count: 1)
 callbackCount.deallocate()
 
-// Used-first bars are independent of status-item text and must distinguish
-// exhausted quota, real zero, missing observations, and stale provider data.
 var quotaUsage = fixture.selectedUsage!
 quotaUsage.observedAt = 100
 quotaUsage.error = nil
@@ -529,8 +509,6 @@ if let destination = ProcessInfo.processInfo.environment["BRIDGE_ICON_RENDER_DIR
     }
 }
 
-// Favorites remain bounded while the independent native strip handles a future
-// provider catalog without inventing adapters or expanding the menu card.
 var allProviders = fixture.settings
 allProviders.claudeEnabled = true
 allProviders.cursorEnabled = true
@@ -600,12 +578,9 @@ check(abs(switcher.testScrollOffset - preservedOffset) < 0.5, "Repeated polling 
 switcher.buttons[69].performClick(nil)
 check(pickedProvider == "provider-69", "Synthetic overflow selection dispatches the provider ID")
 
-// Exercise paging in the same tracking run-loop mode as an open NSMenu. Wheel
-// input and a click must cancel motion so their real hit targets never drift.
 func runTrackingUntil(timeout: TimeInterval = 1, _ complete: () -> Bool) {
     let deadline = ProcessInfo.processInfo.systemUptime + timeout
     repeat {
-        // AppKit may stop an individual run while realizing a hidden window.
         CFRunLoopRunInMode(CFRunLoopMode(RunLoop.Mode.eventTracking.rawValue as CFString), 0.01, false)
     } while !complete() && ProcessInfo.processInfo.systemUptime < deadline
 }
@@ -674,7 +649,6 @@ try renderMenuCardFixtures(fixture)
 try renderStatusIconFixtures()
 print("Menu Bar Swift checks passed: wire fixture, disabled-data isolation, favorite defaults, 69-provider bounded overflow, selection reveal, scroll preservation, countdowns, status accessibility, viewport resizing, appearance, submenu tracking, template mask")
 
-// Every overview contribution and separate icon follows enabled favorites.
 var summaryFixture = fixture
 summaryFixture.settings.codexEnabled = true
 summaryFixture.settings.claudeEnabled = true
@@ -801,8 +775,6 @@ check(balancedSwitcher.buttons.dropFirst().allSatisfy { $0.image != nil && $0.im
       "Every favorite carries its mark when the strip has room")
 check(longNameSwitcher.buttons.allSatisfy { $0.imagePosition == .noImage }, "Marks give way before names when the strip overflows")
 
-// The card opens Bridge for unread chats; the menu keeps its native rows, one
-// symbol each, with the same keys as before.
 do {
     _ = NSApplication.shared
     let owner = MenuController { _ in }
@@ -815,9 +787,6 @@ do {
     owner.destroy()
 }
 
-// Extra accounts ride beside the user's own login. The own login stays the
-// provider's row even when the host lists an account first, and every
-// account keeps its own name and limits.
 let accountJSON = """
 {"settings":{"schemaVersion":1,"enabled":true,"codexEnabled":true,"claudeEnabled":true,"cursorEnabled":false,"opencodeEnabled":false,
  "selectedProvider":"claude","pinnedProviders":["claude"],"opencodeWorkspace":null,"displayMode":"used","quotaWindow":"auto","showAccount":true,

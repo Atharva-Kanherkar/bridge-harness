@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// Import fidelity eval for Orca: does each chat in Bridge say what Orca itself
-// shows for it?
-//
-//   ORACLE=<folder of `orca agent read <id> --json` files and titles.json, captured from a running Orca> \
-//   BRIDGE_DUMP=<json from: ORCA_EVAL_OUT=<file> cargo test -p bridge-core --lib -- --ignored dump_the_orca_import_for_the_eval> \
-//     node scripts/e2e/import-orca-fidelity.mjs
-//
-// The oracle is Orca's own CLI (`orca agent read`, and the titles `orca agent
-// list` showed), not its databases, so the reader under test is not checking
-// itself. For every chat Orca read out, the Bridge chat must exist with
-// Orca's title, and every user and assistant text Orca shows must appear in
-// that chat, same role, in order. Prints one line per chat and a score; exits
-// non-zero below 100%.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

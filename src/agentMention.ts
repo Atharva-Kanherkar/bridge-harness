@@ -19,7 +19,6 @@ export type AgentShortcutCandidate = {
   searchTokens: string[];
 };
 
-/** Normalize configured labels and ids into the token vocabulary accepted after `#`. */
 export function normalizeAgentToken(value: string): string {
   return value
     .trim()
@@ -29,14 +28,12 @@ export function normalizeAgentToken(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** A completed or empty leading `#agent` directive. Text containing `#` elsewhere is ordinary prose. */
 export function parseAgentMention(text: string): AgentMention | null {
   const match = AGENT_DIRECTIVE.exec(text);
   if (!match) return null;
   return { token: normalizeAgentToken(match[1]), objective: (match[2] ?? "").trim() };
 }
 
-/** Only configured targets reserve a leading hash; the host still validates dispatch. */
 export function configuredAgentMention(text: string, agents: AgentDefinition[]): AgentMention | null {
   const mention = parseAgentMention(text);
   if (!mention?.token) return null;
@@ -44,7 +41,6 @@ export function configuredAgentMention(text: string, agents: AgentDefinition[]):
     .some(value => normalizeAgentToken(value) === mention.token)) ? mention : null;
 }
 
-/** The leading `#token` currently being typed, before the objective begins. */
 export function agentMentionQuery(text: string): string | undefined {
   const query = /^#([^\s]*)$/.exec(text)?.[1];
   return query && /^\d+$/.test(query) ? undefined : query;
@@ -54,11 +50,6 @@ function aliasesFor(agent: AgentDefinition): string[] {
   return [...(ROLE_ALIASES[agent.role] ?? [])];
 }
 
-/**
- * Build one deterministic autocomplete row per enabled worker agent.
- * Role aliases are offered only when exactly one enabled agent owns that role;
- * otherwise selecting the row inserts its normalized configured name.
- */
 export function agentShortcutCandidates(
   agents: AgentDefinition[],
   queryValue: string,

@@ -23,49 +23,28 @@ import { formatShortcut } from "@/lib/platform";
 import type { SessionPullRequest } from "../protocol/generated/protocol";
 import { DockOverview } from "./DockOverview";
 
-// The trailing dock: a resizable pane that sits beside the conversation and
-// never on top of it. This component is presentational — layout state comes in
-// through props and every transition leaves through one action callback — and
-// its DOM is deliberately stable: the pane container is the same node whether
-// the dock is open, collapsed, expanded, or hidden, because a switch of mode
-// must never unmount a shell, an editor buffer, or a scroll position.
-
 export type DockPaneDescriptor = {
   id: DockPaneId;
   label: string;
   icon: LucideIcon;
   available: boolean;
-  /** Why the pane cannot apply here — rendered instead of an empty frame. */
   unavailableReason?: string;
-  /** Count badge (e.g. dirty files). Rendered whether or not the pane is active. */
   badge?: number;
-  /** A state that needs the human — waiting_for_you, a pending approval, a
-   *  failure. Rendered as a pulsing warning dot on the tab and the toolbar. */
   alert?: boolean;
 };
 
 export type SessionDockProps = {
   state: DockState;
   panes: DockPaneDescriptor[];
-  /** Width available to the whole split, for clamping divider drags. */
   availableWidth: number;
-  /** Below the sheet threshold the dock overlays the conversation instead of
-   * splitting with it; the scrim click collapses. */
   sheet: boolean;
-  /** Fullscreen hides the dock without unmounting or mutating it. */
   concealed?: boolean;
   onAction: (action: DockAction) => void;
   onConnectFolder?: () => void;
-  /** Panes this chat does not show on its strip yet, offered behind the +
-   *  menu. Their bodies, if ever opened, stay mounted. */
   hiddenPanes?: DockPaneDescriptor[];
-  /** Add a hidden pane to this chat and open it. */
   onAddPane?: (pane: DockPaneId) => void;
-  /** Show the Overview card while the dock is shut. It never shows over a
-   *  narrow window, where the dock is a sheet. */
   overview?: boolean;
   onHideOverview?: () => void;
-  /** This chat's pull requests, listed on the Overview card. */
   pullRequests?: SessionPullRequest[];
   onOpenPullRequest?: (number: number) => void;
   children: (pane: DockPaneId) => React.ReactNode;
@@ -73,38 +52,15 @@ export type SessionDockProps = {
 
 const RESIZE_STEP = 16;
 
-/**
- * Narrowest dock that still fits the active tab's inline label.
- *
- * Room arithmetic for the header row: each icon-only tab is a 13px icon plus
- * 2×6px of padding ≈ 25px, so eight of them with seven 2px gaps and the
- * tablist's own 2×2px padding and 2×1px border come to ≈ 220px. Beside it the
- * header keeps two 28px buttons, the 8px gaps between them and 2×8px of
- * `px-2` ≈ 90px. The active label adds its 6px gap plus roughly 6px per
- * character of the longest label ("Transcript") ≈ 66px, which only clears at
- * ≈ 376px — so this sits above that with margin: at the 440px default width
- * the label sits comfortably inside the strip, and at the 320px minimum the
- * strip stays icon-only rather than spilling past its own border.
- */
 export const DOCK_TAB_LABEL_MIN_WIDTH = 400;
 
-// The badge helpers live with the layout so the Overview card can share them
-// without importing this module back.
 export { DOCK_BADGE_MAX, dockBadgeText } from "../dockLayout";
 
 export function SessionDock({ state, panes, availableWidth, sheet, concealed = false, onAction, onConnectFolder, hiddenPanes = [], onAddPane, overview = false, onHideOverview, pullRequests, onOpenPullRequest, children }: SessionDockProps) {
-  // `panes` is every pane, so a body never unmounts because its tab was
-  // hidden; the strip draws only the ones this chat shows.
   const hiddenIds = new Set(hiddenPanes.map(pane => pane.id));
   const strip = panes.filter(pane => !hiddenIds.has(pane.id));
   const dockId = useId();
   const dragging = useRef(false);
-  // Expanded means the dock is `flex-1` — the whole split, always wider than
-  // the threshold — so the label rides along with it.
-  // The stored width is a preference, not a guarantee: the window may have
-  // shrunk, or been zoomed, since it was dragged. Split mode renders the
-  // clamped width so the conversation always keeps its minimum; the sheet
-  // overlays instead, bounded by `max-w-full`.
   const width = sheet ? state.width : clampDockWidth(state.width, availableWidth);
   const showActiveLabel = state.expanded || width >= DOCK_TAB_LABEL_MIN_WIDTH;
   const overviewShown = overview && !state.open && !sheet && !concealed;
@@ -151,7 +107,6 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
           title="Drag to resize · double-click to reset"
           className="group relative z-20 -mr-1.5 w-3 shrink-0 cursor-col-resize"
         >
-          {/* The card's own edge marks the split; the line shows while resizing. */}
           <span className="absolute inset-y-2 left-1.5 w-px bg-transparent transition-colors group-hover:bg-ring/60 group-focus-visible:bg-ring" />
         </div>
       )}
@@ -167,8 +122,6 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
       )}
 
       {overviewShown && (
-        // Floats over the conversation's scroll area, which runs beneath it to
-        // the window edge; the wider right pad leaves the scrollbar its lane.
         <div className="pointer-events-none relative z-10 flex shrink-0 items-start py-2 pr-3 *:pointer-events-auto">
           <DockOverview
             panes={panes}
@@ -183,7 +136,6 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
       <aside
         aria-label="Dock"
         className={cn(
-          // An inset card beside the conversation; flush to the edge as a sheet.
           "flex min-w-0 max-w-full flex-col bg-background",
           sheet ? "border-l border-border" : state.expanded ? "p-2" : "p-2 pl-0",
           (concealed || !state.open) && "hidden",
@@ -196,21 +148,16 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
         <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden", !sheet && "rounded-lg border border-border")}>
         {state.open && !concealed && (
           <div className="flex min-h-12 shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
-            {/* A segmented pill: the strip's track, the active pane filled. */}
             <div role="tablist" aria-label="Dock panes" className="flex min-h-8 min-w-0 items-center gap-0.5 overflow-x-auto rounded-control border border-border bg-muted p-0.5">
               {strip.map((pane, index) => {
                 const active = pane.id === state.pane;
                 const Icon = pane.icon;
-                // The chord follows DOCK_PANES, not the strip order: a pane
-                // drawn first must not borrow the first pane's digit.
                 const chord = dockPaneChord(pane.id);
                 const badge = pane.available && pane.badge ? pane.badge : 0;
                 return (
                   <Tip key={pane.id} label={`${pane.label}${badge > DOCK_BADGE_MAX ? ` (${badge})` : ""}${chord ? `  ${formatShortcut({ meta: true, alt: true }, chord)}` : ""}${pane.available ? "" : ` — ${pane.unavailableReason ?? "unavailable"}`}`}>
                   <Button
                     variant="quiet"
-                    // A square tab holds an icon and nothing else: a label or a
-                    // count needs a tab that grows, or it spills over its neighbours.
                     size={(active && showActiveLabel) || badge ? "xs" : "icon-xs"}
                     role="tab"
                     id={`${dockId}-tab-${pane.id}`}
@@ -231,7 +178,6 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
                       document.getElementById(`${dockId}-tab-${strip[next].id}`)?.focus();
                     }}
                   >
-                    {/* Unavailable panes stay reachable (they explain why) but recede. */}
                     <Icon size={13} strokeWidth={1.7} aria-hidden="true" className={!pane.available && !active ? "opacity-40" : undefined} />
                     {active && showActiveLabel && <span className="min-w-0 truncate pr-0.5">{pane.label}</span>}
                     {!!badge && (
@@ -274,9 +220,6 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
           </div>
         )}
 
-        {/* The pane container outlives every mode switch. Hidden while the dock
-            is collapsed or concealed, but the visited panes inside keep their
-            nodes — a UI toggle never tears one down. */}
         <div className={cn("min-h-0 flex-1 overflow-hidden", (!state.open || concealed) && "hidden")}>
           {panes.map(pane =>
             state.visited.includes(pane.id) ? (
@@ -298,8 +241,6 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
   );
 }
 
-/** The panes this chat does not show, one click away. Picking one keeps it on
- *  this chat's strip from then on. */
 function AddPaneMenu({ panes, onAdd }: { panes: DockPaneDescriptor[]; onAdd: (pane: DockPaneId) => void }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 260, height: 44 + panes.length * 40 });
   return (

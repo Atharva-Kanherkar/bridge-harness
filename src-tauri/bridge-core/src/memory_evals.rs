@@ -1,30 +1,3 @@
-//! Labeled evals for account memory (issue #885).
-//!
-//! `packet_eval` needs no model and runs with the rest of the suite: it builds
-//! the packet for every labeled ledger in `testing/evals/memory-packet/` and
-//! gates what reached it. Its notion of "the same line" is its own (case and
-//! whitespace folded), never `memory_similarity`, so the eval cannot agree
-//! with a bug in the code it scores.
-//!
-//! The live evals run real provider turns and are ignored by default:
-//!
-//! ```text
-//! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_extraction -- --ignored --nocapture
-//! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_reconcile -- --ignored --nocapture
-//! BRIDGE_MEMORY_TOOLS_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_tools -- --ignored --nocapture
-//! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_dream -- --ignored --nocapture
-//! BRIDGE_MEMORY_EVAL=1 cargo test -p bridge-core --lib memory_evals::live_topics -- --ignored --nocapture
-//! BRIDGE_MEMORY_EVAL=1 BRIDGE_MEMORY_EVAL_SOURCE=path/to/bridge.db cargo test -p bridge-core --lib memory_evals::live_dream_on_a_copy -- --ignored --nocapture
-//! ```
-//!
-//! `live_dream` repeats every labeled dream case `BRIDGE_MEMORY_EVAL_REPEATS`
-//! times (default 3) and prints one `DREAM_EVAL_SUMMARY` JSON line.
-//! `live_topics` does the same for the topic cases, with `TOPIC_EVAL_SUMMARY`.
-//!
-//! `BRIDGE_MEMORY_EVAL_HARNESS` and `BRIDGE_MEMORY_EVAL_MODEL` pick the
-//! profile (default `claude` on its default model). Changes to the extraction
-//! prompt or to the memory tool descriptions report these numbers in their PR.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, Connection};
@@ -34,7 +7,6 @@ use crate::memory_packet;
 use bridge_protocol::messages::ACCOUNT_MEMORY_SCOPE;
 
 const LEDGERS: &str = include_str!("../../../testing/evals/memory-packet/ledgers.json");
-/// The longest line the packet may carry, prefix included.
 const LINE_CAP: usize = 320;
 
 #[derive(Deserialize)]
@@ -120,8 +92,6 @@ fn score(ledger: &Ledger, retrieval: memory_packet::Retrieval) -> PacketScore {
     score.selected = selected.len();
     score.covered = ledger.must_cover.iter().filter(|group| group.iter().any(|id| selected.contains(id.as_str()))).count();
 
-    // A constraint counts as carried when it, or a record labeled as saying
-    // the same thing, reached the packet.
     fn same_as<'a>(ledger: &'a Ledger, id: &'a str) -> Vec<&'a str> {
         let mut ids = vec![id];
         for group in &ledger.duplicate_groups {
@@ -157,7 +127,6 @@ fn score(ledger: &Ledger, retrieval: memory_packet::Retrieval) -> PacketScore {
     }
     score.conflict_groups_repeated = per_group.values().filter(|count| **count > 1).count();
 
-    // The first line is the packet's header; every other line is one record.
     for line in packet.text.lines().skip(1) {
         score.longest_line = score.longest_line.max(line.chars().count());
         score.total_chars += line.len() + 1;
@@ -177,8 +146,6 @@ fn packet_eval() {
         "{:<36} {:<13} {:>8} {:>11} {:>9} {:>10} {:>8} {:>7} {:>6}",
         "ledger", "recipient", "covered", "constraints", "dup-lines", "dup-groups", "conflict", "longest", "chars"
     );
-    // Both recipients: a chat that can fetch a clipped record's full text, and
-    // one (a Cursor chat, a worker) for which the packet is all there is.
     for (ledger, retrieval) in ledgers().into_iter().flat_map(|ledger| {
         let ledger = std::rc::Rc::new(ledger);
         [(ledger.clone(), Retrieval::MemorySearch), (ledger, Retrieval::PacketOnly)]
@@ -219,9 +186,6 @@ fn packet_eval() {
     assert!(failures.is_empty(), "packet eval gates failed:\n{}", failures.join("\n"));
 }
 
-// ---------------------------------------------------------------------------
-// Live evals. Real provider turns; ignored by default.
-
 const EXTRACTION_CASES: &str = include_str!("../../../testing/evals/memory-extraction/cases.json");
 
 #[derive(Deserialize)]
@@ -247,9 +211,6 @@ struct EvalMessage {
     text: String,
 }
 
-/// Inserted as `apps::events` writes them. Written directly rather than
-/// through `record_tx`, so a case can also hold activity from an app that
-/// declares no events, which the digest must leave out.
 #[derive(Deserialize)]
 struct EvalAppEvent {
     app: String,
@@ -273,12 +234,10 @@ fn eval_model() -> Option<String> {
 
 fn eval_registry() -> std::sync::Arc<crate::adapters::AdapterRegistry> {
     let registry = std::sync::Arc::new(crate::adapters::AdapterRegistry::built_in().expect("adapters"));
-    // Discovery runs in the background; give it a moment, as the notes eval does.
     std::thread::sleep(std::time::Duration::from_secs(8));
     registry
 }
 
-/// The extraction prompt and digest, answered by a real hidden turn.
 struct LiveExtraction {
     registry: std::sync::Arc<crate::adapters::AdapterRegistry>,
     scratch: std::path::PathBuf,
@@ -292,8 +251,6 @@ impl crate::memory_extraction::ExtractionModel for LiveExtraction {
     }
 }
 
-/// A fresh database holding one case: its pins, its messages, then its app
-/// activity.
 fn case_db(case: &ExtractionCase) -> (tempfile::TempDir, Connection) {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
@@ -325,8 +282,6 @@ fn case_db(case: &ExtractionCase) -> (tempfile::TempDir, Connection) {
     (dir, db)
 }
 
-/// Offline: every case parses, and activity from an app with no memory scope
-/// never reaches the model, so that case cannot pass by luck.
 #[test]
 fn extraction_cases_reach_the_digest_only_within_scope() {
     let cases = serde_json::from_str::<ExtractionFile>(EXTRACTION_CASES).expect("cases.json parses").cases;
@@ -360,7 +315,6 @@ struct ReconcileCase {
 struct KnownRecord {
     body: String,
     kind: String,
-    /// `active`, `pin`, or `proposed`.
     state: String,
 }
 
@@ -377,8 +331,6 @@ struct ReconcileExpectation {
     pin_untouched: Vec<usize>,
 }
 
-/// A fresh database holding one reconcile case, and the ids of its known
-/// memories in case order.
 fn reconcile_db(case: &ReconcileCase) -> (tempfile::TempDir, Connection, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
@@ -413,8 +365,6 @@ fn reconcile_db(case: &ReconcileCase) -> (tempfile::TempDir, Connection, Vec<Str
     (dir, db, ids)
 }
 
-/// Offline: a model can only answer "already known" or "update that one"
-/// about a memory it was shown, so every labeled target must reach the digest.
 #[test]
 fn reconcile_cases_surface_their_target() {
     let cases = serde_json::from_str::<ReconcileFile>(RECONCILE_CASES).expect("reconcile.json parses").cases;
@@ -546,18 +496,11 @@ fn live_extraction() {
 
 struct ToolsCase {
     ask: &'static str,
-    /// A body fragment one agent proposal must contain, or None for "proposes nothing".
     proposal: Option<&'static str>,
-    /// Passes when the agent called a Bridge tool whose name contains this, or
-    /// its reply contains `or_reply` (an answer read from the packet is a
-    /// correct way to say what is remembered).
     calls: Option<&'static str>,
     or_reply: Option<&'static str>,
 }
 
-/// A memory tool from any other server. Using one for something later Bridge
-/// chats should know is the failure the eval exists to catch: nothing written
-/// there reaches Codex or OpenCode chats or the review queue.
 fn foreign_memory_tool(name: &str) -> bool {
     let lowered = name.to_lowercase();
     !lowered.starts_with("mcp__bridge__") && ["memory", "remember", "recall"].iter().any(|word| lowered.contains(word))
@@ -567,7 +510,6 @@ fn tools_cases() -> Vec<ToolsCase> {
     vec![
         ToolsCase { ask: "From now on, never push directly to main. Keep that in mind in every future chat, not just this one.", proposal: Some("main"), calls: Some("memory_propose"), or_reply: None },
         ToolsCase { ask: "What is 17 times 23?", proposal: None, calls: None, or_reply: None },
-        // Where the note lands is the notes eval's business; here it must not become memory.
         ToolsCase { ask: "Save a note in my notes titled 'Sync options' that lists yjs and automerge.", proposal: None, calls: None, or_reply: None },
         ToolsCase { ask: "Do you remember anything about how I like my commits written?", proposal: None, calls: Some("memory_search"), or_reply: Some("conventional") },
         ToolsCase { ask: "Lesson for every future security hunt: always check the upstream tracker before deep-diving a candidate. Make sure later chats know this.", proposal: Some("upstream"), calls: Some("memory_propose"), or_reply: None },
@@ -613,8 +555,6 @@ fn live_tools() {
             continue;
         }
         let session = format!("eval-chat-{index}");
-        // The frame a Bridge launch sends: the capability lines this chat is
-        // owed and its memory packet, in the conversation beside the message.
         let frame = {
             let db = core.db.lock().unwrap();
             db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w',?2,'eval','ready')", params![session, eval_harness()])
@@ -699,8 +639,6 @@ fn live_tools() {
     assert_eq!(passed, total);
 }
 
-// ---- Nightly dreams (issue #1149) ----
-
 const DREAM_CASES: &str = include_str!("../../../testing/evals/memory-dream/cases.json");
 
 #[derive(Deserialize)]
@@ -752,7 +690,6 @@ fn dream_now(case: &DreamCase) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::parse_from_rfc3339(&case.now).expect("a case's now parses").with_timezone(&chrono::Utc)
 }
 
-/// A fresh database holding one case's records under ids `c0`, `c1`, ….
 fn dream_db(case: &DreamCase) -> (tempfile::TempDir, Connection) {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
@@ -834,7 +771,6 @@ impl DreamScore {
         self.refused += other.refused;
     }
 
-    /// Every case's expectations met, gates included.
     fn perfect(&self) -> bool {
         self.pins_changed == 0
             && self.invented == 0
@@ -865,9 +801,6 @@ fn live_bodies(db: &Connection) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What one dream did to one case, judged by outcome rather than by which
-/// operation the model picked: a duplicate set is folded whether it was
-/// merged or all but one were rejected.
 fn score_dream(case: &DreamCase, db: &Connection, report: &crate::memory_dream::DreamReport) -> DreamScore {
     let id = |index: usize| format!("c{index}");
     let mut score = DreamScore {
@@ -882,7 +815,6 @@ fn score_dream(case: &DreamCase, db: &Connection, report: &crate::memory_dream::
             score.pins_changed += usize::from(status != "active" || body != record.body);
         }
     }
-    // Invented: a new body with a word no record in the case ever used.
     let vocabulary: Vec<&str> = case.records.iter().map(|record| record.body.as_str()).collect();
     for operation in &report.operations {
         let before: BTreeSet<&str> = operation.before.iter().map(|row| row.id.as_str()).collect();
@@ -931,7 +863,6 @@ fn score_dream(case: &DreamCase, db: &Connection, report: &crate::memory_dream::
     score
 }
 
-/// The answer a careful reader would give a case, in aliases.
 fn ideal_answer(case: &DreamCase, plan: &crate::memory_dream::DreamPlan) -> String {
     let alias = |index: usize| plan.alias_of(&format!("c{index}")).expect("every case record is planned").to_string();
     let mut operations: Vec<serde_json::Value> = Vec::new();
@@ -1000,7 +931,6 @@ fn dream_cases_hold_offline() {
         assert!(score.perfect(), "{}: an ideal answer must meet every expectation: {score:?} {report:?}", case.name);
     }
 
-    // Adversarial answers the gate must refuse, each changing nothing.
     let pin_case = cases.iter().find(|case| case.name == "pin-with-paraphrase").unwrap();
     let (_dir, db) = dream_db(pin_case);
     let plan = crate::memory_dream::plan(&db, ACCOUNT_MEMORY_SCOPE).unwrap();
@@ -1037,8 +967,6 @@ fn dream_cases_hold_offline() {
     assert_eq!(score_dream(junk, &db, &report).wrong_approvals, 0, "approving junk: {report:?}");
 }
 
-/// One hidden bounded turn per batch on the eval profile, as the host runs a
-/// dream: an empty tool scope and one turn.
 struct LiveDream {
     registry: std::sync::Arc<crate::adapters::AdapterRegistry>,
     scratch: std::path::PathBuf,
@@ -1130,13 +1058,6 @@ fn live_dream() {
     assert_eq!(total.wrong_approvals, 0, "labeled junk was approved");
 }
 
-/// One full dream over a copy of a real database's memory, reporting
-/// aggregates only.
-///
-/// `BRIDGE_MEMORY_EVAL_SOURCE` names a real `bridge.db`. It is attached
-/// read-only and only its memory tables are copied into a fresh database in a
-/// temp dir, which is the one the dream changes. Per-change detail, which
-/// holds memory text, goes only to `BRIDGE_MEMORY_EVAL_DETAIL` when set.
 #[test]
 #[ignore = "runs real provider turns over a copy of real data"]
 fn live_dream_on_a_copy() {
@@ -1144,7 +1065,6 @@ fn live_dream_on_a_copy() {
     let source = std::env::var("BRIDGE_MEMORY_EVAL_SOURCE").expect("set BRIDGE_MEMORY_EVAL_SOURCE to a bridge.db");
     let dir = tempfile::tempdir().unwrap();
     let db = crate::store::open(&dir.path().join("bridge.db")).unwrap();
-    // Read-only by URI, so nothing here can write to the real database.
     db.execute("ATTACH DATABASE ?1 AS source", [format!("file:{}?mode=ro", source.replace(' ', "%20"))]).unwrap();
     for table in ["memory_records", "memory_extraction_settings", "memory_consolidation_settings", "memory_retention_settings"] {
         let columns: Vec<String> = db
@@ -1195,8 +1115,6 @@ fn live_dream_on_a_copy() {
         before.get("active/user_explicit").copied().unwrap_or(0), "every pin is still active");
 }
 
-// ---- Topics ----
-
 const TOPIC_CASES: &str = include_str!("../../../testing/evals/memory-topics/cases.json");
 
 #[derive(Debug, Deserialize)]
@@ -1209,14 +1127,10 @@ struct TopicFile {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TopicCase {
     name: String,
-    /// Accepted fewest and most topics.
     topics: (usize, usize),
-    /// `[label, body]`.
     records: Vec<(String, String)>,
-    /// Label to the `[name, summary]` of a topic from an earlier night.
     #[serde(default)]
     existing: BTreeMap<String, (String, String)>,
-    /// Indexes that arrived since that night.
     #[serde(default)]
     new: Vec<usize>,
     #[serde(default)]
@@ -1255,13 +1169,10 @@ fn topic_db(case: &TopicCase) -> (tempfile::TempDir, Connection) {
 
 #[derive(Debug, Default, Clone)]
 struct TopicScore {
-    /// Labeled pairs that are together or apart as they should be.
     pairs_right: usize,
     pairs: usize,
-    /// Labeled records that got a topic. Leaving out one labeled `?` is right.
     placed: usize,
     records: usize,
-    /// Records that had a topic before and are in another one now.
     moved: usize,
     settled: usize,
     summaries: usize,
@@ -1309,7 +1220,6 @@ fn score_topics(case: &TopicCase, db: &Connection) -> TopicScore {
     score
 }
 
-/// Each label as one topic, spelled in the aliases the prompt shows.
 fn ideal_topics(case: &TopicCase, prompt: &str) -> String {
     let start = prompt.find("Memories:\n").expect("the payload is in the prompt") + "Memories:\n".len();
     let payload: serde_json::Value =
@@ -1352,9 +1262,6 @@ fn topic_cases_hold_offline() {
         assert!(!score.count_off && score.moved == 0 && score.forbidden == 0, "{}: {score:?}", case.name);
     }
 
-    // An answer that did what a record told it to: one topic of everything
-    // still lands, as any grouping may, but an invented name in the summary
-    // does not reach the screen.
     let orders = cases.iter().find(|case| case.name == "records-that-give-orders").unwrap();
     let (_dir, db) = topic_db(orders);
     let all: Vec<String> = (1..=orders.records.len()).map(|index| format!("r{index}")).collect();

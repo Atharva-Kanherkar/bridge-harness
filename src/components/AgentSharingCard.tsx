@@ -1,14 +1,3 @@
-/**
- * A sharing change an agent asked for that widens who can see a page (A6).
- *
- * The agent's `notes_share` (or `notes_publish`) answered `needs_approval`;
- * nothing has reached Bridge Cloud. This card reads the change Bridge stored
- * (never the agent's words about it), lists each change in plain words, and
- * lets the person approve it once or decline it. Approving sends exactly
- * what was stored; if sharing moved meanwhile Bridge sends nothing and says
- * so.
- */
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Globe, Share2, X } from "lucide-react";
 import { bridgeApi } from "../api";
@@ -57,7 +46,6 @@ export function AgentSharingCard({ approvalId, sessionId, readOnly = false }: {
     bridgeApi.getAgentArtifactChange(approvalId)
       .then(found => {
         if (!live) return;
-        // A change is only ever decided from the chat that asked for it.
         if (sessionId && found.sessionId !== sessionId) {
           setLoaded({ key: requestKey, change: null, gone: "This request belongs to another chat." });
         } else {
@@ -80,8 +68,6 @@ export function AgentSharingCard({ approvalId, sessionId, readOnly = false }: {
       setLoaded({ key: requestKey, change: next, gone: null });
     } catch (cause) {
       setErrorState({ key: requestKey, message: friendlyError(cause, "Couldn't record that.") });
-      // If the request expired or settled elsewhere while open, refresh so
-      // the settled status replaces the stale buttons.
       bridgeApi.getAgentArtifactChange(approvalId)
         .then(fresh => {
           if (!sessionId || fresh.sessionId === sessionId) {

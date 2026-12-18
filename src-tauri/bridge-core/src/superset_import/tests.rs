@@ -7,10 +7,6 @@ fn opencode(id: &str) -> NativeSession {
     NativeSession { harness: "opencode", id: id.into() }
 }
 
-/// An app home like the sandbox's: a project with two worktree workspaces
-/// (one archived), a local and a session workspace, an OpenCode chat, a
-/// Claude Code chat that never started, terminal sessions with and without
-/// a session, a tag, and an agent configuration with a key.
 struct Sandbox {
     _dir: tempfile::TempDir,
     home: PathBuf,
@@ -103,7 +99,6 @@ fn every_rebuilt_head_reads_with_the_columns_it_has() {
             assert_eq!(org.host.projects.len(), 1, "host {host}");
             let workspace = &org.host.workspaces["w1"];
             assert_eq!(workspace.path, PathBuf::from("/w/shop/a"));
-            // Archiving arrived in 0020 (archived_at); before it nothing was archived.
             assert_eq!(workspace.archived, host >= 20, "host {host}");
             assert_eq!(org.chats[0].native, Some(opencode("ses_1")), "chat {chat}");
             assert_eq!(bindings(&store).count(), usize::from(has_bindings), "host {host}");
@@ -314,7 +309,6 @@ fn homes_follow_superset_and_count_a_linked_home_once() {
     let paths = Paths::for_home(home, None, None);
     assert_eq!(paths.homes, vec![home.join(".paradev")], "a symlink to it is the same home");
     assert_eq!(paths.organizations().len(), 1);
-    // An organization folder without a database, and the standalone one.
     std::fs::create_dir_all(home.join(".paradev/host/standalone")).unwrap();
     std::fs::create_dir_all(home.join(".paradev/host/empty-org")).unwrap();
     assert_eq!(paths.organizations().iter().map(|org| org.id.as_str()).collect::<Vec<_>>(), vec![ORG]);
@@ -465,7 +459,6 @@ fn an_imported_agent_configuration_cannot_carry_a_permission_bypass_flag() {
 
 #[test]
 fn a_command_superset_keeps_whole_loses_its_bypass_flags_too() {
-    // Superset stores a command with shell syntax whole, with no args.
     let sandbox = sandbox();
     sandbox
         .fixture
@@ -533,7 +526,6 @@ fn a_closed_database_is_read_without_creating_a_file_and_a_wal_left_behind_is_re
     let sandbox = sandbox();
     let Sandbox { home, fixture, _dir, .. } = sandbox;
     let folder = fixture.folder.clone();
-    // Superset's host quits without checkpointing: copy the live files as it leaves them.
     fixture.host.execute_batch("PRAGMA wal_autocheckpoint=0;").unwrap();
     fixture.host.execute("UPDATE workspaces SET name = 'Renamed' WHERE id = 'w-login'", []).unwrap();
     let left = tempfile::tempdir().unwrap();

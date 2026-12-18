@@ -1,6 +1,3 @@
-// Scan the Mac's QR code. The code goes through the one parser and waits in
-// memory for the confirm screen; it never becomes a route param.
-
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera'
 import * as Haptics from 'expo-haptics'
 import { useFocusEffect, useRouter } from 'expo-router'

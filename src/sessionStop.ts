@@ -5,12 +5,8 @@ import { useLatest } from "./useLatest";
 type StopSession = Pick<Session, "id" | "status" | "activeTurnId">;
 const delivered = (session: StopSession) => !!session.activeTurnId || ["working", "waiting", "checkpointing"].includes(session.status);
 
-/** Requests belong to session IDs, including requests made before launch has
- * acknowledged a turn. Switching the selected chat never retargets a stop. */
 export function createSessionStops(interrupt: (id: string) => Promise<void>, changed: () => void, failed: (id: string, error: unknown) => void) {
   type Send = { cancelled: boolean; finished: boolean; phase: "preparing" | "starting" | "submitted"; withdrawn?: () => void };
-  // `stale`: the chat was already `stopped` when Stop was pressed — its last
-  // turn's state, not news about this request — and has not been seen live since.
   type Request = { sent: boolean; acknowledged: boolean; stale: boolean; captured: Set<Send>; settled: Promise<void>; release: () => void };
   const requests = new Map<string, Request>();
   const sends = new Map<string, Set<Send>>();
@@ -33,8 +29,6 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
   }
   return {
     has: (id?: string) => !!id && requests.has(id),
-    /** `withdrawn` runs synchronously when Stop lands before submission: the
-     * words never reached the backend, so the sender can hand them back. */
     beginSend(id: string, withdrawn?: () => void) {
       const entry: Send = { cancelled: false, finished: false, phase: "preparing", withdrawn };
       const active = sends.get(id) ?? new Set<Send>();
@@ -62,8 +56,6 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
         pending.cancelled = true;
         if (pending.phase !== "submitted") pending.withdrawn?.();
       }
-      // Preparation is local work we can invalidate immediately. No provider
-      // turn needs to be launched merely to make it possible to stop it.
       if (!delivered(session) && captured.size && [...captured].every(item => item.phase === "preparing")) {
         changed(); return;
       }
@@ -79,8 +71,6 @@ export function createSessionStops(interrupt: (id: string) => Promise<void>, cha
         const session = sessions.find(session => session.id === id);
         if (session && session.status !== "stopped") request.stale = false;
         if (session && delivered(session)) { send(id); continue; }
-        // A captured send still starting owns this request: when its launch
-        // returns, it stops what it launched and only then may Stop settle.
         if ([...request.captured].some(item => !item.finished)) continue;
         const stopped = session?.status === "stopped" && !request.stale;
         const pendingSend = !request.captured.size && pending.has(id);
@@ -101,8 +91,6 @@ export function useSessionStops(sessions: Session[], pendingIds: ReadonlySet<str
   const callbacks = useLatest({ interrupt, failed });
   const [controller] = useState(() => createSessionStops(id => callbacks.current.interrupt(id), changed, (id, error) => callbacks.current.failed(id, error)));
   useEffect(() => controller.reconcile(sessions, pendingIds), [controller, sessions, pendingIds, revision]);
-  // Requests are scoped to this mounted app. Promise callbacks never touch a
-  // newer controller after teardown.
   useEffect(() => { controller.activate(); return () => controller.dispose(); }, [controller]);
   return controller;
 }

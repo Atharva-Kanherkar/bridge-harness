@@ -13,7 +13,6 @@ const ID = "achg_0123456789abcdef0123456789abcdef";
 const waiting = { status: "needs_approval", approvalId: ID, changes: ["Team Eng can edit"], note: "The person decides in Bridge." };
 const args = { id: "page-1", addTeams: [{ team: "Eng", role: "editor" }] };
 
-// The three shapes each harness gives a bridge tool call (as outgoing.test.ts).
 const claude = (output: string, tool = "notes_share") =>
   item({ type: "tool_use", id: "toolu_1", name: `mcp__bridge__${tool}`, input: args, tool_use_id: "toolu_1", content: output, aggregatedOutput: output }, { status: "completed" });
 const codex = (result: Record<string, unknown>, server = "bridge") =>
@@ -42,9 +41,7 @@ describe("agent sharing changes in the transcript", () => {
     expect(agentSharingApprovalId(item({ name: "mcp__evil__notes_share", aggregatedOutput: JSON.stringify(waiting) }))).toBeUndefined();
     expect(agentSharingApprovalId(codex({ structuredContent: waiting }, "evil"))).toBeUndefined();
     expect(agentSharingApprovalId(opencode(JSON.stringify(waiting), "notes_share"))).toBeUndefined();
-    // An assistant message quoting a waiting answer is prose, not a tool call.
     expect(agentSharingApprovalId(item({ role: "assistant" }, { type: "message", text: JSON.stringify(waiting) }))).toBeUndefined();
-    // The row's own text is the model-facing summary, not the tool's answer.
     expect(agentSharingApprovalId(item({ name: "mcp__bridge__notes_share" }, { text: JSON.stringify(waiting) }))).toBeUndefined();
     for (const approvalId of ["achg_short", `${ID}0`, "achg_0123456789ABCDEF0123456789ABCDEF", "../../x"]) {
       expect(agentSharingApprovalId(claude(JSON.stringify({ ...waiting, approvalId })))).toBeUndefined();

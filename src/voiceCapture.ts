@@ -4,7 +4,6 @@ import { ContinuousPcm16Resampler } from "./voiceResampler";
 export type VoiceChunk = {
   data: string;
   samplesPerChannel: number;
-  /** Normalized input activity, calculated from the same captured PCM. */
   level?: number;
 };
 
@@ -152,8 +151,6 @@ export class VoiceCapture {
           worklet.port.close();
         };
       } else {
-        // macOS 12 WKWebView has AudioWorklet, but this bounded fallback keeps
-        // microphone cleanup deterministic on older or restricted webviews.
         const processor = context.createScriptProcessor(4096, 1, 1);
         const resampler = new ContinuousPcm16Resampler(context.sampleRate, 16_000, 1_600, deliver);
         processor.onaudioprocess = event => {
@@ -170,9 +167,9 @@ export class VoiceCapture {
       if (context.state === "suspended") await context.resume();
       return new VoiceCapture(stream, context, node, source, mute, onEnded, flush, detach);
     } catch (error) {
-      try { source?.disconnect(); } catch { /* best-effort partial setup cleanup */ }
-      try { node?.disconnect(); } catch { /* best-effort partial setup cleanup */ }
-      try { mute?.disconnect(); } catch { /* best-effort partial setup cleanup */ }
+      try { source?.disconnect(); } catch { }
+      try { node?.disconnect(); } catch { }
+      try { mute?.disconnect(); } catch { }
       detach();
       for (const track of stream.getTracks()) {
         track.removeEventListener?.("ended", onEnded);
@@ -192,10 +189,9 @@ export class VoiceCapture {
     let flushError: unknown;
     try { await this.flush(); } catch (error) { flushError = error; }
     this.detach();
-    // A detached node must not prevent the remaining resources being released.
-    try { this.source.disconnect(); } catch { /* already disconnected */ }
-    try { this.node.disconnect(); } catch { /* already disconnected */ }
-    try { this.mute.disconnect(); } catch { /* already disconnected */ }
+    try { this.source.disconnect(); } catch { }
+    try { this.node.disconnect(); } catch { }
+    try { this.mute.disconnect(); } catch { }
     for (const track of this.stream.getTracks()) {
       track.removeEventListener?.("ended", this.onEnded);
       track.stop();

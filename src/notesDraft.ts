@@ -1,22 +1,9 @@
-// The Notes editor's bookkeeping, kept pure so it can be tested without a DOM.
-//
-// A save sends the full text with the seq it came from and the core merges it
-// with whatever landed since. The one case the core cannot see is typing that
-// happens while a save is in flight: that typing is derived from the text that
-// was sent, not from any version the core stored. `rebaseDraft` replays it onto
-// the merged result so the next save carries a real base.
-
 import type { Note } from "./types";
 
-/** Base tokens `[start, end)` replaced by `tokens`. */
 export interface Hunk { start: number; end: number; tokens: string[] }
 
-/** Past this many edits a diff stops looking for the smallest script and
- *  reports one hunk over the changed region, which only makes a merge more
- *  cautious (a wider span counts as touched). */
 const MAX_EDITS = 2000;
 
-/** Myers' diff of two token lists, as replacement hunks over `a`. */
 export function diff(a: string[], b: string[]): Hunk[] {
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
@@ -42,7 +29,6 @@ export function diff(a: string[], b: string[]): Hunk[] {
     }
   }
   if (found < 0) return [{ start: head, end: endA, tokens: B }];
-  // Walk back from the end, collecting which tokens of A were kept.
   const kept: [number, number][] = [];
   let x = A.length;
   let y = B.length;
@@ -79,13 +65,9 @@ function apply(base: string[], hunks: Hunk[], from: number, to: number): string 
   return out + base.slice(at, to).join("");
 }
 
-/** Lines with their line breaks, so joining them gives the text back. */
 export const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 const words = (text: string) => text.match(/\s+|[^\s]+/g) ?? [];
 
-/** Three-way merge of token lists: every change on either side that the other
- *  did not touch is kept. Where both changed the same span, `onConflict`
- *  decides; it returns null when it cannot merge, and the person's side wins. */
 function merge3(base: string[], mine: string[], theirs: string[], onConflict: (base: string, mine: string, theirs: string) => string | null): Rebased {
   const tagged = [
     ...diff(base, theirs).map(hunk => ({ ...hunk, mine: false })),
@@ -99,8 +81,6 @@ function merge3(base: string[], mine: string[], theirs: string[], onConflict: (b
     let end = tagged[index].end;
     const start = tagged[index].start;
     index += 1;
-    // Spans clash only by sharing a token (or an insertion landing inside the
-    // other's span); meeting at a boundary is not a clash.
     while (index < tagged.length && tagged[index].start < end) {
       end = Math.max(end, tagged[index].end);
       group.push(tagged[index]);
@@ -125,13 +105,9 @@ function merge3(base: string[], mine: string[], theirs: string[], onConflict: (b
 
 export interface Rebased {
   text: string;
-  /** The typing and the concurrent change touched the same words; that span
-   *  keeps the person's version, every other change is kept from both. */
   overlap: boolean;
 }
 
-/** Replay the edit `sent -> draft` onto `merged`, which is `sent` plus a
- *  concurrent change: lines first, then words inside lines both sides touched. */
 export function rebaseDraft(sent: string, draft: string, merged: string): Rebased {
   if (draft === sent) return { text: merged, overlap: false };
   if (merged === sent) return { text: draft, overlap: false };
@@ -144,20 +120,15 @@ export function rebaseDraft(sent: string, draft: string, merged: string): Rebase
   return { text: result.text, overlap: overlap || result.overlap };
 }
 
-/** What a page is called in a list: its title, else its first line. */
 export function noteDisplayTitle(note: Pick<Note, "title" | "preview">): string {
   const title = note.title?.trim();
   if (title) return title;
   const line = note.preview.split("\n").map(part => part.replace(/^#+\s*/, "").trim()).find(Boolean);
   if (!line) return "Untitled";
-  // Characters, not UTF-16 units, as the core counts them.
   const characters = [...line];
   return characters.length > 80 ? `${characters.slice(0, 79).join("")}…` : line;
 }
 
-/** The pages a `[[Title]]` can name, as the core resolves them: by the title
- *  a list shows (an untitled page by its first line), case and spacing aside,
- *  the oldest page holding a title winning. */
 export function linkablePages(notes: Note[]): Note[] {
   const held = new Map<string, Note>();
   for (const note of notes) {
@@ -169,8 +140,6 @@ export function linkablePages(notes: Note[]): Note[] {
   return notes.filter(note => winners.has(note));
 }
 
-/** Every named page a `[[` menu offers, newest first; one another page wins
- *  the title of is marked to be linked by its id. */
 export function linkChoices(notes: Note[]): { id: string; title: string; byId: boolean }[] {
   const winners = new Set(linkablePages(notes));
   return notes
@@ -178,7 +147,6 @@ export function linkChoices(notes: Note[]): { id: string; title: string; byId: b
     .map(note => ({ id: note.id, title: noteDisplayTitle(note), byId: !winners.has(note) }));
 }
 
-/** The page `[[title]]` opens, if any page goes by that title. */
 export function pageTitled(notes: Note[], title: string): Note | undefined {
   const key = linkKey(title);
   return linkablePages(notes).find(note => linkKey(noteDisplayTitle(note)) === key);
@@ -188,7 +156,6 @@ function linkKey(title: string): string {
   return title.trim().toLowerCase();
 }
 
-/** Markdown as one line of plain text, for a list preview. */
 export function plainPreview(markdown: string): string {
   return markdown
     .replace(/```[\s\S]*?(```|$)/g, " ")
@@ -200,7 +167,6 @@ export function plainPreview(markdown: string): string {
     .trim();
 }
 
-/** A quoted line without the list marker it was typed with. */
 export function quoteText(excerpt: string): string {
   return excerpt.trim().replace(/^(?:[-*+]|\d+[.)])\s+/, "");
 }

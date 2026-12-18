@@ -45,7 +45,6 @@ const team = (id: string, name: string) => ({ id, name, org_id: "org_1", parent_
 
 type Lists = Partial<Record<"candidates" | "active" | "flagged" | "closed", Playbook[]>>;
 
-/** An admin's cloud: one answer per tab of the queue, picked by `?status=`. */
 function adminCloud(lists: Lists = {}): FakeCloud {
   return new FakeCloud()
     .on("GET /v1/me", me([PLATFORM]))
@@ -128,7 +127,6 @@ describe("PlaybooksScreen for those who run the organization", () => {
     expect(document.querySelector('[aria-label="Enforcement"]')).toBeNull();
     await type(input("playbook-title"), "Use Sonnet");
     await typeArea("playbook-text", "Sonnet for routine work.");
-    // The Worker refuses a model default without both (#1591 review).
     expect(inDialog("Publish").disabled).toBe(true);
     await choose("Harness", "Codex");
     await type(input("playbook-model"), " claude-sonnet-5-5 ");
@@ -184,13 +182,11 @@ describe("PlaybooksScreen for those who run the organization", () => {
     const figures = document.querySelector('[aria-label="Review figures"]');
     expect(figures?.querySelector('[data-review="reach"]')?.textContent).toBe("Would have applied in 120 sessions, 8 people, in the last 28 days");
     expect(figures?.querySelector('[data-review="context"]')?.textContent).toContain("+100 tokens in every chat; always-on rules would be 2,050 of a 2,000 budget");
-    // 1,700 bytes live, plus this rule's line as the desktop renders it.
     const line = `[pb_1] team rule (Platform): Prefer: ${"x".repeat(400)}`;
     expect(figures?.querySelector('[data-review="bytes"]')?.textContent).toContain(`${(1700 + line.length + 1).toLocaleString("en-US")} of the 2,000 bytes`);
     expect(figures?.textContent).toContain("Over the cap: the desktop leaves at least one team rule out of every chat");
     expect(document.querySelector('[aria-label="Review playbook"] [data-rendered]')?.textContent).toContain(`Prefer: ${"x".repeat(400)}`);
     expect(inDialog("Publish").disabled).toBe(false);
-    // Only the rule on the same team can be replaced; the wider one is a warning.
     const boxes = document.querySelectorAll<HTMLInputElement>('[aria-label="Conflicts"] input[type="checkbox"]');
     expect(boxes).toHaveLength(1);
     expect(document.querySelector("[data-conflict-elsewhere]")?.textContent).toContain("Org deploy rule (55% of words shared) is set for a wider audience");
@@ -287,7 +283,6 @@ describe("PlaybooksScreen for those who run the organization", () => {
 
 describe("PlaybooksScreen for a member", () => {
   const memberOrg: OrgView = { ...ORG, role: "member" };
-  // What reaches a member comes without its evidence, reason or people (#1589 review).
   const reaching = (): ReachingPlaybook => {
     const { playbook_id, kind, status, target_owner_id, target_kind, title, text, rule_kind, path_globs, required, harness, model, created_at, published_at } = playbook("pb_live", {
       status: "active",

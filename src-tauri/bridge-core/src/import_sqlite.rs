@@ -1,10 +1,3 @@
-//! Reading another tool's SQLite database without changing it, and only the
-//! tables Bridge is allowed to read there (Conductor, T3 Code, Orca, Superset).
-//!
-//! Every query names its table and columns. A table that is not on the
-//! caller's allowed list is a bug, not a runtime branch: it panics, and the
-//! deny-list tests run every reader against the real schemas.
-
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, ToSql};
 use std::collections::{HashMap, HashSet};
@@ -13,7 +6,6 @@ use std::time::Duration;
 
 #[cfg(test)]
 thread_local! {
-    /// Every statement a reader ran on this thread, for the deny-list tests.
     pub(crate) static STATEMENTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -24,13 +16,6 @@ fn log(sql: &str) {
     let _ = sql;
 }
 
-/// Open a database without writing anything next to it.
-///
-/// These are WAL databases. While the tool runs, its `-wal` and `-shm` files
-/// hold changes not yet in the main file, so Bridge opens it read-only and
-/// reads through them. Once the tool quits they are gone, and even a
-/// read-only open would create them; so with no live WAL the file is opened
-/// immutable, which reads it as it is and creates nothing.
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let wal = PathBuf::from(format!("{}-wal", path.to_string_lossy()));
     let live = std::fs::metadata(&wal).is_ok_and(|metadata| metadata.len() > 0);
@@ -45,43 +30,25 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-/// `PRAGMA user_version`: the schema version of a tool that keeps no
-/// migration table (Orca).
 pub fn user_version(conn: &Connection) -> rusqlite::Result<i64> {
     let sql = "PRAGMA user_version";
     log(sql);
     conn.query_row(sql, [], |row| row.get(0))
 }
 
-/// The schema versions of one tool's database Bridge reads, by the number
-/// the tool records for its newest migration.
-///
-/// A version number alone is not the safety condition: most releases add
-/// tables Bridge never reads. So a database newer than the newest Bridge was
-/// checked against is still read, as long as everything Bridge reads at the
-/// newest checked version is still there ([`Allowed::missing`]). The table
-/// allowlist keeps any new table, secret or not, out of reach either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Versions {
-    /// The oldest version Bridge reads. Anything older is refused.
     pub oldest: i64,
-    /// The newest version Bridge was checked against, with a real schema
-    /// fixture.
     pub newest_checked: i64,
 }
 
-/// Where a database's version falls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
-    /// From the oldest version to the newest checked one.
     Checked,
-    /// Newer than any version Bridge was checked against.
     Newer,
 }
 
 impl Versions {
-    /// Where `version` falls, or why it is not read (`what` names the
-    /// database for the person: "T3 Code's database").
     pub fn gate(&self, what: &str, version: i64) -> Result<Gate, String> {
         if version < self.oldest {
             return Err(format!("{what} is older than Bridge knows (version {version})"));
@@ -90,11 +57,8 @@ impl Versions {
     }
 }
 
-/// Tables and the columns of each Bridge reads.
 pub type Reads = &'static [(&'static str, &'static [&'static str])];
 
-/// Why a database without everything Bridge reads is not read. A newer one
-/// says that the tool changed what Bridge reads, and names what is gone.
 pub fn missing_reason(what: &str, version: i64, gate: Gate, missing: &[String]) -> String {
     match gate {
         Gate::Checked => format!("{what} is missing what Bridge reads (version {version})"),
@@ -110,8 +74,6 @@ pub fn missing_reason(what: &str, version: i64, gate: Gate, missing: &[String]) 
     }
 }
 
-/// A path as a `file:` URI path: everything but unreserved characters and
-/// `/` percent-encoded (`Application Support` has a space).
 pub fn uri_path(path: &Path) -> String {
     path.to_string_lossy()
         .bytes()
@@ -122,7 +84,6 @@ pub fn uri_path(path: &Path) -> String {
         .collect()
 }
 
-/// The tables one tool's reader may query.
 #[derive(Debug, Clone, Copy)]
 pub struct Allowed {
     pub tool: &'static str,
@@ -134,7 +95,6 @@ impl Allowed {
         assert!(self.tables.contains(&table), "{} table {table} is not on the allowed list", self.tool);
     }
 
-    /// A table's columns; empty when the table does not exist.
     pub fn columns(&self, conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
         self.check(table);
         let sql = format!("SELECT name FROM pragma_table_info('{table}')");
@@ -144,8 +104,6 @@ impl Allowed {
         names.collect()
     }
 
-    /// `table.column` for each one of `reads` the database lacks, in order;
-    /// a missing table is every one of its columns.
     pub fn missing(&self, conn: &Connection, reads: Reads) -> rusqlite::Result<Vec<String>> {
         let mut out = Vec::new();
         for (table, columns) in reads {
@@ -155,14 +113,10 @@ impl Allowed {
         Ok(out)
     }
 
-    /// Rows of a table, as the wanted columns that exist; a missing column
-    /// reads as absent.
     pub fn select(&self, conn: &Connection, table: &str, wanted: &[&str]) -> rusqlite::Result<Vec<Row>> {
         self.select_where(conn, table, wanted, None, &[])
     }
 
-    /// The same, filtered by `filter` (a `WHERE` clause over named columns,
-    /// with `?` parameters).
     pub fn select_where(
         &self,
         conn: &Connection,
@@ -195,12 +149,6 @@ impl Allowed {
         Ok(out)
     }
 
-    /// Rows of a table as the wanted columns plus named fields of one JSON
-    /// column, extracted by SQLite. The rest of that JSON never leaves the
-    /// database, for columns that also hold things Bridge must not read
-    /// (Orca keeps a worker's environment beside its session id). A field
-    /// is `(name, path)`, with `path` a fixed `$.…` JSON path; invalid JSON
-    /// reads as absent. No row comes back when the JSON column is missing.
     pub fn select_json(
         &self,
         conn: &Connection,
@@ -243,9 +191,6 @@ impl Allowed {
 }
 
 impl Allowed {
-    /// The key names of a JSON object column, as a JSON array, for each row,
-    /// beside the wanted columns: SQLite lists the keys (`json_each`), so
-    /// the values (Superset keeps API keys there) never leave the database.
     pub fn select_json_keys(
         &self,
         conn: &Connection,
@@ -283,10 +228,8 @@ impl Allowed {
     }
 }
 
-/// One row: column name to value.
 pub type Row = HashMap<String, Cell>;
 
-/// One value, read loosely: these tools' columns are mostly untyped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cell {
     Null,
@@ -321,7 +264,6 @@ impl Cell {
     }
 }
 
-/// A column as text: absent, null and blank are all `None`.
 pub fn text(row: &Row, column: &str) -> Option<String> {
     row.get(column).and_then(Cell::text)
 }
@@ -330,23 +272,16 @@ pub fn int(row: &Row, column: &str) -> Option<i64> {
     row.get(column).and_then(Cell::int)
 }
 
-/// The words of a statement: runs of letters, digits and `_`.
 #[cfg(test)]
 fn words(statement: &str) -> HashSet<&str> {
     statement.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect()
 }
 
-/// A statement that reads rows, not one that asks for a table's columns or
-/// the database's version.
 #[cfg(test)]
 fn reads_rows(statement: &str) -> bool {
     !statement.contains("pragma_table_info") && !statement.starts_with("PRAGMA")
 }
 
-/// The columns each statement in `statements` used, by table: what a reader
-/// really read, for checking a `NEWEST_READS` list against it. A selected
-/// column is quoted. A filter (`WHERE`, `ORDER BY`) is not, so every word of
-/// the statement that is a column of its table in `conn` counts too.
 #[cfg(test)]
 pub(crate) fn columns_read(conn: &Connection, statements: &[String]) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
     let mut out: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
@@ -372,10 +307,6 @@ pub(crate) fn columns_read(conn: &Connection, statements: &[String]) -> std::col
     out
 }
 
-/// `reads` is exactly what a reader reads at the newest checked version:
-/// every column it selected or filtered by (`statements`) is listed, every
-/// listed column is in the database, and every listed one was used by some
-/// statement that reads rows.
 #[cfg(test)]
 pub(crate) fn assert_reads_match(allowed: &Allowed, conn: &Connection, reads: Reads, statements: &[String]) {
     let listed: HashMap<&str, &[&str]> = reads.iter().copied().collect();
@@ -443,7 +374,6 @@ mod tests {
         assert_eq!(read.keys().collect::<Vec<_>>(), ["gone", "things"]);
         assert_eq!(read["things"].iter().collect::<Vec<_>>(), ["id", "name"]);
         assert_eq!(read["gone"].iter().collect::<Vec<_>>(), ["doc", "env", "id"]);
-        // A column only a filter names is read too.
         let filtered = [r#"SELECT "id" FROM things WHERE kind = ?1 AND hidden = 0 ORDER BY rank"#.to_owned()];
         assert_eq!(columns_read(&conn, &filtered)["things"].iter().collect::<Vec<_>>(), ["id", "kind", "rank"]);
     }

@@ -68,7 +68,6 @@ async function mount(initial: PhoneLinkStatus) {
   return fake;
 }
 
-/** The last match: a dialog's confirm button comes after the row button it answers. */
 function button(label: string): HTMLButtonElement {
   const found = [...document.querySelectorAll("button")].filter(element => element.textContent === label || element.getAttribute("aria-label") === label).at(-1);
   if (!found) throw new Error(`no button ${label}`);
@@ -94,7 +93,6 @@ it("is off by default and turning it on shows where it listens and lets a phone 
 it("reads again quickly after turning on, so Pair appears once the listener binds rather than 15 s later", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const fake = await mount(status({ enabled: false, port: 4319 }));
-  // bridged answers the save before its listener has bound.
   fake.api.savePhoneLinkSettings.mockImplementationOnce(async (settings: PhoneLinkSettings) => {
     fake.set(status(settings));
     return { settings, listening: false, endpoints: [], devices: [] };

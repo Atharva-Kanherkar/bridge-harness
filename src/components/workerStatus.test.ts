@@ -34,9 +34,6 @@ describe("workerStatus", () => {
       .toMatchObject({ tone: "failed", label: "FAILED" });
   });
 
-  // The classification is Bridge's, sent as a field. It used to be recovered
-  // by running /stopped responding/i over a summary Bridge wrote itself, so
-  // rewording one `format!` silently downgraded every stall.
   it("does not promote a failure to STALLED on its wording alone", () => {
     expect(workerStatus(session(), runtime({ resultStatus: "reported", lastResult: { status: "failed", summary: "the build stopped responding to signals" } })))
       .toMatchObject({ tone: "failed", label: "FAILED" });
@@ -52,8 +49,6 @@ describe("workerStatus", () => {
       .toMatchObject({ tone: "attention", label: "LIMIT REACHED" });
   });
 
-  // A stop someone chose is not a crash, and rendering it in destructive red
-  // made every deliberate cancellation look like a fault.
   it("renders a cancellation as a decision rather than a failure", () => {
     const cancelled = workerStatus(session(), runtime({ resultStatus: "reported", lastResult: { status: "cancelled", summary: "stopped by the user" } }));
     expect(cancelled.label).toBe("CANCELLED");

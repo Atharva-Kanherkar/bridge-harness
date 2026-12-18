@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-// The dialog's contract (testing/feat-memory-ui.md): list, filter, save,
-// forget under account:local; refetch on memory-changed behind a read
-// generation; refuse over the cap instead of clipping; keep no state closed;
-// and say plainly what this surface is not.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,7 +45,6 @@ const tab = (name: string) =>
 const click = (element: Element) => {
   act(() => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
-/** The composer opens from the toolbar; a memory's details and actions open from its row. */
 const compose = () => { if (!document.querySelector("textarea")) click(buttonByText("Add memory")); };
 const memoryRow = (body: string) =>
   [...document.querySelectorAll<HTMLElement>("[data-memory]")].find(row => row.textContent?.includes(body))!;
@@ -67,7 +62,6 @@ const setBody = (value: string) => {
     textarea().dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
-/** Opens the named list and picks the option with that label. */
 const choose = async (label: string, option: string) => {
   await act(async () => { document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click(); });
   const item = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(node => node.textContent?.trim() === option)!;
@@ -232,7 +226,6 @@ describe("MemoryDialog", () => {
     expect(page.className).not.toContain("fixed");
     expect(page.className).not.toContain("inset-0");
     expect(page.className).not.toContain("bg-scrim");
-    // The shared app page: its toolbar names the app, and its column scrolls.
     expect(container.querySelector("header")?.textContent).toContain("Memory");
     expect(container.querySelector(".overflow-y-auto .max-w-page-wide")).not.toBeNull();
     expect(container.querySelector("h1")?.textContent).toBe("Memory");
@@ -332,7 +325,6 @@ describe("MemoryDialog", () => {
     await flush();
     expect(bridgeApi.saveMemoryRecord).toHaveBeenCalledWith("Always run bun run check first", "preference", undefined);
     expect(memoryRow("Always run bun run check first")).toBeDefined();
-    // Saved, so the composer goes away; opening it again starts empty.
     expect(textarea()).toBeNull();
     compose();
     expect(textarea().value).toBe("");
@@ -552,11 +544,9 @@ describe("MemoryDialog review queue", () => {
       defaultModel: "gpt-5.6-luna",
     },
   ];
-  // Option labels for the ids these tests pick, as the Choice lists show them.
   const optionLabel: Record<string, string> = { "": "", claude: "Claude", codex: "Codex", opus: "Claude Opus", haiku: "Claude Haiku", "gpt-5.6-luna": "GPT Luna" };
   const pick = (label: string, value: string) =>
     choose(label, value === "" ? (label === "Memory harness" ? "Use my new-chat model" : "Model…") : optionLabel[value]);
-  /** What a Choice trigger shows. */
   const pickerValue = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.textContent?.trim();
   const sourceLine = () => container.querySelector('[data-testid="memory-model-source"]')?.textContent;
 
@@ -636,14 +626,12 @@ describe("MemoryDialog review queue", () => {
     click(tab("Review"));
     expect([pickerValue("Memory harness"), pickerValue("Memory model")]).toEqual(["Claude", "Claude Haiku"]);
 
-    // Changed through the settings tool in another chat.
     memoryModel = { pinned: { harness: "claude", model: "opus" }, resolved: { harness: "claude", model: "opus", source: "user" }, skipped: [] };
     await act(async () => { memoryHandler?.({ scopeKey: "account:local" }); });
     await flush();
     expect(sourceLine()).toBe("Using Claude Opus, your pick.");
     expect([pickerValue("Memory harness"), pickerValue("Memory model")]).toEqual(["Claude", "Claude Opus"]);
 
-    // Cleared elsewhere: back to the new-chat model.
     memoryModel = { resolved: { harness: "claude", model: "opus", source: "chat_default" }, skipped: [] };
     await act(async () => { memoryHandler?.({ scopeKey: "account:local" }); });
     await flush();
@@ -682,7 +670,6 @@ describe("MemoryDialog review queue", () => {
     await flush();
     expect(sourceLine()).toBe("Using Claude Haiku, your pick.");
 
-    // The first read captured the unpinned model before the write.
     await act(async () => { release(); });
     await flush();
     expect(sourceLine()).toBe("Using Claude Haiku, your pick.");
@@ -736,8 +723,6 @@ describe("MemoryDialog review queue", () => {
 
 describe("bodyLength", () => {
   it("measures what the ledger measures: trimmed, in code points", () => {
-    // The ledger trims and counts chars; JS .length counts UTF-16 units, so
-    // an emoji scored two and trailing whitespace scored at all.
     expect(bodyLength("😀".repeat(2001))).toBe(2001);
     expect(bodyLength(`${"x".repeat(4000)}   \n`)).toBe(4000);
   });
@@ -787,11 +772,7 @@ describe("memory hardening", () => {
   });
 });
 
-// testing/feat-memory-paging.md: lists page, badges show the true total, and
-// proposals are decided in bulk with one call.
 describe("MemoryDialog paging and bulk review", () => {
-  // Each proposal is a minute older than the one before, so core's order
-  // (newest change first) is index order.
   const minutesAgo = (minutes: number) => new Date(Date.UTC(2026, 10, 20) - minutes * 60_000).toISOString();
   const proposal = (index: number, updatedAt = minutesAgo(index)): MemoryRecord => ({
     ...record(`q-${String(index).padStart(3, "0")}`, `Proposal number ${index}`, "fact"),
@@ -802,7 +783,6 @@ describe("MemoryDialog paging and bulk review", () => {
   const pageCursorsOf: string[] = [];
   const pagedList = () => vi.spyOn(bridgeApi, "listMemoryRecords").mockImplementation(async (scopeKey, status, page = {}) => {
     if (page.cursor) pageCursorsOf.push(page.cursor);
-    // Core's order: newest change first, ties by id, both descending.
     const matching = store
       .filter(item => item.status === (status ?? "active"))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
@@ -925,7 +905,6 @@ describe("MemoryDialog paging and bulk review", () => {
     const ticked = last.getAttribute("aria-label");
     toggle(last);
     expect(container.textContent).toContain("1 selected");
-    // An extraction run lands five newer proposals, which sort to the top.
     store.push(...Array.from({ length: 5 }, (_, index) => proposal(500 + index, minutesAgo(-1 - index))));
     act(() => memoryHandler?.({ scopeKey: "account:local" }));
     await flush();
@@ -953,8 +932,6 @@ describe("MemoryDialog paging and bulk review", () => {
   });
 });
 
-// testing/feat-memory-retention.md: clean-up settings, the Retired list with
-// Restore, and retention sweeps in Activity.
 describe("MemoryDialog retention", () => {
   let retention: MemoryRetentionSettings;
   beforeEach(() => {

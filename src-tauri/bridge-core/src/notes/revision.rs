@@ -1,17 +1,3 @@
-//! Revisions of a page and the stale-write check agents go through on shared
-//! pages (artifacts A6, `docs/artifacts.md` D8).
-//!
-//! A revision names one logged row: `<seq>:<first 8 hex of its update_id>`.
-//! An agent reads a page, gets its `rev`, and sends it back as `ifRev` when it
-//! changes the page. When someone else changed the page in between, the write
-//! goes through only if it touches nothing they changed; otherwise nothing is
-//! written and the agent gets the current text of what changed, so it can
-//! merge instead of overwriting a person's words.
-//!
-//! The check runs inside the write's SQLite transaction (see
-//! `NotesService::write_with`), so no write can land between the check and
-//! the change. `notes/guards.rs` stays model-output grounding only.
-
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::ops::Range;
@@ -22,35 +8,25 @@ use serde_json::{json, Value};
 use super::doc;
 use crate::BridgeError;
 
-/// How long a block's text may be in a stale answer, in characters.
 const BLOCK_TEXT_CHARS: usize = 2_000;
-/// At most this many changed blocks are named in one stale answer.
 const MAX_BLOCKS: usize = 8;
 
-/// A block of the page that changed under an agent's edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangedBlock {
-    /// The nearest heading at or above the block, without its `#`s.
     pub heading: Option<String>,
-    /// The block as it reads now; empty when it was removed.
     pub current_text: String,
     pub last_actor: String,
 }
 
-/// A field `notes_set` named that changed since the agent's revision.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldConflict {
     pub current: Value,
     pub last_actor: String,
 }
 
-/// Why a write on a revision was refused. Nothing was written.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RevisionConflict {
-    /// An agent changed a shared page without `ifRev`.
     Required { current_rev: String },
-    /// The page changed since `ifRev` where this write touches it, or the
-    /// revision names no row of this page.
     Stale { current_rev: String, changed_blocks: Vec<ChangedBlock>, conflicting_fields: BTreeMap<String, FieldConflict>, drawing: Option<usize> },
 }
 
@@ -65,7 +41,6 @@ impl RevisionConflict {
         }
     }
 
-    /// The answer an agent gets, as the notes tools send it.
     pub fn to_json(&self) -> Value {
         match self {
             Self::Required { current_rev } => json!({
@@ -112,7 +87,6 @@ impl fmt::Display for RevisionConflict {
     }
 }
 
-/// A parsed `ifRev`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rev<'a> {
     seq: i64,
@@ -125,8 +99,6 @@ fn parse(rev: &str) -> Option<Rev<'_>> {
     (id.len() == 8 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(Rev { seq, id })
 }
 
-/// `<seq>:<first 8 hex of update_id>` of a logged row, or `0:00000000` for a
-/// page with no row yet.
 pub fn format(seq: i64, update_id: &str) -> String {
     format!("{seq}:{}", update_id.get(..8).unwrap_or("00000000"))
 }
@@ -135,7 +107,6 @@ fn update_id_at(db: &Connection, page_id: &str, seq: i64) -> Result<Option<Strin
     Ok(db.query_row("SELECT update_id FROM page_updates WHERE page_id=?1 AND seq=?2", params![page_id, seq], |row| row.get(0)).optional()?)
 }
 
-/// The page's revision: its newest logged row.
 pub fn current(db: &Connection, page_id: &str) -> Result<String, BridgeError> {
     let newest: Option<(i64, String)> = db
         .query_row("SELECT seq, update_id FROM page_updates WHERE page_id=?1 ORDER BY seq DESC LIMIT 1", params![page_id], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -143,8 +114,6 @@ pub fn current(db: &Connection, page_id: &str) -> Result<String, BridgeError> {
     Ok(newest.map_or_else(|| format(0, ""), |(seq, id)| format(seq, &id)))
 }
 
-/// Whether others can change this page: it lives in a team, organization or
-/// shared space, or it has an artifact.
 pub fn is_shared(db: &Connection, page_id: &str) -> Result<bool, BridgeError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pages p JOIN spaces s ON s.id=p.space_id WHERE p.id=?1 AND s.kind IN ('team','org','shared'))
@@ -154,15 +123,10 @@ pub fn is_shared(db: &Connection, page_id: &str) -> Result<bool, BridgeError> {
     )?)
 }
 
-/// Whether an actor is an agent, the only writer asked for a revision.
 pub fn is_agent(actor: &str) -> bool {
     actor.starts_with("agent:")
 }
 
-/// Who changed the page after `base_seq`, as it may be shown to an agent: the
-/// newest writer other than `asking` (an agent's own later writes are not
-/// the change it collided with), else the newest. An agent's local chat id is
-/// left out.
 fn last_actor(db: &Connection, page_id: &str, base_seq: i64, asking: &str) -> Result<String, BridgeError> {
     let mut statement = db.prepare("SELECT actor FROM page_updates WHERE page_id=?1 AND seq>?2 AND scope='shared' ORDER BY seq DESC LIMIT 200")?;
     let actors: Vec<String> = statement.query_map(params![page_id, base_seq], |row| row.get::<_, String>(0))?.collect::<Result<_, _>>()?;
@@ -171,7 +135,6 @@ fn last_actor(db: &Connection, page_id: &str, base_seq: i64, asking: &str) -> Re
     Ok(chosen.unwrap_or_else(|| "someone".to_owned()))
 }
 
-/// `agent:claude:<session>` as `agent:claude`; anything else as it is.
 fn public_actor(actor: &str) -> String {
     match actor.strip_prefix("agent:").and_then(|rest| rest.split(':').next()) {
         Some(harness) => format!("agent:{harness}"),
@@ -179,17 +142,12 @@ fn public_actor(actor: &str) -> String {
     }
 }
 
-/// What a write on a revision goes ahead with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
-    /// No revision to check: write as before.
     Open,
-    /// The page moved on since `base_seq`; the caller checks what it touches.
     Since(i64),
 }
 
-/// Check `if_rev` against the page inside the write's transaction.
-/// `current_seq` is the seq the transaction loaded.
 pub fn gate(db: &Connection, page_id: &str, actor: &str, if_rev: Option<&str>, current_seq: i64) -> Result<Gate, BridgeError> {
     let refuse = |conflict: RevisionConflict| Err(BridgeError::NoteRevision(Box::new(conflict)));
     let Some(if_rev) = if_rev else {
@@ -208,8 +166,6 @@ pub fn gate(db: &Connection, page_id: &str, actor: &str, if_rev: Option<&str>, c
     Ok(if rev.seq == current_seq { Gate::Open } else { Gate::Since(rev.seq) })
 }
 
-/// One top-level Markdown block: a run of lines between blank lines, a fenced
-/// code block whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Block {
     range: Range<usize>,
@@ -262,7 +218,6 @@ fn blocks(text: &str) -> Vec<Block> {
             continue;
         }
         if let Some(found) = heading_of(content) {
-            // A heading starts its own block.
             if let Some((block_start, block_heading)) = start.take() {
                 out.push(Block { range: block_start..line_start, heading: block_heading });
             }
@@ -290,8 +245,6 @@ fn block_text(text: &str, block: &Block) -> String {
     clipped
 }
 
-/// The current blocks that are not, byte for byte under the same heading,
-/// blocks of `base`.
 fn changed_blocks(base: &str, current: &str) -> Vec<bool> {
     let mut unchanged: HashMap<(Option<&str>, &str), usize> = HashMap::new();
     let base_blocks = blocks(base);
@@ -313,10 +266,6 @@ fn changed_blocks(base: &str, current: &str) -> Vec<bool> {
         .collect()
 }
 
-/// Refuse a set of `oldStr` edits when any of them lands on a block someone
-/// changed since `base_seq`, quotes text that is gone since then, or became
-/// ambiguous because the page changed. Edits whose `oldStr` is not in either
-/// text are left to the edit itself.
 pub fn check_edits(db: &Connection, page_id: &str, actor: &str, base_seq: i64, current: &str, old_strs: &[&str]) -> Result<(), BridgeError> {
     let (base_doc, _) = doc::load_page(db, page_id, Some(base_seq))?;
     let base = base_doc.body();
@@ -356,10 +305,6 @@ pub fn check_edits(db: &Connection, page_id: &str, actor: &str, base_seq: i64, c
                 }
             }
             many => {
-                // Any candidate match inside a changed block must be refused so
-                // an earlier edit in the same array cannot remove another match
-                // and let this one overwrite a teammate's block. If `old` was
-                // unique at `base`, concurrent edits made it ambiguous: stale.
                 for at in many {
                     mark_overlapping(*at..at + old.len(), &mut hits);
                 }
@@ -378,7 +323,6 @@ pub fn check_edits(db: &Connection, page_id: &str, actor: &str, base_seq: i64, c
         .map(|index| ChangedBlock { heading: current_blocks[*index].heading.clone(), current_text: block_text(current, &current_blocks[*index]), last_actor: actor.clone() })
         .collect();
     for block in gone {
-        // The block under the same heading now, when there is one.
         let now = current_blocks.iter().zip(&changed).find(|(candidate, changed)| **changed && candidate.heading == block.heading).map(|(candidate, _)| block_text(current, candidate));
         reported.push(ChangedBlock { heading: block.heading, current_text: now.unwrap_or_default(), last_actor: actor.clone() });
     }
@@ -395,7 +339,6 @@ fn current_rev_or_unknown(db: &Connection, page_id: &str) -> String {
     current(db, page_id).unwrap_or_else(|_| format(0, ""))
 }
 
-/// The fields a `notes_set` names, read from one version of the page.
 pub fn field_values(live: &doc::PageDoc, fields: &[String]) -> BTreeMap<String, Value> {
     let props = live.props();
     let values = live.values();
@@ -415,7 +358,6 @@ pub fn field_values(live: &doc::PageDoc, fields: &[String]) -> BTreeMap<String, 
         .collect()
 }
 
-/// Refuse a `notes_set` when a field it names changed since `base_seq`.
 pub fn check_fields(db: &Connection, page_id: &str, actor: &str, base_seq: i64, current: &doc::PageDoc, fields: &[String]) -> Result<(), BridgeError> {
     if fields.is_empty() {
         return Ok(());
@@ -437,8 +379,6 @@ pub fn check_fields(db: &Connection, page_id: &str, actor: &str, base_seq: i64, 
     })))
 }
 
-/// Refuse a change to drawing `number` (from 1) when its fence text changed
-/// since `base_seq`.
 pub fn check_drawing(db: &Connection, page_id: &str, base_seq: i64, current: &str, number: usize) -> Result<(), BridgeError> {
     let (base, _) = doc::load_page(db, page_id, Some(base_seq))?;
     let base = base.body();
@@ -514,8 +454,6 @@ mod tests {
         assert_eq!(public_actor("agent:claude:local-session"), "agent:claude");
         assert_eq!(public_actor("person"), "person");
     }
-
-    // ----- through NotesService -----
 
     use crate::notes::service::tests::service;
     use crate::notes::service::{CreatePage, EditPage, NotesService, UpdateNote};
@@ -594,11 +532,9 @@ mod tests {
         assert_eq!(rows(&notes, &shared), before, "nothing was written");
         let refused = conflict(notes.update(UpdateNote { id: shared.clone(), title: Some("New".into()), ..Default::default() }, AGENT).unwrap_err());
         assert!(matches!(refused, RevisionConflict::Required { .. }));
-        // A person, an unshared page, and an append never need one.
         notes.edit(replace(&shared, "March", "April", None), "person").unwrap();
         notes.edit(replace(&private, "March", "April", None), AGENT).unwrap();
         notes.edit(EditPage { id: shared.clone(), append: Some(NoteAppend { content: "- note".into(), position: "end".into() }), ..Default::default() }, AGENT).unwrap();
-        // Linking a chat is local bookkeeping and never asks.
         notes.update(UpdateNote { id: shared.clone(), add_session_id: Some("s9".into()), ..Default::default() }, AGENT).unwrap();
     }
 
@@ -616,9 +552,7 @@ mod tests {
         let (_dir, notes) = service();
         let id = page(&notes, BODY, true);
         let read = rev(&notes, &id);
-        // Another agent changes the Risks block meanwhile.
         notes.edit(replace(&id, "The CI is slow.", "The CI is slow and flaky.", Some(read.clone())), OTHER).unwrap();
-        // This agent's edit lands in Goals, which nobody touched.
         notes.edit(replace(&id, "Ship the beta in March.", "Ship the beta in April.", Some(read)), AGENT).unwrap();
         let text = notes.read(&id).unwrap().markdown;
         assert!(text.contains("Ship the beta in April.") && text.contains("The CI is slow and flaky."), "{text}");
@@ -639,7 +573,6 @@ mod tests {
         assert_eq!(changed_blocks[0].current_text, "## Risks\nThe CI is slow; Dana owns it.");
         assert_eq!(changed_blocks[0].last_actor, "person");
         assert_eq!(rows(&notes, &id), before, "nothing was written");
-        // The retry on the new rev keeps both edits.
         notes.edit(replace(&id, "The CI is slow; Dana owns it.", "Our CI is slow; Dana owns it.", Some(current_rev)), AGENT).unwrap();
         assert!(notes.read(&id).unwrap().markdown.contains("Our CI is slow; Dana owns it."));
     }
@@ -688,7 +621,6 @@ mod tests {
         let id = page(&notes, BODY, true);
         let read = rev(&notes, &id);
         notes.update(UpdateNote { id: id.clone(), title: Some("Plan (Dana)".into()), ..Default::default() }, "person").unwrap();
-        // Tags were not touched: it applies.
         notes.update(UpdateNote { id: id.clone(), tags: Some(vec!["beta".into()]), if_rev: Some(read.clone()), ..Default::default() }, AGENT).unwrap();
         let before = rows(&notes, &id);
         let RevisionConflict::Stale { conflicting_fields, .. } =
@@ -719,17 +651,13 @@ mod tests {
         let (_dir, notes) = service();
         let id = drawing_page(&notes);
         let read = rev(&notes, &id);
-        // The person changes the intro, not the drawing: drawing 1 still applies.
         redraw(&notes, &id, "Intro", "Intro, edited", None, None, "person").unwrap();
         redraw(&notes, &id, "\"elements\":[]", "\"elements\":[ ]", Some(1), Some(read.clone()), AGENT).unwrap();
-        // The person changes the drawing: the agent's change to it is stale.
         let read = rev(&notes, &id);
         redraw(&notes, &id, "\"elements\":[ ]", "\"elements\":[  ]", Some(1), None, "person").unwrap();
         let RevisionConflict::Stale { drawing, .. } = conflict(redraw(&notes, &id, "Intro", "Intro!", Some(1), Some(read.clone()), AGENT).unwrap_err()) else { panic!("stale") };
         assert_eq!(drawing, Some(1));
-        // A new drawing (no number) merges whatever changed.
         redraw(&notes, &id, "Intro", "Intro!", None, Some(read), AGENT).unwrap();
-        // Without ifRev, an agent drawing on a shared page gets rev_required and writes nothing.
         let before = rows(&notes, &id);
         let refused = conflict(redraw(&notes, &id, "\"elements\":[  ]", "\"elements\":[   ]", Some(1), None, AGENT).unwrap_err());
         assert_eq!(refused, RevisionConflict::Required { current_rev: rev(&notes, &id) });
@@ -741,11 +669,8 @@ mod tests {
         let (_dir, notes) = service();
         let id = page(&notes, "## One\nalpha foo\n\n## Two\nbeta foo\n", true);
         let read = rev(&notes, &id);
-        // Teammate edits block Two while leaving "foo" present.
         notes.edit(replace(&id, "beta foo", "beta foo (Dana)", None), "person").unwrap();
         let before = rows(&notes, &id);
-        // Edit 1 would remove "foo" from unchanged block One so Edit 2 would
-        // uniquely match "foo" inside Dana's modified block Two.
         let error = notes
             .edit(
                 EditPage {
@@ -772,12 +697,10 @@ mod tests {
         let (_dir, notes) = service();
         let id = page(&notes, "## A\nShip it.\n\n## B\nLater.\n", true);
         let read = rev(&notes, &id);
-        // Teammate duplicates "Ship it." under B so it is no longer unique.
         notes.edit(replace(&id, "Later.", "Ship it.", None), "person").unwrap();
         let error = notes.edit(replace(&id, "Ship it.", "Done.", Some(read)), AGENT).unwrap_err();
         assert!(matches!(conflict(error), RevisionConflict::Stale { .. }));
 
-        // Leading-newline quote whose block was rewritten still reports stale.
         let read2 = rev(&notes, &id);
         notes.edit(replace(&id, "## B\nShip it.", "## B\nMoved.", None), "person").unwrap();
         let error = notes.edit(replace(&id, "\n## B\nShip it.", "\n## B\nKept.", Some(read2)), AGENT).unwrap_err();

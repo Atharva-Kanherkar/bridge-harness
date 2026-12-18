@@ -3,7 +3,6 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "MemoryReviewRefusal": {
-      "description": "A record the batch left alone, and why.",
       "properties": {
         "id": {
           "type": "string"

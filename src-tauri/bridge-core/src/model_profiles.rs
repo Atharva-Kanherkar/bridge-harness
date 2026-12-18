@@ -88,10 +88,6 @@ impl ProfilePurpose {
         }
     }
 
-    /// The orchestrator is the model the user talks to, not a delegated worker.
-    /// Its model is a direct user choice (a pinned catalog model), so the
-    /// recommended default pins it instead of tracking a tier. Worker roles keep
-    /// the `fast`/`standard`/`strong` tier vocabulary for routing.
     pub fn is_orchestrator(self) -> bool {
         matches!(self, Self::StandardOrchestrator | Self::PremiumOrchestrator)
     }
@@ -155,8 +151,6 @@ pub struct ModelProfileDraft {
     pub effort: Effort,
     #[serde(default)]
     pub fallback_purpose: Option<ProfilePurpose>,
-    /// Optional only for compatibility with pre-selection-mode clients. When
-    /// absent, the legacy `pinned` boolean maps deterministically.
     #[serde(default)]
     pub selection_mode: Option<ProfileSelectionMode>,
     pub pinned: bool,
@@ -276,9 +270,6 @@ pub fn recommended_profiles(
                         purpose.as_str()
                     ))
                 })?;
-            // The orchestrator is the user's own model: pin it to a concrete
-            // catalog model they can see and change directly. Worker roles keep
-            // tracking their tier's standard default and stay learning-eligible.
             let orchestrator = purpose.is_orchestrator();
             Ok(ModelProfileDraft {
                 purpose,
@@ -474,11 +465,6 @@ pub fn save_profiles(
     descriptors: &[AdapterDescriptor],
     profiles: &[ModelProfileDraft],
 ) -> Result<ModelSetupState, BridgeError> {
-    // Discovery can replace curated aliases with canonical model IDs between
-    // showing recommendations and saving the wizard. TrackStandard IDs are
-    // snapshots of a provider/tier default, so refresh missing snapshots from
-    // this same catalog before validating and persisting. Pinned selections
-    // still require the exact selected model to remain available.
     let profiles = profiles
         .iter()
         .cloned()
@@ -754,8 +740,6 @@ mod tests {
             model.id = alias.into();
         }
         let mut recommendations = recommended_profiles(&curated).unwrap();
-        // Exercise explicit tier tracking, including an opted-in orchestrator.
-        // The default pinned orchestrator behavior has separate coverage.
         for profile in &mut recommendations {
             profile.selection_mode = Some(ProfileSelectionMode::TrackStandard);
             profile.pinned = false;
@@ -816,7 +800,6 @@ mod tests {
         let profiles = recommended_profiles(&catalog()).unwrap();
         for profile in &profiles {
             if profile.purpose.is_orchestrator() {
-                // The user's own model is a direct, pinned choice — not tier-tracked.
                 assert_eq!(
                     profile.selection_mode,
                     Some(ProfileSelectionMode::Pinned),
@@ -826,7 +809,6 @@ mod tests {
                 assert!(profile.pinned, "{}", profile.purpose.as_str());
                 assert!(!profile.learning_enabled, "{}", profile.purpose.as_str());
             } else {
-                // Delegated workers keep the fast/standard/strong tier vocabulary.
                 assert_eq!(
                     profile.selection_mode,
                     Some(ProfileSelectionMode::TrackStandard),

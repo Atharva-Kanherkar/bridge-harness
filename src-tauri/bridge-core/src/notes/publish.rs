@@ -1,22 +1,3 @@
-//! A page frozen for publishing: the canonical bundle a version is (A2,
-//! `docs/artifacts.md`). Built here from `notes.db` alone, so a headless
-//! `bridged` agent publishes the same bytes the app does.
-//!
-//! The bundle is canonical JSON (keys sorted at every level, no whitespace)
-//! of `{schema: 1, title, markdown, features, databases, apps, images}`, so
-//! the same page always hashes the same. Nothing time- or author-dependent
-//! goes in; those live on the version record. A page whose HTML blocks keep
-//! `shared` state (A9) also carries `sharedSnapshot`, that state as it was at
-//! publish, for readers of the public link, who never reach the page's room.
-//!
-//! What is left out on the way: links to other pages become their plain
-//! text (or a `bridge://a/<id>` link when the target is itself published by
-//! the same owner), a chat embed keeps only its text, an embedded database
-//! keeps only its view's visible columns and matching rows (at most
-//! [`MAX_ROWS`] and [`MAX_DATABASE_BYTES`]), and relation cells, which name
-//! other pages, are dropped. The project and chats a page is linked to
-//! locally never were in its Markdown.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -30,20 +11,15 @@ use super::service::NotesService;
 use crate::BridgeError;
 
 pub const SCHEMA: u64 = 1;
-/// A bundle larger than this is refused before anything is uploaded.
 pub const MAX_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_ROWS: usize = 1000;
 pub const MAX_DATABASE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_SUMMARY_CHARS: usize = 200;
-/// A `sharedSnapshot` larger than this is left out; public readers then see
-/// empty `shared` state (`STORAGE_LIMITS.snapshotBytes` in the cloud).
 pub const MAX_SHARED_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 
-/// Each HTML block's `shared` state: `{ blockId: { key: value } }`.
 pub type SharedState = BTreeMap<String, BTreeMap<String, String>>;
 
-/// One image the bundle shows, with its bytes for upload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BundleImage {
     pub short_hash: String,
@@ -52,7 +28,6 @@ pub struct BundleImage {
     pub bytes: Vec<u8>,
 }
 
-/// A built bundle and what publishing it needs.
 #[derive(Debug, Clone)]
 pub struct Bundle {
     pub bytes: Vec<u8>,
@@ -60,23 +35,15 @@ pub struct Bundle {
     pub title: String,
     pub summary: String,
     pub images: Vec<BundleImage>,
-    /// Embedded databases cut at the row or size limit, by title.
     pub truncated: Vec<String>,
 }
 
-/// Build the bundle for `page_id`. `published_link` answers the artifact id
-/// of another page when a link to it may stay a link.
 pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<Bundle, BridgeError> {
     build_with_shared(notes, page_id, published_link, None, None)
 }
 
-/// What a page's app block publishes as: its `PublishedAppBlock` JSON, or
-/// `None` to leave it out (the author no longer has the app).
 pub type PublishApp<'a> = &'a dyn Fn(&AppFence) -> Option<Value>;
 
-/// [`build`] with the page's blocks' `shared` state from its room, kept
-/// only for blocks the page still has, and its app blocks as `apps` names
-/// them.
 pub fn build_with_shared(
     notes: &NotesService,
     page_id: &str,
@@ -129,7 +96,6 @@ pub fn build_with_shared(
     Ok(Bundle { sha256: format!("{:x}", Sha256::digest(&bytes)), bytes, title, summary, images, truncated })
 }
 
-/// Refuse a bundle over [`MAX_BUNDLE_BYTES`] before anything is uploaded.
 pub fn fits(size: usize) -> Result<(), BridgeError> {
     if size <= MAX_BUNDLE_BYTES {
         return Ok(());
@@ -141,8 +107,6 @@ pub fn fits(size: usize) -> Result<(), BridgeError> {
     )))
 }
 
-// ---------------------------------------------------------------- HTML blocks (A9)
-
 fn fence_open() -> &'static Regex {
     static FENCE: OnceLock<Regex> = OnceLock::new();
     regex(&FENCE, r"^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)(.*)$")
@@ -152,7 +116,6 @@ pub(crate) fn valid_block_id(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// What kind of interactive block a fence is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockKind {
     Html,
@@ -168,7 +131,6 @@ impl BlockKind {
     }
 }
 
-/// One interactive block of a page: its kind, id and fenced body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageBlock {
     pub kind: BlockKind,
@@ -176,13 +138,6 @@ pub struct PageBlock {
     pub body: String,
 }
 
-/// The page's interactive blocks in page order, by the rule
-/// `src/artifactBundle.ts` uses (`blockIdFor`): a fence whose info string's
-/// first word is `html` or `app` is a block; its id is its `id=<id>` word when
-/// that is a valid id, starts with neither `html-` nor `app-` and no earlier
-/// block of either kind took it, and otherwise `html-<n>` or `app-<n>`, its
-/// 1-based position among the page's fences of that kind. Fenced code is
-/// never looked inside. `testing/fixtures/html-block-ids.json` pins both.
 pub fn page_blocks(markdown: &str) -> Vec<PageBlock> {
     let normalized = markdown.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -239,14 +194,10 @@ pub fn page_blocks(markdown: &str) -> Vec<PageBlock> {
     blocks
 }
 
-/// The page's HTML blocks' ids in page order (see [`page_blocks`]).
 pub fn html_block_ids(markdown: &str) -> Vec<String> {
     page_blocks(markdown).into_iter().filter(|block| block.kind == BlockKind::Html).map(|block| block.id).collect()
 }
 
-/// A personal-app block: which app, and whether the author chose to publish
-/// the reads it showed. The fence body is exactly `{"app": "<id>"}` or
-/// `{"app": "<id>", "snapshot": true|false}`; anything else is plain code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppFence {
     pub block_id: String,
@@ -262,7 +213,6 @@ struct AppFenceBody {
     snapshot: bool,
 }
 
-/// The page's app blocks in page order, each with a readable body.
 pub fn app_fences(markdown: &str) -> Vec<AppFence> {
     page_blocks(markdown)
         .into_iter()
@@ -275,9 +225,6 @@ pub fn app_fences(markdown: &str) -> Vec<AppFence> {
         .collect()
 }
 
-/// The `shared` state of the blocks `markdown` still has, sorted, without
-/// empty blocks; `None` when there is none or it is over
-/// [`MAX_SHARED_SNAPSHOT_BYTES`].
 fn shared_snapshot(markdown: &str, state: &SharedState) -> Option<Value> {
     let blocks: BTreeSet<String> = html_block_ids(markdown).into_iter().collect();
     let kept: Map<String, Value> = state
@@ -292,9 +239,6 @@ fn shared_snapshot(markdown: &str, state: &SharedState) -> Option<Value> {
     (canonical(&value).len() <= MAX_SHARED_SNAPSHOT_BYTES).then_some(value)
 }
 
-// ---------------------------------------------------------------- canonical JSON
-
-/// Keys sorted at every level, no whitespace, strings escaped as JSON does.
 pub fn canonical(value: &Value) -> String {
     let mut out = String::new();
     write_canonical(value, &mut out);
@@ -330,8 +274,6 @@ fn write_canonical(value: &Value, out: &mut String) {
     }
 }
 
-// ---------------------------------------------------------------- text
-
 fn without_controls(text: &str) -> String {
     text.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -354,7 +296,6 @@ fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("publish patterns compile"))
 }
 
-/// The first line of prose, Markdown marks taken out.
 pub fn summary(markdown: &str) -> String {
     static LINK: OnceLock<Regex> = OnceLock::new();
     static MARKS: OnceLock<Regex> = OnceLock::new();
@@ -387,9 +328,6 @@ pub fn summary(markdown: &str) -> String {
     String::new()
 }
 
-// ---------------------------------------------------------------- links and embeds
-
-/// A `<database>` block, in page order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Embed {
     pub database_id: String,
@@ -401,9 +339,6 @@ fn unescape(text: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
-/// The Markdown as published: page links resolved or made plain text, chat
-/// embeds reduced to their text, database blocks renamed to their bundle
-/// block, and any other `bridge://p/` address dropped.
 pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) -> (String, Vec<Embed>) {
     static DATABASE: OnceLock<Regex> = OnceLock::new();
     static PAGE: OnceLock<Regex> = OnceLock::new();
@@ -429,7 +364,6 @@ pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) ->
     (text.into_owned(), embeds)
 }
 
-/// The block kinds a page uses, for a viewer to load only what it needs.
 pub fn features(markdown: &str, databases: bool) -> Vec<&'static str> {
     static FENCE: OnceLock<Regex> = OnceLock::new();
     static MATH: OnceLock<Regex> = OnceLock::new();
@@ -454,8 +388,6 @@ pub fn features(markdown: &str, databases: bool) -> Vec<&'static str> {
     found.into_iter().collect()
 }
 
-// ---------------------------------------------------------------- databases
-
 fn display(kind: PropertyType, def: &super::doc::PropertyDef, value: &Value) -> Option<Value> {
     let option_name = |id: &str| def.option(id).map_or_else(|| id.to_owned(), |option| option.name.clone());
     Some(match (kind, value) {
@@ -466,12 +398,8 @@ fn display(kind: PropertyType, def: &super::doc::PropertyDef, value: &Value) -> 
     })
 }
 
-/// One embedded database as its view shows it: the view's filter and sort,
-/// its visible columns only, and at most [`MAX_ROWS`] rows and
-/// [`MAX_DATABASE_BYTES`]. Answers whether it was cut.
 fn database_view(notes: &NotesService, block_id: &str, embed: &Embed) -> Result<(Value, bool), BridgeError> {
     let Ok(database) = notes.database(&embed.database_id) else {
-        // Gone or not a database: the block shows its title only.
         return Ok((json!({"blockId": block_id, "databaseId": embed.database_id, "viewId": null, "viewKind": "table", "title": embed.title, "columns": [], "rows": [], "truncated": false, "totalRows": 0}), false));
     };
     let mut views: Vec<(&String, &super::doc::ViewDef)> = database.views.iter().collect();
@@ -524,9 +452,6 @@ fn database_view(notes: &NotesService, block_id: &str, embed: &Embed) -> Result<
     ))
 }
 
-// ---------------------------------------------------------------- images
-
-/// Width and height from a PNG, GIF, JPEG or WebP header.
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |at: usize| bytes.get(at..at + 2).map(|b| u32::from(u16::from_be_bytes([b[0], b[1]])));
     let le16 = |at: usize| bytes.get(at..at + 2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])));

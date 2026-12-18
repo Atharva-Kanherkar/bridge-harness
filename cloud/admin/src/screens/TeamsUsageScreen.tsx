@@ -11,12 +11,6 @@ import { AppLink, Heading, Notice } from "../ui";
 import { formatCount, RANGES, type Range, rangeOf } from "../usage";
 import { TeamUsageScreen } from "./TeamUsageScreen";
 
-/**
- * Team usage (#1433): every team in the caller's scope side by side, child
- * teams under their parent. Work stays with the team it was recorded for,
- * unless the caller switches to today's teams. `/{org_id}/teams-usage/{team}`
- * opens one team's page.
- */
 export function TeamsUsageScreen(props: ScreenProps) {
   const raw = usePath().split("/")[3];
   let teamId: string | null = null;

@@ -11,12 +11,6 @@ import { OTHER_PLAN, planName, PLAN_LABELS, SEAT_HARNESSES } from "../seatPlans"
 import { Notice } from "../ui";
 import { formatCost, harnessName } from "../usage";
 
-/**
- * A member's own seats and seat requests (#1435), on My usage: ask for a new
- * seat, another plan or an end to a seat, with a reason, and withdraw an open
- * request. Org owners and admins decide them in Plan decisions.
- */
-
 const STATUS: Record<Decision["status"], { label: string; variant: "outline" | "muted" | "warning" | "success" | "error" }> = {
   pending: { label: "Waiting", variant: "outline" },
   held: { label: "On hold", variant: "warning" },
@@ -35,7 +29,6 @@ const KIND_OPTIONS: { value: RequestKind; label: string }[] = [
 const harnessLabel = (value: string | null) => (value === "other" ? "Other" : harnessName(value));
 const planLabelOf = (harness: string, plan: string) => (plan === OTHER_PLAN ? "Other" : (PLAN_LABELS[harness]?.[plan] ?? plan));
 
-/** A request in words, for the member who made it. */
 export function requestText(request: Pick<Decision, "kind" | "harness" | "plan" | "plan_label">): string {
   const plan = request.plan ? planName({ harness: request.harness ?? "other", plan: request.plan, plan_label: request.plan_label }) : null;
   if (request.kind === "new_seat") return request.harness === "other" ? `A seat on ${plan ?? "a plan"}` : `A ${harnessLabel(request.harness)} seat on ${plan ?? "a plan"}`;

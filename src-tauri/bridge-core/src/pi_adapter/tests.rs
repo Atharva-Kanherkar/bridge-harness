@@ -201,8 +201,6 @@ fn fake_pi_user_journey_streams_permissions_settlement_interrupt_resume_and_shut
     let interrupted = read_until(&mut reader, "agent_settled");
     assert_eq!(interrupted.last().unwrap()["event"]["aborted"], true);
     runtime.compact_native(Some("Keep decisions")).unwrap();
-    // Manual compaction runs outside an agent run, so its end is the boundary
-    // that returns the Bridge session to ready.
     let mut compaction = normalize::StreamState::default();
     let compacted = read_until(&mut reader, "compaction_end")
         .iter()
@@ -559,7 +557,6 @@ fn registry_and_config_use_the_proven_pi_adapter_and_exact_model_selection() {
     };
     let descriptor = adapter.descriptor();
     assert!(descriptor.available);
-    // Onboarding requires signed_in; a usable model proves Pi's provider auth.
     assert_eq!(descriptor.auth_state, AuthState::SignedIn);
     assert_eq!(descriptor.sandbox_modes, SANDBOXES);
     let mut registry = crate::adapters::AdapterRegistry::empty();
@@ -619,8 +616,6 @@ fn version_script(dir: &Path, body: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn a_lazy_launcher_that_installs_on_first_run_is_still_found() {
-    // Omarchy's ~/.local/bin/pi runs `mise use -g` (an install, the first
-    // time) before exec'ing the tool, so the first version read is slow.
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("installed");
     let pi = version_script(dir.path(), &format!(

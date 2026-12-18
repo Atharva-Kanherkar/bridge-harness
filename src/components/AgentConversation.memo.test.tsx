@@ -6,21 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { asWireKind } from "../transcript/wire";
 import type { AgentEvent, Session } from "../types";
 
-/**
- * What a flush costs.
- *
- * A live turn arrives at twenty flushes a second, and every flush hands the
- * transcript a freshly folded copy of every row — the reducer is a fold, so
- * reference equality never holds. Before the rows were memoized on their own
- * signature, that meant re-rendering the entire transcript, prose and diffs
- * included, twenty times a second for the length of a hundred-step turn.
- *
- * Counting renders needs a component that reports them, so the markdown
- * renderer is replaced with one that does. It is the leaf of every prose row
- * and of every thought, which makes it a faithful proxy for "this row
- * re-rendered".
- */
-
 const renders = vi.hoisted(() => ({ markdown: 0, mention: 0 }));
 
 vi.mock("./Markdown", async importOriginal => {
@@ -47,7 +32,6 @@ const event = (id: number, kind: string, overrides: Partial<AgentEvent> = {}): A
   createdAt: "now", ...overrides,
 });
 
-/** A settled turn: a question, a thought, a command still running, an answer. */
 const TURN: AgentEvent[] = [
   event(1, "message.completed", { itemId: "u-1", role: "user", text: "Port the store." }),
   event(2, "reasoning.completed", { itemId: "r-1", text: "Start with the suite." }),
@@ -86,8 +70,6 @@ describe("a flush that changes one row", () => {
     expect(renders.markdown).toBeGreaterThan(0);
     const before = { ...renders };
 
-    // One more chunk of the running command's output: a new events array, a
-    // new reduce, a new set of item objects — and nothing else that changed.
     mount([...TURN, event(0, "command.output_delta", { itemId: "c-1", sequence: 0, status: "inProgress", text: "1 failing\n" })]);
     expect(renders.markdown).toBe(before.markdown);
     expect(renders.mention).toBe(before.mention);
@@ -105,8 +87,6 @@ describe("a flush that changes one row", () => {
   });
 
   it("does not re-render anything at all when the input is unchanged", () => {
-    // Same array, same reference: the projections and the grouping sit behind
-    // `useMemo`, so a parent re-render costs nothing.
     mount(TURN);
     const before = { ...renders };
     mount(TURN);

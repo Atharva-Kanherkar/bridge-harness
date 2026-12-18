@@ -54,7 +54,6 @@ describe("the Mission Control skeleton", () => {
     render(running(1));
     expect(host.querySelector("[data-skeleton-row]")).toBeNull();
     const [tile] = tiles();
-    // a tile is a chat: a card header, a conversation, a composer.
     expect(tile.firstElementChild!.className).toContain("bg-card");
     expect(tile.lastElementChild!.querySelector(".bg-composer")).not.toBeNull();
   });
@@ -81,7 +80,6 @@ describe("the Mission Control skeleton", () => {
     localStorage.setItem(MISSION_LAYOUT_KEY, JSON.stringify({ version: 2, order: ["pinned"], pinnedSessionIds: ["pinned"], dismissedSessionIds: [], expandedId: null, stageLimit: 2 }));
     render([...running(2), session("pinned", "completed")], { width: 1000, height: 700 });
     expect(tiles()).toHaveLength(2);
-    // the third chat waits off stage, in the rail a 1000px board gives the queue.
     expect(stage()!.nextElementSibling!.className).toContain("w-64");
   });
 
@@ -97,7 +95,6 @@ describe("App's Mission Control fallback", () => {
     const app = readFileSync(join(__dirname, "..", "..", "App.tsx"), "utf8");
     const branch = app.slice(app.indexOf('view === "mission-control" || paradigm === "grid" ? <'));
     expect(branch.slice(0, 220)).toContain("<Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl");
-    // the skeleton counts the same chats the board is handed.
     expect(branch.slice(0, 300)).toMatch(/<MissionControl\s+sessions=\{visibleSessions\}/);
     expect(app).not.toContain('label="Loading Mission Control"');
   });

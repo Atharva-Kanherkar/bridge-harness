@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ConversationItem } from "./item";
 import { folderName, isShellRunItem, shellCommand, shellDuration, shellRunView } from "./shellRun";
 
-// Contract: testing/feat-composer-shell-mode.md.
-
 const row = (overrides: Partial<ConversationItem> = {}): ConversationItem => ({
   key: "shell-1", itemId: "shell-1", type: "activity", eventId: 1, sequence: 1, turn: 0, text: "",
   status: "inProgress", data: { type: "commandExecution", command: "git status", origin: "person", phase: "running" },

@@ -40,7 +40,6 @@ describe("useUnreadSummary", () => {
 
   it("reads on mount and again on every hint", async () => {
     const read = vi.spyOn(bridgeApi, "unreadSummary");
-    // A mock worker: its request marks the orchestrator above it.
     pushMockAttention({ kind: "needsYou", sessionId: "session-1w", title: "Bridge needs you" });
     await render("session-1");
     await settle();

@@ -1,32 +1,3 @@
-//! The phone listener: the Bridge phone app reaching this daemon on the local
-//! network. Off until the person turns it on in Settings > iPhone; a
-//! supervisor binds and unbinds it as the setting changes.
-//!
-//! A phone connection is a WebSocket. Before anything else it must, within
-//! the handshake deadline from TCP accept:
-//!
-//! 1. send `e2ee_hello` and receive `e2ee_ready` (`bridge_phone_link`), which
-//!    keys the sealed channel to this Mac's pinned host key;
-//! 2. sign in, sealed, with its pairing ticket or its device key.
-//!
-//! After that it is an ordinary connection through
-//! [`handle_connection`], with [`Principal::Phone`]: every JSON-RPC line is
-//! one sealed binary message, the token is not asked for, and only
-//! [`PHONE_METHODS`] and [`PHONE_NOTIFICATIONS`] pass. Revoking the phone,
-//! resetting pairing or turning the link off closes it within one poll.
-//!
-//! An address that failed sign-in too often still gets the key agreement, so
-//! its sign-in can be answered with a sealed `throttled` the phone can trust:
-//! told plainly, it waits instead of reading the refusal as a Mac it cannot
-//! reach. The sign-in itself is not checked while the address is shut out.
-//!
-//! What this module refuses before any key agreement: a request a web page
-//! made (see [`origin_allowed`]), a path other than `/`, and anything past
-//! [`MAX_SIGNING_IN`] phones that have not signed in yet (503). Those have a
-//! cap of their own: until a phone signs in it never holds one of the
-//! daemon's connection slots, so strangers on the network cannot lock the
-//! desktop app out.
-
 use crate::remote::{refuse_overloaded, DeadlineStream, CLOSE_FRAME_TIMEOUT, POLL_INTERVAL};
 use crate::server::{
     admit_state, handle_connection, overloaded_response, reserve_slot, Frame, FrameSink, FrameSource, Principal,
@@ -50,9 +21,6 @@ use tungstenite::http::{header, StatusCode};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error as WsError, Message, WebSocket};
 
-/// What a phone may call: read chats, answer them, approve, and drive the
-/// Mac's terminals. Never settings, accounts, keys, sync, pairing or
-/// workflow management. Widening this list is a security change.
 pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::Health,
     MethodName::GetAppState,
@@ -78,8 +46,6 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::GetTerminalSnapshot,
 ];
 
-/// What a phone hears: chat and terminal streams, refetch hints for state
-/// and attention, and the lag marker.
 pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::AgentEvent,
     NotificationName::StateChanged,
@@ -91,40 +57,24 @@ pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::StreamLagged,
 ];
 
-/// Phones connected but not yet signed in. Counted apart from the daemon's
-/// own connection cap; a phone takes one of those slots only once it has
-/// signed in.
 pub(crate) const MAX_SIGNING_IN: usize = 8;
 
-/// While listening, how often the accept loop looks for new phones.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
-/// While off, how often the supervisor looks at the shutdown flag.
 const IDLE_POLL: Duration = Duration::from_millis(200);
-/// The setting is reread this often even without a change signal, and a
-/// failed bind is retried this often.
 const RECHECK: Duration = Duration::from_secs(5);
 
-/// The addresses to listen on, read again every recheck.
 pub(crate) type Addresses = Arc<dyn Fn() -> Vec<IpAddr> + Send + Sync>;
 
-/// What a pairing offer names: this Mac's private and Tailscale addresses.
-/// Never `0.0.0.0`, so a hotel or other public network the Mac joins cannot
-/// reach the throttle or the sign-in cap.
 pub(crate) fn advertised() -> Addresses {
     Arc::new(phone_link::listen_addresses)
 }
 
-/// The listener while it runs: one socket per address, all on one port.
 struct Bound {
-    /// The port the setting asked for when this was bound.
     asked: u16,
     port: u16,
     sockets: Vec<(IpAddr, TcpListener)>,
 }
 
-/// Run until the daemon shuts down: keep the listener bound on `addresses`
-/// exactly while the setting says so, follow the addresses as the network
-/// changes, and serve phones from it.
 pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, addresses: Addresses) {
     core.phone_link.mark_supervised();
     let mut bound: Option<Bound> = None;
@@ -166,10 +116,6 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
     core.phone_link.report(None, None);
 }
 
-/// Bring `bound` in line with the setting's `port` and the Mac's current
-/// `addresses`. A new address joins on the port already in use and a gone
-/// one is dropped, so phones keep the port they paired with. `Ok` is the
-/// port listening.
 fn follow(core: &BridgeCore, bound: &mut Option<Bound>, port: u16, addresses: Vec<IpAddr>) -> Result<u16, String> {
     if addresses.is_empty() {
         *bound = None;
@@ -180,7 +126,6 @@ fn follow(core: &BridgeCore, bound: &mut Option<Bound>, port: u16, addresses: Ve
             listening.sockets.retain(|(address, _)| addresses.contains(address));
             for address in addresses {
                 if !listening.sockets.iter().any(|(bound, _)| *bound == address) {
-                    // One that will not bind now is tried again next recheck.
                     if let Ok(listener) = listen(address, listening.port) {
                         listening.sockets.push((address, listener));
                     }
@@ -208,12 +153,7 @@ fn listen(address: IpAddr, port: u16) -> std::io::Result<TcpListener> {
     Ok(listener)
 }
 
-/// Bind `port` on the first address, then the rest on the port it got. A
-/// busy port moves only while no phone is paired: a paired phone knows the
-/// Mac by its port, so moving would lose it without a word.
 fn bind(core: &BridgeCore, addresses: &[IpAddr], port: u16) -> Result<Bound, String> {
-    // A key file that is wrong keeps the listener off rather than letting
-    // phones in under a key nobody paired with.
     phone_link::host_key(core).map_err(|error| error.to_string())?;
     let Some((first, rest)) = addresses.split_first() else {
         return Err("This Mac has no address a phone on your network can reach.".into());
@@ -230,9 +170,6 @@ fn bind(core: &BridgeCore, addresses: &[IpAddr], port: u16) -> Result<Bound, Str
             }
             let listener = listen(*first, 0).map_err(could_not)?;
             let moved = listener.local_addr().map_err(could_not)?.port();
-            // Saved, so the next start binds the same port and phones paired
-            // from now on keep finding it. Not saved: stay on this one
-            // anyway, rather than moving again every recheck.
             let asked = if phone_link::keep_port(core, port, moved).is_ok() { moved } else { port };
             (asked, listener)
         }
@@ -241,7 +178,6 @@ fn bind(core: &BridgeCore, addresses: &[IpAddr], port: u16) -> Result<Bound, Str
     let actual = listener.local_addr().map_err(could_not)?.port();
     let mut sockets = vec![(*first, listener)];
     for address in rest {
-        // One that will not bind now is tried again next recheck.
         if let Ok(listener) = listen(*address, actual) {
             sockets.push((*address, listener));
         }
@@ -259,8 +195,6 @@ fn accept_ready(
     loop {
         match listener.accept() {
             Ok((stream, peer)) => admit(core, state, events, signing_in, stream, peer.ip()),
-            // WouldBlock: nobody waiting. Anything else (out of descriptors)
-            // is retried on the next poll.
             Err(_) => return,
         }
     }
@@ -287,11 +221,9 @@ fn admit(
     let spawned = std::thread::Builder::new().name("bridged-phone".into()).spawn(move || {
         drop(serve(&core, &state, &events, stream, peer, accepted_at, pending));
     });
-    // Out of threads: the closure, and the slot with it, is already dropped.
     drop(spawned);
 }
 
-/// A reserved place in a connection count, given back when dropped.
 struct Slot(Arc<AtomicUsize>);
 
 impl Drop for Slot {
@@ -300,9 +232,6 @@ impl Drop for Slot {
     }
 }
 
-/// Why a phone did not get in: its own doing, which counts against its
-/// address; an address already shut out, which is told so and not counted
-/// again; or a fault on this Mac, which does not count.
 enum Fault {
     Peer,
     Throttled,
@@ -318,9 +247,6 @@ fn serve(
     accepted_at: Instant,
     signing_in: Slot,
 ) -> std::io::Result<()> {
-    // One budget from accept covers the upgrade, the key agreement, sign-in
-    // and the JSON-RPC handshake, so a peer cannot stretch any of them by
-    // dripping bytes.
     let deadline = accepted_at + state.handshake_timeout;
     let control = stream.try_clone()?;
     let closed = Arc::new(AtomicBool::new(false));
@@ -338,8 +264,6 @@ fn serve(
         core.phone_link.sign_in_failed(peer);
         return Ok(());
     };
-    // Read before signing in: a revocation that lands between the sign-in
-    // and the first poll still moves the epoch past this.
     let seen = core.phone_link.epoch();
     let (device_id, mut sealer, opener) = match sign_in(core, &mut socket, peer) {
         Ok(signed) => signed,
@@ -354,8 +278,6 @@ fn serve(
         }
     };
     phone_link::signed_in(core, peer);
-    // Signed in: from here it is one of the daemon's connections, and counts
-    // against its cap like any other.
     drop(signing_in);
     if !admit_state(state) {
         refuse_signed_in_overloaded(&mut socket, &mut sealer);
@@ -372,7 +294,6 @@ fn serve(
     handle_connection(core, state, events, source, link, Principal::Phone)
 }
 
-/// The daemon slot a signed-in phone holds, given back when it goes.
 struct DaemonSlot(Arc<DaemonState>);
 
 impl Drop for DaemonSlot {
@@ -381,8 +302,6 @@ impl Drop for DaemonSlot {
     }
 }
 
-/// Signed in, but the daemon is at its connection cap: the same `overloaded`
-/// error the Unix socket answers, sealed, then close. The phone retries.
 fn refuse_signed_in_overloaded(socket: &mut WebSocket<DeadlineStream>, sealer: &mut Sealer) {
     if let Ok(frame) = serde_json::to_vec(&overloaded_response()) {
         if let Ok(sealed) = sealer.seal(PayloadKind::Text, &frame) {
@@ -394,11 +313,8 @@ fn refuse_signed_in_overloaded(socket: &mut WebSocket<DeadlineStream>, sealer: &
     drop(socket.flush());
 }
 
-/// Until a phone signs in, no message may be bigger than the hello or the
-/// sign-in, so a stranger cannot make the Mac buffer a large one.
 const SIGN_IN_MESSAGE_LIMIT: usize = 8 * 1024;
 
-/// After sign-in: the daemon's JSON-RPC frame cap plus the frame overhead.
 fn signed_in_config(config: &mut WebSocketConfig) {
     let limit = MAX_FRAME_BYTES + MIN_FRAME_LEN;
     *config = config.max_message_size(Some(limit)).max_frame_size(Some(limit));
@@ -427,12 +343,6 @@ fn upgrade(stream: DeadlineStream) -> Option<WebSocket<DeadlineStream>> {
     tungstenite::accept_hdr_with_config(stream, check, Some(config)).ok()
 }
 
-/// No `Origin`, or the one the iOS WebSocket sends by itself: the address it
-/// dialed, as `http://<Host>`, where that host is an IP literal or a `.local`
-/// name. A web page elsewhere sends its own origin, which never equals this
-/// Host; a page reaching the listener through DNS rebinding sends a public
-/// name, which is neither. Sign-in is the real gate; this keeps browsers off
-/// the key agreement entirely.
 fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
     let Some(origin) = origin else { return true };
     let Some(host) = host else { return false };
@@ -447,8 +357,6 @@ fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
     name.is_some_and(|name| name.parse::<IpAddr>().is_ok() || (name.ends_with(".local") && name.len() > ".local".len()))
 }
 
-/// Key agreement, then the sealed sign-in. `Ok` carries the device id and
-/// the two halves of the session.
 fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>, peer: IpAddr) -> Result<(String, Sealer, Opener), Fault> {
     let hello = match socket.read() {
         Ok(Message::Text(text)) if text.len() <= MAX_HANDSHAKE_TEXT_BYTES => text,
@@ -469,8 +377,6 @@ fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>, peer: IpAd
         _ => return Err(Fault::Peer),
     };
     let transcript_hash = *session.transcript_hash();
-    // Checked here rather than at accept, so a block that began while this
-    // phone was mid-handshake still applies.
     let verdict = if core.phone_link.allows(peer) {
         phone_link::sign_in(core, &request, &transcript_hash)
     } else {
@@ -499,16 +405,11 @@ fn sign_in(core: &BridgeCore, socket: &mut WebSocket<DeadlineStream>, peer: IpAd
     Ok((device_id, sealer, opener))
 }
 
-/// The socket and the sealer under one lock, so frames go out in counter
-/// order whichever thread writes them.
 struct Wire {
     socket: WebSocket<DeadlineStream>,
     sealer: Sealer,
 }
 
-/// One phone connection shared by the reader and the event forwarder, as
-/// `remote::WsLink` is: `control` and `closed` sit outside the mutex so
-/// `close()` can interrupt a blocked write.
 struct PhoneLink {
     wire: Mutex<Wire>,
     control: TcpStream,
@@ -531,7 +432,6 @@ impl FrameSink for PhoneLink {
             }
             match wire.sealer.seal(PayloadKind::Text, frame) {
                 Ok(sealed) => wire.socket.send(Message::binary(sealed)),
-                // Out of counters: the session is spent.
                 Err(error) => Err(WsError::Io(std::io::Error::other(error))),
             }
         };
@@ -567,7 +467,6 @@ struct PhoneSource {
     deadline: Instant,
     core: Arc<BridgeCore>,
     device_id: String,
-    /// The phone-link epoch this connection last checked it may stay at.
     seen: u64,
 }
 
@@ -592,8 +491,6 @@ impl FrameSource for PhoneSource {
             wire.socket.read()
         };
         match message {
-            // A frame that does not open poisons the opener: the connection
-            // ends here, it is never resynchronised.
             Ok(Message::Binary(frame)) => match self.opener.open(&frame) {
                 Ok((PayloadKind::Text, payload)) => Ok(Frame::Line(payload)),
                 Ok((PayloadKind::Binary, _)) => Err(invalid("the phone sent bytes where a request belongs")),
@@ -604,7 +501,6 @@ impl FrameSource for PhoneSource {
             Ok(Message::Close(_)) | Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => Ok(Frame::Eof),
             Err(WsError::Capacity(_)) => Ok(Frame::TooLong),
             Err(WsError::Io(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                // Lock released: let a waiting writer in before polling again.
                 std::thread::sleep(Duration::from_millis(2));
                 Ok(Frame::Idle)
             }

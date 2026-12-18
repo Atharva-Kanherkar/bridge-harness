@@ -5,7 +5,6 @@
   "properties": {
     "refresh": {
       "default": false,
-      "description": "Run the analysis again. Without it only the stored report is read, so opening the tab never sends memory bodies to a provider.",
       "type": "boolean"
     }
   },

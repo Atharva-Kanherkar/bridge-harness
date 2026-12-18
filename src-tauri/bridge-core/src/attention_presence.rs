@@ -1,16 +1,7 @@
-//! Which client posts OS banners.
-//!
-//! Every client renders its own toasts, but a banner is the operating system's
-//! and one event should raise one. Clients hold a short lease here, renewed
-//! while they run, and core names one owner. In memory only: a restart starts
-//! empty and the first report elects again.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// A client that stops reporting for this long is gone. Clients renew every
-/// 10 s, so a crashed owner hands over within 40 s.
 pub const PRESENCE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,8 +11,6 @@ pub enum ClientKind {
 }
 
 impl ClientKind {
-    /// What a client can do when it does not say: a desktop client posts
-    /// banners, a web client did not before it had a browser channel.
     pub const fn posts_banners_by_default(self) -> bool {
         matches!(self, ClientKind::Desktop)
     }
@@ -33,7 +22,6 @@ struct Lease {
     focused: bool,
     registered_at: Instant,
     seen_at: Instant,
-    /// The last time it became focused; `None` if it never was.
     focused_at: Option<Instant>,
 }
 
@@ -43,8 +31,6 @@ pub struct PresenceRegistry {
 }
 
 impl PresenceRegistry {
-    /// Record or renew one client's lease and say whether it owns banners.
-    /// `gone` removes it at once, as a closing window does.
     pub fn report(
         &self,
         client_id: &str,
@@ -77,10 +63,6 @@ impl PresenceRegistry {
     }
 }
 
-/// The focused client that became focused last; otherwise, among clients that
-/// can post banners, the one focused last, then the earliest to register.
-/// Renewals move none of those instants, so the owner holds still between
-/// reports.
 fn owner(leases: &mut HashMap<String, Lease>, now: Instant) -> Option<String> {
     leases.retain(|_, lease| now.duration_since(lease.seen_at) < PRESENCE_TTL);
     let focused = leases
@@ -139,7 +121,6 @@ mod tests {
             assert!(registry.report("first", ClientKind::Desktop, None, false, false, at(start, second)));
             assert!(!registry.report("second", ClientKind::Desktop, None, false, false, at(start, second)));
         }
-        // The second desktop was focused last, so it owns once both are blurred.
         registry.report("second", ClientKind::Desktop, None, true, false, at(start, 21));
         assert!(!registry.report("first", ClientKind::Desktop, None, false, false, at(start, 22)));
         assert!(registry.report("second", ClientKind::Desktop, None, false, false, at(start, 23)));
@@ -179,7 +160,6 @@ mod tests {
         registry.report("web", ClientKind::Web, Some(true), true, false, at(start, 2));
         assert!(registry.report("web", ClientKind::Web, Some(true), false, false, at(start, 3)), "the person was last at the tab");
         assert!(!registry.report("desk", ClientKind::Desktop, None, false, false, at(start, 4)));
-        // The person denies browser notifications: the desktop takes over.
         assert!(!registry.report("web", ClientKind::Web, Some(false), false, false, at(start, 5)));
         assert!(registry.report("desk", ClientKind::Desktop, None, false, false, at(start, 6)));
     }

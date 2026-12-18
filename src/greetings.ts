@@ -1,14 +1,7 @@
-// The headline on the empty "new chat" screen and an empty chat. One plain
-// question, naming the project when there is one. With a project, the screen
-// streams that question in like a model reply and then rotates through the
-// other project lines below, in a fixed order rather than a random pick.
-
 export type GreetingPart = { text: string; kind: "text" | "project" };
 
 export interface Greeting {
-  /** Fully substituted plain text, for the accessible name and tests. */
   headline: string;
-  /** Rich segments for rendering; the project segment is drawn brighter. */
   parts: GreetingPart[];
 }
 
@@ -25,9 +18,6 @@ export function welcomeHeadline(project?: string | null): Greeting {
   };
 }
 
-/** Lines that end on the project name, so each streamed line lands on it. The
- *  plain question from `welcomeHeadline` comes first. Kept short enough to fit
- *  one row of the hero. */
 const PROJECT_LINES: string[] = [
   "What should we build in {project}?",
   "Which bug is quietly haunting {project}?",
@@ -47,7 +37,6 @@ const PROJECT_LINES: string[] = [
   "What's worth shipping today in {project}?",
 ];
 
-/** Every project line, with the project as its own part. Empty without a project. */
 export function projectGreetingLines(project?: string | null): GreetingPart[][] {
   const named = project?.trim();
   if (!named) return [];

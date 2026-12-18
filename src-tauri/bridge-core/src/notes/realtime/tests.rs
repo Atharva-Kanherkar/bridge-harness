@@ -1,6 +1,3 @@
-//! The live lane against a page room in memory that answers frames as
-//! `cloud/src/page-room.ts` does.
-
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12,12 +9,9 @@ use crate::notes::service::{CreatePage, EditPage};
 
 const OWNER: &str = "owner-ana";
 
-// ---------------------------------------------------------------- frames
-
 #[test]
 fn frames_match_the_rooms_layout_and_refuse_anything_else() {
     let frame = encode_frame(kind::SYNC_STEP1, &json!({ "lastSeq": 0 }), &[]);
-    // Byte for byte what `encodeFrame(KIND.syncStep1, { lastSeq: 0 })` makes.
     let mut expected = vec![1u8, 1, 0, 0, 0, 13];
     expected.extend_from_slice(br#"{"lastSeq":0}"#);
     assert_eq!(frame, expected);
@@ -50,14 +44,12 @@ fn a_caret_stays_on_its_character_when_text_lands_before_it() {
     let ana = doc::PageDoc::new();
     let update = ana.set_body("hello 😀 world").unwrap().unwrap();
     let ben = doc::PageDoc::load(None, [update.as_slice()]).unwrap();
-    // Ana's caret just before "world" (UTF-16 offset 9: the emoji is two units).
     let sticky = ana.sticky_at_utf16(9).unwrap();
     assert_eq!(ben.utf16_of_sticky(&sticky), Some(9));
     let typed = ben.set_body("so, hello 😀 world").unwrap().unwrap();
     ana.apply(&typed).unwrap();
     assert_eq!(ben.utf16_of_sticky(&sticky), Some(13));
     assert_eq!(ana.utf16_of_sticky(&sticky), Some(13));
-    // The end of the text, and an empty text, are positions too.
     let end = ana.sticky_at_utf16(18).unwrap();
     assert_eq!(ben.utf16_of_sticky(&end), Some(18));
     assert_eq!(doc::PageDoc::new().sticky_at_utf16(0).and_then(|bytes| doc::PageDoc::new().utf16_of_sticky(&bytes)), Some(0));
@@ -65,17 +57,12 @@ fn a_caret_stays_on_its_character_when_text_lands_before_it() {
     assert_eq!(ana.utf16_of_sticky(b"not a position"), None);
 }
 
-// ---------------------------------------------------------------- a room in memory
-
 #[derive(Default)]
 struct RoomState {
-    /// seq, update id, hlc, person, actor, bytes
     rows: Vec<(u64, String, String, String, String, Vec<u8>)>,
-    /// socket id, person, caret client id, outbox
     sockets: Vec<(usize, String, Option<String>, Sender<LiveMessage>)>,
     next: usize,
     refused: HashSet<String>,
-    /// The network is down: every connect fails as unreachable.
     offline: bool,
     connects: usize,
     frames: Vec<u8>,
@@ -151,7 +138,6 @@ impl Room {
         }
     }
 
-    /// The room closes `person`'s sockets `4403`, as a revoke does.
     fn kick(&self, person: &str) {
         let mut state = self.state();
         state.refused.insert(person.to_owned());
@@ -162,8 +148,6 @@ impl Room {
         }
     }
 
-    /// The network drops: every socket ends without a close code, and no new
-    /// one opens until `online`.
     fn drop_all(&self) {
         let mut state = self.state();
         state.offline = true;
@@ -306,7 +290,6 @@ impl Install {
     }
 }
 
-/// Ana's page, already in the room and pulled once by Ben, as passes leave it.
 fn shared_page(room: &Room) -> (Install, Install, String) {
     let (ana, ben) = (Install::new(), Install::new());
     let page = ana.notes.create(CreatePage { title: Some("Plan".into()), content: Some("alpha".into()), ..Default::default() }, "person").unwrap().id;
@@ -329,7 +312,6 @@ fn edit(notes: &NotesService, page: &str, text: &str) {
 fn two_installs_edit_live_and_the_pass_has_nothing_left_to_send() {
     let room = Room::default();
     let (ana, ben, page) = shared_page(&room);
-    // Ben wrote while offline: it goes up when his socket opens.
     edit(&ben.notes, &page, "beta\n\nalpha");
     let a = ana.open(&room, "ana", &page);
     let b = ben.open(&room, "ben", &page);
@@ -344,7 +326,6 @@ fn two_installs_edit_live_and_the_pass_has_nothing_left_to_send() {
     eventually("Ben's edit on Ana's Mac", || body(&ana.notes, &page).contains("from ben"));
     assert_eq!(body(&ana.notes, &page), body(&ben.notes, &page));
 
-    // Every row went once, and page_sync says so: a pass sends and pulls nothing.
     let ids = room.update_ids();
     assert_eq!(ids.len(), ids.iter().collect::<HashSet<_>>().len());
     for install in [&ana, &ben] {
@@ -353,7 +334,6 @@ fn two_installs_edit_live_and_the_pass_has_nothing_left_to_send() {
             live_rows(&install.notes, &page, pushed_n).unwrap().is_empty() && pulled_seq == ids.len() as i64
         });
     }
-    // Pulled rows are logged under the cloud, never this device.
     let from_cloud: i64 = ana.notes.with_db(|db| Ok(db.query_row("SELECT COUNT(*) FROM page_updates WHERE page_id=?1 AND device_id='cloud'", params![page], |row| row.get(0))?)).unwrap();
     assert!(from_cloud > 0);
 
@@ -368,7 +348,6 @@ fn a_burst_of_room_rows_lands_in_a_few_writes() {
     let (ana, ben, page) = shared_page(&room);
     let b = ben.open(&room, "ben", &page);
     eventually("Ben live", || b.state() == wire::LivePageState::Live);
-    // Ana typed forty times while away; the room hands them all to Ben at once.
     let from = sync_row(&ana.notes, &page).0;
     let mut text = String::from("alpha");
     for word in 0..40 {
@@ -394,8 +373,6 @@ fn a_burst_of_room_rows_lands_in_a_few_writes() {
     eventually("the burst on Ben's Mac", || body(&ben.notes, &page) == text);
     let head = room.state().rows.len() as i64;
     eventually("pulled recorded", || sync_row(&ben.notes, &page).1 == head);
-    // Each write loads, indexes and rewrites the whole page: one per row
-    // fell behind a room of people typing.
     let writes = writes.load(Ordering::SeqCst);
     assert!(writes <= 4, "{writes} page writes for {} rows", rows.len());
     b.commands.send(Command::Stop).unwrap();
@@ -411,7 +388,6 @@ fn both_type_through_a_dropped_connection_and_converge_when_it_returns() {
 
     room.drop_all();
     eventually("both sockets gone", || room.state().sockets.is_empty());
-    // Each types while the network is down; nothing reaches the room.
     edit(&ana.notes, &page, "from ana\n\nalpha");
     a.commands.send(Command::Local).unwrap();
     edit(&ben.notes, &page, "alpha\n\nfrom ben");
@@ -454,7 +430,6 @@ fn carets_arrive_in_the_readers_offsets_and_leave_when_the_socket_closes() {
     let seen = ben.events.last().unwrap();
     assert_eq!((seen.page_id.as_str(), seen.live), (page.as_str(), wire::LivePageState::Live));
     assert_eq!(seen.peers[0].display_name, "ana name");
-    // Text Ben types before the caret moves it along.
     edit(&ben.notes, &page, "so alpha");
     b.commands.send(Command::Local).unwrap();
     eventually("the caret follows the text", || {
@@ -489,8 +464,6 @@ fn a_page_left_behind_closes_after_its_linger() {
     assert!(room.state().sockets.is_empty());
 }
 
-/// A row from before `notes.db` v6 naming a project and chats, then the
-/// row that moved them out, as `cloud_sync/tests/notes.rs` makes them.
 fn add_legacy_rows(notes: &NotesService, page: &str) {
     use yrs::updates::decoder::Decode;
     use yrs::{Map, ReadTxn, Transact};
@@ -563,7 +536,6 @@ fn only_a_synced_page_gets_a_socket() {
 fn the_coordinator_lingers_the_page_left_and_reuses_a_socket() {
     let realtime = Realtime::default();
     let opened = AtomicUsize::new(0);
-    // Inboxes stay open so commands to a kept socket still arrive.
     let inboxes = Mutex::new(Vec::new());
     let open = |opened: &AtomicUsize| {
         opened.fetch_add(1, Ordering::SeqCst);

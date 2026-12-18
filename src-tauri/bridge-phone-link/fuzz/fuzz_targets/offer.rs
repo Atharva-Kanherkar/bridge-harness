@@ -1,6 +1,3 @@
-//! A pairing code from a QR, a paste or a link. Whatever arrives, decoding
-//! never panics, and an accepted offer holds every rule: it validates at the
-//! same instant, names a 32-byte Mac key, and survives its own link.
 #![no_main]
 
 use bridge_phone_link::PairingOffer;

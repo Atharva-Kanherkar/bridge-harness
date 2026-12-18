@@ -1,8 +1,3 @@
-//! The team playbook check on raw bytes: a context (JSON: evidence, live and
-//! untrusted strings), a zero byte, then the proposal a model wrote. Whatever
-//! arrives, the check never panics; a proposal it accepts checks the same
-//! again; and one the judge passes cites only listed labels and holds no URL,
-//! no `npm install`-style command and no untrusted string a device sent.
 #![no_main]
 
 use bridge_core::org_playbooks::{check_proposal, judge_proposal, Checked, ProposalContext};
@@ -40,7 +35,6 @@ fuzz_target!(|data: &[u8]| {
             assert!(!(lower == command || lower.starts_with(&format!("{command} ")) || lower.contains(&format!(" {command} ")) || lower.ends_with(&format!(" {command}"))), "passed an install command: {text:?}");
         }
         for untrusted in &context.untrusted {
-            // Plain ASCII without leading space: the copy rule's normal form is the string itself, lowercased.
             let plain = untrusted.is_ascii() && untrusted.trim() == untrusted && untrusted.chars().count() >= 12 && !untrusted[..12].contains(char::is_whitespace);
             if plain {
                 assert!(!lower.contains(&untrusted.to_lowercase()), "passed a copied untrusted string {untrusted:?}: {text:?}");

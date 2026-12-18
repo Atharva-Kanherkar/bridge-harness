@@ -17,40 +17,6 @@ import {
 import { Tip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 
-/**
- * The built-in coding agents: which copy runs, and what Bridge does about it.
- *
- * Bridge keeps every agent it installed current on its own (`agent_updates` in
- * the core), so there is no Update button and no vocabulary for the person to
- * learn: a row says whose copy runs, its version, and when Bridge is updating
- * it.
- *
- * Holds no installation or ownership logic: every question this answers is
- * answered by a field in the `agents` RPC response. In particular removal is
- * offered if and only if `status.removable` is true — the API's own answer to
- * "is this Bridge's to remove". Deriving that from the state string is how a
- * user's own runtime ends up with a Remove button next to it.
- *
- * # Shape
- *
- * The state, the operations, and the confirmation dialog live in
- * `useManagedAgents`, so the Harnesses list and a single harness's detail page
- * read one copy rather than fetching twice and disagreeing about what happened.
- *
- * # What this deliberately does not do
- *
- * **No Start action.** Starting an agent means starting a session with it, which
- * already has a surface: the composer and new-chat flow. A second Start here
- * would either create a session and leave the user sitting in Settings, or need
- * routing this panel has no business owning.
- *
- * **No progress bar and no cancel.** The RPC runs each operation to completion
- * and exposes neither a progress stream nor a cancel, so an in-flight operation
- * shows an indeterminate busy state. An invented percentage, or a cancel that
- * silently does nothing, would be worse than their absence.
- */
-
-/** How a backing is described, so a person's own copy is never presented as Bridge's. */
 const SOURCE_LABEL: Record<ManagedAgentStatus["backing"], string> = {
   managed: "Kept up to date by Bridge",
   external: "Your own copy",
@@ -77,19 +43,13 @@ function stateTone(status: ManagedAgentStatus): PillTone {
   return STATE_PILL[status.state]?.tone ?? "neutral";
 }
 
-/** The row's pill. An installation that reads as fine ("Working", "Ready")
- *  while its adapter says it cannot start shows "Cannot start" instead, so the
- *  pill and the reason under it agree. */
 function agentPill(status: ManagedAgentStatus, blocker: string | undefined): { label: string; tone: PillTone } {
   if (blocker && stateTone(status) === "success") return { label: "Cannot start", tone: "warning" };
   return { label: stateLabel(status), tone: stateTone(status) };
 }
 
-/** Source and version on one line, which is what a row has room for. */
 export function sourceLine(agent: ManagedAgentStatus): string {
   const source = agent.version ? `${SOURCE_LABEL[agent.backing]} · ${agent.version}` : SOURCE_LABEL[agent.backing];
-  // Bridge applies updates itself; the line names the release it is moving to
-  // while it does, and says nothing about one that is merely due.
   return agent.updating && agent.pinnedVersion ? `${source} · updating to ${agent.pinnedVersion}` : source;
 }
 
@@ -102,15 +62,11 @@ export type ManagedAgents = {
   install: (agent: ManagedAgentStatus) => void;
   repair: (agent: ManagedAgentStatus) => void;
   requestRemove: (agent: ManagedAgentStatus) => void;
-  /** Rendered wherever the caller wants; null when nothing is being confirmed. */
   confirmation: ReactNode;
 };
 
 export function useManagedAgents(initialAgents?: ManagedAgentStatus[], onChanged?: () => void): ManagedAgents {
   const [agents, setAgents] = useState<ManagedAgentStatus[] | null>(initialAgents ?? null);
-  // Keyed by agent id: two runtimes can be working at once, and a single slot
-  // let one completion clear another's busy state while its call was still in
-  // flight, re-enabling actions mid-operation.
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [listError, setListError] = useState<string | null>(null);
@@ -132,8 +88,6 @@ export function useManagedAgents(initialAgents?: ManagedAgentStatus[], onChanged
     void load();
   }, [initialAgents, load]);
 
-  // Bridge updates agents in the background and announces each change, so the
-  // list follows it instead of showing a version that is no longer running.
   useEffect(() => {
     if (initialAgents) return;
     let active = true;
@@ -144,7 +98,6 @@ export function useManagedAgents(initialAgents?: ManagedAgentStatus[], onChanged
     return () => { active = false; off?.(); };
   }, [initialAgents, load]);
 
-  /** Apply the status the operation returned rather than guessing the new one. */
   const applyResult = useCallback((result: ManagedAgentOperationResult) => {
     writes.current += 1;
     setAgents(current =>
@@ -168,8 +121,6 @@ export function useManagedAgents(initialAgents?: ManagedAgentStatus[], onChanged
         [agentId]: friendlyError(error, `Couldn't finish ${verb.toLowerCase()} ${agent.label}.`),
       }));
     } finally {
-      // Only this agent's slot, so a sibling operation still in flight keeps its
-      // own busy state.
       setBusy(current => { const next = { ...current }; delete next[agentId]; return next; });
     }
   }, [applyResult, onChanged]);
@@ -199,7 +150,6 @@ export function useManagedAgents(initialAgents?: ManagedAgentStatus[], onChanged
   };
 }
 
-/** Whether Bridge has nothing at all for this runtime. */
 export function isAbsent(agent: ManagedAgentStatus): boolean {
   return agent.state === "not_installed" && agent.backing === "none";
 }
@@ -208,7 +158,6 @@ export function agentAuthState(agentId: string, adapters: AdapterDescriptor[]): 
   return adapters.find(adapter => adapter.id === agentId)?.authState ?? null;
 }
 
-/** Why an installed agent cannot start (Node.js or Codex too old), in the adapter's own words. */
 export function agentStartBlocker(agentId: string, adapters: AdapterDescriptor[]): string | undefined {
   const adapter = adapters.find(item => item.id === agentId);
   if (!adapter || adapter.available || !adapter.unavailableReason) return undefined;
@@ -219,12 +168,10 @@ function needsRepair(agent: ManagedAgentStatus): boolean {
   return agent.state === "repairable" || agent.state === "broken";
 }
 
-/** What a row is busy with: the person's own action, or Bridge's update. */
 function busyVerb(agent: ManagedAgentStatus, state: ManagedAgents): string | undefined {
   return state.busy[agent.agentId] ?? (agent.updating ? "Updating" : undefined);
 }
 
-/** The action a runtime offers on a list row: Install, Repair, or nothing. */
 function RowAction({ agent, state }: { agent: ManagedAgentStatus; state: ManagedAgents }) {
   const busy = busyVerb(agent, state);
   if (busy) {
@@ -241,7 +188,6 @@ function RowAction({ agent, state }: { agent: ManagedAgentStatus; state: Managed
   return null;
 }
 
-/** The Installed / Available groups of the Harnesses list. */
 export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticationChanged }: {
   state: ManagedAgents;
   adapters?: AdapterDescriptor[];
@@ -305,11 +251,6 @@ export function ManagedAgentRows({ state, adapters = [], onOpen, onAuthenticatio
   </>;
 }
 
-/**
- * The runtime block of a harness detail page: what Bridge has, and what it can
- * do about it. Remove appears here and nowhere else, because a destructive
- * action belongs on the page about the thing, not in a list of nine.
- */
 export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthenticationChanged }: { state: ManagedAgents; agentId: string; adapters?: AdapterDescriptor[]; onAuthenticationChanged?: () => void }) {
   const [login, setLogin] = useState(false);
   const auth = agentAuthState(agentId, adapters);
@@ -333,8 +274,6 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
         : <>
             {isAbsent(agent) && canInstallManagedAgent(agent) && <GhostButton onClick={() => state.install(agent)}>Install</GhostButton>}
             {needsRepair(agent) && canInstallManagedAgent(agent) && <GhostButton onClick={() => state.repair(agent)}>Repair</GhostButton>}
-            {/* The one gate on removal: the API said whether this is Bridge's.
-                A state string the UI does not recognize can never open it. */}
             {agent.removable && <TextButton
               tone="destructive"
               disabled={running}
@@ -350,14 +289,11 @@ export function ManagedAgentDetail({ state, agentId, adapters = [], onAuthentica
     {agent.executable && <SettingsRow label="Path" description={agent.executable} mono />}
     {!isAbsent(agent) && !needsRepair(agent) && <SettingsRow label="Updates" description={updatesLine(agent)} />}
     {agent.removable && running && <SettingsRow label={<span id={reasonId}>Stop {agent.label} before removing it</span>} />}
-    {/* Verbatim vendor guidance. Bridge surfaces it and owns none of it: there
-        is no field to type a credential into anywhere here. */}
     {agent.vendorMessage && <SettingsRow label={<span className="text-warning" data-testid={`agent-vendor-${agent.agentId}`}>{agent.vendorMessage}</span>} />}
     {state.errors[agentId] && <SettingsRow label={<span role="alert" className="text-destructive">{state.errors[agentId]}</span>} />}
   </SettingsGroup>;
 }
 
-/** What happens to this agent's updates, in one sentence. */
 export function updatesLine(agent: ManagedAgentStatus): string {
   switch (agent.backing) {
     case "managed":
@@ -375,7 +311,6 @@ export function updatesLine(agent: ManagedAgentStatus): string {
   }
 }
 
-/** The list on its own, for callers that want the runtimes and nothing else. */
 export function ManagedAgentsPanel({ initialAgents, adapters, onOpen, onChanged }: {
   initialAgents?: ManagedAgentStatus[];
   adapters?: AdapterDescriptor[];
@@ -389,17 +324,6 @@ export function ManagedAgentsPanel({ initialAgents, adapters, onOpen, onChanged 
   </div>;
 }
 
-/**
- * Names the exact payload being removed.
- *
- * A destructive confirmation that says "remove this" tells the user nothing, so
- * this one carries the label, the version, and the path that will be deleted, and
- * states plainly what is left alone.
- *
- * Focus lands on **Keep it**, not Remove: a dialog that autofocuses its
- * destructive action turns a stray Enter into an uninstall. Keep it also comes
- * first in tab order for the same reason.
- */
 function RemoveConfirmation({ agent, onCancel, onConfirm }: {
   agent: ManagedAgentStatus;
   onCancel: () => void;
@@ -415,8 +339,6 @@ function RemoveConfirmation({ agent, onCancel, onConfirm }: {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") { onCancel(); return; }
       if (event.key !== "Tab") return;
-      // A real trap, since this claims aria-modal: Tab cycles within the dialog
-      // instead of wandering into the row actions behind the overlay.
       const focusable = [...(dialog.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
       if (focusable.length === 0) return;
       const first = focusable[0];
@@ -428,8 +350,6 @@ function RemoveConfirmation({ agent, onCancel, onConfirm }: {
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      // Focus goes back where it came from, so a keyboard user is not dropped at
-      // the top of the document.
       (opener.current as HTMLElement | null)?.focus?.();
     };
   }, [onCancel]);

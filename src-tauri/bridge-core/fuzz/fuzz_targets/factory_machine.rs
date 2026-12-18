@@ -1,11 +1,3 @@
-//! The Factory reducer on raw bytes: a run starts under an arbitrary ceiling
-//! and takes an arbitrary sequence of commands from people, agents and the
-//! system. Whatever happens, the tier never exceeds the ceiling, only a person
-//! ever raises it, a run never reaches build without an approved Blueprint, a
-//! finished run never changes again, stages only move along their edges, only
-//! a person moves an L0 or L1 run between stages, resumes a paused run, or
-//! approves a Blueprint up to L2, and task retries and reworks stop at their
-//! attempt budget.
 #![no_main]
 
 use bridge_core::factory::machine::{

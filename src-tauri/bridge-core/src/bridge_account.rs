@@ -1,20 +1,3 @@
-//! The Bridge account: who is signed in to Bridge itself, through WorkOS
-//! AuthKit.
-//!
-//! This is not a provider account. `provider_accounts` models a vendor's own
-//! login (Claude, Codex and the rest); nothing here reads, stores or forwards
-//! one of those.
-//!
-//! Bridge is a public OAuth client. Sign-in opens AuthKit in the person's own
-//! browser, receives the code on a one-shot `127.0.0.1` listener and exchanges
-//! it with PKCE, so the build carries a client id and nothing secret. The
-//! refresh token lives in the OS keychain, the access token in this process's
-//! memory, and the store keeps only who is signed in. Neither token is ever
-//! returned by a function a protocol method reaches.
-//!
-//! Signed out is a normal state: every failure here ends there, and none of
-//! it runs on the boot path.
-
 use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;
 use crate::BridgeError;
@@ -28,15 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// The keychain service the refresh token lives under. Deliberately absent
-/// from the services `bridged`'s keychain read helper serves: that helper can
-/// be run by anything that can run `bridged`, and this item is read in process
-/// only.
 pub const KEYCHAIN_SERVICE: &str = "dev.bridge.deck.account";
 const KEYCHAIN_ITEM: &str = "refresh-token";
 
-/// Overrides the client id baked in at build time, to develop against a
-/// WorkOS staging environment.
 pub const CLIENT_ID_ENV: &str = "BRIDGE_WORKOS_CLIENT_ID";
 const BAKED_CLIENT_ID: Option<&str> = option_env!("BRIDGE_WORKOS_CLIENT_ID");
 const WORKOS_API: &str = "https://api.workos.com";
@@ -54,7 +31,6 @@ const MISMATCH: &str = "The sign-in response did not match this request. Try aga
 const REFUSED: &str = "WorkOS did not accept the sign-in. Try again.";
 const UNREACHABLE: &str = "Bridge could not reach the sign-in service. Check your connection and try again.";
 
-/// Where sign-in talks to, and as which client.
 #[derive(Clone)]
 pub struct Config {
     pub client_id: String,
@@ -62,7 +38,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// The configured client, or `None` when this build has no client id.
     pub fn resolve() -> Option<Self> {
         Self::from_values(std::env::var(CLIENT_ID_ENV).ok().as_deref(), BAKED_CLIENT_ID)
     }
@@ -73,8 +48,6 @@ impl Config {
             .flatten()
             .map(str::trim)
             .find(|value| !value.is_empty())?;
-        // A client id is public and looks like `client_01H…`. A secret key
-        // (`sk_…`) set here by mistake must never be sent as one.
         let plausible = client_id.len() <= 128
             && !client_id.starts_with("sk_")
             && client_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
@@ -82,22 +55,15 @@ impl Config {
     }
 }
 
-/// Whether this build can keep a session past a restart.
 fn keychain_supported() -> bool {
     cfg!(any(target_os = "macos", test))
 }
 
-/// The refresh token's home. Saves and deletes share the store saved API keys
-/// use; the read is in process, with keychain prompts off, so a rebuilt binary
-/// that the item's access list does not name gets "missing" instead of a
-/// dialog.
 mod keychain {
     use super::{BridgeError, Zeroizing, KEYCHAIN_ITEM, KEYCHAIN_SERVICE};
     use crate::account_secrets::keychain as store;
 
     pub fn save(token: &str) -> Result<(), BridgeError> {
-        // Replacing in place needs the old item's access list to name this
-        // binary; a delete does not.
         store::delete(KEYCHAIN_SERVICE, KEYCHAIN_ITEM).ok();
         store::save(KEYCHAIN_SERVICE, KEYCHAIN_ITEM, token)
     }
@@ -121,9 +87,6 @@ mod keychain {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Store: who is signed in. No token columns, by construction and by test.
-
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS bridge_account (
@@ -139,10 +102,6 @@ pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// Migration 128: who last signed in to Bridge on this Mac. One row, an id
-/// and nothing else; signing out never clears it. Workflow approvals and
-/// grants belong to a person, and a signed-out Mac acts as the last person
-/// who signed in on it (see [`acting_person_id`]).
 pub fn install_last_person(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS bridge_last_person (
@@ -154,8 +113,6 @@ pub fn install_last_person(transaction: &Transaction<'_>) -> Result<(), BridgeEr
     Ok(())
 }
 
-/// The person acting on this Mac: whoever is signed in, else whoever last
-/// signed in here, else `None` (nobody ever has).
 pub fn acting_person_id(db: &Connection) -> Result<Option<String>, BridgeError> {
     if let Some(user) = stored_user(db)? {
         return Ok(Some(user.id));
@@ -183,10 +140,7 @@ pub fn stored_user(db: &Connection) -> Result<Option<AccountUser>, BridgeError> 
         .optional()?)
 }
 
-/// Record who is signed in. A refresh keeps the original sign-in time.
 pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), BridgeError> {
-    // Someone else's reader app blocks stop running when another person
-    // signs in; their approvals stay, keyed by them.
     if stored_user(db)?.is_some_and(|before| before.id != user.id) {
         crate::apps::artifact_open::remove_opens(db)?;
     }
@@ -203,25 +157,17 @@ pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), Brid
         "INSERT INTO bridge_last_person(id, user_id) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id",
         params![user.id],
     )?;
-    // Workflow approvals and grants given while signed out on this Mac
-    // become this person's, so signing in does not ask for them again.
     crate::workflows::claim_local(db, &user.id)?;
     Ok(())
 }
 
 pub(crate) fn clear_user(db: &Connection) -> Result<(), BridgeError> {
     db.execute("DELETE FROM bridge_account", [])?;
-    // A reader app block open now can call nothing more for anyone.
     crate::apps::artifact_open::remove_opens(db)?;
-    // Nothing done until the next sign-in is ever sent as agent telemetry.
     crate::team_telemetry::outbox::forget_everyone(db)?;
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// PKCE and the authorization URL.
-
-/// 244 bits from the OS generator, in PKCE's unreserved alphabet.
 fn random_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
@@ -231,7 +177,6 @@ fn code_challenge(verifier: &str) -> String {
 }
 
 fn redirect_uri(port: u16) -> String {
-    // The literal address, not `localhost`: a name can be resolved elsewhere.
     format!("http://127.0.0.1:{port}/callback")
 }
 
@@ -243,10 +188,6 @@ fn authorization_url(config: &Config, redirect_uri: &str, state: &str, verifier:
             ("client_id", config.client_id.as_str()),
             ("redirect_uri", redirect_uri),
             ("provider", "authkit"),
-            // Always mint a fresh WorkOS session: Bridge Cloud blocks the
-            // session a revoked device last used, so signing in again after a
-            // revoke (or switching accounts) must not silently reuse the
-            // browser's old AuthKit session cookie.
             ("prompt", "login"),
             ("state", state),
             ("code_challenge", code_challenge(verifier).as_str()),
@@ -257,19 +198,13 @@ fn authorization_url(config: &Config, redirect_uri: &str, state: &str, verifier:
     .map_err(|_| BridgeError::Invalid(NOT_SET_UP.into()))
 }
 
-// ---------------------------------------------------------------------------
-// The loopback callback.
-
 #[derive(Debug, PartialEq, Eq)]
 enum Callback {
-    /// Not the callback at all (a favicon request, a port scan). Keep waiting.
     Ignore,
     Code(String),
-    /// The callback arrived and cannot be used. The flow ends.
     Rejected(&'static str),
 }
 
-/// Read one request target against the `state` this flow issued.
 fn read_callback(target: &str, expected_state: &str) -> Callback {
     let Ok(url) = reqwest::Url::parse(&format!("http://127.0.0.1{target}")) else {
         return Callback::Ignore;
@@ -305,9 +240,6 @@ fn page(heading: &str, detail: &str) -> tiny_http::Response<std::io::Cursor<Vec<
     response
 }
 
-/// Serve the listener until the callback arrives, the person cancels, or the
-/// deadline passes. Consumes the server, so the port is closed on every path
-/// out and a second callback finds nothing listening.
 fn wait_for_code(server: tiny_http::Server, expected_state: &str, cancelled: &AtomicBool, timeout: Duration) -> Result<String, &'static str> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -340,11 +272,6 @@ fn wait_for_code(server: tiny_http::Server, expected_state: &str, cancelled: &At
     }
 }
 
-// ---------------------------------------------------------------------------
-// The token endpoint.
-
-/// What a successful exchange or refresh hands back. Not `Debug`, not
-/// `Serialize`: it can only be taken apart on purpose.
 struct Session {
     user: AccountUser,
     access_token: Zeroizing<String>,
@@ -352,11 +279,7 @@ struct Session {
 }
 
 enum AuthError {
-    /// WorkOS answered and said no: a spent or wrong code, or a refresh token
-    /// that expired or was revoked.
     Rejected,
-    /// No answer worth acting on: offline, a timeout, a 5xx. Says nothing
-    /// about whether the session is still good.
     Unreachable,
 }
 
@@ -400,8 +323,6 @@ fn http_client() -> Result<reqwest::blocking::Client, AuthError> {
         .map_err(|_| AuthError::Unreachable)
 }
 
-/// POST one grant to `/user_management/authenticate`. The response body is
-/// parsed and dropped; no part of it reaches an error string.
 fn authenticate(config: &Config, grant: serde_json::Value) -> Result<Session, AuthError> {
     let response = http_client()?
         .post(format!("{}/user_management/authenticate", config.api_base))
@@ -454,9 +375,6 @@ fn exchange_refresh(config: &Config, refresh_token: &str, organization_id: Optio
     authenticate(config, grant)
 }
 
-/// Refresh with `organization_id` when known; if WorkOS refuses the
-/// org-scoped grant (for example, the user left that organization), fall back
-/// once to an unscoped refresh so the personal session survives.
 fn exchange_refresh_with_fallback(config: &Config, refresh_token: &str, organization_id: Option<&str>) -> Result<Session, AuthError> {
     let scoped = organization_id.map(str::trim).filter(|id| !id.is_empty());
     match exchange_refresh(config, refresh_token, scoped) {
@@ -465,8 +383,6 @@ fn exchange_refresh_with_fallback(config: &Config, refresh_token: &str, organiza
     }
 }
 
-/// The WorkOS session id (`sid`) inside an access token, for sign-out. Read
-/// without verifying the signature: it only names which session to end.
 fn session_id(access_token: &str) -> Option<String> {
     let payload = access_token.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
@@ -475,8 +391,6 @@ fn session_id(access_token: &str) -> Option<String> {
     (sid.len() <= 128 && sid.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')).then(|| sid.to_owned())
 }
 
-/// Ask WorkOS to end the session. Best effort: signing out locally never waits
-/// on it or fails because of it.
 fn revoke(config: &Config, session_id: &str) {
     let Ok(client) = http_client() else { return };
     let Ok(url) = reqwest::Url::parse_with_params(
@@ -488,22 +402,14 @@ fn revoke(config: &Config, session_id: &str) {
     client.get(url).send().ok();
 }
 
-// ---------------------------------------------------------------------------
-// Runtime state.
-
 #[derive(Default)]
 pub struct AccountRuntime {
     inner: Mutex<Inner>,
-    /// One refresh at a time. WorkOS refresh tokens are single-use, so two
-    /// refreshes racing with the same token can end with the slower one
-    /// rejected, and a rejected refresh signs the person out.
     refreshing: Mutex<()>,
 }
 
 #[derive(Default)]
 struct Inner {
-    /// Bumped by everything that changes who is signed in, so a slow exchange
-    /// or refresh that finishes after a sign-out or a newer sign-in is dropped.
     epoch: u64,
     pending: Option<Pending>,
     access_token: Option<Zeroizing<String>>,
@@ -525,8 +431,6 @@ impl AccountRuntime {
     }
 }
 
-/// Who is signed in changed: tell clients, and wake Bridge Cloud sync, which
-/// starts or stops with the account.
 fn announce(core: &BridgeCore) {
     core.events.publish(CoreEvent::AccountChanged);
     crate::cloud_sync::wake(core);
@@ -560,43 +464,29 @@ fn status_with(core: &BridgeCore, config: Option<&Config>) -> Result<AccountStat
     })
 }
 
-/// The access token for a Bridge Cloud call, when signed in and refreshed this
-/// run. For host code only: no protocol method returns it.
 pub fn access_token(core: &BridgeCore) -> Option<Zeroizing<String>> {
     core.account.lock().access_token.clone()
 }
 
-/// The access token, but only while `person_id` is the one signed in. The
-/// token is read before the profile: a sign-in stores the profile first, so
-/// a token read in the middle of someone else signing in is refused here.
 pub fn access_token_for_person(core: &BridgeCore, person_id: &str) -> Option<Zeroizing<String>> {
     let token = access_token(core)?;
     let user = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok().flatten()?;
     (user.id == person_id).then_some(token)
 }
 
-/// What a Bridge Cloud call gets from a refresh.
 pub enum CloudToken {
-    /// A token for the person asked about, never the one the cloud refused.
     Token(Zeroizing<String>),
-    /// WorkOS could not be reached. Says nothing about the session: try
-    /// again later, and do not tell the person to sign in again.
     Unreachable,
-    /// Nobody, or someone else, is signed in, or WorkOS ended the session.
     SignedOut,
 }
 
-/// How a refresh ended.
 enum Refresh {
     Refreshed,
     Unreachable,
     SignedOut,
-    /// Nothing to refresh, or a sign-in or sign-out overtook it.
     Superseded,
 }
 
-/// Start a sign-in: bind the loopback listener and hand back the page to open.
-/// A sign-in already under way is abandoned for the new one.
 pub fn begin_sign_in(core: &Arc<BridgeCore>) -> Result<BeginAccountSignIn, BridgeError> {
     let config = Config::resolve().ok_or_else(|| BridgeError::Invalid(NOT_SET_UP.into()))?;
     begin_sign_in_with(core, config, SIGN_IN_TIMEOUT)
@@ -648,7 +538,6 @@ fn begin_sign_in_with(core: &Arc<BridgeCore>, config: Config, timeout: Duration)
     Ok(BeginAccountSignIn { authorization_url })
 }
 
-/// Land a finished flow, unless something newer replaced it meanwhile.
 fn finish_sign_in(core: &BridgeCore, epoch: u64, outcome: Result<Session, &'static str>) {
     {
         let mut inner = core.account.lock();
@@ -670,8 +559,6 @@ fn finish_sign_in(core: &BridgeCore, epoch: u64, outcome: Result<Session, &'stat
     announce(core);
 }
 
-/// Make `session` the signed-in one: token to the keychain first, so a profile
-/// is never shown for a session that could not be kept.
 fn adopt(core: &BridgeCore, inner: &mut Inner, session: Session) -> Result<(), BridgeError> {
     keychain::save(&session.refresh_token)
         .map_err(|_| BridgeError::Invalid("Bridge could not save your sign-in in the macOS Keychain.".into()))?;
@@ -681,13 +568,10 @@ fn adopt(core: &BridgeCore, inner: &mut Inner, session: Session) -> Result<(), B
             keychain::delete().ok();
             return Err(error);
         }
-        // An organization that already records this person's agent work
-        // here does so from this moment, not from the collector's next tick.
         if let Err(error) = crate::team_telemetry::begin_on_sign_in(core, &db, chrono::Utc::now()) {
             eprintln!("bridge team telemetry: could not start at sign-in: {error}");
         }
     }
-    // Notes records which account made each change from here on.
     core.notes.set_person(Some(session.user.id.clone()));
     core.sync.readings.retain_person(&session.user.id);
     inner.epoch += 1;
@@ -711,10 +595,7 @@ pub fn cancel_sign_in(core: &BridgeCore) -> Result<AccountStatus, BridgeError> {
     status(core)
 }
 
-/// Send the agent telemetry captured so far, forget the session here, then
-/// ask WorkOS to end it without waiting.
 pub fn sign_out(core: &Arc<BridgeCore>) -> Result<AccountStatus, BridgeError> {
-    // While the token still works; bounded, and never fails the sign-out.
     crate::team_telemetry::flush_before_sign_out(core);
     sign_out_with(core, Config::resolve())
 }
@@ -744,20 +625,13 @@ fn sign_out_with(core: &BridgeCore, config: Option<Config>) -> Result<AccountSta
     status_with(core, config.as_ref())
 }
 
-/// Trade the stored refresh token for a fresh access token. Quiet by design:
-/// no network leaves a signed-in profile on screen, and only WorkOS saying no
-/// signs the person out.
 pub fn refresh(core: &BridgeCore) {
     if let Some(config) = Config::resolve() {
         let _turn = core.account.refresh_turn();
-        // Startup's refresh: whatever happened is in the status already.
         drop(refresh_with(core, &config));
     }
 }
 
-/// A fresh access token for a Bridge Cloud call that found none, or was
-/// refused `rejected`. Waits its turn behind any refresh already running and
-/// reuses what that one got rather than spending the refresh token again.
 pub fn refresh_for_cloud(core: &BridgeCore, person_id: &str, rejected: Option<&str>) -> CloudToken {
     match Config::resolve() {
         Some(config) => refresh_for_cloud_with(core, &config, person_id, rejected),
@@ -785,9 +659,6 @@ fn refresh_for_cloud_with(core: &BridgeCore, config: &Config, person_id: &str, r
     }
 }
 
-/// Trade the stored refresh token for a fresh access token scoped to
-/// `organization_id` (falling back to an unscoped refresh if WorkOS refuses
-/// the org scope).
 pub fn refresh_for_org(core: &BridgeCore, organization_id: Option<&str>) {
     if let Some(config) = Config::resolve() {
         let _turn = core.account.refresh_turn();
@@ -808,11 +679,8 @@ fn refresh_with_org(core: &BridgeCore, config: &Config, organization_id: Option<
         .filter(|id| !id.is_empty())
         .or(user.organization_id.as_deref());
     let epoch = core.account.lock().epoch;
-    // The keychain read and the request both run without the runtime lock.
     let outcome = match keychain::read() {
         Some(token) => exchange_refresh_with_fallback(config, &token, effective_org),
-        // The profile outlived its token: another build's keychain item, or
-        // one the person removed. Nothing to refresh with.
         None => Err(AuthError::Rejected),
     };
     let signed_out = {
@@ -839,15 +707,11 @@ fn refresh_with_org(core: &BridgeCore, config: &Config, organization_id: Option<
         announce(core);
         Refresh::SignedOut
     } else {
-        // The same person, with a fresh token. Clients may reread, but sync
-        // is not woken: a sync pass that asked for this refresh would
-        // otherwise wake itself straight away, and never back off.
         core.events.publish(CoreEvent::AccountChanged);
         Refresh::Refreshed
     }
 }
 
-/// WorkOS said no: forget the session here and say why.
 fn end_session(core: &BridgeCore, inner: &mut Inner, message: &str) {
     inner.epoch += 1;
     inner.access_token = None;
@@ -858,23 +722,13 @@ fn end_session(core: &BridgeCore, inner: &mut Inner, message: &str) {
     core.sync.readings.clear();
 }
 
-/// What scoping the session to an organization came to.
 pub enum OrgSession {
-    /// The session is scoped to it now; a token from that session.
     Token(Zeroizing<String>),
-    /// WorkOS refused the organization. The person was signed out with a
-    /// message that says why.
     Refused,
-    /// WorkOS could not be reached. Nothing changed; try again later.
     Unreachable,
-    /// Nobody, or someone else, is signed in.
     SignedOut,
 }
 
-/// Make the session `person_id`'s session in `organization_id` (a WorkOS
-/// organization id), for a person that organization manages. Unlike
-/// [`refresh_for_org`] there is no unscoped fallback: a company that no
-/// longer accepts the account ends the session here.
 pub fn select_organization(core: &BridgeCore, person_id: &str, organization_id: &str) -> OrgSession {
     match Config::resolve() {
         Some(config) => select_organization_with(core, &config, person_id, organization_id),
@@ -891,7 +745,6 @@ pub(crate) fn select_organization_with(core: &BridgeCore, config: &Config, perso
         return OrgSession::SignedOut;
     }
     if user.organization_id.as_deref() == Some(organization_id) {
-        // Someone else's turn already scoped it.
         return access_token_for_person(core, person_id).map_or(OrgSession::SignedOut, OrgSession::Token);
     }
     let epoch = core.account.lock().epoch;
@@ -913,7 +766,6 @@ pub(crate) fn select_organization_with(core: &BridgeCore, config: &Config, perso
                 inner.access_token.clone().map_or(OrgSession::SignedOut, OrgSession::Token)
             }
             Err(AuthError::Unreachable) => return OrgSession::Unreachable,
-            // A rejection, or WorkOS answering for another user.
             Ok(_) | Err(AuthError::Rejected) => {
                 end_session(core, &mut inner, ORG_REFUSED);
                 OrgSession::Refused
@@ -927,7 +779,6 @@ pub(crate) fn select_organization_with(core: &BridgeCore, config: &Config, perso
     answer
 }
 
-/// Refresh once, off the boot path. Startup never waits on WorkOS.
 pub fn start_account_refresh(core: Arc<BridgeCore>) {
     std::thread::Builder::new()
         .name("bridge-account-refresh".into())
@@ -935,10 +786,6 @@ pub fn start_account_refresh(core: Arc<BridgeCore>) {
         .ok();
 }
 
-/// For live tests against Bridge Cloud staging only: one real sign-in in the
-/// browser, through the same loopback flow as the app, that keeps the access
-/// token in memory and drops the refresh token. Nothing reaches the Keychain
-/// or any core, so a signed-in Bridge on this Mac is not touched.
 #[cfg(test)]
 pub(crate) fn sign_in_in_browser_for_live_test(timeout: Duration) -> Result<(AccountUser, Zeroizing<String>), String> {
     let config = Config::resolve().ok_or(NOT_SET_UP)?;
@@ -957,7 +804,6 @@ pub(crate) fn sign_in_in_browser_for_live_test(timeout: Duration) -> Result<(Acc
     Ok((session.user, session.access_token))
 }
 
-/// Ends the WorkOS session a live test signed in with.
 #[cfg(test)]
 pub(crate) fn end_live_test_session(access_token: &str) {
     if let (Some(config), Some(session)) = (Config::resolve(), session_id(access_token)) {

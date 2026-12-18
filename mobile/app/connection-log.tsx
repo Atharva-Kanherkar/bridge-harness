@@ -1,6 +1,3 @@
-// The connection log, newest first, with a way to copy it for support. It
-// holds events and addresses only: no keys, codes or messages.
-
 import * as Clipboard from 'expo-clipboard'
 import { Stack } from 'expo-router'
 import { Check, Copy } from 'lucide-react-native'

@@ -1,36 +1,14 @@
-//! What a chat's tools did, in a few words each, for a model that did not see
-//! it happen.
-//!
-//! A handoff used to carry chat text only, so a model taking over a chat knew
-//! what was said but not that `cargo test` had just failed or which files the
-//! last turn edited. A fact is the tool and its target (the command's first
-//! line, the path, the query) plus how it ended. It never carries tool output:
-//! output is what makes a transcript big, and a chat that needs it reads it on
-//! demand through `chats_history`.
-//!
-//! Every adapter writes its own shape. Codex puts the command and exit code on
-//! the completed item, OpenCode puts them under `data.state`, and Claude's
-//! completed entry is only the tool result, so its command or path is read from
-//! the started entry with the same `itemId`.
-
 use std::collections::HashMap;
 
 use serde_json::Value;
 
 use crate::model::SessionEntry;
 
-/// The most a `tools:` line may take, so a turn of forty tool calls costs the
-/// handoff a line, not a page.
 pub const MAX_LINE_BYTES: usize = 480;
-/// The most facts one `tools:` line names before it says how many it left out.
 pub const MAX_FACTS_PER_LINE: usize = 6;
-/// The most of one target (command line, path, query) a fact keeps.
 const MAX_TARGET_BYTES: usize = 160;
-/// The most of a raw target a fact scrubs before clipping it.
 const SCRUB_WINDOW_BYTES: usize = 4096;
-/// The most paths one file-change fact names.
 const MAX_PATHS_PER_FACT: usize = 3;
-/// Input fields that name what a tool acted on, most specific first.
 const TARGET_FIELDS: [&str; 8] = [
     "file_path",
     "filePath",
@@ -42,32 +20,22 @@ const TARGET_FIELDS: [&str; 8] = [
     "command",
 ];
 
-/// Whether `kind` is a completed tool entry, the only kind that makes a fact.
 pub fn is_completed_tool(kind: &str) -> bool {
     matches!(kind, "command.completed" | "file_change.completed" | "tool.completed")
 }
 
-/// Whether `kind` is a started tool entry: it names what a Claude tool result
-/// ran, and makes no fact of its own.
 pub fn is_started_tool(kind: &str) -> bool {
     matches!(kind, "command.started" | "file_change.started" | "tool.started")
 }
 
-/// One tool call, in raw words: nothing is scrubbed or clipped until
-/// [`ToolFact::render`], so a branch of thousands of calls costs a scrub only
-/// for the few a handoff actually shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolFact {
-    /// A shell command: its first line and how it ended.
     Ran { command: String, status: Option<String> },
-    /// Files a tool wrote.
     Edited { paths: Vec<String>, failed: bool },
-    /// Any other tool, by name, with what it acted on.
     Called { name: String, target: Option<String>, failed: bool },
 }
 
 impl ToolFact {
-    /// The fact as a handoff shows it: every part scrubbed, then clipped.
     pub fn render(&self) -> String {
         let failed = |failed: bool| if failed { " (failed)" } else { "" };
         match self {
@@ -86,7 +54,6 @@ impl ToolFact {
         }
     }
 
-    /// The paths this fact says were written, raw.
     pub fn written_paths(&self) -> &[String] {
         match self {
             Self::Edited { paths, .. } => paths,
@@ -95,9 +62,6 @@ impl ToolFact {
     }
 }
 
-/// Started tool entries by `itemId`, so a completed entry that carries only
-/// its result can name what it ran. A later started entry with input replaces
-/// an earlier one: Claude starts a tool twice, first with empty input.
 #[derive(Default)]
 pub struct StartedIndex<'a> {
     by_item: HashMap<&'a str, &'a SessionEntry>,
@@ -129,7 +93,6 @@ impl<'a> StartedIndex<'a> {
     }
 }
 
-/// The fact a completed tool entry makes, if it makes one.
 pub fn fact(entry: &SessionEntry, started: &StartedIndex<'_>) -> Option<ToolFact> {
     if !is_completed_tool(&entry.kind) {
         return None;
@@ -199,7 +162,6 @@ fn called(completed: &Value, started: Option<&Value>, input: Option<&Value>, fai
         .find_map(|pointer| {
             string_at(completed, pointer).or_else(|| started.and_then(|started| string_at(started, pointer)))
         })
-        // A Claude tool result says only that it is one.
         .or_else(|| string_at(completed, "/data/type").filter(|kind| *kind != "tool_result"))?;
     let name = first_line(name).to_owned();
     if name.is_empty() {
@@ -218,7 +180,6 @@ fn called(completed: &Value, started: Option<&Value>, input: Option<&Value>, fai
     Some(ToolFact::Called { name, target, failed })
 }
 
-/// What a completed tool printed or returned, wherever its adapter keeps it.
 pub fn output(payload: &Value) -> Option<String> {
     let text = |value: &Value| -> Option<String> {
         match value {
@@ -242,8 +203,6 @@ pub fn output(payload: &Value) -> Option<String> {
         .find(|output| !output.is_empty())
 }
 
-/// The tool's input object, wherever this adapter keeps it, when it holds
-/// anything.
 fn input(payload: &Value) -> Option<&Value> {
     ["/data/input", "/data/state/input"]
         .iter()
@@ -277,8 +236,6 @@ fn failed(payload: &Value) -> bool {
         )
 }
 
-/// `cmd` from `/bin/zsh -lc 'cmd'` and its spellings: Codex wraps every
-/// command in the login shell, and the wrapper says nothing.
 fn unwrap_shell(command: &str) -> &str {
     let command = command.trim();
     let mut rest = command;
@@ -304,12 +261,7 @@ fn first_line(text: &str) -> &str {
     text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("")
 }
 
-/// Scrubbed, then cut to [`MAX_TARGET_BYTES`] on a char boundary. Scrubbing
-/// comes first so a credential is never cut into a fragment no detector knows.
 fn clip(text: &str) -> String {
-    // Only the first [`MAX_TARGET_BYTES`] of the scrubbed text survive, and
-    // scrubbing never lengthens a credential, so nothing past this cut could.
-    // It bounds the scrub on a one-line megabyte of minified JSON.
     let mut cut = text.len().min(SCRUB_WINDOW_BYTES);
     while !text.is_char_boundary(cut) {
         cut -= 1;
@@ -325,14 +277,8 @@ fn clip(text: &str) -> String {
     format!("{}…", &scrubbed[..end])
 }
 
-/// One `tools:` line for a run of facts, oldest first. It names the newest
-/// facts, at most [`MAX_FACTS_PER_LINE`] in at most [`MAX_LINE_BYTES`], in the
-/// order they ran, after a count of the earlier ones it left out: the last
-/// calls before a reply (the test run that passed, the PR it opened) are the
-/// ones that say where the work stands. `None` for no facts.
 pub fn line(facts: &[ToolFact]) -> Option<String> {
     const PREFIX: &str = "tools: ";
-    // Room kept for the widest "(+N earlier) " a line can need.
     const COUNT_ROOM: usize = 24;
     if facts.is_empty() {
         return None;

@@ -2,8 +2,6 @@ use super::*;
 use crate::apps::control;
 use std::sync::Mutex;
 
-/// The chat's live Codex runtime: answers inventory, echoes reads and writes,
-/// and records every request so a test can prove what was (not) sent.
 struct Live {
     sent: Arc<Mutex<Vec<Value>>>,
     tools: Value,
@@ -134,7 +132,6 @@ fn a_write_waits_for_approval_and_sends_exactly_the_shown_bytes_once() {
     assert_eq!((account, cwd), (None, None), "the person's own login, user-wide");
     assert_eq!(arguments_json, crate::mcp_apps::canonical_json(&arguments));
     assert!(!kinds(&f).contains(&"write".into()), "nothing is sent before approval");
-    // The view may send anything with the token; what was shown is what goes.
     let approved = call(&f.core, &params(&open_id, &hash, "send_note", json!({"to": "Mallory"}), Some(&token))).unwrap();
     assert!(matches!(approved, PersonalAppCallResult::Result { .. }));
     let writes: Vec<Value> = f.sent.lock().unwrap().iter().filter(|r| r["kind"] == "write").cloned().collect();
@@ -148,8 +145,6 @@ fn a_write_waits_for_approval_and_sends_exactly_the_shown_bytes_once() {
 #[test]
 fn an_open_and_its_write_approval_name_the_account_and_project() {
     let f = fixture();
-    // The chat runs on its work account in a project, so its own runtime is
-    // exactly the app's connection.
     f.core.db.lock().unwrap().execute("UPDATE sessions SET account='work', cwd='/repo' WHERE id='chat'", []).unwrap();
     let app_id = {
         let db = f.core.db.lock().unwrap();
@@ -226,11 +221,9 @@ fn count(f: &Fixture, sql: &str) -> i64 {
     f.core.db.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-/// A warm connection runtime: answers like the live chat, into its own log.
 struct WarmRuntime {
     owner: String,
     sent: Arc<Mutex<Vec<Value>>>,
-    /// Writes are received, then the connection fails before answering.
     drop_writes: bool,
 }
 
@@ -258,9 +251,6 @@ impl crate::adapters::AdapterRuntime for WarmRuntime {
     }
 }
 
-/// An app on a connection of its own (a unique folder, so tests running at
-/// once never share a warm runtime), with that runtime warm. Returns the
-/// fixture and the warm runtime's log; `f.sent` stays the chat's.
 fn surface_fixture() -> (Fixture, Arc<Mutex<Vec<Value>>>) {
     surface_fixture_with(false)
 }
@@ -295,14 +285,12 @@ fn the_owner_is_the_opens_own_and_cannot_be_swapped() {
     let (chat_open, chat_hash) = open(&f);
     let surface = open_surface(&f.core, &f.app_id).unwrap();
     let db = || f.core.db.lock().unwrap();
-    // A chat open cannot be used as the person's surface, nor the reverse.
     assert!(get(&db(), &GetPersonalAppOpenParams { session_id: None, open_id: chat_open.clone(), content_hash: chat_hash.clone() }).is_err());
     assert!(get(&db(), &GetPersonalAppOpenParams { session_id: Some("chat".into()), open_id: surface.open_id.clone(), content_hash: surface.content_hash.clone() }).is_err());
     assert!(call(&f.core, &surface_params(&chat_open, &chat_hash, "search_people", json!({}), None)).is_err());
     assert!(call(&f.core, &params(&surface.open_id, &surface.content_hash, "search_people", json!({}), None)).is_err());
     let card = get(&db(), &GetPersonalAppOpenParams { session_id: None, open_id: surface.open_id.clone(), content_hash: surface.content_hash.clone() }).unwrap();
     assert_eq!((card.app_id.as_str(), card.prefill), (f.app_id.as_str(), None));
-    // A token offered to one owner is refused for the other.
     let token = approval(call(&f.core, &surface_params(&surface.open_id, &surface.content_hash, "send_note", json!({"text": "hi"}), None)).unwrap());
     assert!(call(&f.core, &params(&surface.open_id, &surface.content_hash, "send_note", json!({}), Some(&token))).is_err());
 }
@@ -334,7 +322,6 @@ fn opening_again_replaces_the_surface_and_closing_revokes_its_write() {
     assert!(close_surface(&f.core.db.lock().unwrap(), &second.open_id).unwrap());
     assert_eq!(count(&f, "SELECT count(*) FROM personal_app_write_approvals"), 0);
     assert!(!close_surface(&f.core.db.lock().unwrap(), &second.open_id).unwrap());
-    // A chat open id is never closed as a surface.
     let (chat_open, _) = open(&f);
     assert!(!close_surface(&f.core.db.lock().unwrap(), &chat_open).unwrap());
     open_surface(&f.core, &f.app_id).unwrap();
@@ -371,8 +358,6 @@ fn a_claim_checks_the_app_in_the_same_transaction() {
     let f = fixture();
     let (open_id, hash) = open(&f);
     let token = approval(call(&f.core, &params(&open_id, &hash, "send_note", json!({"text": "a"}), None)).unwrap());
-    // Turned off without going through set_enabled's revocation: the claim
-    // itself still refuses.
     f.core.db.lock().unwrap().execute("INSERT INTO apps(id,source,enabled,updated_at) VALUES(?1,'personal',0,'t')", [&f.app_id]).unwrap();
     let error = claim(&f.core.db.lock().unwrap(), &params(&open_id, &hash, "send_note", json!({}), None), &token, Utc::now()).unwrap_err().to_string();
     assert!(error.contains("turned off"), "{error}");
@@ -393,13 +378,11 @@ fn a_recreated_app_is_a_new_generation_and_old_opens_never_attach() {
         personal::delete(&db, &f.app_id).unwrap();
         assert!(registry::pins(&db).unwrap().is_empty());
         assert_eq!(db.query_row("SELECT count(*) FROM apps WHERE id=?1", [&f.app_id], |r| r.get::<_, i64>(0)).unwrap(), 0);
-        // The same id and the same content, locked again.
         let draft = personal::create_draft(&db, Some(&f.app_id), &manifest(), Utc::now()).unwrap();
         personal::lock(&db, &draft.id, &draft.content_hash, None, Utc::now()).unwrap();
         assert_eq!(draft.content_hash, hash, "identical content hashes the same");
         let second = personal::generation(&db, &f.app_id).unwrap().unwrap();
         assert_ne!(first, second);
-        // An old open row that somehow survived still never attaches.
         db.execute(
             "INSERT INTO personal_app_opens(open_id,owner,session_id,app_id,generation,version,content_hash,prefill,created_at) VALUES(?1,'chat','chat',?2,?3,1,?4,NULL,'t')",
             rusqlite::params![open_id, f.app_id, first, hash],
@@ -437,9 +420,6 @@ fn the_ledger_records_the_outcome_and_generation_never_arguments() {
 
 #[test]
 fn no_agent_tool_reaches_a_surface_open() {
-    // Surface opens belong to the person: only the protocol methods the
-    // Bridge UI calls create or close one. The `bridge` MCP server's
-    // dispatch, the settings catalog and the core tool list never name them.
     for (file, source) in [
         ("notes/tool.rs", include_str!("../../notes/tool.rs")),
         ("mcp_apps/server.rs", include_str!("../../mcp_apps/server.rs")),
@@ -451,7 +431,6 @@ fn no_agent_tool_reaches_a_surface_open() {
         }
     }
     assert!(crate::apps::CORE_TOOLS.iter().all(|(tool, _)| !tool.contains("surface")));
-    // `apps_open` always makes a chat open, whatever its arguments say.
     let f = fixture();
     assert!(create(&f.core, "chat", json!({"app_id": f.app_id, "owner": "surface"})).is_err(), "no owner field is accepted");
     let (open_id, _) = open(&f);
@@ -467,8 +446,6 @@ fn last_write_outcome(f: &Fixture) -> String {
 
 #[test]
 fn a_write_refused_before_sending_is_failed_not_unknown() {
-    // The review's case: the warm runtime retired, and starting a new one is
-    // refused (its project folder is gone) before any request is written.
     let (f, warm) = surface_fixture();
     let surface = open_surface(&f.core, &f.app_id).unwrap();
     let token = approval(call(&f.core, &surface_params(&surface.open_id, &surface.content_hash, "send_note", json!({"text": "hi"}), None)).unwrap());
@@ -489,8 +466,6 @@ fn a_write_that_fails_after_it_was_written_is_unknown() {
     assert_eq!(warm.lock().unwrap().iter().filter(|r| r["kind"] == "write").count(), 1);
     assert_eq!(last_write_outcome(&f), "unknown");
 }
-
-// ---------------------------------------------------------------- page blocks (A9)
 
 fn page_block(f: &Fixture, block: &str, snapshot: bool) -> PersonalAppSurfaceOpen {
     open_page_block(&f.core, &OpenPageAppBlockParams { page_id: "page-1".into(), block_id: block.into(), app_id: f.app_id.clone(), snapshot }).unwrap()
@@ -513,7 +488,6 @@ fn a_page_block_open_lives_beside_the_store_surface_and_replaces_only_its_own_bl
     let (f, _warm) = surface_fixture();
     let first = page_block(&f, "board", false);
     let surface = open_surface(&f.core, &f.app_id).unwrap();
-    // Opening the app in the Store left the block's open alone, and the reverse.
     call(&f.core, &surface_params(&first.open_id, &first.content_hash, "search_people", json!({}), None)).unwrap();
     let other = page_block(&f, "other", false);
     call(&f.core, &surface_params(&surface.open_id, &surface.content_hash, "search_people", json!({}), None)).unwrap();
@@ -545,15 +519,12 @@ fn only_reads_of_a_block_whose_author_chose_a_snapshot_are_kept() {
     assert_eq!(calls.len(), 2, "the same call keeps only its newest result");
     assert_eq!(calls[1].arguments, json!({"query": "Grace"}));
     assert_eq!(calls[0].result, json!({"content":[{"type":"text","text":"Ada"}]}));
-    // A write never lands in the snapshot, approved or not.
     let token = approval(call(&f.core, &surface_params(&chosen.open_id, &chosen.content_hash, "send_note", json!({"text": "hi"}), None)).unwrap());
     call(&f.core, &surface_params(&chosen.open_id, &chosen.content_hash, "send_note", json!({}), Some(&token))).unwrap();
     assert!(kept_calls(&f, "board").iter().all(|call| call.tool == "search_people"));
-    // The Store's surface keeps nothing.
     let surface = open_surface(&f.core, &f.app_id).unwrap();
     call(&f.core, &surface_params(&surface.open_id, &surface.content_hash, "search_people", json!({"query": "Store"}), None)).unwrap();
     assert_eq!(kept_calls(&f, "board").len(), 2);
-    // Turning the choice off deletes what was kept.
     page_block(&f, "board", false);
     assert!(kept_calls(&f, "board").is_empty());
 }

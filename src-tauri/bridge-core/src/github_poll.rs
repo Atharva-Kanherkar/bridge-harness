@@ -1,29 +1,16 @@
-//! Live check polling for pull requests the GitHub surface has already exposed.
-
 use crate::{events::CoreEvent, github_surface::{CheckStatus, GithubSurfaceError, PullRequestCheck, PullRequestState, PullRequestSummary}, BridgeCore};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, Mutex, PoisonError}, time::{Duration, Instant}};
 
 pub const FOCUSED_CADENCE: Duration = Duration::from_secs(15);
 pub const UNFOCUSED_CADENCE: Duration = Duration::from_secs(120);
-/// The longest a failing pull request waits between reads.
 pub const MAX_FAILURE_BACKOFF: Duration = Duration::from_secs(600);
-/// How long every read stops after GitHub rate-limits one. `gh pr view` and
-/// `gh pr checks` report a GraphQL limit only in stderr, without the reset
-/// time, so one read per pause probes whether the budget is back.
 pub const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub struct GithubPoller {
     watched: Mutex<HashMap<(String, u64), WatchedPullRequest>>,
     refreshing: Mutex<HashSet<String>>,
-    /// The last terminal check set announced per PR. The list refetch that
-    /// follows every checks-changed event re-`watch()`es from a rollup that can
-    /// still read "in progress" after the checks completed; without this
-    /// baseline that stale re-add would re-observe the same completion and
-    /// announce it twice. Keyed forever (bounded by PRs seen): a PR only
-    /// re-announces when a *different* terminal check set shows up — a new run.
     announced: Mutex<HashMap<(String, u64), Vec<PullRequestCheck>>>,
-    /// Set by a rate-limited read: no pull request is read before then.
     paused_until: Mutex<Option<Instant>>,
 }
 
@@ -33,18 +20,10 @@ struct WatchedPullRequest {
     head_branch: String,
     title: String,
     checks: Option<Vec<PullRequestCheck>>,
-    /// A chat-attached PR: watched on the card's behalf rather than the
-    /// pane's list, kept across list re-fetches, and followed into merged or
-    /// closed so the card flips state without waiting for a refocus.
     attached: bool,
     state: Option<PullRequestState>,
     head_sha: Option<String>,
-    /// Attached entries poll at the focused cadence while checks run and the
-    /// unfocused one once settled; list-watched entries (`None`) poll every
-    /// cycle like they always have. A failed read pushes either kind back by
-    /// [`failure_backoff`].
     next_poll: Option<Instant>,
-    /// Reads that failed in a row; one success resets it.
     failures: u32,
 }
 
@@ -75,14 +54,6 @@ impl GithubPoller {
 
     pub fn watch(&self, workspace_id: &str, path: PathBuf, pull_requests: &[PullRequestSummary]) {
         let mut watched = self.watched.lock().unwrap();
-        // Carry each surviving PR's last-seen checks across the re-list. A list
-        // refetch happens on every checks-changed event, so resetting baselines
-        // here would blind the very next poll's change detection — one real
-        // transition per refetch would go unannounced. Chat-attached entries
-        // are not the list's business: a merged PR leaves the open list while
-        // its card still wants the state flip, so they survive untouched.
-        // A failing PR keeps its backoff too, or every re-list would make it
-        // due again at once.
         let mut previous = HashMap::new();
         watched.retain(|(workspace, number), entry| {
             if workspace == workspace_id && !entry.attached {
@@ -104,15 +75,11 @@ impl GithubPoller {
         }
     }
 
-    /// Follow one chat-attached PR. Idempotent: a re-arm keeps the baselines
-    /// the change detection diffs against.
-    /// Whether a chat-attached pull request is being watched.
     #[cfg(test)]
     pub(crate) fn is_watching(&self, workspace_id: &str, number: u64) -> bool {
         self.watched.lock().unwrap().get(&(workspace_id.to_owned(), number)).is_some_and(|entry| entry.attached)
     }
 
-    /// Make every watched pull request due now, as if its cadence had passed.
     #[cfg(test)]
     pub(crate) fn due_now(&self) {
         for entry in self.watched.lock().unwrap().values_mut() {
@@ -165,8 +132,6 @@ impl GithubPoller {
                 self.poll_listed(core, &workspace_id, number, &watched)
             };
             if let Err(error) = polled {
-                // Every other read this cycle would spend the same exhausted
-                // budget, so a rate limit ends the cycle here.
                 if self.record_failure(&workspace_id, number, &error) {
                     break;
                 }
@@ -174,8 +139,6 @@ impl GithubPoller {
         }
     }
 
-    /// Push a failed pull request back by its backoff and, when GitHub
-    /// rate-limited the read, pause every read. Returns whether it did.
     fn record_failure(&self, workspace_id: &str, number: u64, error: &GithubSurfaceError) -> bool {
         let now = Instant::now();
         if let Some(entry) = self.watched.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&(workspace_id.to_owned(), number)) {
@@ -188,15 +151,12 @@ impl GithubPoller {
         true
     }
 
-    /// One poll of a PR the pane's list put on watch: its check rollup only.
     fn poll_listed(&self, core: &BridgeCore, workspace_id: &str, number: u64, watched: &WatchedPullRequest) -> Result<(), GithubSurfaceError> {
         let workspace_id = workspace_id.to_owned();
         core.github_surface.invalidate_checks(&watched.path, number);
         let checks = core.github_surface.pr_checks(&watched.path, number)?;
         let complete = all_checks_complete(&checks);
         let mut watched_map = self.watched.lock().unwrap();
-        // The entry may have been dropped by a concurrent `watch()` call
-        // (e.g. the workspace's PR list was refetched); nothing to update.
         let Some(entry) = watched_map.get_mut(&(workspace_id.clone(), number)) else { return Ok(()) };
         let changed = rollup_changed(entry.checks.as_deref(), &checks, complete);
         let terminal = complete.then(|| (entry.head_branch.clone(), entry.title.clone()));
@@ -219,22 +179,11 @@ impl GithubPoller {
         Ok(())
     }
 
-    /// One poll of a chat-attached PR. On top of the check rollup this tracks
-    /// PR state and head SHA, because a card must flip to merged or closed and
-    /// must notice a fresh push — both invisible to `pr checks`. Terminal plus
-    /// settled (state merged/closed with nothing running) unwatches the PR, so
-    /// background polling stays bounded; a slow cadence applies before that so
-    /// a later push still surfaces.
     fn poll_attached(&self, core: &BridgeCore, workspace_id: &str, number: u64, watched: &WatchedPullRequest) -> Result<(), GithubSurfaceError> {
         core.github_surface.invalidate_brief(&watched.path, number);
         core.github_surface.invalidate_checks(&watched.path, number);
-        // A transient `gh` failure keeps every last-known value; the card
-        // shows its stored snapshot labelled stale and the caller backs off.
         let brief = core.github_surface.pr_brief(&watched.path, number)?;
         let checks = core.github_surface.pr_checks(&watched.path, number)?;
-        // Store what was read before telling anyone: a screen that refetches
-        // on the event reads the stored snapshot, and a failed read above
-        // leaves the last good one in place.
         let stored_moved = match crate::session_prs::record_polled(&core.db.lock().unwrap(), &brief, &checks) {
             Ok(moved) => moved,
             Err(error) => {
@@ -247,10 +196,6 @@ impl GithubPoller {
         let complete = all_checks_complete(&checks);
         let mut watched_map = self.watched.lock().unwrap();
         let Some(entry) = watched_map.get_mut(&(workspace_id.to_owned(), number)) else { return Ok(()) };
-        // Baselines start empty, so the first observation reports only a
-        // genuinely completed check set — same rule as the list-watched path.
-        // A first poll has no baselines; what the store held decides then, so
-        // a restart that finds a PR merged meanwhile still says so.
         let changed = stored_moved
             || rollup_changed(entry.checks.as_deref(), &checks, complete)
             || entry.state.is_some_and(|state| state != brief.state)
@@ -279,8 +224,6 @@ impl GithubPoller {
         Ok(())
     }
 
-    /// Publish `GithubCiFinished` for a terminal check set, at most once per
-    /// set. See `announced` for why the re-check is needed at all.
     fn announce_terminal(
         &self,
         core: &BridgeCore,
@@ -309,9 +252,6 @@ impl GithubPoller {
     }
 }
 
-/// The notification's headline numbers: how many checks ended badly, out of
-/// how many. "Badly" mirrors the rerun affordance — failure, timeout, or a
-/// startup failure; cancelled and skipped runs are not news.
 fn summarize(checks: &[PullRequestCheck]) -> (u32, u32) {
     use crate::github_surface::CheckConclusion;
     let failed = checks
@@ -328,18 +268,12 @@ fn summarize(checks: &[PullRequestCheck]) -> (u32, u32) {
     (failed, checks.len() as u32)
 }
 
-/// How long a pull request waits after `failures` failed reads in a row:
-/// twice the focused cadence, doubling, capped at [`MAX_FAILURE_BACKOFF`].
 fn failure_backoff(failures: u32) -> Duration {
     FOCUSED_CADENCE
         .saturating_mul(2u32.saturating_pow(failures.min(16)))
         .min(MAX_FAILURE_BACKOFF)
 }
 
-/// How long to stop reading when this failure is a rate limit. The REST path
-/// knows GitHub's wait; `gh pr view` and `gh pr checks` only print
-/// `GraphQL: API rate limit already exceeded` (or a secondary-limit message)
-/// to stderr, so those get [`RATE_LIMIT_PAUSE`].
 fn rate_limit_pause(error: &GithubSurfaceError) -> Option<Duration> {
     match error {
         GithubSurfaceError::RateLimited { retry_after, .. } => Some((*retry_after).max(RATE_LIMIT_PAUSE)),
@@ -350,19 +284,10 @@ fn rate_limit_pause(error: &GithubSurfaceError) -> Option<Duration> {
     }
 }
 
-/// An empty result can mean the checks API has not yet caught up with the
-/// rollup that put this PR on the watch list (the two are backed by separate
-/// `gh` calls), so it must not be read as vacuously "all complete".
 fn all_checks_complete(checks: &[PullRequestCheck]) -> bool {
     !checks.is_empty() && checks.iter().all(|check| check.status == CheckStatus::Completed)
 }
 
-/// Whether this observation is news worth publishing. With a baseline, any
-/// difference is. Without one — the first poll after `watch()` — the PR was
-/// pending when the rollup put it on the list, so *completion* is a real
-/// transition even though there is nothing to diff against; a PR whose checks
-/// finish between the list fetch and the first poll must not be silently
-/// dropped from the watch list with its badge still reading "running".
 fn rollup_changed(previous: Option<&[PullRequestCheck]>, next: &[PullRequestCheck], complete: bool) -> bool {
     previous.map_or(complete, |previous| previous != next)
 }
@@ -370,8 +295,6 @@ fn rollup_changed(previous: Option<&[PullRequestCheck]>, next: &[PullRequestChec
 pub fn start_github_poll_maintenance(core: Arc<BridgeCore>) {
     std::thread::spawn(move || loop {
         core.github_poller.poll_once(&core);
-        // Auto-review rides the same loop: it reads only repositories the
-        // pane has listed (or that have reviews), and only while it is on.
         crate::reviews::auto::tick(&core, Instant::now());
         std::thread::sleep(FOCUSED_CADENCE);
     });
@@ -413,9 +336,6 @@ mod tests {
             finished("test", CheckConclusion::Success),
         ];
         poller.announce_terminal(&core, "ws".into(), 7, "feat/x".into(), "Title".into(), done.clone());
-        // A reconnect refetches the PR list from a rollup that can still read
-        // "in progress"; the stale re-watch then re-observes the same terminal
-        // set. That path must be silent.
         poller.announce_terminal(&core, "ws".into(), 7, "feat/x".into(), "Title".into(), done);
         match events.try_recv().expect("first terminal set announces") {
             CoreEvent::GithubCiFinished { workspace_id, number, head_branch, failed, total, .. } => {
@@ -466,10 +386,6 @@ mod tests {
 
     #[test]
     fn an_empty_result_is_not_treated_as_complete() {
-        // A watched PR only ever has an empty `pr_checks` result because of an
-        // eventual-consistency gap right after it was added to the watch list
-        // (the rollup that triggered watching already saw pending checks), not
-        // because it genuinely has zero checks.
         assert!(!all_checks_complete(&[]));
     }
 
@@ -485,8 +401,6 @@ mod tests {
 
     #[test]
     fn completion_on_the_first_observation_is_published() {
-        // The watch-time rollup said pending; all-complete now is a real
-        // transition even with no stored baseline to diff against.
         let done = [check(CheckStatus::Completed)];
         assert!(rollup_changed(None, &done, true));
     }
@@ -533,8 +447,6 @@ mod tests {
             .get_mut(&("ws".into(), 7))
             .unwrap()
             .checks = Some(vec![check(CheckStatus::InProgress)]);
-        // The panel refetches the list on every checks-changed event; that
-        // refetch must not blind the next poll's change detection.
         poller.watch("ws", path, &[pending_summary(7)]);
         let watched = poller.watched.lock().unwrap();
         assert_eq!(
@@ -555,8 +467,6 @@ mod tests {
             .get_mut(&("ws".into(), 9))
             .unwrap()
             .checks = Some(vec![check(CheckStatus::InProgress)]);
-        // The pane refetches its list; the attached PR (merged, say, and so
-        // absent from the open list) must keep being followed for its card.
         poller.watch("ws", path, &[]);
         let watched = poller.watched.lock().unwrap();
         let entry = watched.get(&("ws".into(), 9)).expect("attached entry survives");
@@ -588,8 +498,6 @@ mod tests {
     #[test]
     fn a_failed_read_backs_off_instead_of_retrying_every_cycle() {
         let scratch = tempfile::tempdir().unwrap();
-        // `for_tests` has no `gh`: every read fails, which is exactly the
-        // transient-outage shape the card must ride through.
         let core = crate::runtime::BridgeCore::for_tests(scratch.path());
         let poller = GithubPoller::default();
         poller.watch_attached("ws", scratch.path().to_path_buf(), 9, "feat/card", "Card PR");
@@ -602,7 +510,6 @@ mod tests {
         let (failures, wait) = due_in(&poller);
         assert_eq!(failures, 1);
         assert!(wait > Duration::from_secs(25) && wait <= Duration::from_secs(30), "first retry waits 30 s, got {wait:?}");
-        // The very next cycle leaves it alone.
         poller.poll_once(&core);
         assert_eq!(due_in(&poller).0, 1, "a backed-off PR is not read before it is due");
         poller.due_now();
@@ -630,8 +537,6 @@ mod tests {
         assert_eq!(rate_limit_pause(&failed("HTTP 404: Not Found")), None);
     }
 
-    /// A checkout with a GitHub origin and a `gh` that answers every pull
-    /// request read the way GitHub does once the GraphQL budget is spent.
     fn rate_limited_gh() -> (tempfile::TempDir, crate::runtime::BridgeCore, PathBuf) {
         let scratch = tempfile::tempdir().unwrap();
         let repo = scratch.path().join("repo");
@@ -676,11 +581,9 @@ esac
         let paused = poller.paused_until.lock().unwrap().expect("a rate limit pauses the poller");
         let pause = paused.saturating_duration_since(Instant::now());
         assert!(pause > RATE_LIMIT_PAUSE - Duration::from_secs(5) && pause <= RATE_LIMIT_PAUSE, "paused for {pause:?}");
-        // Two PRs are still due, but nothing is read until the pause ends.
         poller.poll_once(&core);
         poller.poll_once(&core);
         assert_eq!(pull_request_reads(&scratch), 1, "no read while paused");
-        // Once the pause is over, one probe finds the budget still spent.
         *poller.paused_until.lock().unwrap() = None;
         poller.poll_once(&core);
         assert_eq!(pull_request_reads(&scratch), 2, "one probe per pause");
@@ -706,7 +609,6 @@ esac
         };
         assert_eq!(before.0, 1);
         assert!(before.1.is_some(), "a failing list-watched PR is pushed back too");
-        // The pane re-lists on every checks event and on refocus.
         poller.watch("ws", scratch.path().to_path_buf(), std::slice::from_ref(&summary));
         let watched = poller.watched.lock().unwrap();
         let entry = &watched[&("ws".into(), 7)];
@@ -814,7 +716,6 @@ esac
         crate::trails::timeline::tests::attach_pr(&core.db.lock().unwrap(), "s", "https://github.com/o/r/pull/12", "2026-11-12T00:00:00Z", Some(&green));
         assert_eq!(stored_failed(&core), 0);
         failing_checks(&scratch);
-        // Whoever hears the event reads the store, as the Trails list does.
         let mut events = core.events.subscribe();
         let reader = {
             let core = core.clone();
@@ -845,9 +746,6 @@ esac
     }
     #[test]
     fn a_first_poll_that_corrects_a_stored_state_is_published() {
-        // After a restart: the store says open, GitHub says merged with no
-        // checks. The new watch has no baselines and no check set completes,
-        // so only the stored snapshot can tell this is news.
         let (scratch, core, repo) = crate::session_prs::tests::fixture();
         let stale = crate::trails::timeline::tests::view(PullRequestState::Open, vec![("test", Some(CheckConclusion::Success))]);
         crate::trails::timeline::tests::attach_pr(&core.db.lock().unwrap(), "s", "https://github.com/o/r/pull/12", "2026-11-12T00:00:00Z", Some(&stale));

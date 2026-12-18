@@ -4,7 +4,6 @@
   "additionalProperties": false,
   "properties": {
     "reference": {
-      "description": "A pull request URL, or a bare number (`341` or `#341`) read against the repository the session's workspace resolves to.",
       "type": "string"
     },
     "sessionId": {
