@@ -1,4 +1,4 @@
-# feat/outcomes-seat-roi — Test Contract
+# feat/outcomes-seat-roi: test contract
 
 Team Dashboard 17 (#1441, part of #1424): outcomes and seat ROI.
 Plan note: bridge://p/01a28788-b4d1-72a3-98e8-9f620cd1b59b
