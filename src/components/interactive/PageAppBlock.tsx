@@ -22,6 +22,22 @@ import { bridgeStorage } from "./bridgeStorage";
 export const SNAPSHOT_ON = "Readers of the published page see what this block shows you now, as of when you last used it.";
 const NO_WRITES: readonly string[] = [];
 
+const close = (openId: string) => void bridgeApi.closePersonalAppSurface(openId).catch(() => undefined);
+
+/**
+ * Opens of one page block, one at a time and in the order asked. Each open
+ * replaces the block's earlier one and records the author's choice, so two
+ * in flight at once (the box ticked and unticked quickly) could land in the
+ * wrong order and leave the block keeping reads it was told not to.
+ */
+const turns = new Map<string, Promise<unknown>>();
+function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const next = (turns.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
+  turns.set(key, next);
+  void next.finally(() => { if (turns.get(key) === next) turns.delete(key); }).catch(() => undefined);
+  return next;
+}
+
 export const SNAPSHOT_OFF = "Readers see live data only in Bridge, through their own connection.";
 
 interface Props {
@@ -51,9 +67,10 @@ export function PageAppBlock({ pageId, blockId, appId, theme }: Props) {
     let openId: string | undefined;
     void (async () => {
       try {
-        const opened = await bridgeApi.openPageAppBlock({ pageId, blockId, appId, ...(choice === undefined ? {} : { snapshot: choice }) });
+        const opened = await inTurn(`${pageId}\n${blockId}`, () => bridgeApi.openPageAppBlock({ pageId, blockId, appId, ...(choice === undefined ? {} : { snapshot: choice }) }));
+        // The block went, or asked again, while this opened: nothing may use it.
+        if (!current) return close(opened.openId);
         openId = opened.openId;
-        if (!current) return;
         setSnapshot(opened.snapshot === true);
         const loaded = await bridgeApi.getPersonalAppOpen({ openId: opened.openId, contentHash: opened.contentHash });
         if (current) setApp(loaded);
@@ -63,8 +80,7 @@ export function PageAppBlock({ pageId, blockId, appId, theme }: Props) {
     })();
     return () => {
       current = false;
-      const id = openId;
-      if (id) void bridgeApi.closePersonalAppSurface(id).catch(() => undefined);
+      if (openId) close(openId);
     };
   }, [pageId, blockId, appId, choice, attempt]);
 

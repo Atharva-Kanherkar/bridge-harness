@@ -80,4 +80,35 @@ describe("the author's app block in their page", () => {
     expect(container.textContent).toContain(SNAPSHOT_OFF);
     stored = false;
   });
+
+  it("closes an open that lands after the block went", async () => {
+    let opened!: (value: unknown) => void;
+    api.openPageAppBlock.mockReturnValueOnce(new Promise(resolve => { opened = resolve; }));
+    render();
+    act(() => root.unmount());
+    await act(async () => opened({ openId: "late", appId: "triage", version: 1, contentHash: "h", snapshot: false }));
+    await flush();
+    expect(api.closePersonalAppSurface).toHaveBeenCalledWith("late");
+    expect(api.getPersonalAppOpen).not.toHaveBeenCalled();
+    root = createRoot(container);
+  });
+
+  it("opens one block at a time in the order asked, so an open from a block that went never lands after the next", async () => {
+    let first!: (value: unknown) => void;
+    api.openPageAppBlock.mockReturnValueOnce(new Promise(resolve => { first = resolve; }));
+    render();
+    await flush();
+    // The block remounts (the page reopened) while its first open is in flight.
+    act(() => root.unmount());
+    root = createRoot(container);
+    render();
+    await flush();
+    expect(api.openPageAppBlock).toHaveBeenCalledTimes(1);
+    await act(async () => first({ openId: "open-old", appId: "triage", version: 1, contentHash: "h", snapshot: true }));
+    await flush();
+    expect(api.openPageAppBlock).toHaveBeenCalledTimes(2);
+    expect(api.closePersonalAppSurface).toHaveBeenCalledWith("open-old");
+    expect(api.getPersonalAppOpen).toHaveBeenCalledTimes(1);
+    expect(api.getPersonalAppOpen).toHaveBeenLastCalledWith({ openId: "open-1", contentHash: "h" });
+  });
 });
