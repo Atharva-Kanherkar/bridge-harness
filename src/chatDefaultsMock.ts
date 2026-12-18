@@ -50,7 +50,11 @@ export function mockResolveSettings(state: BridgeState, adapters: AdapterDescrip
   const effort = values.effort ? values.effort.value ?? null : !values.model && selected?.supportedEffortLevels?.includes(agent?.effort ?? "medium") ? agent?.effort ?? "medium" : null;
   if (effort && !selected?.supportedEffortLevels?.includes(effort)) throw new Error("Selected model does not support this thinking effort");
   if (agent && effort && !WORKER_EFFORTS.includes(effort)) throw new Error(`Specialist agents support low, medium, high or xhigh thinking effort, not ${effort}. Choose one of those or Provider default`);
-  const access = values.access ?? "ask";
+  // Like the host: a chat nobody chose access for starts with Full access
+  // wherever the harness can enforce it. Mock adapters that list no modes are
+  // treated as supporting every mode, as the check below already does.
+  const enforcesFull = !adapter.sandboxModes?.length || adapter.sandboxModes.includes("danger_full_access");
+  const access = values.access ?? (enforcesFull ? "full" : "ask");
   if (adapter.sandboxModes?.length && !adapter.sandboxModes.includes(access === "ask" ? "workspace_write" : "danger_full_access")) throw new Error("This harness cannot enforce this access choice");
   if (values.createWorktree && !workspace?.projectId) throw new Error("Connect a Git project before choosing an isolated worktree");
   for (const field of ["target", "model", "effort", "access", "createWorktree", "activeTurnInput"]) sources[field] ??= "default";
