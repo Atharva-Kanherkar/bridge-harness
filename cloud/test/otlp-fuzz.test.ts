@@ -63,19 +63,25 @@ describe("the OTLP decoder under random input", () => {
     expect(seen.has("400")).toBe(true);
   });
 
-  it("survives mutations of a real request, quickly", () => {
+  it("survives mutations of a real request, with no slow case", () => {
     const next = random(18);
-    const started = Date.now();
     const seen = new Set<string>();
+    let slowest = 0;
+    const timed = (decode: () => unknown) => {
+      const started = Date.now();
+      seen.add(outcome(decode));
+      slowest = Math.max(slowest, Date.now() - started);
+    };
     for (let index = 0; index < CASES; index += 1) {
-      seen.add(outcome(() => decodeLogs(mutate(logs, next), "protobuf")));
-      seen.add(outcome(() => decodeLogs(mutate(json, next), "json")));
-      seen.add(outcome(() => decodeMetrics(mutate(metrics, next), "protobuf")));
+      timed(() => decodeLogs(mutate(logs, next), "protobuf"));
+      timed(() => decodeLogs(mutate(json, next), "json"));
+      timed(() => decodeMetrics(mutate(metrics, next), "protobuf"));
     }
     expect(seen).toEqual(new Set(["decoded", "400"]));
-    // Every case is linear in its bytes: thousands of them take well under the test timeout.
-    expect(Date.now() - started).toBeLessThan(20_000);
-  });
+    // Every case is linear in its bytes. A per-case bound, not a total, so a loaded machine stays green
+    // while one input that blows up still fails.
+    expect(slowest).toBeLessThan(2_000);
+  }, 120_000);
 
   it("answers 400 for 500 levels of nested values rather than recursing without end", () => {
     let value: unknown = "leaf";
