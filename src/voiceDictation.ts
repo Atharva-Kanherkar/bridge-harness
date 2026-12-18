@@ -4,10 +4,21 @@ import { applyVoiceTranscriptDraft, type VoiceChunk, type VoiceDraftTranscript }
 import { friendlyError } from "./errors";
 
 export type VoiceState = "idle" | "starting" | "recording" | "stopping" | "error";
+/** Exact parts of `draftPreview` so the composer can style finalized vs provisional words separately. */
+export type VoiceDraftSegments = {
+  before: string;
+  lead: string;
+  finalized: string;
+  separator: string;
+  provisional: string;
+  trail: string;
+  after: string;
+};
 export type VoiceView = {
   state: VoiceState;
   preview: string;
   draftPreview?: string;
+  segments?: VoiceDraftSegments;
   audioLevel?: number;
   startingPhase?: "microphone" | "model";
   error?: string;
@@ -107,6 +118,24 @@ export function insertDictation(draft: VoiceDraft, transcript: string): { text: 
   const lead = before && !/[\s([{]$/.test(before) ? " " : "";
   const trail = after && !/^[\s,.;:!?)\]}]/.test(after) ? " " : "";
   return { text: before + lead + words + trail + after, caret: before.length + lead.length + words.length };
+}
+
+/** Build the exact draft segments (surrounding text + finalized + provisional) for live overlay rendering. */
+export function buildVoiceDraftSegments(
+  draft: VoiceDraft,
+  transcript: VoiceDraftTranscript,
+): VoiceDraftSegments | undefined {
+  const finalized = transcript.finalized.trim();
+  const provisional = transcript.provisional.trim();
+  if (!finalized && !provisional) return undefined;
+  const start = Math.max(0, Math.min(draft.text.length, draft.selectionStart));
+  const end = Math.max(start, Math.min(draft.text.length, draft.selectionEnd));
+  const before = draft.text.slice(0, start);
+  const after = draft.text.slice(end);
+  const lead = before && !/[\s([{]$/.test(before) ? " " : "";
+  const trail = after && !/^[\s,.;:!?)\]}]/.test(after) ? " " : "";
+  const separator = finalized && provisional ? " " : "";
+  return { before, lead, finalized, separator, provisional, trail, after };
 }
 
 /** A take object is its generation token. No continuation may act on a newer take. */
@@ -367,8 +396,13 @@ export class VoiceDictationController {
 
   private publish(take: Take): void {
     const preview = [take.transcript.finalized, take.transcript.provisional].filter(Boolean).join(" ");
+    const segments = buildVoiceDraftSegments(take.draft, take.transcript);
+    const draftPreview = segments
+      ? segments.before + segments.lead + segments.finalized + segments.separator + segments.provisional + segments.trail + segments.after
+      : undefined;
     this.deps.changed({ state: take.state, preview,
-      ...(preview ? { draftPreview: insertDictation(take.draft, preview).text } : {}),
+      ...(draftPreview !== undefined ? { draftPreview } : {}),
+      ...(segments ? { segments } : {}),
       ...(take.audioLevel !== undefined ? { audioLevel: take.audioLevel } : {}),
       ...(take.state === "starting" ? { startingPhase: take.startingPhase } : {}),
     });

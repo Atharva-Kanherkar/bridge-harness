@@ -437,6 +437,26 @@ describe("dictation resource bounds", () => {
     })).toBe("Local dictation · audio stays on this Mac");
   });
 
+  it("exposes finalized and provisional draft segments around the caret", async () => {
+    const s = setup();
+    s.edit({ text: "Please fix the bug.", selectionStart: 10, selectionEnd: 15 });
+    s.transport.start.mockResolvedValueOnce({ ...contract, provider: "cloud" });
+    await s.controller.start("cloud");
+    s.event("started", { provider: "cloud" });
+    s.event("final", { provider: "cloud", text: "refactor" });
+    s.event("delta", { provider: "cloud", text: "all parsers" });
+    expect(s.view().segments).toEqual({
+      before: "Please fix",
+      lead: " ",
+      finalized: "refactor",
+      separator: " ",
+      provisional: "all parsers",
+      trail: " ",
+      after: "bug.",
+    });
+    expect(s.view().draftPreview).toBe("Please fix refactor all parsers bug.");
+  });
+
   it("rejects an incompatible negotiated format", async () => {
     const s = setup();
     s.transport.start.mockResolvedValueOnce({ ...contract, sampleRate: 48_000 });

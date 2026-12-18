@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REVEAL_MS, revealedLength, revealStart } from "./smoothText";
+import { dictationRevealStart, REVEAL_MS, revealedLength, revealStart, stableDictationPrefix } from "./smoothText";
 
 describe("revealedLength", () => {
   it("never reveals past the target", () => {
@@ -38,5 +38,61 @@ describe("revealStart", () => {
 
   it("snaps to the full text once the message is no longer streaming", () => {
     expect(revealStart("Hello", 2, "Hello there", false)).toBe(11);
+  });
+});
+
+describe("stableDictationPrefix", () => {
+  it("preserves all already-shown characters on pure extension", () => {
+    expect(stableDictationPrefix("Hello", "Hello world")).toBe(5);
+    expect(stableDictationPrefix("Hello wor", "Hello world")).toBe(9);
+    expect(stableDictationPrefix("", "Hello")).toBe(0);
+  });
+
+  it("snaps mid-word rewrites back to the preceding word boundary", () => {
+    expect(stableDictationPrefix("Hello war", "Hello world")).toBe(6);
+    expect(stableDictationPrefix("Hello world", "Hello there")).toBe(6);
+    expect(stableDictationPrefix("cat", "car")).toBe(0);
+  });
+
+  it("handles word-boundary and mid-word shortenings cleanly", () => {
+    expect(stableDictationPrefix("Hello world", "Hello")).toBe(5);
+    expect(stableDictationPrefix("Hello world", "Hello wor")).toBe(6);
+  });
+
+  it("never splits surrogate pairs", () => {
+    expect(stableDictationPrefix("Hi 😀", "Hi 😃")).toBe(3);
+    expect(stableDictationPrefix("😀a", "😃b")).toBe(0);
+    expect(stableDictationPrefix("Hi 😀", "Hi 😀 there")).toBe("Hi 😀".length);
+  });
+});
+
+describe("dictationRevealStart", () => {
+  it("continues smoothly from the revealed prefix on extension", () => {
+    expect(dictationRevealStart("Hello", 5, "Hello world", true)).toEqual({
+      stable: 5,
+      from: 5,
+      rewritten: false,
+    });
+  });
+
+  it("keeps the stable prefix untouched on tail rewrite and reveals only extra length", () => {
+    expect(dictationRevealStart("Hello war", 9, "Hello world today", true)).toEqual({
+      stable: 6,
+      from: 9,
+      rewritten: true,
+    });
+    expect(dictationRevealStart("Hello world", 11, "Hello", true)).toEqual({
+      stable: 5,
+      from: 5,
+      rewritten: true,
+    });
+  });
+
+  it("snaps to the full text immediately when dictation stops", () => {
+    expect(dictationRevealStart("Hello", 3, "Hello world", false)).toEqual({
+      stable: 11,
+      from: 11,
+      rewritten: false,
+    });
   });
 });

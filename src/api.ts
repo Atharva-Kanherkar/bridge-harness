@@ -5397,6 +5397,8 @@ export const bridgeApi = {
     call("voice/voice_local_setup", { confirmDownload: true, ...(modelId ? { modelId } : {}) }),
   voiceLocalRemove: (modelId?: string): Promise<VoiceLocalStatusResult> =>
     call("voice/voice_local_remove", { confirmRemoval: true, ...(modelId ? { modelId } : {}) }),
+  voiceLocalPrewarm: (): Promise<void> =>
+    hasBackend() ? call("voice/voice_local_prewarm").then(() => undefined) : Promise.resolve(),
   voiceConfigGet: (): Promise<VoiceConfigResult> => hasBackend()
     ? call("voice/voice_config_get")
     : Promise.resolve({

@@ -3863,6 +3863,13 @@ pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemove
     )
 }
 
+pub fn voice_local_prewarm(core: &Arc<BridgeCore>) -> Result<(), BridgeError> {
+    if core.voice.config.get().provider == wire::VoiceProviderId::Local {
+        core.voice.local.prewarm();
+    }
+    Ok(())
+}
+
 pub fn voice_config_get(core: &Arc<BridgeCore>) -> Result<wire::VoiceConfigResult, BridgeError> {
     Ok(crate::voice::build_config_result(core))
 }

@@ -800,6 +800,13 @@
       "resultSchema": "voice-local-status-result.json"
     },
     {
+      "command": "voice_local_prewarm",
+      "domain": "voice",
+      "method": "voice/voice_local_prewarm",
+      "paramsSchema": null,
+      "resultSchema": "unit-result.json"
+    },
+    {
       "command": "voice_config_get",
       "domain": "voice",
       "method": "voice/voice_config_get",

@@ -32,7 +32,17 @@ const READY_TIMEOUT: Duration = Duration::from_secs(25);
 const INFERENCE_TIMEOUT: Duration = Duration::from_secs(12);
 const FINISH_TIMEOUT: Duration = Duration::from_secs(25);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MIN_IDLE_TIMEOUT_SECS: u64 = 30;
+const MAX_IDLE_TIMEOUT_SECS: u64 = 3600;
 const MAX_FRAME_BYTES: usize = 64 * 1024;
+
+fn configured_idle_timeout() -> Duration {
+    std::env::var("BRIDGE_VOICE_IDLE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|secs| Duration::from_secs(secs.clamp(MIN_IDLE_TIMEOUT_SECS, MAX_IDLE_TIMEOUT_SECS)))
+        .unwrap_or(DEFAULT_IDLE_TIMEOUT)
+}
 
 const COMMAND_APPEND: u8 = 1;
 const COMMAND_FINISH: u8 = 2;
@@ -120,6 +130,8 @@ struct WarmPoolState {
     slot: Option<WarmSlot>,
     closed: bool,
     reaper_running: bool,
+    warming: bool,
+    prewarm_cancel: Option<Arc<AtomicBool>>,
 }
 
 struct WarmPool {
@@ -135,17 +147,88 @@ impl WarmPool {
                 slot: None,
                 closed: false,
                 reaper_running: false,
+                warming: false,
+                prewarm_cancel: None,
             }),
             cv: Condvar::new(),
             idle_timeout,
         })
     }
 
-    fn take(&self) -> Option<WarmHelper> {
+    fn take_or_wait(&self, cancelled: &Arc<AtomicBool>) -> Option<WarmHelper> {
         let mut state = lock_unpoisoned(&self.inner);
-        let helper = state.slot.take().map(|slot| slot.helper);
+        loop {
+            if let Some(slot) = state.slot.take() {
+                self.cv.notify_all();
+                return Some(slot.helper);
+            }
+            if !state.warming || state.closed || cancelled.load(Ordering::Acquire) {
+                return None;
+            }
+            let (guard, _) = self
+                .cv
+                .wait_timeout(state, Duration::from_millis(50))
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
+    }
+
+    fn begin_prewarm(&self) -> Option<Arc<AtomicBool>> {
+        let mut state = lock_unpoisoned(&self.inner);
+        if state.closed || state.slot.is_some() || state.warming {
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.warming = true;
+        state.prewarm_cancel = Some(Arc::clone(&cancel));
+        Some(cancel)
+    }
+
+    fn finish_prewarm(self: &Arc<Self>, helper: Option<WarmHelper>) {
+        let Some(helper) = helper else {
+            let mut state = lock_unpoisoned(&self.inner);
+            state.warming = false;
+            state.prewarm_cancel = None;
+            self.cv.notify_all();
+            return;
+        };
+        let mut state = lock_unpoisoned(&self.inner);
+        state.warming = false;
+        state.prewarm_cancel = None;
+        if state.closed {
+            self.cv.notify_all();
+            drop(state);
+            helper.shutdown_and_reap();
+            return;
+        }
+        let displaced = state.slot.replace(WarmSlot {
+            helper,
+            returned_at: Instant::now(),
+        });
+        let spawn_reaper = !state.reaper_running;
+        if spawn_reaper {
+            state.reaper_running = true;
+        }
         self.cv.notify_all();
-        helper
+        drop(state);
+
+        if let Some(old) = displaced {
+            old.helper.shutdown_and_reap();
+        }
+        if spawn_reaper {
+            self.spawn_reaper();
+        }
+    }
+
+    fn spawn_reaper(self: &Arc<Self>) {
+        let pool = Arc::clone(self);
+        if thread::Builder::new()
+            .name("bridge-voice-idle-reaper".into())
+            .spawn(move || pool.reaper_loop())
+            .is_err()
+        {
+            lock_unpoisoned(&self.inner).reaper_running = false;
+        }
     }
 
     fn put(self: &Arc<Self>, helper: WarmHelper) {
@@ -170,14 +253,7 @@ impl WarmPool {
             old.helper.shutdown_and_reap();
         }
         if spawn_reaper {
-            let pool = Arc::clone(self);
-            if thread::Builder::new()
-                .name("bridge-voice-idle-reaper".into())
-                .spawn(move || pool.reaper_loop())
-                .is_err()
-            {
-                lock_unpoisoned(&self.inner).reaper_running = false;
-            }
+            self.spawn_reaper();
         }
     }
 
@@ -186,6 +262,9 @@ impl WarmPool {
             let mut state = lock_unpoisoned(&self.inner);
             if close {
                 state.closed = true;
+            }
+            if let Some(cancel) = state.prewarm_cancel.as_ref() {
+                cancel.store(true, Ordering::Release);
             }
             let slot = state.slot.take();
             self.cv.notify_all();
@@ -266,7 +345,7 @@ impl MetalHelperProvider {
             languages: spec.languages.iter().map(|s| (*s).to_owned()).collect(),
             language_hint: normalize_language_hint(language),
             supervised: true,
-            warm: WarmPool::new(DEFAULT_IDLE_TIMEOUT),
+            warm: WarmPool::new(configured_idle_timeout()),
         })
     }
 
@@ -295,74 +374,89 @@ impl MetalHelperProvider {
     }
 
     fn spawn_warm(&self, cancelled: &Arc<AtomicBool>) -> Result<WarmHelper, EngineFailure> {
-        let mut command = std::process::Command::new(&self.helper);
-        command
-            .arg(&self.runtime_lib)
-            .arg(&self.model_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        adapters::configure_process_group(&mut command);
+        spawn_warm_helper(
+            &self.helper,
+            &self.runtime_lib,
+            &self.model_path,
+            self.supervised,
+            cancelled,
+        )
+    }
+}
 
-        let mut child = command.spawn().map_err(|_| EngineFailure::Unavailable)?;
-        let launch = self.supervised.then(|| {
-            let model_label = self
-                .model_path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("local-model");
-            process_ledger::record_launch("voice_helper", model_label, child.id())
-        });
+fn spawn_warm_helper(
+    helper_path: &Path,
+    runtime_lib: &Path,
+    model_path: &Path,
+    supervised: bool,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<WarmHelper, EngineFailure> {
+    let mut command = std::process::Command::new(helper_path);
+    command
+        .arg(runtime_lib)
+        .arg(model_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    adapters::configure_process_group(&mut command);
 
-        let Some(stdin) = child.stdin.take() else {
-            terminate_and_reap(&mut child);
-            return Err(EngineFailure::Unavailable);
-        };
-        let Some(stdout) = child.stdout.take() else {
-            terminate_and_reap(&mut child);
-            return Err(EngineFailure::Unavailable);
-        };
+    let mut child = command.spawn().map_err(|_| EngineFailure::Unavailable)?;
+    let launch = supervised.then(|| {
+        let model_label = model_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("local-model");
+        process_ledger::record_launch("voice_helper", model_label, child.id())
+    });
 
-        let (tx, rx) = mpsc::channel();
-        if thread::Builder::new()
-            .name("bridge-voice-helper-stdout".into())
-            .spawn(move || read_frames_loop(stdout, tx))
-            .is_err()
-        {
-            drop(stdin);
-            terminate_and_reap(&mut child);
+    let Some(stdin) = child.stdin.take() else {
+        terminate_and_reap(&mut child);
+        return Err(EngineFailure::Unavailable);
+    };
+    let Some(stdout) = child.stdout.take() else {
+        terminate_and_reap(&mut child);
+        return Err(EngineFailure::Unavailable);
+    };
+
+    let (tx, rx) = mpsc::channel();
+    if thread::Builder::new()
+        .name("bridge-voice-helper-stdout".into())
+        .spawn(move || read_frames_loop(stdout, tx))
+        .is_err()
+    {
+        drop(stdin);
+        terminate_and_reap(&mut child);
+        return Err(EngineFailure::Unavailable);
+    }
+
+    let helper = WarmHelper {
+        child,
+        stdin,
+        frames: rx,
+        _launch: launch,
+    };
+
+    // Wait for RESPONSE_READY while observing cancellation.
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            helper.kill_and_reap();
             return Err(EngineFailure::Unavailable);
         }
-
-        let helper = WarmHelper {
-            child,
-            stdin,
-            frames: rx,
-            _launch: launch,
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            helper.kill_and_reap();
+            return Err(EngineFailure::Unavailable);
         };
-
-        // Wait for RESPONSE_READY while observing cancellation.
-        let deadline = Instant::now() + READY_TIMEOUT;
-        loop {
-            if cancelled.load(Ordering::Acquire) {
+        match helper
+            .frames
+            .recv_timeout(remaining.min(Duration::from_millis(50)))
+        {
+            Ok(Ok(HelperFrame::Ready)) => return Ok(helper),
+            Ok(Ok(_)) | Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 helper.kill_and_reap();
                 return Err(EngineFailure::Unavailable);
             }
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                helper.kill_and_reap();
-                return Err(EngineFailure::Unavailable);
-            };
-            match helper
-                .frames
-                .recv_timeout(remaining.min(Duration::from_millis(50)))
-            {
-                Ok(Ok(HelperFrame::Ready)) => return Ok(helper),
-                Ok(Ok(_)) | Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    helper.kill_and_reap();
-                    return Err(EngineFailure::Unavailable);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
         }
     }
 }
@@ -396,9 +490,37 @@ impl VoiceProvider for MetalHelperProvider {
         self.warm.release(false);
     }
 
+    fn prewarm(&self) {
+        let Some(cancel) = self.warm.begin_prewarm() else {
+            return;
+        };
+        let helper_path = self.helper.clone();
+        let runtime_lib = self.runtime_lib.clone();
+        let model_path = self.model_path.clone();
+        let supervised = self.supervised;
+        let pool = Arc::clone(&self.warm);
+        if thread::Builder::new()
+            .name("bridge-voice-prewarm".into())
+            .spawn(move || {
+                let helper = spawn_warm_helper(
+                    &helper_path,
+                    &runtime_lib,
+                    &model_path,
+                    supervised,
+                    &cancel,
+                )
+                .ok();
+                pool.finish_prewarm(helper);
+            })
+            .is_err()
+        {
+            self.warm.finish_prewarm(None);
+        }
+    }
+
     fn start(&self, cancelled: Arc<AtomicBool>) -> Result<Box<dyn VoiceStream>, EngineFailure> {
-        // Reuse an already-warm helper if healthy; otherwise spawn fresh.
-        let mut helper = match self.warm.take() {
+        // Reuse an already-warm helper (or await an in-flight pre-warm); otherwise spawn fresh.
+        let mut helper = match self.warm.take_or_wait(&cancelled) {
             Some(mut existing) => {
                 if matches!(existing.child.try_wait(), Ok(None)) {
                     existing
@@ -1764,6 +1886,209 @@ while True:
             voice.refresh_local_provider();
             assert!(released.load(Ordering::Acquire));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prewarm_loads_helper_ahead_of_first_take_and_reuses_same_process(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let spawns_file = dir.path().join("spawns.log");
+        let script = dir.path().join("prewarm-helper.py");
+        write_executable_script(
+            &script,
+            &format!(
+                r#"#!/usr/bin/env python3
+import os, struct, sys
+
+with open({:?}, "a") as f:
+    f.write(f"{{os.getpid()}}\n")
+
+def send(kind, payload=b""):
+    sys.stdout.buffer.write(struct.pack("<BI", kind, len(payload)) + payload)
+    sys.stdout.buffer.flush()
+
+send(0x80) # READY
+while True:
+    hdr = sys.stdin.buffer.read(5)
+    if len(hdr) < 5:
+        break
+    cmd, length = struct.unpack("<BI", hdr)
+    _payload = sys.stdin.buffer.read(length) if length else b""
+    if cmd == 4:
+        send(0x84) # STREAM_STARTED
+    elif cmd == 1:
+        send(0x81, b"prewarmed partial")
+    elif cmd == 2:
+        send(0x82, b"prewarmed final")
+        send(0x83) # CLOSED
+    elif cmd == 3:
+        send(0x83) # CLOSED
+    elif cmd == 5:
+        break
+"#,
+                spawns_file.to_string_lossy()
+            ),
+        )?;
+
+        let provider = MetalHelperProvider::for_test(
+            script,
+            dir.path().to_path_buf(),
+            dir.path().join("model.gguf"),
+        );
+        provider.prewarm();
+        // Second call while warming or warm must be a no-op.
+        provider.prewarm();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !spawns_file.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(spawns_file.exists(), "prewarm must spawn helper in background");
+
+        let mut stream = provider
+            .start(Arc::new(AtomicBool::new(false)))
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            stream.append(&[0i16; 160]).map_err(|e| format!("{e:?}"))?.as_deref(),
+            Some("prewarmed partial")
+        );
+        assert_eq!(
+            stream.finish().map_err(|e| format!("{e:?}"))?,
+            "prewarmed final"
+        );
+        drop(stream);
+
+        let lines: Vec<String> = fs::read_to_string(&spawns_file)?
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "first take after prewarm must reuse the single pre-warmed helper process"
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    const MOCK_SLOW_TRANSCRIBE_C: &str = r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <stdbool.h>
+#include "transcribe.h"
+
+static int run_count = 0;
+static char text_buf[64];
+
+void transcribe_log_set(transcribe_log_callback cb, void *ud) { (void)cb; (void)ud; }
+transcribe_status transcribe_init_backends(const char *dir) { (void)dir; return TRANSCRIBE_OK; }
+void transcribe_model_load_params_init(struct transcribe_model_load_params *p) { memset(p, 0, sizeof *p); }
+transcribe_status transcribe_model_load_file(const char *path, const struct transcribe_model_load_params *p, struct transcribe_model **out) {
+    (void)path; (void)p; *out = (struct transcribe_model *)1; return TRANSCRIBE_OK;
+}
+void transcribe_model_free(struct transcribe_model *m) { (void)m; }
+void transcribe_capabilities_init(struct transcribe_capabilities *c) { memset(c, 0, sizeof *c); }
+transcribe_status transcribe_model_get_capabilities(const struct transcribe_model *m, struct transcribe_capabilities *c) {
+    (void)m; memset(c, 0, sizeof *c); c->supports_streaming = false; return TRANSCRIBE_OK;
+}
+bool transcribe_model_accepts_ext_kind(const struct transcribe_model *m, transcribe_ext_slot slot, uint32_t kind) {
+    (void)m; (void)slot; (void)kind; return false;
+}
+void transcribe_session_params_init(struct transcribe_session_params *p) { memset(p, 0, sizeof *p); }
+transcribe_status transcribe_session_init(struct transcribe_model *m, const struct transcribe_session_params *p, struct transcribe_session **out) {
+    (void)m; (void)p; *out = (struct transcribe_session *)1; return TRANSCRIBE_OK;
+}
+void transcribe_session_free(struct transcribe_session *s) { (void)s; }
+void transcribe_run_params_init(struct transcribe_run_params *p) { memset(p, 0, sizeof *p); }
+transcribe_status transcribe_run(struct transcribe_session *s, const float *pcm, int n, const struct transcribe_run_params *p) {
+    (void)s; (void)pcm; (void)p;
+    if (n <= 2560) { return TRANSCRIBE_OK; } // pre-warmup pass
+    run_count++;
+    if (run_count == 1) {
+        usleep(250000); // 250ms > OFFLINE_PARTIAL_MAX_MS (220ms) -> backs off 500ms -> 1000ms
+    }
+    snprintf(text_buf, sizeof(text_buf), "partial-%d", run_count);
+    return TRANSCRIBE_OK;
+}
+const char *transcribe_full_text(const struct transcribe_session *s) { (void)s; return text_buf; }
+void transcribe_stream_params_init(struct transcribe_stream_params *p) { memset(p, 0, sizeof *p); }
+void transcribe_stream_update_init(struct transcribe_stream_update *p) { memset(p, 0, sizeof *p); }
+void transcribe_stream_text_init(struct transcribe_stream_text *p) { memset(p, 0, sizeof *p); }
+transcribe_status transcribe_stream_begin(struct transcribe_session *s, const struct transcribe_run_params *rp, const struct transcribe_stream_params *sp) {
+    (void)s; (void)rp; (void)sp; return TRANSCRIBE_OK;
+}
+transcribe_status transcribe_stream_feed(struct transcribe_session *s, const float *pcm, int n, struct transcribe_stream_update *u) {
+    (void)s; (void)pcm; (void)n; (void)u; return TRANSCRIBE_OK;
+}
+transcribe_status transcribe_stream_finalize(struct transcribe_session *s, struct transcribe_stream_update *u) {
+    (void)s; (void)u; return TRANSCRIBE_OK;
+}
+void transcribe_stream_reset(struct transcribe_session *s) { (void)s; }
+transcribe_status transcribe_stream_get_text(const struct transcribe_session *s, struct transcribe_stream_text *t) {
+    (void)s; (void)t; return TRANSCRIBE_OK;
+}
+"#;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn real_helper_backs_off_offline_partial_stride_instead_of_stopping_after_slow_decode(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(helper) = resolve_helper() else {
+            return Ok(());
+        };
+        let dir = tempfile::tempdir()?;
+        let mock_c = dir.path().join("mock_transcribe.c");
+        let mock_dylib = dir.path().join("libtranscribe.dylib");
+        let fake_model = dir.path().join("fake.gguf");
+        fs::write(&fake_model, b"fake")?;
+        let helper_inc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../voice-helper");
+        fs::write(&mock_c, MOCK_SLOW_TRANSCRIBE_C)?;
+        let status = std::process::Command::new("cc")
+            .args([
+                "-dynamiclib",
+                "-O2",
+                "-I",
+                helper_inc.to_str().ok_or("inc path")?,
+                mock_c.to_str().ok_or("path")?,
+                "-o",
+                mock_dylib.to_str().ok_or("path")?,
+            ])
+            .status()?;
+        assert!(status.success(), "cc failed to build mock libtranscribe.dylib");
+
+        let provider = MetalHelperProvider::for_test(helper, dir.path().to_path_buf(), fake_model);
+        let mut stream = provider
+            .start(Arc::new(AtomicBool::new(false)))
+            .map_err(|e| format!("{e:?}"))?;
+        // 500 ms (8000 samples) triggers partial #1 which takes 250 ms (> 220 ms) -> stride doubles to 1000 ms.
+        assert_eq!(
+            stream
+                .append(&vec![0i16; 8000])
+                .map_err(|e| format!("{e:?}"))?
+                .as_deref(),
+            Some("partial-1")
+        );
+        // Next 500 ms (8000 samples) must NOT decode yet because stride backed off to 1000 ms.
+        assert_eq!(
+            stream
+                .append(&vec![0i16; 8000])
+                .map_err(|e| format!("{e:?}"))?,
+            None
+        );
+        // Another 500 ms reaches 1000 ms stride -> partial #2 MUST emit (not disabled!).
+        assert_eq!(
+            stream
+                .append(&vec![0i16; 8000])
+                .map_err(|e| format!("{e:?}"))?
+                .as_deref(),
+            Some("partial-2")
+        );
+        assert_eq!(
+            stream.finish().map_err(|e| format!("{e:?}"))?,
+            "partial-3"
+        );
         Ok(())
     }
 }

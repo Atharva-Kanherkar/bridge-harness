@@ -9,10 +9,11 @@ import type { ComposerAttachment } from "@/pasteAttachments";
 import type { BrowserSelectionContext } from "../browserSelection";
 import { chipDetail, chipSummary, type ReferenceChipModel } from "../referenceChip";
 import { VoiceControls, VoiceStatus, voiceIsBusy } from "./VoiceControls";
+import { useSmoothDictation } from "./smoothText";
 import { ComposerReplyBanner } from "./ReplyContext";
 import { harnessLabel } from "../utils";
 import type { ReplyTarget } from "@/replyTo";
-import type { VoiceView, VoiceState } from "@/voiceDictation";
+import type { VoiceDraftSegments, VoiceView, VoiceState } from "@/voiceDictation";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
 
@@ -60,6 +61,7 @@ export type ComposerPillProps = {
   voiceState?: VoiceState;
   voicePreview?: string;
   voiceDraftPreview?: string;
+  voiceSegments?: VoiceDraftSegments;
   voiceAudioLevel?: number;
   voiceStartingPhase?: VoiceView["startingPhase"];
   voiceNotice?: string;
@@ -73,6 +75,7 @@ export type ComposerPillProps = {
   onVoiceCancel?: () => void;
   onVoiceRetry?: () => void;
   onVoiceSetup?: () => void;
+  onVoicePrewarm?: () => void;
   /// Agents this chat started are still running while its own turn is idle.
   /// Stop stays offered, but Send is a plain send: words go to the
   /// orchestrator, never into an agent.
@@ -153,6 +156,7 @@ export function ComposerPill(props: ComposerPillProps) {
   voiceState = "idle",
   voicePreview,
   voiceDraftPreview,
+  voiceSegments,
   voiceAudioLevel,
   voiceStartingPhase,
   voiceNotice,
@@ -165,6 +169,7 @@ export function ComposerPill(props: ComposerPillProps) {
   onVoiceCancel,
   onVoiceRetry,
   onVoiceSetup,
+  onVoicePrewarm,
   agentsWorking = false,
   stopping = false,
   inputRef,
@@ -227,6 +232,18 @@ export function ComposerPill(props: ComposerPillProps) {
   const [, setCaretEpoch] = useState(0);
   const voiceBusy = voiceIsBusy(voiceState);
   const displayValue = voiceBusy ? voiceDraftPreview ?? (voicePreview || draft) : draft;
+  const dictatedTarget = voiceBusy
+    ? voiceSegments
+      ? voiceSegments.finalized + voiceSegments.separator + voiceSegments.provisional
+      : (voicePreview ?? "")
+    : "";
+  const finalizedLen = voiceBusy && voiceSegments ? voiceSegments.finalized.length : 0;
+  const smoothDictation = useSmoothDictation(dictatedTarget, voiceBusy);
+  const showVoiceOverlay = voiceBusy && dictatedTarget.length > 0;
+  const shownFinalized = showVoiceOverlay ? smoothDictation.text.slice(0, finalizedLen) : "";
+  const shownProvisional = showVoiceOverlay ? smoothDictation.text.slice(finalizedLen) : "";
+  const voicePrefix = voiceSegments ? voiceSegments.before + voiceSegments.lead : "";
+  const voiceSuffix = voiceSegments ? voiceSegments.trail + voiceSegments.after : "";
   // The live caret, read in render on purpose: `caretEpoch` re-renders when it moves.
   // A suggestion continues the owner's text, so it waits until the owner has the box's.
   // oxlint-disable-next-line react/refs -- the caret position lives in the DOM, not in state
@@ -399,6 +416,19 @@ export function ComposerPill(props: ComposerPillProps) {
                   It holds the placeholder as real text, so it never joins a selection. */}
               {displayValue || placeholder}{"\u200b"}
             </div>
+            {showVoiceOverlay && (
+              <div
+                ref={overlayRef}
+                aria-hidden="true"
+                data-voice-overlay=""
+                className={cn(fieldMetrics, "pointer-events-none absolute inset-0 select-none overflow-hidden")}
+              >
+                {voicePrefix && <span className="text-foreground">{voicePrefix}</span>}
+                {shownFinalized && <span data-voice-finalized="" className="text-foreground">{shownFinalized}</span>}
+                {shownProvisional && <span data-voice-provisional="" className="text-muted-foreground">{shownProvisional}</span>}
+                {voiceSuffix && <span className="text-foreground">{voiceSuffix}</span>}
+              </div>
+            )}
             {showSuggestion && (
               <div
                 ref={overlayRef}
@@ -467,12 +497,13 @@ export function ComposerPill(props: ComposerPillProps) {
               }}
               className={cn(
                 fieldMetrics,
-                "absolute inset-0 z-10 h-full resize-none select-text overflow-x-hidden overflow-y-auto scrollbar-none! bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
+                "absolute inset-0 z-10 h-full resize-none select-text overflow-x-hidden overflow-y-auto scrollbar-none! bg-transparent outline-none placeholder:text-muted-foreground",
+                showVoiceOverlay ? "caret-transparent text-transparent" : "text-foreground",
               )}
             />
           </div>
 
-          <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} audioLevel={voiceAudioLevel} error={voiceError} notice={voiceNotice} />
+          <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} audioLevel={voiceAudioLevel} providerLabel={voiceProviderLabel} error={voiceError} notice={voiceNotice} />
 
           <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
             {/* Leading edge of the controls row: the model chip, then the chat's
@@ -504,7 +535,7 @@ export function ComposerPill(props: ComposerPillProps) {
               {leading}
               {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
                 unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
-                onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} />}
+                onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} onPrewarm={onVoicePrewarm} />}
               {/* Stop and submit are separate actions, and while a turn is running
                   both are present: sending guidance must never read as cancelling
                   the work. */}

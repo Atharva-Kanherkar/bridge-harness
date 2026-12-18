@@ -5057,10 +5057,11 @@ function AppContent() {
                     voiceAvailable={voice.available}
                     voiceState={voice.state}
                     voicePreview={voice.preview}
-      voiceDraftPreview={voice.draftPreview}
-      voiceAudioLevel={voice.audioLevel}
-      voiceStartingPhase={voice.startingPhase}
-      voiceNotice={voice.notice}
+                    voiceDraftPreview={voice.draftPreview}
+                    voiceSegments={voice.segments}
+                    voiceAudioLevel={voice.audioLevel}
+                    voiceStartingPhase={voice.startingPhase}
+                    voiceNotice={voice.notice}
                     voiceError={voice.error}
                     voiceUnavailableReason={voice.unavailableReason}
                     voiceRecovery={voice.recovery}
@@ -5070,6 +5071,7 @@ function AppContent() {
                     onVoiceCancel={voice.cancel}
                     onVoiceRetry={voice.retry}
                     onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
+                    onVoicePrewarm={voice.prewarm}
                     inputRef={composerRef}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
@@ -5705,6 +5707,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       voiceState={voice.state}
       voicePreview={voice.preview}
       voiceDraftPreview={voice.draftPreview}
+      voiceSegments={voice.segments}
       voiceAudioLevel={voice.audioLevel}
       voiceStartingPhase={voice.startingPhase}
       voiceNotice={voice.notice}
@@ -5717,6 +5720,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
+      onVoicePrewarm={voice.prewarm}
       placeholder={canStartChat ? (incognito ? "Ask anything. Bridge keeps nothing of this chat once it ends" : autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and

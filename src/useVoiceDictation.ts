@@ -107,6 +107,13 @@ export function useVoiceDictation(options: Options) {
   const currentCapability = shown.scope === scope;
   const available = !!options.ownerKey && currentCapability && shown.available && listening;
 
+  // Pre-warm the selected local Metal model when a composer with local voice available
+  // mounts so the first take skips the "model" loading phase.
+  useEffect(() => {
+    if (options.provider !== "local" || !available) return;
+    void bridgeApi.voiceLocalPrewarm?.().catch(() => undefined);
+  }, [options.provider, available]);
+
   return {
     ...view,
     available,
@@ -116,6 +123,11 @@ export function useVoiceDictation(options: Options) {
     start: () => available ? controller.start(options.provider) : Promise.resolve(),
     stop: () => controller.stop(),
     cancel: () => controller.cancel(),
+    prewarm: () => {
+      if (options.provider === "local" && available) {
+        void bridgeApi.voiceLocalPrewarm?.().catch(() => undefined);
+      }
+    },
     isActive: () => controller.active,
     retry: () => { controller.cancel(); setListening(false); setRefresh(value => value + 1); },
   };

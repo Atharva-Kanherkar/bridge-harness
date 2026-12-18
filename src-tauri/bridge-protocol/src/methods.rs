@@ -159,6 +159,7 @@ methods![
     (VoiceLocalStatus, "voice", "voice_local_status"),
     (VoiceLocalSetup, "voice", "voice_local_setup"),
     (VoiceLocalRemove, "voice", "voice_local_remove"),
+    (VoiceLocalPrewarm, "voice", "voice_local_prewarm"),
     (VoiceConfigGet, "voice", "voice_config_get"),
     (VoiceConfigSet, "voice", "voice_config_set"),
     (VoiceCloudKeySet, "voice", "voice_cloud_key_set"),

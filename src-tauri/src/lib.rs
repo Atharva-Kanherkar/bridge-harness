@@ -3776,7 +3776,16 @@ mod voice_commands {
         })
         .await
     }
+
+    #[tauri::command]
+    pub async fn voice_local_prewarm(state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+        let core = state.inner().clone();
+        blocking("Local voice prewarm", move || api::voice_local_prewarm(&core)).await
+    }
 }
+use voice_commands::{
+    voice_cloud_key_set, voice_config_get, voice_config_set, voice_local_prewarm,
+};
 
 /// Directly reserve a configured specialist worker. The browser supplies only
 /// the token and objective; every execution characteristic is host-resolved.
@@ -5655,9 +5664,10 @@ pub fn run() -> i32 {
             voice_local_status,
             voice_local_setup,
             voice_local_remove,
-            voice_commands::voice_config_get,
-            voice_commands::voice_config_set,
-            voice_commands::voice_cloud_key_set,
+            voice_local_prewarm,
+            voice_config_get,
+            voice_config_set,
+            voice_cloud_key_set,
             dispatch_agent_shortcut,
             list_workspace_files,
             list_workspace_tree,

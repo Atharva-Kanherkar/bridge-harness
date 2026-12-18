@@ -633,4 +633,71 @@ describe("ComposerPill text selection", () => {
     expect(textarea().classList.contains("select-none")).toBe(false);
     expect(textarea().classList.contains("select-text")).toBe(true);
   });
+
+  it("renders finalized and muted provisional dictation segments in an aria-hidden overlay and commits exact text on finish", () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    try {
+      const onVoicePrewarm = vi.fn();
+      render({
+        value: "Hello world.",
+        voiceAvailable: true,
+        voiceState: "idle",
+        onVoiceStart: vi.fn(),
+        onVoiceStop: vi.fn(),
+        onVoicePrewarm,
+      });
+      const mic = container.querySelector<HTMLButtonElement>('button[aria-label="Hold to dictate"]')!;
+      act(() => { mic.focus(); });
+      expect(onVoicePrewarm).toHaveBeenCalledTimes(1);
+
+      render({
+        value: "Hello world.",
+        voiceAvailable: true,
+        voiceState: "recording",
+        voicePreview: "cruel brave",
+        voiceDraftPreview: "Hello cruel brave world.",
+        voiceSegments: {
+          before: "Hello",
+          lead: " ",
+          finalized: "cruel",
+          separator: " ",
+          provisional: "brave",
+          trail: " ",
+          after: "world.",
+        },
+        onVoiceStart: vi.fn(),
+        onVoiceStop: vi.fn(),
+      });
+      // Immediately on arrival, mirror and textarea hold the full target so height never jumps.
+      expect(textarea().value).toBe("Hello cruel brave world.");
+      const mirror = [...container.querySelectorAll<HTMLElement>('div[aria-hidden="true"]')].find(
+        el => !el.hasAttribute("data-voice-overlay") && el.textContent?.includes("Hello cruel brave world."),
+      );
+      expect(mirror, "the height mirror measures the full target text").toBeDefined();
+
+      // Advance through the reveal window so finalized + muted provisional text finishes draining.
+      for (let elapsed = 0; elapsed <= 160; elapsed += 16) {
+        act(() => { vi.advanceTimersByTime(16); });
+      }
+      const overlay = container.querySelector<HTMLElement>("[data-voice-overlay]")!;
+      expect(overlay).not.toBeNull();
+      expect(overlay.getAttribute("aria-hidden")).toBe("true");
+      expect(overlay.querySelector("[data-voice-finalized]")?.textContent).toBe("cruel");
+      const provisional = overlay.querySelector<HTMLElement>("[data-voice-provisional]")!;
+      expect(provisional.textContent).toBe(" brave");
+      expect(provisional.className).toContain("text-muted-foreground");
+
+      render({
+        value: "Hello cruel brave world.",
+        voiceAvailable: true,
+        voiceState: "idle",
+        onVoiceStart: vi.fn(),
+        onVoiceStop: vi.fn(),
+      });
+      expect(container.querySelector("[data-voice-overlay]")).toBeNull();
+      expect(textarea().value).toBe("Hello cruel brave world.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

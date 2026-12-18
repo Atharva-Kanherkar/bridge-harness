@@ -40,6 +40,8 @@ pub trait VoiceProvider: Send + Sync {
     }
     /// Release any resident warm helper process immediately (e.g. on switching to cloud).
     fn release_warm(&self) {}
+    /// Pre-load the local engine in the background so the first take skips model load.
+    fn prewarm(&self) {}
     /// Implementations must observe cancellation; a native helper must be
     /// killed/reaped before this stream is dropped. Busy ownership remains
     /// held until the worker actually returns, even after client cancellation.
@@ -161,6 +163,25 @@ impl LocalVoiceService {
             .clone()
         {
             provider.release_warm();
+        }
+    }
+
+    pub fn prewarm(&self) {
+        if self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+        {
+            return;
+        }
+        if let Some(provider) = self
+            .provider
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            provider.prewarm();
         }
     }
 

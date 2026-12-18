@@ -348,6 +348,7 @@ typed_methods![
     (VoiceLocalStatus, _, VoiceLocalStatusResult),
     (VoiceLocalSetup, VoiceLocalSetupParams, VoiceLocalStatusResult),
     (VoiceLocalRemove, VoiceLocalRemoveParams, VoiceLocalStatusResult),
+    (VoiceLocalPrewarm, _, UnitResult),
     (VoiceConfigGet, _, VoiceConfigResult),
     (VoiceConfigSet, VoiceConfigSetParams, VoiceConfigResult),
     (VoiceCloudKeySet, VoiceCloudKeySetParams, VoiceConfigResult),

@@ -121,6 +121,7 @@ export type BridgeMethod =
   | "voice/voice_local_status"
   | "voice/voice_local_setup"
   | "voice/voice_local_remove"
+  | "voice/voice_local_prewarm"
   | "voice/voice_config_get"
   | "voice/voice_config_set"
   | "voice/voice_cloud_key_set"
@@ -631,6 +632,7 @@ export const BRIDGE_METHODS = [
   { method: "voice/voice_local_status", domain: "voice", command: "voice_local_status" },
   { method: "voice/voice_local_setup", domain: "voice", command: "voice_local_setup" },
   { method: "voice/voice_local_remove", domain: "voice", command: "voice_local_remove" },
+  { method: "voice/voice_local_prewarm", domain: "voice", command: "voice_local_prewarm" },
   { method: "voice/voice_config_get", domain: "voice", command: "voice_config_get" },
   { method: "voice/voice_config_set", domain: "voice", command: "voice_config_set" },
   { method: "voice/voice_cloud_key_set", domain: "voice", command: "voice_cloud_key_set" },
@@ -1274,6 +1276,7 @@ export interface BridgeMethodParams {
   "voice/voice_local_status": undefined;
   "voice/voice_local_setup": VoiceLocalSetupParams;
   "voice/voice_local_remove": VoiceLocalRemoveParams;
+  "voice/voice_local_prewarm": undefined;
   "voice/voice_config_get": undefined;
   "voice/voice_config_set": VoiceConfigSetParams;
   "voice/voice_cloud_key_set": VoiceCloudKeySetParams;
@@ -1786,6 +1789,7 @@ export interface BridgeMethodResults {
   "voice/voice_local_status": VoiceLocalStatusResult;
   "voice/voice_local_setup": VoiceLocalStatusResult;
   "voice/voice_local_remove": VoiceLocalStatusResult;
+  "voice/voice_local_prewarm": UnitResult;
   "voice/voice_config_get": VoiceConfigResult;
   "voice/voice_config_set": VoiceConfigResult;
   "voice/voice_cloud_key_set": VoiceConfigResult;

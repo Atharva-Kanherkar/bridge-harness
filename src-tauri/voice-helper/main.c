@@ -75,11 +75,26 @@ enum {
   MAX_LANG_BYTES = 32,
   // 130 seconds at 16 kHz mono float32 (just above the 120s session cap).
   MAX_OFFLINE_SAMPLES = 16000 * 130,
-  // Trigger live partial decodes on fast offline models every 500 ms of audio.
+  // Trigger live partial decodes on offline models starting at 500 ms of audio,
+  // backing off up to 2000 ms (4000 ms on heavy models) instead of stopping.
   OFFLINE_PARTIAL_STRIDE_SAMPLES = 8000,
-  // Skip further live partial decodes on slow offline models if decode > 220ms.
+  OFFLINE_PARTIAL_MAX_STRIDE_SAMPLES = 32000,
+  OFFLINE_PARTIAL_SLOW_STRIDE_SAMPLES = 64000,
+  // Back off partial stride when an offline decode exceeds 220 ms.
   OFFLINE_PARTIAL_MAX_MS = 220,
 };
+
+static size_t next_offline_partial_stride(size_t current_stride,
+                                          double elapsed_ms) {
+  if (elapsed_ms <= OFFLINE_PARTIAL_MAX_MS) {
+    return current_stride;
+  }
+  size_t cap = elapsed_ms > OFFLINE_PARTIAL_MAX_MS * 2.0
+                   ? OFFLINE_PARTIAL_SLOW_STRIDE_SAMPLES
+                   : OFFLINE_PARTIAL_MAX_STRIDE_SAMPLES;
+  size_t doubled = current_stride * 2;
+  return doubled > cap ? cap : doubled;
+}
 
 static double now_ms(void) {
   struct timespec ts;
@@ -275,7 +290,7 @@ int main(int argc, char **argv) {
   size_t offline_cap = 0;
   size_t offline_len = 0;
   size_t last_partial_samples = 0;
-  bool offline_partials_enabled = true;
+  size_t offline_partial_stride = OFFLINE_PARTIAL_STRIDE_SAMPLES;
   char last_partial_text[MAX_TEXT_BYTES + 1];
   last_partial_text[0] = '\0';
 
@@ -359,7 +374,7 @@ int main(int argc, char **argv) {
 
       offline_len = 0;
       last_partial_samples = 0;
-      offline_partials_enabled = true;
+      offline_partial_stride = OFFLINE_PARTIAL_STRIDE_SAMPLES;
       last_partial_text[0] = '\0';
 
       if (supports_streaming) {
@@ -444,20 +459,17 @@ int main(int argc, char **argv) {
         memcpy(offline_pcm + offline_len, float_buf, n_samples * sizeof(float));
         offline_len += n_samples;
 
-        // Live streaming partials for fast offline models (SenseVoice,
-        // Parakeet TDT, Whisper Tiny). Auto-disables if decode exceeds 220ms.
+        // Live streaming partials for offline models (SenseVoice, Parakeet TDT,
+        // Whisper). Back off stride when decode exceeds 220 ms instead of stopping.
         bool emitted = false;
-        if (offline_partials_enabled &&
-            offline_len - last_partial_samples >=
-                OFFLINE_PARTIAL_STRIDE_SAMPLES) {
+        if (offline_len - last_partial_samples >= offline_partial_stride) {
           last_partial_samples = offline_len;
           double t0 = now_ms();
           transcribe_status st =
               api.run(session, offline_pcm, (int)offline_len, &rp);
           double elapsed = now_ms() - t0;
-          if (elapsed > OFFLINE_PARTIAL_MAX_MS) {
-            offline_partials_enabled = false;
-          }
+          offline_partial_stride =
+              next_offline_partial_stride(offline_partial_stride, elapsed);
           if (st == TRANSCRIBE_OK || st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED ||
               st == TRANSCRIBE_ERR_OUTPUT_REPETITION) {
             const char *clean = trim_leading_space(api.full_text(session));
