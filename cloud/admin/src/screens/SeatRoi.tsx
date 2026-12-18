@@ -30,8 +30,12 @@ export function formatImpact(microusd: number | null): string {
   return `${microusd > 0 ? "+" : "\u2212"}${formatCost(Math.abs(microusd))}`;
 }
 
-/** "6.4x", or "None" when it cannot be worked out. */
-export const formatMultiple = (value: number | null) => (value === null ? "None" : `${value.toLocaleString("en-US", { maximumFractionDigits: 1 })}x`);
+/** "6.4x", "<0.1x" for some use that rounds to nothing, or "None" when it cannot be worked out. */
+export function formatMultiple(value: number | null, apiEquivalent: number | null = null): string {
+  if (value === null) return "None";
+  if (value === 0 && apiEquivalent !== null && apiEquivalent > 0) return "<0.1x";
+  return `${value.toLocaleString("en-US", { maximumFractionDigits: 1 })}x`;
+}
 
 const CELL = "px-3 py-2 align-top";
 const NUMBER = `${CELL} text-right tabular-nums whitespace-nowrap`;
@@ -81,10 +85,10 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
               <th scope="col" className="px-3 py-2 font-normal">
                 Why
               </th>
-              <th scope="col" className="px-3 py-2 text-right font-normal">
+              <th scope="col" className="px-3 py-2 text-right font-normal whitespace-nowrap">
                 Monthly impact
               </th>
-              <th scope="col" className="px-3 py-2 text-right font-normal">
+              <th scope="col" className="px-3 py-2 text-right font-normal whitespace-nowrap">
                 Value multiple
                 <span className="block text-caption">at list API prices, not a saving</span>
               </th>
@@ -113,7 +117,7 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
                   </td>
                   <td className={`${CELL} min-w-64`}>{row.reason}</td>
                   <td className={NUMBER}>{formatImpact(row.monthly_impact_microusd)}</td>
-                  <td className={NUMBER}>{formatMultiple(row.value_multiple)}</td>
+                  <td className={NUMBER}>{formatMultiple(row.value_multiple, row.api_equivalent_microusd)}</td>
                 </tr>
               );
             })}

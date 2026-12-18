@@ -463,5 +463,7 @@ describe("the ROI tab", () => {
     expect(formatImpact(0)).toBe("$0.00");
     expect(formatMultiple(6.4)).toBe("6.4x");
     expect(formatMultiple(null)).toBe("None");
+    expect(formatMultiple(0, 500_000)).toBe("<0.1x");
+    expect(formatMultiple(0, 0)).toBe("0x");
   });
 });
