@@ -69,8 +69,8 @@ tempfile = { workspace = true }
 # Notes pages are Yjs documents (CRDTs): concurrent edits from a person and an
 # agent merge, and the update log is what a later sync service exchanges.
 yrs = "0.28"
-# Live sockets (notes/realtime.rs and voice/cloud.rs): WebSocket framing over
-# rustls with the platform's trust store, as reqwest already builds into this tree.
+# Live sockets (notes/realtime.rs, voice/cloud.rs and devices/stream.rs): WebSocket framing
+# over rustls with the platform's trust store, as reqwest already builds into this tree.
 tungstenite = { version = "0.30", features = ["handshake", "rustls-tls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
 rustls-platform-verifier = "0.7"

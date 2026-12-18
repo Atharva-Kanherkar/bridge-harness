@@ -653,6 +653,10 @@ methods![
     (BenchRun, "bench", "bench_run"),
     (BenchResult, "bench", "bench_result"),
     (ListBenchRuns, "bench", "list_bench_runs"),
+    // devices: Android phones and emulators shown live
+    (ListDevices, "devices", "list_devices"),
+    (OpenDevice, "devices", "open_device"),
+    (ShutDownDevice, "devices", "shut_down_device"),
 ];
 
 impl MethodName {

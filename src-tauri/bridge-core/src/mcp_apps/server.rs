@@ -39,6 +39,7 @@ pub fn forwards_to_core(name: &str) -> bool {
         || name.starts_with("memory_")
         || name.starts_with("outgoing_")
         || name.starts_with("settings_")
+        || name.starts_with(crate::device_tools::PREFIX)
         || name.starts_with(crate::history_tools::PREFIX)
         || name == crate::notes::tool::NOTIFY_USER
         || name == "apps_draft"
@@ -55,6 +56,7 @@ impl BridgeServer {
     fn instructions(&self) -> String {
         let visuals = "Use html_render to show a chart, diagram, table or other visual as a self-contained HTML page inline in the chat when it carries the answer better than prose; check the page with html_preview first. Most turns need no visual.";
         match self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()) {
+            Some(chat_tools) if chat_tools.contains("device_*") => format!("{} {visuals} {chat_tools}", super::notes_tools::DEVICE_LEAD),
             Some(chat_tools) => format!("{visuals} {chat_tools}"),
             None => visuals.to_owned(),
         }
@@ -336,6 +338,25 @@ mod tests {
         let schema = &definitions.iter().find(|tool| tool["name"] == "memory_propose").unwrap()["inputSchema"];
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], json!(["body", "kind", "rationale"]));
+    }
+
+    /// Codex passes on 250 characters of these instructions and Claude about
+    /// 2000. A chat that may use devices has to learn it inside both.
+    #[test]
+    fn a_chat_with_devices_reads_about_them_before_any_harness_cuts_the_text() {
+        struct Devices;
+        impl notes_tools::NotesTransport for Devices {
+            fn get(&self, _: &str) -> Result<Value, (u16, String)> {
+                Ok(json!({"access": "write", "tools": ["apps_draft", "notes_search", "device_list", "device_open"]}))
+            }
+            fn post(&self, _: &str, _: &Value) -> Result<Value, (u16, String)> {
+                unreachable!("only listed")
+            }
+        }
+        let text = BridgeServer::with_notes(Some(NotesLink::new(Box::new(Devices)))).instructions();
+        assert!(text[..247].contains("device_* tools, not adb") && text[..247].contains("html_render"), "{text}");
+        assert!(text[..2000].contains("device_list, then device_open"), "{text}");
+        assert!(!BridgeServer::default().instructions().contains("device_"));
     }
 
     #[test]

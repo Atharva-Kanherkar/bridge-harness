@@ -7462,7 +7462,8 @@ fn launch_worker_for_attempt(
                 state.adapter_registry.resume(
                     &dispatch_id,
                     adapters::ResumeRequest {
-                        session_id: None,
+                        // The worker's own id: its device tools act for it.
+                        session_id: Some(reservation.session_id.as_str()),
                         provider_session_id,
                         fork: false,
                         cwd: &reservation.path,
@@ -7493,7 +7494,8 @@ fn launch_worker_for_attempt(
                         state.adapter_registry.start(
                             &dispatch_id,
                             adapters::StartRequest {
-                                session_id: None,
+                                // The worker's own id: its device tools act for it.
+                        session_id: Some(reservation.session_id.as_str()),
                                 cwd: &reservation.path,
                                 model: Some(model.as_str()),
                                 effort: Some(&effort),
@@ -7515,7 +7517,8 @@ fn launch_worker_for_attempt(
                     state.adapter_registry.start(
                         &dispatch_id,
                         adapters::StartRequest {
-                            session_id: None,
+                            // The worker's own id: its device tools act for it.
+                        session_id: Some(reservation.session_id.as_str()),
                             cwd: &reservation.path,
                             model: Some(model.as_str()),
                             effort: Some(&effort),
@@ -7538,7 +7541,8 @@ fn launch_worker_for_attempt(
             .start(
                 &dispatch_id,
                 adapters::StartRequest {
-                    session_id: None,
+                    // The worker's own id: its device tools act for it.
+                        session_id: Some(reservation.session_id.as_str()),
                     cwd: &reservation.path,
                     model: Some(model.as_str()),
                     effort: Some(&effort),

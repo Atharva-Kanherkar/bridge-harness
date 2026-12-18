@@ -1679,6 +1679,26 @@ pub fn list_bench_runs(core: &Arc<BridgeCore>, params: &wire::ListBenchRunsParam
     crate::bench::runner::runs(core, params)
 }
 
+// ── devices ──────────────────────────────────────────────────────────────────
+
+pub fn list_devices(core: &BridgeCore) -> Result<wire::DeviceList, BridgeError> {
+    match core.devices.list() {
+        Ok(devices) => Ok(wire::DeviceList { devices: devices.into_iter().map(Into::into).collect(), sdk_missing: None }),
+        Err(error) if error.code == crate::devices::DeviceErrorCode::SdkMissing => Ok(wire::DeviceList { devices: Vec::new(), sdk_missing: Some(error.message) }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn open_device(core: &BridgeCore, params: &wire::OpenDeviceParams) -> Result<wire::DeviceStream, BridgeError> {
+    let open = core.devices.open(&params.device)?;
+    Ok(wire::DeviceStream { device: open.serial, stream_url: open.stream_url })
+}
+
+pub fn shut_down_device(core: &BridgeCore, params: &wire::ShutDownDeviceParams) -> Result<wire::DeviceShutDown, BridgeError> {
+    core.devices.shut_down(&params.device)?;
+    Ok(wire::DeviceShutDown { device: params.device.clone() })
+}
+
 fn is_cursor_bugbot(harness: &str) -> bool {
     matches!(
         harness.trim().to_ascii_lowercase().as_str(),

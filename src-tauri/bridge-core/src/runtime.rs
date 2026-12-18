@@ -641,6 +641,8 @@ pub struct BridgeCore {
     pub reviews: crate::reviews::ReviewRuntime,
     /// Bridge Bench: the run in flight and what Git said about old chats.
     pub bench: crate::bench::BenchRuntime,
+    /// Android devices open in this process, for panes and chats alike.
+    pub devices: Arc<crate::devices::service::Devices>,
     /// The prewarm of a new Claude chat: its reservations and its one warm
     /// process. See [`crate::chat_prewarm`].
     pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
@@ -757,6 +759,7 @@ impl BridgeCore {
         // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
         self.bench.retire();
+        self.devices.close_all();
     }
 
     pub fn is_retired(&self) -> bool {
@@ -972,6 +975,7 @@ impl BridgeCore {
             early_compaction: crate::early_compaction::Tracker::default(),
             reviews: crate::reviews::ReviewRuntime::default(),
             bench: crate::bench::BenchRuntime::default(),
+            devices: Arc::new(crate::devices::service::Devices::new(scratch)),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         }
     }
@@ -1209,6 +1213,7 @@ impl BridgeCore {
             early_compaction,
             reviews: crate::reviews::ReviewRuntime::default(),
             bench: crate::bench::BenchRuntime::default(),
+            devices: Arc::new(crate::devices::service::Devices::new(&config.data_dir)),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
         })
     }

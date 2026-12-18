@@ -19,7 +19,7 @@ import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDra
 import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
-import { Activity, Bot, Braces, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, SquarePen, X } from "lucide-react";
+import { Activity, Bot, Braces, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, Smartphone, SquarePen, X } from "lucide-react";
 import { BUILT_IN_HARNESSES } from "./acpRegistry";
 import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
@@ -73,6 +73,7 @@ import { speedTiersOf } from "./components/effort/SpeedControl";
 export { ChatModelControl };
 import { SessionDock, type DockPaneDescriptor } from "./components/SessionDock";
 import { BrowserPane } from "./components/BrowserPane";
+import { DevicePane } from "./components/DevicePane";
 import { sanitizeBrowserSelection, serializeBrowserSelections, type BrowserSelectionContext } from "./browserSelection";
 import { validateBrowserSelectionPage } from "./browserRuntime";
 import { AsideChat } from "./components/AsideChat";
@@ -1254,6 +1255,7 @@ function AppContent() {
     { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity && terminalActivity.running > 1 ? terminalActivity.running : undefined, alert: terminalActivity?.attention || undefined },
     // One browser: your own pages.
     { id: "browser", label: "Browser", icon: Monitor, available: true },
+    { id: "device", label: "Device", icon: Smartphone, available: true },
     { id: "transcript", label: "Transcript", icon: Braces, available: true },
     { id: "tasks", label: "Agents", icon: Activity, available: true, badge: dockTaskBadge.running || undefined, alert: dockTaskBadge.attention || undefined },
     { id: "github", label: "GitHub", icon: APP_GLYPHS.pulls, available: hasRepo && !!workspace, unavailableReason: "GitHub needs a repository. This chat has no worktree with a remote." },
@@ -5158,6 +5160,7 @@ function AppContent() {
                 onAttachSelection={attachBrowserSelection}
                 onInvalidateSelection={(tabId, navigationId) => invalidateBrowserSelection(session.id, tabId, navigationId)}
               />;
+              if (pane === "device") return <DevicePane key={session.id} sessionId={session.id} visible={dock.open && dock.pane === "device" && !fullscreen} onAttachPicture={file => attachComposerFiles([file])} />;
               if (pane === "transcript") return <TranscriptPane
                 key={session.id}
                 sessionId={session.id}

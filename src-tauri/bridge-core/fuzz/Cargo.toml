@@ -236,3 +236,10 @@ path = "fuzz_targets/org_playbook_check.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "device_stream"
+path = "fuzz_targets/device_stream.rs"
+test = false
+doc = false
+bench = false

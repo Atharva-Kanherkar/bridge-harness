@@ -61,6 +61,11 @@ pub struct AppPreferenceValues {
     /// chat's `settings_change`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_opencode_app_courier: Option<bool>,
+    /// Let chats see and control Android devices. Off unless the person turns
+    /// it on, on this Mac only. Never changeable by a chat's
+    /// `settings_change`: an agent must not give itself a phone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_device_tools: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -562,13 +562,20 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `storage_conflict` error detail, and the `storage_keys`, `storage_bytes`
 /// and `personal_bytes` quotas. Additive: a 1.117 client still pairs and never
 /// calls them; a 1.117 daemon refuses a 1.118 client.
+/// **1.119 adds Android devices**: `devices/list_devices`,
+/// `devices/open_device`, `devices/shut_down_device` and the
+/// `allowDeviceTools` app preference. Additive: a 1.118 client still pairs and
+/// never calls them; a 1.118 daemon refuses a 1.119 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: BLOCK_STORAGE_MINOR,
+    minor: DEVICES_MINOR,
 };
 
 /// The minor that added interactive blocks' storage.
 pub const BLOCK_STORAGE_MINOR: u32 = 118;
+
+/// The first minor with the device methods.
+pub const DEVICES_MINOR: u32 = 119;
 
 /// The minor that added memory clean-up suggestions and topics.
 pub const MEMORY_TOPICS_MINOR: u32 = 115;
@@ -2012,6 +2019,16 @@ mod tests {
     }
 
     #[test]
+    fn devices_are_additive_over_1_118() {
+        let before = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
+        let devices = ProtocolVersion { major: 1, minor: DEVICES_MINOR };
+        assert_eq!(DEVICES_MINOR, BLOCK_STORAGE_MINOR + 1);
+        assert_eq!(PROTOCOL_VERSION, devices);
+        assert!(devices.accepts(before), "a 1.118 client never calls the device methods");
+        assert!(!before.accepts(devices), "a 1.119 client calls methods a 1.118 daemon does not have");
+    }
+
+    #[test]
     fn bench_is_additive_over_1_111() {
         let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
@@ -2045,7 +2062,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
         let storage = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
         assert_eq!(BLOCK_STORAGE_MINOR, PLAYBOOK_DRAFTS_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, storage);
+        assert!(PROTOCOL_VERSION.accepts(storage));
         assert!(storage.accepts(before), "a 1.117 client never calls the block storage methods");
         assert!(!before.accepts(storage), "a 1.118 client calls artifacts/get_artifact_storage");
         for method in [

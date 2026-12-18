@@ -2012,6 +2012,15 @@ pub fn dispatch(
             let p: wire::ListBenchRunsParams = decode(method, params)?;
             reply(api::list_bench_runs(core, &p))
         }
+        MethodName::ListDevices => reply(api::list_devices(core)),
+        MethodName::OpenDevice => {
+            let p: wire::OpenDeviceParams = decode(method, params)?;
+            reply(api::open_device(core, &p))
+        }
+        MethodName::ShutDownDevice => {
+            let p: wire::ShutDownDeviceParams = decode(method, params)?;
+            reply(api::shut_down_device(core, &p))
+        }
         MethodName::DecideReview => {
             let p: wire::DecideReviewParams = decode(method, params)?;
             reply(api::decide_review(core, &p))
