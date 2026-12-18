@@ -14,6 +14,7 @@ import { friendlyError } from "../../errors";
 import type { PersonalAppOpen } from "../../protocol/generated/protocol";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { AppBlockView, useLiveTools, type LiveSend } from "./AppBlock";
 import { bridgeStorage } from "./bridgeStorage";
 import type { SharedConsent } from "./InteractiveBlock";
@@ -82,7 +83,13 @@ export function PageAppBlock({ pageId, blockId, appId, snapshot, consent, theme,
         </Button>
       </div>
     );
-  if (!app) return <div className="my-3 h-24 animate-pulse rounded-md border border-border bg-muted/30" data-app-block={blockId} aria-label="Loading app" />;
+  if (!app) {
+    return (
+      <SkeletonRegion label="App" className="my-3">
+        <Skeleton className="h-24 w-full" />
+      </SkeletonRegion>
+    );
+  }
   return (
     <AppBlockView
       info={app}

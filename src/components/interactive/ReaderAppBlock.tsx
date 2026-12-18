@@ -14,6 +14,7 @@ import { friendlyError } from "../../errors";
 import type { ArtifactAppConnection, PersonalAppConnection, PublishedAppBlock } from "../../protocol/generated/protocol";
 import { Button } from "../ui/button";
 import { SelectField } from "../ui/select";
+import { Skeleton, SkeletonRegion } from "../ui/skeleton";
 import { connectionLabel, connectionExtras } from "../personalAppShared";
 import { AppBlockView, useLiveTools, type LiveSend } from "./AppBlock";
 import { snapshotCaller } from "./appHost";
@@ -78,7 +79,7 @@ function ReaderApp({ artifactId, pageId, blockId, block, consent, theme }: Props
   const snapshotAt = openId ? null : (block.snapshot?.at ?? null);
 
   let status: React.ReactNode;
-  if (state.kind === "checking") status = "Checking your connections…";
+  if (state.kind === "checking") status = <SkeletonRegion label="Your connections"><Skeleton width="meta" /></SkeletonRegion>;
   else if (state.kind === "approved") status = <span className="flex items-center gap-1.5"><ShieldCheck aria-hidden className="size-3.5" />Live through your {connectionName(state.connection)} connection. Writes ask first.</span>;
   else if (state.kind === "notConnected") status = `Connect ${state.server} in Claude Code or Codex to load live data here.`;
   else if (state.kind === "failed") status = state.text;
