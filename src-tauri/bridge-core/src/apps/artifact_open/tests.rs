@@ -219,3 +219,17 @@ fn approve_checks_the_block_and_its_server_before_asking_any_agent() {
     assert!(approve_with(&core, &page, &asked, &hash, Connection { server: "anything-the-caller-likes".into(), ..claude() }).is_err());
     assert_eq!(asked.0.get(), 0, "no agent was asked about a block or server the page does not have");
 }
+
+#[test]
+fn a_readers_codex_server_that_is_still_starting_counts_once_it_connects() {
+    let codex = Connection { harness: "codex".into(), ..claude() };
+    let mut answers = HashMap::from([
+        ("codex".to_owned(), vec![json!({"status": "starting"}), json!({"status": "notStarted"}), json!({"status": "connected"})].into_iter()),
+        ("claude".to_owned(), vec![json!({"status": "pending"})].into_iter()),
+    ]);
+    let found = connected_among(vec![claude(), codex.clone()], |candidate| {
+        let script = answers.get_mut(&candidate.harness).unwrap();
+        router::settle_for(candidate, || Ok(script.next().unwrap_or(json!({"status": "failed"}))))
+    });
+    assert_eq!(found, vec![codex], "Codex was asked until it settled; Claude's deferred server is not waited on");
+}

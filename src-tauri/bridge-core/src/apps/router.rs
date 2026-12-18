@@ -203,6 +203,18 @@ pub fn inventory(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connec
     send(core, caller, connection, &json!({"kind": "inventory", "server": connection.server}))
 }
 
+/// [`inventory`], asking again while a fresh Codex runtime's server is still
+/// starting, so a server that is coming up is not taken for one that is not
+/// connected. Claude's statuses are never waited on.
+pub fn settled_inventory(core: &Arc<BridgeCore>, caller: Caller<'_>, connection: &Connection) -> Result<Value, BridgeError> {
+    settle_for(connection, || inventory(core, caller, connection))
+}
+
+/// Ask `ask` again while `connection` is a Codex one whose server is still starting.
+pub(crate) fn settle_for(connection: &Connection, ask: impl FnMut() -> Result<Value, BridgeError>) -> Result<Value, BridgeError> {
+    until_settled(ask, |answer| connection.harness == "codex" && settling(&answer["status"]))
+}
+
 /// One allowlisted read. The caller has already checked the tool against the
 /// app's stored, hash-verified allowlist; the caller's read policy is checked
 /// here so no path can skip it.
@@ -380,7 +392,7 @@ fn choose_among(core: &Arc<BridgeCore>, chat: &str, list: &[Connection]) -> Resu
     choose_with(
         list,
         |connection| {
-            let found = until_settled(|| inventory(core, Caller::Chat(chat), connection), |answer| connection.harness == "codex" && settling(&answer["status"]));
+            let found = settled_inventory(core, Caller::Chat(chat), connection);
             // A runtime started only to look for a server that is not there
             // is stopped now, not kept warm for ten minutes.
             if !found.as_ref().is_ok_and(|inventory| inventory["status"] == "connected") {

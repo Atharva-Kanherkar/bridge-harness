@@ -128,17 +128,20 @@ pub trait Connections {
     fn connected(&self, server: &str) -> Result<Vec<Connection>, BridgeError>;
 }
 
-/// Asks each candidate's agent for its inventory.
+/// Asks each candidate's agent for its inventory, waiting for a Codex server
+/// that is still starting as `router::choose` does.
 pub struct Live<'a>(pub &'a Arc<BridgeCore>);
 
 impl Connections for Live<'_> {
     fn connected(&self, server: &str) -> Result<Vec<Connection>, BridgeError> {
         let opencode = router::opencode_allowed(&*self.0.try_db()?);
-        Ok(candidates(opencode, server)
-            .into_iter()
-            .filter(|candidate| router::inventory(self.0, Caller::Surface, candidate).is_ok_and(|inventory| inventory["status"] == "connected"))
-            .collect())
+        Ok(connected_among(candidates(opencode, server), |candidate| router::settled_inventory(self.0, Caller::Surface, candidate)))
     }
+}
+
+/// The candidates whose (settled) inventory says the server is connected.
+pub(crate) fn connected_among(candidates: Vec<Connection>, mut inventory: impl FnMut(&Connection) -> Result<Value, BridgeError>) -> Vec<Connection> {
+    candidates.into_iter().filter(|candidate| inventory(candidate).is_ok_and(|answer| answer["status"] == "connected")).collect()
 }
 
 fn approval(db: &Db, artifact_id: &str, block_id: &str, content_hash: &str) -> Result<Option<Connection>, BridgeError> {
