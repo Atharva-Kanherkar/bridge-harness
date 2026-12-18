@@ -3,7 +3,7 @@ import { Editor } from "@tiptap/core";
 import { describe, expect, it } from "vitest";
 import vectors from "../../../testing/fixtures/html-block-ids.json";
 import { noteExtensions } from "../notes/editor/extensions";
-import { editorHtmlBlockId } from "./editorBlocks";
+import { editorBlockId, editorHtmlBlockId } from "./editorBlocks";
 
 /** Each HTML code block's id, as the notes editor names it, in page order. */
 function editorIds(markdown: string): string[] {
@@ -19,10 +19,24 @@ function editorIds(markdown: string): string[] {
   return ids;
 }
 
+/** Each app code block's id, in page order. */
+function editorAppIds(markdown: string): string[] {
+  const editor = new Editor({ extensions: noteExtensions(), content: markdown, contentType: "markdown" });
+  const ids: string[] = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name !== "codeBlock") return true;
+    if (String(node.attrs.language ?? "").split(/\s/)[0] === "app") ids.push(editorBlockId(editor.state.doc, pos) ?? "");
+    return false;
+  });
+  editor.destroy();
+  return ids;
+}
+
 describe("editorHtmlBlockId", () => {
   for (const vector of vectors.cases) {
     it(`matches the shared vectors: ${vector.name}`, () => {
       expect(editorIds(vector.markdown)).toEqual(vector.ids);
+      if ("apps" in vector) expect(editorAppIds(vector.markdown)).toEqual(vector.apps);
     });
   }
 

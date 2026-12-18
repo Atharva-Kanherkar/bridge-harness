@@ -23,6 +23,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { Markdown, useDarkTheme } from "../Markdown";
 import { InteractiveBlock } from "../interactive/InteractiveBlock";
+import { ReaderAppBlock } from "../interactive/ReaderAppBlock";
 import { bridgeStorage } from "../interactive/bridgeStorage";
 import { sharedConsent } from "../interactive/stores";
 import { useIsolatedPreviews } from "../interactive/useIsolation";
@@ -380,6 +381,14 @@ function ReadingHtml({ html, blockId, blocks }: { html: string; blockId: string;
   </div>;
 }
 
+/** Someone else's app block: the published copy, run only through this reader's own approved connection. */
+function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: ArtifactReading; blocks: NonNullable<ReadingBlocks> }) {
+  const dark = useDarkTheme();
+  return <div className="font-sans">
+    <ReaderAppBlock artifactId={reading.artifact.id} pageId={blocks.pageId} blockId={blockId} block={(reading.apps ?? []).find(app => app.blockId === blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} />
+  </div>;
+}
+
 function ReadingBody({ pieces, reading, blocks }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks }) {
   return <>
     {pieces.map((piece, index) => {
@@ -413,6 +422,8 @@ function ReadingBody({ pieces, reading, blocks }: { pieces: BundlePiece[]; readi
           return null;
         case "html":
           return blocks ? <ReadingHtml key={key} html={piece.html} blockId={piece.blockId} blocks={blocks} /> : null;
+        case "app":
+          return blocks ? <ReadingApp key={key} blockId={piece.blockId} reading={reading} blocks={blocks} /> : null;
       }
     })}
   </>;

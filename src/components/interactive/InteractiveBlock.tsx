@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { FRAME_VERSION, relayDocument } from "../../../shared/interactive/frame";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 import { useLatest } from "../../useLatest";
+import { appDocument, isJsonRpc, startAppHost, type AppHooks, type AppHost } from "./appHost";
 import { answer, type BlockFile, type BlockStorage, type HostHooks } from "./rpc";
 import { widgetDocument, type FrameTheme } from "./widget";
 
@@ -43,6 +44,8 @@ interface Props {
   theme: "light" | "dark";
   /** Saves a file the block offered; the browser's download by default. */
   save?: (file: BlockFile) => Promise<boolean>;
+  /** An app block's view and its MCP Apps host; absent for an HTML block, which can never call a tool. */
+  app?: AppHooks;
   className?: string;
 }
 
@@ -71,10 +74,10 @@ function sizeLabel(bytes: number): string {
 export function InteractiveBlock(props: Props) {
   const relay = props.frame === "local" ? null : props.frame.origin;
   // A new document, block or relay is a new frame: nothing carries over.
-  return <BlockFrameView key={`${relay ?? "local"}\n${props.blockId}\n${props.html}`} relay={relay} {...props} />;
+  return <BlockFrameView key={`${relay ?? "local"}\n${props.blockId}\n${props.app ? "app" : "html"}\n${props.app?.view ?? props.html}`} relay={relay} {...props} />;
 }
 
-function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = browserSave, className }: Props & { relay: string | null }) {
+function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = browserSave, app, className }: Props & { relay: string | null }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const port = useRef<MessagePort | null>(null);
   const [height, setHeight] = useState(120);
@@ -85,7 +88,10 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
   const [offer, setOffer] = useState<BlockFile | null>(null);
   const consentWaiters = useRef<((ok: boolean) => void)[]>([]);
   const offerWaiter = useRef<((saved: boolean) => void) | null>(null);
-  const latest = useLatest({ storage, consent, theme, save });
+  const latest = useLatest({ storage, consent, theme, save, app });
+  const appHost = useRef<AppHost | null>(null);
+  const isApp = app !== undefined;
+  const view = app?.view ?? html;
 
   const settleConsent = useCallback((ok: boolean) => {
     if (ok) latest.current.consent?.remember();
@@ -131,7 +137,38 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
         }),
       resize: setHeight,
     };
+    const initial: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
+    // An app block's host must listen before its view loads; an HTML block has none.
+    const hostReady: Promise<AppHost | null> | null = isApp
+      ? startAppHost({
+          post: message => { if (live) channel.port1.postMessage(message); },
+          theme: initial,
+          hooks: () => latest.current.app as AppHooks,
+          resize: setHeight,
+        }).then(host => {
+          if (!live) {
+            host.close();
+            return null;
+          }
+          appHost.current = host;
+          return host;
+        })
+      : null;
+    hostReady?.catch(() => {
+      if (live) setFailed(true);
+    });
     channel.port1.onmessage = event => {
+      if (isJsonRpc(event.data)) {
+        if (isApp) appHost.current?.deliver(event.data);
+        else {
+          // An HTML block has no MCP host: a request is refused, never run.
+          const request = event.data as { id?: unknown; method?: unknown };
+          if (live && (typeof request.id === "number" || typeof request.id === "string") && typeof request.method === "string") {
+            channel.port1.postMessage({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "HTML blocks cannot call tools" } });
+          }
+        }
+        return;
+      }
       void answer(event.data, hooks).then(reply => {
         if (reply && live) channel.port1.postMessage(reply);
       });
@@ -144,12 +181,20 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       if (!data || data.type !== "bridge-frame-ready" || data.v !== FRAME_VERSION) return;
       sent = true;
       window.removeEventListener("message", onReady);
-      clearTimeout(timer);
-      const initial: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
-      // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
-      node.contentWindow.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: widgetDocument(html, initial), title: `Interactive block ${blockId}`, theme: initial.theme }, "*", [channel.port2]);
-      port.current = channel.port1;
-      setStarted(true);
+      const target = node.contentWindow;
+      const start = (host: AppHost | null) => {
+        if (!live || (isApp && !host)) return;
+        clearTimeout(timer);
+        const now: FrameTheme = { theme: latest.current.theme, variables: styleVariables(node) };
+        const document = isApp ? appDocument(view, now) : widgetDocument(view, now);
+        // The relay's origin is opaque, so "*"; the port goes to this frame's window only.
+        target.postMessage({ type: "bridge-frame-init", v: FRAME_VERSION, html: document, title: `Interactive block ${blockId}`, theme: now.theme }, "*", [channel.port2]);
+        port.current = channel.port1;
+        setStarted(true);
+      };
+      // An HTML block starts at once; an app block once its host listens.
+      if (!isApp) start(null);
+      else void hostReady?.then(start, () => undefined);
     };
     window.addEventListener("message", onReady);
     timer = setTimeout(() => {
@@ -164,15 +209,19 @@ function BlockFrameView({ html, blockId, relay, storage, consent, theme, save = 
       channel.port1.onmessage = null;
       channel.port1.close();
       port.current = null;
+      appHost.current?.close();
+      appHost.current = null;
       offerWaiter.current?.(false);
       offerWaiter.current = null;
       for (const resolve of consentWaiters.current) resolve(false);
       consentWaiters.current = [];
     };
-  }, [html, blockId, relay, latest]);
+  }, [view, isApp, blockId, relay, latest]);
 
   useEffect(() => {
-    port.current?.postMessage({ bridge: 1, type: "theme", theme: { theme, variables: styleVariables(iframe.current) } });
+    const next: FrameTheme = { theme, variables: styleVariables(iframe.current) };
+    port.current?.postMessage({ bridge: 1, type: "theme", theme: next });
+    appHost.current?.setTheme(next);
   }, [theme]);
 
   return (

@@ -6,6 +6,7 @@ import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, Upd
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
 import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
 import type { ArtifactStorageDeleted, ArtifactStorageList, ArtifactStorageValue, ArtifactStorageWritten, DeleteArtifactStorageParams, GetArtifactStorageParams, ListArtifactStorageParams, SetArtifactStorageParams } from "./protocol/generated/protocol";
+import type { ApproveArtifactAppConnectionParams, ApproveArtifactAppConnectionResult, ArtifactAppConnection, CallArtifactAppToolParams, GetArtifactAppConnectionParams, OpenPageAppBlockParams } from "./protocol/generated/protocol";
 import { mockDeleteArtifactStorage, mockGetArtifactStorage, mockListArtifactStorage, mockSetArtifactStorage } from "./artifactStorageMock";
 import type { ActivePage, AddPageCommentParams, CommentDispatchDecision, NoteCommentsChanged, NotePresenceChanged, PageComments, SetActivePageParams } from "./protocol/generated/protocol";
 import { mockAddPageComment, mockDecideCommentDispatch, mockDispatchCommentToAgent, mockListPageComments, mockResolvePageComment, onMockNotesCommentsChanged } from "./commentsMock";
@@ -3017,6 +3018,9 @@ export const bridgeApi = {
   /** The person opens one of their apps in its own pane. Only this UI calls it. */
   openPersonalAppSurface: async (appId: string): Promise<PersonalAppSurfaceOpen> =>
     hasBackend() ? call("apps/open_personal_app_surface", { appId }) : mockOpenPersonalAppSurface(appId),
+  /** The person's own app in one block of their page (A9). Close it with `closePersonalAppSurface`. */
+  openPageAppBlock: async (params: OpenPageAppBlockParams): Promise<PersonalAppSurfaceOpen> =>
+    hasBackend() ? call("apps/open_page_app_block", params) : mockOpenPersonalAppSurface(params.appId),
   /** The pane closed: its open, and any write waiting in it, go. */
   closePersonalAppSurface: async (openId: string): Promise<ClosePersonalAppSurfaceResult> =>
     hasBackend() ? call("apps/close_personal_app_surface", { openId }) : mockClosePersonalAppSurface(openId),
@@ -4442,6 +4446,20 @@ export const bridgeApi = {
   listArtifactStorage: async (params: ListArtifactStorageParams): Promise<ArtifactStorageList> => {
     if (hasBackend()) return call("artifacts/list_artifact_storage", params);
     return mockListArtifactStorage(params);
+  },
+  // Other people's app blocks (A9): run only through this reader's own
+  // connection, after they approve the exact block.
+  getArtifactAppConnection: async (params: GetArtifactAppConnectionParams): Promise<ArtifactAppConnection> => {
+    if (hasBackend()) return call("artifacts/get_artifact_app_connection", params);
+    return { kind: "notConnected", server: "demo" };
+  },
+  approveArtifactAppConnection: async (params: ApproveArtifactAppConnectionParams): Promise<ApproveArtifactAppConnectionResult> => {
+    if (hasBackend()) return call("artifacts/approve_artifact_app_connection", params);
+    throw new Error("Apps from shared pages run only in the Bridge Mac app");
+  },
+  callArtifactAppTool: async (params: CallArtifactAppToolParams): Promise<PersonalAppCallResult> => {
+    if (hasBackend()) return call("artifacts/call_artifact_app_tool", params);
+    throw new Error("Apps from shared pages run only in the Bridge Mac app");
   },
   removeSharedPage: async (pageId: string): Promise<RemoveSharedPageResult> => {
     if (hasBackend()) return call("artifacts/remove_shared_page", { pageId });
